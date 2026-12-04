@@ -33,7 +33,10 @@ public sealed class EnergyVad
         for (int i = 0; i < frame.Length; i++)
         {
             float sample = frame[i];
-            sumSquares += (double)sample * sample;
+            if (float.IsFinite(sample))
+            {
+                sumSquares += (double)sample * sample;
+            }
         }
 
         return (float)Math.Sqrt(sumSquares / frame.Length);

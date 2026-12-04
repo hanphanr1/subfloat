@@ -90,17 +90,7 @@ public sealed class SpeechSegmenter
             case State.InSpeech:
                 EmitChunk(frameStartSample, frame.ToArray());
                 segmentSamples += frame.Length;
-
-                if (!maxLengthSignaled && segmentSamples >= options.MaxSegmentSamples)
-                {
-                    maxLengthSignaled = true;
-                    MaxLengthReached?.Invoke(new MaxLengthReachedEvent(
-                        currentSegmentId,
-                        segmentStartSample,
-                        totalSamples,
-                        SampleToTime(segmentStartSample),
-                        SampleToTime(totalSamples)));
-                }
+                CheckMaxLength();
 
                 if (isSpeech)
                 {
@@ -163,6 +153,21 @@ public sealed class SpeechSegmenter
             SampleToTime(segmentStartSample)));
 
         EmitChunk(segmentStartSample, initialSamples);
+        CheckMaxLength();
+    }
+
+    private void CheckMaxLength()
+    {
+        if (!maxLengthSignaled && segmentSamples >= options.MaxSegmentSamples)
+        {
+            maxLengthSignaled = true;
+            MaxLengthReached?.Invoke(new MaxLengthReachedEvent(
+                currentSegmentId,
+                segmentStartSample,
+                totalSamples,
+                SampleToTime(segmentStartSample),
+                SampleToTime(totalSamples)));
+        }
     }
 
     private void EmitChunk(long chunkStartSample, float[] samples)
@@ -204,5 +209,5 @@ public sealed class SpeechSegmenter
     }
 
     private TimeSpan SampleToTime(long sampleIndex) =>
-        TimeSpan.FromSeconds((double)sampleIndex / options.SampleRate);
+        TimeSpan.FromTicks(checked((long)((decimal)sampleIndex * TimeSpan.TicksPerSecond / options.SampleRate)));
 }

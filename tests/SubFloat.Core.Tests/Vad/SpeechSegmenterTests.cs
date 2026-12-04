@@ -179,6 +179,82 @@ public sealed class SpeechSegmenterTests
         Assert.Single(ended);
     }
 
+    [Fact]
+    public void NonFiniteSamples_DoNotPoisonNoiseFloorOrTriggerSpeech()
+    {
+        var vad = new EnergyVad();
+        var badFrame = new float[FrameSize];
+        badFrame[0] = float.NaN;
+        badFrame[1] = float.PositiveInfinity;
+        badFrame[2] = float.NegativeInfinity;
+
+        Assert.False(vad.IsSpeechFrame(badFrame, currentlyInSpeech: false));
+        Assert.True(float.IsFinite(vad.NoiseFloorRms));
+        Assert.True(vad.NoiseFloorRms > 0f);
+    }
+
+    [Fact]
+    public void ChunkSamples_AreContiguousAndMatchSegmentBounds()
+    {
+        var options = new VadOptions
+        {
+            PreRollMs = 200,
+            SpeechStartMs = 60,
+            EndSilenceMs = 300,
+        };
+        var segmenter = new SpeechSegmenter(options);
+        var chunks = new List<SpeechChunkEvent>();
+        SpeechEndedEvent? ended = null;
+        segmenter.SpeechChunk += e => chunks.Add(e);
+        segmenter.SpeechEnded += e => ended = e;
+
+        FeedSilence(segmenter, frames: 20);
+        FeedTone(segmenter, frames: 15);
+        FeedSilence(segmenter, frames: 20);
+
+        Assert.NotNull(ended);
+        Assert.NotEmpty(chunks);
+        long expectedSample = ended.Value.StartSample;
+        foreach (var chunk in chunks)
+        {
+            Assert.Equal(ended.Value.SegmentId, chunk.SegmentId);
+            Assert.Equal(expectedSample, chunk.StartSample);
+            expectedSample += chunk.Samples.Length;
+        }
+
+        Assert.Equal(ended.Value.EndSample, expectedSample);
+    }
+
+    [Fact]
+    public void OptionsValidation_RejectsInvalidValuesAndSupportsLongMaxSegment()
+    {
+        var longOptions = new VadOptions { MaxSegmentMs = 180_000 };
+        longOptions.Validate();
+        Assert.Equal(180L * SampleRate, longOptions.MaxSegmentSamples);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { InitialNoiseFloorRms = float.NaN }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { EndThresholdMultiplier = 4f, StartThresholdMultiplier = 3f }.Validate());
+    }
+
+    [Fact]
+    public void Reset_ClearsStateAndRestartsSampleClock()
+    {
+        var segmenter = new SpeechSegmenter();
+        var started = new List<SpeechStartedEvent>();
+        segmenter.SpeechStarted += e => started.Add(e);
+
+        FeedSilence(segmenter, frames: 15);
+        FeedTone(segmenter, frames: 10);
+        Assert.Single(started);
+
+        segmenter.Reset();
+        FeedSilence(segmenter, frames: 15);
+        FeedTone(segmenter, frames: 10);
+        Assert.Equal(2, started.Count);
+        Assert.Equal(1, started[1].SegmentId);
+        Assert.Equal(started[0].StartSample, started[1].StartSample);
+    }
+
     private static void FeedSilence(SpeechSegmenter segmenter, int frames)
     {
         var silence = new float[FrameSize];

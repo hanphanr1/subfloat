@@ -19,11 +19,10 @@ public sealed record VadOptions
     public float EndThresholdMultiplier { get; init; } = 1.8f;
     public float MinStartThresholdRms { get; init; } = 0.01f;
 
-    public int FrameDurationMs => FrameSize * 1000 / SampleRate;
-    public int PreRollSamples => PreRollMs * SampleRate / 1000;
-    public int SpeechStartFrames => Math.Max(1, (int)Math.Ceiling((double)SpeechStartMs / FrameDurationMs));
-    public int EndSilenceFrames => Math.Max(1, (int)Math.Ceiling((double)EndSilenceMs / FrameDurationMs));
-    public int MaxSegmentSamples => MaxSegmentMs * SampleRate / 1000;
+    public int PreRollSamples => checked((int)((long)PreRollMs * SampleRate / 1000));
+    public int SpeechStartFrames => Math.Max(1, (int)Math.Ceiling((double)SpeechStartMs * SampleRate / (1000.0 * FrameSize)));
+    public int EndSilenceFrames => Math.Max(1, (int)Math.Ceiling((double)EndSilenceMs * SampleRate / (1000.0 * FrameSize)));
+    public long MaxSegmentSamples => (long)MaxSegmentMs * SampleRate / 1000;
 
     public void Validate()
     {
@@ -33,15 +32,37 @@ public sealed record VadOptions
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(SpeechStartMs);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(EndSilenceMs);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxSegmentMs);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(InitialNoiseFloorRms);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MinNoiseFloorRms);
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(NoiseFloorAttackRate, 0f);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(NoiseFloorAttackRate, 1f);
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(NoiseFloorReleaseRate, 0f);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(NoiseFloorReleaseRate, 1f);
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(StartThresholdMultiplier, 1f);
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(EndThresholdMultiplier, 1f);
+        ThrowIfNotFinitePositive(InitialNoiseFloorRms, nameof(InitialNoiseFloorRms));
+        ThrowIfNotFinitePositive(MinNoiseFloorRms, nameof(MinNoiseFloorRms));
+        ThrowIfNotFiniteInRange(NoiseFloorAttackRate, 0f, 1f, nameof(NoiseFloorAttackRate));
+        ThrowIfNotFiniteInRange(NoiseFloorReleaseRate, 0f, 1f, nameof(NoiseFloorReleaseRate));
+        ThrowIfNotFiniteGreaterThan(StartThresholdMultiplier, 1f, nameof(StartThresholdMultiplier));
+        ThrowIfNotFiniteGreaterThan(EndThresholdMultiplier, 1f, nameof(EndThresholdMultiplier));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(EndThresholdMultiplier, StartThresholdMultiplier);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MinStartThresholdRms);
+        ThrowIfNotFinitePositive(MinStartThresholdRms, nameof(MinStartThresholdRms));
+    }
+
+    private static void ThrowIfNotFinitePositive(float value, string paramName)
+    {
+        if (!float.IsFinite(value) || value <= 0f)
+        {
+            throw new ArgumentOutOfRangeException(paramName, value, "Value must be finite and greater than zero.");
+        }
+    }
+
+    private static void ThrowIfNotFiniteInRange(float value, float minExclusive, float maxInclusive, string paramName)
+    {
+        if (!float.IsFinite(value) || value <= minExclusive || value > maxInclusive)
+        {
+            throw new ArgumentOutOfRangeException(paramName, value, $"Value must be finite and in ({minExclusive}, {maxInclusive}].");
+        }
+    }
+
+    private static void ThrowIfNotFiniteGreaterThan(float value, float minExclusive, string paramName)
+    {
+        if (!float.IsFinite(value) || value <= minExclusive)
+        {
+            throw new ArgumentOutOfRangeException(paramName, value, $"Value must be finite and greater than {minExclusive}.");
+        }
     }
 }
