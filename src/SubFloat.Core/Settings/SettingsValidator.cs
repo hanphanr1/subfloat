@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace SubFloat.Core.Settings;
@@ -91,20 +92,83 @@ public static partial class SettingsValidator
 
         foreach ((string name, JsonElement value) in members.ToArray())
         {
-            if (SecretNames.LooksLikeSecretName(name) || ContainsSecretLikeName(value))
+            string memberPath = path.Length == 0 ? name : $"{path}.{name}";
+            if (SecretNames.LooksLikeSecretName(name))
             {
                 members.Remove(name);
-                corrections.AddRemovedSecret(path.Length == 0 ? name : $"{path}.{name}");
+                corrections.AddRemovedSecret(memberPath);
+                continue;
+            }
+
+            if (TrySanitizeElement(value, memberPath, corrections, out JsonElement sanitized))
+            {
+                members[name] = sanitized;
             }
         }
     }
 
-    private static bool ContainsSecretLikeName(JsonElement value) => value.ValueKind switch
+    private static bool TrySanitizeElement(JsonElement value, string path, SettingsCorrections corrections, out JsonElement sanitized)
     {
-        JsonValueKind.Object => value.EnumerateObject().Any(member => SecretNames.LooksLikeSecretName(member.Name) || ContainsSecretLikeName(member.Value)),
-        JsonValueKind.Array => value.EnumerateArray().Any(ContainsSecretLikeName),
-        _ => false,
-    };
+        sanitized = value;
+        if (value.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array))
+        {
+            return false;
+        }
+
+        JsonNode? clone = JsonNode.Parse(value.GetRawText(), SettingsJson.NodeOptions);
+        if (clone is null)
+        {
+            return false;
+        }
+
+        bool changed = RemoveSecretNodes(clone, path, corrections);
+        if (!changed)
+        {
+            return false;
+        }
+
+        using var doc = JsonDocument.Parse(clone.ToJsonString());
+        sanitized = doc.RootElement.Clone();
+        return true;
+    }
+
+    private static bool RemoveSecretNodes(JsonNode node, string path, SettingsCorrections corrections)
+    {
+        bool changed = false;
+        switch (node)
+        {
+            case JsonObject obj:
+                foreach (string name in obj.Select(pair => pair.Key).ToArray())
+                {
+                    string childPath = $"{path}.{name}";
+                    if (SecretNames.LooksLikeSecretName(name))
+                    {
+                        obj.Remove(name);
+                        corrections.AddRemovedSecret(childPath);
+                        changed = true;
+                    }
+                    else if (obj[name] is JsonNode child && RemoveSecretNodes(child, childPath, corrections))
+                    {
+                        changed = true;
+                    }
+                }
+
+                break;
+
+            case JsonArray array:
+                for (int i = 0; i < array.Count; i++)
+                {
+                    if (array[i] is JsonNode item && RemoveSecretNodes(item, $"{path}[{i}]", corrections))
+                    {
+                        changed = true;
+                    }
+                }
+
+                break;
+        }
+
+        return changed;
+    }
 
     private static void ValidateUi(UiSettings ui, UiSettings defaults, SettingsCorrections corrections)
     {
@@ -180,7 +244,17 @@ public static partial class SettingsValidator
         translation.Provider = Defined(translation.Provider, defaults.Provider, "translation.provider", corrections);
         translation.ModelId = Required(translation.ModelId, defaults.ModelId, "translation.modelId", corrections);
         translation.Endpoint = Section(translation.Endpoint, "translation.endpoint", corrections);
-        translation.Endpoint.BaseUrl = Text(translation.Endpoint.BaseUrl, (translation.Endpoint.BaseUrl ?? "").Trim(), "translation.endpoint.baseUrl", corrections);
+        string trimmedBaseUrl = (translation.Endpoint.BaseUrl ?? "").Trim();
+        string cleanedBaseUrl = SecretNames.StripUrlCredentials(trimmedBaseUrl, out bool strippedUrlCreds);
+        if (strippedUrlCreds)
+        {
+            translation.Endpoint.BaseUrl = cleanedBaseUrl;
+            corrections.AddRemovedSecret("translation.endpoint.baseUrl");
+        }
+        else
+        {
+            translation.Endpoint.BaseUrl = Text(translation.Endpoint.BaseUrl, trimmedBaseUrl, "translation.endpoint.baseUrl", corrections);
+        }
         translation.Endpoint.Model = Text(translation.Endpoint.Model, (translation.Endpoint.Model ?? "").Trim(), "translation.endpoint.model", corrections);
         translation.Glossary = Section(translation.Glossary, "translation.glossary", corrections);
 

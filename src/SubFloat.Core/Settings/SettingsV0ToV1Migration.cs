@@ -51,7 +51,7 @@ public sealed class SettingsV0ToV1Migration : ISettingsMigration
             case JsonObject section:
                 return section;
             case null:
-                var created = new JsonObject();
+                var created = new JsonObject(SettingsJson.NodeOptions);
                 root[name] = created;
                 return created;
             default:

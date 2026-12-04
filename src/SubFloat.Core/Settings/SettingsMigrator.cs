@@ -81,7 +81,7 @@ public sealed class SettingsMigrator
         for (int version = from; version < CurrentVersion; version++)
         {
             _steps[version].Apply(root);
-            root[VersionProperty] = version + 1;
+            SetVersion(root, version + 1);
         }
 
         return new SettingsMigration(from, CurrentVersion, false);
@@ -89,7 +89,7 @@ public sealed class SettingsMigrator
 
     private static int ReadVersion(JsonObject root)
     {
-        if (!root.TryGetPropertyValue(VersionProperty, out JsonNode? node))
+        if (!TryFindPropertyIgnoreCase(root, VersionProperty, out _, out JsonNode? node))
         {
             return 0;
         }
@@ -100,5 +100,32 @@ public sealed class SettingsMigrator
         }
 
         throw new SettingsFormatException("Settings schemaVersion is not a non-negative integer.");
+    }
+
+    private static void SetVersion(JsonObject root, int version)
+    {
+        while (TryFindPropertyIgnoreCase(root, VersionProperty, out string? existingKey, out _))
+        {
+            root.Remove(existingKey!);
+        }
+
+        root[VersionProperty] = version;
+    }
+
+    private static bool TryFindPropertyIgnoreCase(JsonObject obj, string name, out string? actualKey, out JsonNode? value)
+    {
+        foreach (KeyValuePair<string, JsonNode?> pair in obj)
+        {
+            if (string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase))
+            {
+                actualKey = pair.Key;
+                value = pair.Value;
+                return true;
+            }
+        }
+
+        actualKey = null;
+        value = null;
+        return false;
     }
 }

@@ -115,7 +115,7 @@ public sealed class SettingsValidatorTests
         Assert.Empty(settings.Overlay.Placements);
         Assert.Equal("", settings.Translation.Endpoint.BaseUrl);
         Assert.Empty(settings.Translation.Glossary);
-        Assert.Equal("qwen2.5-1.5b-instruct-q4km", settings.Translation.ModelId);
+        Assert.Equal("opus-mt-ct2-int8", settings.Translation.ModelId);
         Assert.Equal(GpuProbeResult.Unknown, settings.Compute.GpuProbe.Result);
         Assert.Equal("Ctrl+Alt+M", settings.Hotkeys.CycleMode);
         Assert.True(settings.History.Enabled);

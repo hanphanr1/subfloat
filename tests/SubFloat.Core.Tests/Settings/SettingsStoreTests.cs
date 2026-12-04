@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json.Nodes;
 using SubFloat.Core.Settings;
 using Xunit;
 
@@ -86,10 +87,165 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.Equal(SettingsLoadStatus.Recovered, result.Status);
         Assert.IsType<SettingsFormatException>(result.Error);
         Assert.Equal(SettingsPath + ".bad", result.BackupPath);
-        Assert.Equal(content, File.ReadAllText(SettingsPath + ".bad"));
+        Assert.True(File.Exists(SettingsPath + ".bad"));
+        Assert.NotEqual("older backup", File.ReadAllText(SettingsPath + ".bad"));
         Assert.Equal(SettingsJson.Serialize(new AppSettings()), SettingsJson.Serialize(result.Settings));
         Assert.Equal(SettingsJson.Serialize(new AppSettings()), File.ReadAllText(SettingsPath));
         Assert.Equal(SettingsLoadStatus.Loaded, store.Load().Status);
+    }
+
+    [Fact]
+    public void Recovery_redacts_secrets_in_parseable_corrupt_files_and_omits_raw_unparseable_input()
+    {
+        const string marker = "fixture-corrupt-secret-9999";
+        Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+
+        // Case 1: parseable JSON with a type error and an embedded API key + URL credentials.
+        File.WriteAllText(SettingsPath, $$"""
+            {
+              "apiKey": "{{marker}}",
+              "translation": { "endpoint": { "baseUrl": "https://user:{{marker}}@example.com/v1" } },
+              "captions": { "fontSize": "big" }
+            }
+            """);
+        using SettingsStore store = CreateStore();
+        SettingsLoadResult parseable = store.Load();
+        Assert.Equal(SettingsLoadStatus.Recovered, parseable.Status);
+        Assert.Equal(SettingsPath + ".bad", parseable.BackupPath);
+        foreach (string file in Directory.GetFiles(Path.GetDirectoryName(SettingsPath)!))
+        {
+            Assert.DoesNotContain(marker, File.ReadAllText(file), StringComparison.Ordinal);
+        }
+
+        Assert.Contains("\"fontSize\": \"big\"", File.ReadAllText(SettingsPath + ".bad"), StringComparison.Ordinal);
+
+        // Case 2: unparseable truncated JSON carrying a plaintext secret.
+        File.WriteAllText(SettingsPath, $$"""{ "apiKey": "{{marker}}", "captions": """);
+        SettingsLoadResult unparseable = store.Load();
+        Assert.Equal(SettingsLoadStatus.Recovered, unparseable.Status);
+        Assert.Equal(SettingsPath + ".bad", unparseable.BackupPath);
+        foreach (string file in Directory.GetFiles(Path.GetDirectoryName(SettingsPath)!))
+        {
+            Assert.DoesNotContain(marker, File.ReadAllText(file), StringComparison.Ordinal);
+        }
+
+        JsonObject diagnostic = JsonNode.Parse(File.ReadAllText(SettingsPath + ".bad"))!.AsObject();
+        Assert.NotNull(diagnostic["reason"]);
+        Assert.True((long)diagnostic["originalBytes"]! > 0);
+    }
+
+    [Theory]
+    [InlineData("""{ "schemaVersion": 1, "captions": { "fontSize": 20 }, "captions": { "fontSize": 30 } }""")]
+    [InlineData("""{ "schemaVersion": 1, "captions": { "fontSize": 20 }, "Captions": { "fontSize": 30 } }""")]
+    public void Duplicate_json_members_recover_cleanly_instead_of_throwing(string content)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+        File.WriteAllText(SettingsPath, content);
+        using SettingsStore store = CreateStore();
+
+        SettingsLoadResult result = store.Load();
+
+        Assert.Equal(SettingsLoadStatus.Recovered, result.Status);
+        Assert.IsType<SettingsFormatException>(result.Error);
+        Assert.Equal(SettingsLoadStatus.Loaded, store.Load().Status);
+    }
+
+    [Fact]
+    public void Mixed_case_future_schema_is_not_downgraded_and_keeps_original_bytes()
+    {
+        const string original = """{ "SchemaVersion": 9, "Captions": { "FontSize": 30, "Glow": 3 } }""";
+        Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+        File.WriteAllText(SettingsPath, original);
+        using SettingsStore store = CreateStore();
+
+        SettingsLoadResult result = store.Load();
+
+        Assert.Equal(SettingsLoadStatus.Loaded, result.Status);
+        Assert.True(result.Migration!.Value.IsFromNewerVersion);
+        Assert.Equal(9, result.Settings.SchemaVersion);
+        Assert.Equal(original, File.ReadAllText(SettingsPath));
+    }
+
+    [Fact]
+    public void Save_and_backup_keep_owner_only_permissions_on_unix()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+        File.WriteAllText(SettingsPath, SettingsJson.Serialize(new AppSettings()));
+        File.SetUnixFileMode(SettingsPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+
+        using SettingsStore store = CreateStore();
+        store.Save(SettingsSamples.FullyPopulated());
+
+        UnixFileMode savedMode = File.GetUnixFileMode(SettingsPath);
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, savedMode);
+
+        File.WriteAllText(SettingsPath, "not json");
+        store.Load();
+        UnixFileMode badMode = File.GetUnixFileMode(SettingsPath + ".bad");
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, badMode);
+    }
+
+    [Fact]
+    public void Save_enforces_the_same_size_limit_as_load_and_preserves_existing_file()
+    {
+        using SettingsStore store = CreateStore();
+        AppSettings initial = new();
+        initial.Captions.FontSize = 36;
+        store.Save(initial);
+        string before = File.ReadAllText(SettingsPath);
+
+        // Just under the 1 MiB limit: must save and load back as Loaded.
+        AppSettings nearLimit = new();
+        nearLimit.Translation.Glossary.Add(new GlossaryEntry
+        {
+            Source = "fit",
+            Target = new string('a', SettingsStore.MaxFileBytes - 4_096),
+        });
+        store.Save(nearLimit);
+        Assert.Equal(SettingsLoadStatus.Loaded, store.Load().Status);
+        string lastReadable = File.ReadAllText(SettingsPath);
+
+        // Over the 1 MiB limit: must be rejected before modifying pending state or disk.
+        AppSettings oversized = new();
+        oversized.Translation.Glossary.Add(new GlossaryEntry
+        {
+            Source = "tooBig",
+            Target = new string('b', SettingsStore.MaxFileBytes),
+        });
+        Assert.Throws<InvalidOperationException>(() => store.Save(oversized));
+        Assert.Throws<InvalidOperationException>(() => store.ScheduleSave(oversized));
+        Assert.False(store.HasPendingSave);
+        Assert.Equal(lastReadable, File.ReadAllText(SettingsPath));
+        Assert.NotEqual(before, lastReadable);
+    }
+
+    [Fact]
+    public async Task Load_write_back_does_not_overwrite_a_newer_concurrent_save()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+        File.WriteAllText(SettingsPath, """{ "fontSize": 20 }""");
+
+        using var enteredMigration = new ManualResetEventSlim(false);
+        using var allowFinish = new ManualResetEventSlim(false);
+        var migrator = new SettingsMigrator(1, [new PausedV0Migration(enteredMigration, allowFinish)]);
+        using var store = new SettingsStore(SettingsPath, TimeSpan.FromMilliseconds(500), _time, migrator);
+
+        Task<SettingsLoadResult> loading = Task.Run(store.Load, TestContext.Current.CancellationToken);
+        Assert.True(enteredMigration.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+
+        AppSettings newer = new();
+        newer.Captions.FontSize = 48;
+        store.Save(newer);
+        allowFinish.Set();
+
+        SettingsLoadResult loadResult = await loading;
+        Assert.Equal(SettingsLoadStatus.Migrated, loadResult.Status);
+        Assert.Equal(48, SettingsJson.Deserialize(File.ReadAllText(SettingsPath)).Captions.FontSize);
     }
 
     [Fact]
@@ -301,25 +457,47 @@ public sealed class SettingsStoreTests : IDisposable
         writer.Save(small);
         CancellationToken cancellation = TestContext.Current.CancellationToken;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        using var readerObserved = new ManualResetEventSlim(false);
         var statuses = new List<SettingsLoadStatus>();
         Task reading = Task.Run(() =>
         {
             while (!stop.IsCancellationRequested)
             {
                 statuses.Add(reader.Load().Status);
+                readerObserved.Set();
             }
         }, cancellation);
 
-        for (int i = 0; i < 150; i++)
+        try
         {
-            writer.Save(i % 2 == 0 ? large : small);
+            Assert.True(readerObserved.Wait(TimeSpan.FromSeconds(5), cancellation));
+            for (int i = 0; i < 150; i++)
+            {
+                writer.Save(i % 2 == 0 ? large : small);
+            }
         }
-
-        stop.Cancel();
-        await reading;
+        finally
+        {
+            stop.Cancel();
+            await reading;
+        }
 
         Assert.NotEmpty(statuses);
         Assert.All(statuses, status => Assert.Equal(SettingsLoadStatus.Loaded, status));
         Assert.False(File.Exists(SettingsPath + ".bad"));
+    }
+
+    private sealed class PausedV0Migration(ManualResetEventSlim entered, ManualResetEventSlim allowFinish) : ISettingsMigration
+    {
+        private readonly SettingsV0ToV1Migration _inner = new();
+
+        public int FromVersion => 0;
+
+        public void Apply(JsonObject root)
+        {
+            _inner.Apply(root);
+            entered.Set();
+            allowFinish.Wait(TimeSpan.FromSeconds(5));
+        }
     }
 }

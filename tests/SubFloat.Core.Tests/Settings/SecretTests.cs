@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -14,13 +15,23 @@ public sealed class SecretTests : IDisposable
     public void Dispose() => _temp.Dispose();
 
     [Fact]
-    public void A_secret_never_shows_its_value_as_text()
+    public void A_secret_never_shows_its_value_as_text_or_in_debugger_expansion()
     {
         var secret = new Secret(FixtureValue);
 
         Assert.Equal(FixtureValue, secret.Reveal());
         Assert.DoesNotContain(FixtureValue, secret.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain(FixtureValue, $"key={secret}", StringComparison.Ordinal);
+
+        DebuggerDisplayAttribute? display = typeof(Secret).GetCustomAttribute<DebuggerDisplayAttribute>();
+        Assert.NotNull(display);
+        Assert.DoesNotContain("_value", display.Value, StringComparison.Ordinal);
+
+        FieldInfo? field = typeof(Secret).GetField("_value", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(field);
+        DebuggerBrowsableAttribute? browsable = field.GetCustomAttribute<DebuggerBrowsableAttribute>();
+        Assert.NotNull(browsable);
+        Assert.Equal(DebuggerBrowsableState.Never, browsable.State);
     }
 
     [Fact]
@@ -70,12 +81,12 @@ public sealed class SecretTests : IDisposable
     }
 
     [Fact]
-    public void Secret_looking_unknown_members_are_dropped()
+    public void Secret_looking_unknown_members_are_dropped_while_safe_siblings_survive()
     {
         AppSettings settings = SettingsJson.Deserialize("""
             {
               "apiKey": "fixture-a",
-              "future": { "nested": { "password": "fixture-b" } },
+              "future": { "keepTop": 1, "nested": { "password": "fixture-b", "maxTokens": 256 } },
               "futureSafe": { "label": "kept" },
               "translation": { "endpoint": { "baseUrl": "", "authorization": "fixture-c", "timeoutMs": 8000 } },
               "overlay": { "placements": { "DISPLAY1": { "x": 0.5, "y": 0.9, "token": "fixture-d" } } }
@@ -87,11 +98,79 @@ public sealed class SecretTests : IDisposable
 
         Assert.True(corrections.RemovedSecretLikeMembers);
         Assert.Equal(
-            ["apiKey", "future", "overlay.placements.DISPLAY1.token", "translation.endpoint.authorization"],
+            ["apiKey", "future.nested.password", "overlay.placements.DISPLAY1.token", "translation.endpoint.authorization"],
             corrections.Order(StringComparer.Ordinal));
         Assert.DoesNotContain("fixture-", json, StringComparison.Ordinal);
+        Assert.Contains("\"keepTop\": 1", json, StringComparison.Ordinal);
+        Assert.Contains("\"maxTokens\": 256", json, StringComparison.Ordinal);
         Assert.Contains("\"label\": \"kept\"", json, StringComparison.Ordinal);
         Assert.Contains("\"timeoutMs\": 8000", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Direct_serialize_save_and_scheduled_save_strip_nested_credentials_without_prior_validate()
+    {
+        AppSettings settings = SettingsJson.Deserialize("""
+            {
+              "schemaVersion": 1,
+              "future": { "keep": "ok", "nested": { "apiKey": "fixture-direct-leak", "maxTokens": 512 } }
+            }
+            """);
+
+        string serialized = SettingsJson.Serialize(settings);
+        Assert.DoesNotContain("fixture-direct-leak", serialized, StringComparison.Ordinal);
+        Assert.Contains("\"keep\": \"ok\"", serialized, StringComparison.Ordinal);
+        Assert.Contains("\"maxTokens\": 512", serialized, StringComparison.Ordinal);
+
+        var time = new ManualTimeProvider();
+        string immediatePath = _temp.Combine("immediate", "settings.json");
+        using (var store = new SettingsStore(immediatePath, TimeSpan.FromMilliseconds(100), time))
+        {
+            store.Save(settings);
+        }
+
+        string immediateText = File.ReadAllText(immediatePath);
+        Assert.DoesNotContain("fixture-direct-leak", immediateText, StringComparison.Ordinal);
+        Assert.Contains("\"maxTokens\": 512", immediateText, StringComparison.Ordinal);
+
+        string scheduledPath = _temp.Combine("scheduled", "settings.json");
+        using (var store = new SettingsStore(scheduledPath, TimeSpan.FromMilliseconds(100), time))
+        {
+            store.ScheduleSave(settings);
+            time.Advance(TimeSpan.FromMilliseconds(100));
+        }
+
+        string scheduledText = File.ReadAllText(scheduledPath);
+        Assert.DoesNotContain("fixture-direct-leak", scheduledText, StringComparison.Ordinal);
+        Assert.Contains("\"maxTokens\": 512", scheduledText, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("https://user:fixture-pass@example.com/v1")]
+    [InlineData("https://example.com/v1?api_key=fixture-q&mode=fast")]
+    [InlineData("https://example.com/v1?key=fixture-k")]
+    [InlineData("https://example.com/v1?access_token=fixture-t")]
+    public void Endpoint_urls_with_embedded_credentials_are_rejected_on_save_and_stripped_on_load(string badUrl)
+    {
+        var settings = new AppSettings();
+        settings.Translation.Endpoint.BaseUrl = badUrl;
+
+        Assert.Throws<ArgumentException>(() => SettingsJson.Serialize(settings));
+
+        string path = _temp.Combine(Guid.NewGuid().ToString("N"), "settings.json");
+        using var store = new SettingsStore(path);
+        Assert.Throws<ArgumentException>(() => store.Save(settings));
+        Assert.Throws<ArgumentException>(() => store.ScheduleSave(settings));
+        Assert.False(File.Exists(path));
+
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, $$"""{ "schemaVersion": 1, "translation": { "endpoint": { "baseUrl": "{{badUrl}}" } } }""");
+
+        SettingsLoadResult loaded = store.Load();
+        Assert.Equal(SettingsLoadStatus.Loaded, loaded.Status);
+        Assert.False(SecretNames.UrlContainsEmbeddedCredentials(loaded.Settings.Translation.Endpoint.BaseUrl));
+        string onDisk = File.ReadAllText(path);
+        Assert.DoesNotContain("fixture-", onDisk, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -112,9 +191,14 @@ public sealed class SecretTests : IDisposable
     [InlineData("api_key", true)]
     [InlineData("clientSecret", true)]
     [InlineData("accessToken", true)]
+    [InlineData("refresh_token", true)]
+    [InlineData("token", true)]
     [InlineData("password", true)]
     [InlineData("Authorization", true)]
     [InlineData("credentials", true)]
+    [InlineData("maxTokens", false)]
+    [InlineData("tokenCount", false)]
+    [InlineData("tokensPerSecond", false)]
     [InlineData("hotkeys", false)]
     [InlineData("showHideCaptions", false)]
     [InlineData("baseUrl", false)]

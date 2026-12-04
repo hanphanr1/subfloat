@@ -38,11 +38,11 @@ public sealed class SettingsDefaultsTests
         Assert.Equal("auto", settings.Languages.Source);
         Assert.Equal("vi", settings.Languages.Target);
 
-        Assert.Equal("whisper-base", settings.Asr.ModelId);
+        Assert.Equal("whisper-small-q5_1", settings.Asr.ModelId);
         Assert.Equal(500, settings.Asr.VadEndMs);
 
         Assert.Equal(TranslationProvider.Local, settings.Translation.Provider);
-        Assert.Equal("qwen2.5-1.5b-instruct-q4km", settings.Translation.ModelId);
+        Assert.Equal("opus-mt-ct2-int8", settings.Translation.ModelId);
         Assert.Equal("", settings.Translation.Endpoint.BaseUrl);
         Assert.Equal("", settings.Translation.Endpoint.Model);
         Assert.False(settings.Translation.ConsentGiven);

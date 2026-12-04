@@ -134,7 +134,7 @@ public sealed class LanguageSettings : SettingsNode
 
 public sealed class AsrSettings : SettingsNode
 {
-    public string ModelId { get; set; } = "whisper-base";
+    public string ModelId { get; set; } = "whisper-small-q5_1";
 
     /// <summary>Silence that ends a speech segment, 300–800 ms.</summary>
     public int VadEndMs { get; set; } = 500;
@@ -145,7 +145,7 @@ public sealed class TranslationSettings : SettingsNode
     public TranslationProvider Provider { get; set; } = TranslationProvider.Local;
 
     /// <summary>Local translation model id from the model catalog.</summary>
-    public string ModelId { get; set; } = "qwen2.5-1.5b-instruct-q4km";
+    public string ModelId { get; set; } = "opus-mt-ct2-int8";
 
     /// <summary>OpenAI-compatible API endpoint. Its key is in <see cref="ISecretStore"/> under <see cref="SecretNames.TranslationApiKey"/>.</summary>
     public TranslationEndpoint Endpoint { get; set; } = new();
