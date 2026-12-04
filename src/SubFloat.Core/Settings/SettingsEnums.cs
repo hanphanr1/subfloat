@@ -1,0 +1,76 @@
+using System.Text.Json.Serialization;
+
+namespace SubFloat.Core.Settings;
+
+/// <summary>App colour theme. Windows high-contrast is detected from the system and overrides both.</summary>
+[JsonConverter(typeof(TolerantEnumConverter<ThemePreference>))]
+public enum ThemePreference
+{
+    Dark,
+    Light,
+    System,
+}
+
+/// <summary>Whether motion is reduced: follow the Windows "Show animations" switch, or force it.</summary>
+[JsonConverter(typeof(TolerantEnumConverter<ReducedMotionPreference>))]
+public enum ReducedMotionPreference
+{
+    System,
+    On,
+    Off,
+}
+
+/// <summary>Which caption lines are shown. Declaration order is the hotkey cycle order.</summary>
+[JsonConverter(typeof(TolerantEnumConverter<CaptionMode>))]
+public enum CaptionMode
+{
+    Source,
+    Translation,
+    Dual,
+}
+
+/// <summary>Overlay position preset; <see cref="Custom"/> means the stored per-monitor placement is used.</summary>
+[JsonConverter(typeof(TolerantEnumConverter<OverlayPreset>))]
+public enum OverlayPreset
+{
+    Custom,
+    BottomCenter,
+    BottomLeft,
+    BottomRight,
+    TopCenter,
+    TopLeft,
+    TopRight,
+    Center,
+}
+
+/// <summary>Persisted audio source choice. File playback is a command-line demo/diagnostics source and is not stored.</summary>
+[JsonConverter(typeof(TolerantEnumConverter<AudioSourceKind>))]
+public enum AudioSourceKind
+{
+    System,
+    Microphone,
+    Application,
+}
+
+[JsonConverter(typeof(TolerantEnumConverter<TranslationProvider>))]
+public enum TranslationProvider
+{
+    Local,
+    OpenAiCompatible,
+}
+
+[JsonConverter(typeof(TolerantEnumConverter<ComputeMode>))]
+public enum ComputeMode
+{
+    Auto,
+    Cpu,
+    Gpu,
+}
+
+[JsonConverter(typeof(TolerantEnumConverter<GpuProbeResult>))]
+public enum GpuProbeResult
+{
+    Unknown,
+    Passed,
+    Failed,
+}
