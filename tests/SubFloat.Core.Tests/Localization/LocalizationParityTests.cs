@@ -14,34 +14,31 @@ public sealed class LocalizationParityTests
 {
     private const string ResourcePrefix = "SubFloat.Core.Localization.Resources.";
     private const string ResourceSuffix = ".resources";
+    private const string ViResourceSuffix = ".vi.resources";
 
     private static readonly HashSet<string> IdenticalAllowlist = new(StringComparer.Ordinal)
     {
         "AppName",
     };
 
-    private static readonly Regex PlaceholderRegex = new(@"(?<!\{)(?:\{\{)*\{(\d+)(?:[^{}]*)\}", RegexOptions.Compiled);
+    private static readonly Regex StrictPlaceholderRegex =
+        new(@"(?<!\{)(?:\{\{)*\{(\d+)(?:,-?\d+)?(?::[^{}]*)?\}", RegexOptions.Compiled);
 
     [Fact]
     public void AllAreas_HaveCompleteValidParityBetweenEnglishAndVietnamese()
     {
         var assembly = typeof(CoreAssembly).Assembly;
-        var areaNames = assembly
-            .GetManifestResourceNames()
-            .Where(n => n.StartsWith(ResourcePrefix, StringComparison.Ordinal)
-                     && n.EndsWith(ResourceSuffix, StringComparison.Ordinal))
-            .Select(n => n.Substring(
-                ResourcePrefix.Length,
-                n.Length - ResourcePrefix.Length - ResourceSuffix.Length))
-            .OrderBy(n => n, StringComparer.Ordinal)
-            .ToList();
-
-        Assert.NotEmpty(areaNames);
-
         var enCulture = CultureInfo.InvariantCulture;
         var viCulture = CultureInfo.GetCultureInfo("vi");
 
-        foreach (var area in areaNames)
+        var enAreas = DiscoverAreas(assembly.GetManifestResourceNames(), ResourceSuffix);
+        var viSatellite = assembly.GetSatelliteAssembly(viCulture);
+        var viAreas = DiscoverAreas(viSatellite.GetManifestResourceNames(), ViResourceSuffix);
+
+        Assert.NotEmpty(enAreas);
+        Assert.Equal(enAreas, viAreas);
+
+        foreach (var area in enAreas)
         {
             var manager = new ResourceManager($"{ResourcePrefix}{area}", assembly);
             using var enSet = manager.GetResourceSet(enCulture, createIfNotExists: true, tryParents: false);
@@ -65,8 +62,8 @@ public sealed class LocalizationParityTests
                 AssertNoEmoji(enVal, area, key, "en");
                 AssertNoEmoji(viVal!, area, key, "vi");
 
-                var enPlaceholders = ExtractPlaceholders(enVal);
-                var viPlaceholders = ExtractPlaceholders(viVal!);
+                var enPlaceholders = ParseAndExtractPlaceholders(enVal, area, key, "en");
+                var viPlaceholders = ParseAndExtractPlaceholders(viVal!, area, key, "vi");
                 Assert.Equal(enPlaceholders, viPlaceholders);
 
                 if (!IdenticalAllowlist.Contains(key))
@@ -80,6 +77,41 @@ public sealed class LocalizationParityTests
                 Assert.True(enDict.ContainsKey(key), $"[{area}.{key}] exists in vi but missing in en.");
             }
         }
+    }
+
+    [Theory]
+    [InlineData("Downloading {0oops}")]
+    [InlineData("Unclosed {0")]
+    [InlineData("Stray } brace")]
+    public void TemplateValidator_RejectsMalformedFormatStrings(string invalidTemplate)
+    {
+        Assert.Throws<FormatException>(() => CompositeFormat.Parse(invalidTemplate));
+    }
+
+    [Theory]
+    [InlineData("\u23F0", true)]  // Alarm clock
+    [InlineData("\u231A", true)]  // Watch
+    [InlineData("\u25B6", true)]  // Play button
+    [InlineData("\u2B50", true)]  // Star
+    [InlineData("\U0001F600", true)] // Grinning face
+    [InlineData("Đang tải mô hình {0}…", false)]
+    [InlineData("Download model — ±50 ms", false)]
+    public void EmojiDetector_CatchesBmpAndSmpEmojiWithoutFlaggingCopy(string text, bool expectedHasEmoji)
+    {
+        bool detected = text.EnumerateRunes().Any(r => IsEmojiCodePoint(r.Value));
+        Assert.Equal(expectedHasEmoji, detected);
+    }
+
+    private static string[] DiscoverAreas(string[] manifestNames, string suffix)
+    {
+        return manifestNames
+            .Where(n => n.StartsWith(ResourcePrefix, StringComparison.Ordinal)
+                     && n.EndsWith(suffix, StringComparison.Ordinal))
+            .Select(n => n.Substring(
+                ResourcePrefix.Length,
+                n.Length - ResourcePrefix.Length - suffix.Length))
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToArray();
     }
 
     private static Dictionary<string, string> ToDictionary(ResourceSet set)
@@ -96,9 +128,19 @@ public sealed class LocalizationParityTests
         return dict;
     }
 
-    private static string[] ExtractPlaceholders(string value)
+    private static string[] ParseAndExtractPlaceholders(string value, string area, string key, string culture)
     {
-        return PlaceholderRegex
+        // Validate exact runtime string.Format syntax first (rejects e.g. "{0oops}", stray braces).
+        try
+        {
+            _ = CompositeFormat.Parse(value);
+        }
+        catch (FormatException ex)
+        {
+            Assert.Fail($"[{area}.{key}] ({culture}) has invalid format template '{value}': {ex.Message}");
+        }
+
+        return StrictPlaceholderRegex
             .Matches(value)
             .Select(m => m.Groups[1].Value)
             .OrderBy(x => x, StringComparer.Ordinal)
@@ -109,16 +151,32 @@ public sealed class LocalizationParityTests
     {
         foreach (var rune in value.EnumerateRunes())
         {
-            var cp = rune.Value;
-            var isEmoji =
-                (cp >= 0x1F1E6 && cp <= 0x1F1FF) ||
-                (cp >= 0x1F300 && cp <= 0x1FAFF) ||
-                (cp >= 0x2600 && cp <= 0x27BF) ||
-                cp == 0x20E3 ||
-                cp == 0xFE0F ||
-                cp == 0x200D;
-
-            Assert.False(isEmoji, $"[{area}.{key}] ({culture}) contains emoji code point U+{cp:X4}.");
+            Assert.False(
+                IsEmojiCodePoint(rune.Value),
+                $"[{area}.{key}] ({culture}) contains emoji code point U+{rune.Value:X4}.");
         }
     }
+
+    private static bool IsEmojiCodePoint(int cp) =>
+        (cp >= 0x1F000 && cp <= 0x1FAFF) ||
+        (cp >= 0x2600 && cp <= 0x27BF) ||
+        (cp >= 0x231A && cp <= 0x231B) ||
+        (cp >= 0x23E9 && cp <= 0x23F3) ||
+        (cp >= 0x23F8 && cp <= 0x23FA) ||
+        (cp >= 0x25AA && cp <= 0x25AB) ||
+        cp == 0x25B6 ||
+        cp == 0x25C0 ||
+        (cp >= 0x25FB && cp <= 0x25FE) ||
+        (cp >= 0x2934 && cp <= 0x2935) ||
+        (cp >= 0x2B05 && cp <= 0x2B07) ||
+        (cp >= 0x2B1B && cp <= 0x2B1C) ||
+        cp == 0x2B50 ||
+        cp == 0x2B55 ||
+        cp == 0x3030 ||
+        cp == 0x303D ||
+        cp == 0x3297 ||
+        cp == 0x3299 ||
+        cp == 0x20E3 ||
+        cp == 0xFE0F ||
+        cp == 0x200D;
 }

@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Linq;
 using SubFloat.Core.Languages;
+using SubFloat.Core.Localization;
 using Xunit;
 
 namespace SubFloat.Core.Tests.Languages;
@@ -55,5 +57,31 @@ public sealed class LanguageCatalogTests
         Assert.Null(LanguageCatalog.FindByCode(null));
         Assert.Null(LanguageCatalog.FindByCode(""));
         Assert.Null(LanguageCatalog.FindByCode("fr"));
+    }
+
+    [Fact]
+    public void GetDisplayName_FollowsLocalizerCultureAndDefaultsToVietnamese()
+    {
+        var ja = LanguageCatalog.FindByCode("ja")!;
+        var localizer = new Localizer();
+
+        CultureInfo previousUi = CultureInfo.CurrentUICulture;
+        try
+        {
+            // Even when the host thread UI culture is English, default and vi Localizer must show Vietnamese.
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("en-US");
+            Assert.Equal("Tiếng Nhật", ja.GetDisplayName());
+            Assert.Equal("Tiếng Nhật", ja.GetDisplayName(localizer));
+
+            localizer.SetCulture("en");
+            Assert.Equal("Japanese", ja.GetDisplayName(localizer));
+
+            localizer.SetCulture("vi");
+            Assert.Equal("Tiếng Nhật", ja.GetDisplayName(localizer));
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = previousUi;
+        }
     }
 }

@@ -12,8 +12,11 @@ public sealed class Localizer
 {
     private const string ResourceNamespacePrefix = "SubFloat.Core.Localization.Resources.";
 
+    public static CultureInfo DefaultCulture { get; } = CultureInfo.GetCultureInfo("vi");
+
     private readonly ConcurrentDictionary<string, ResourceManager> _managers = new(StringComparer.Ordinal);
-    private volatile CultureInfo _currentCulture = CultureInfo.GetCultureInfo("vi");
+    private readonly Lock _cultureGate = new();
+    private volatile CultureInfo _currentCulture = DefaultCulture;
 
     public event EventHandler? CultureChanged;
 
@@ -35,42 +38,67 @@ public sealed class Localizer
     {
         ArgumentNullException.ThrowIfNull(culture);
 
-        if (string.Equals(_currentCulture.Name, culture.Name, StringComparison.OrdinalIgnoreCase))
+        bool changed = false;
+        lock (_cultureGate)
         {
-            return;
+            if (!string.Equals(_currentCulture.Name, culture.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                _currentCulture = culture;
+                changed = true;
+            }
         }
 
-        _currentCulture = culture;
-        CultureChanged?.Invoke(this, EventArgs.Empty);
+        if (changed)
+        {
+            CultureChanged?.Invoke(this, EventArgs.Empty);
+        }
     }
 
+    /// <summary>
+    /// Resolves a localized string for <paramref name="area"/> and <paramref name="key"/> in the current culture,
+    /// falling back to the neutral English resource and finally an empty string without throwing or leaking key names.
+    /// </summary>
     public string GetString(string area, string key) => GetString(area, key, _currentCulture);
 
     public string Format(string area, string key, params object[] args)
     {
         var culture = _currentCulture;
         var template = GetString(area, key, culture);
-        return string.Format(culture, template, args);
+        if (template.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            return string.Format(culture, template, args);
+        }
+        catch (FormatException)
+        {
+            return template;
+        }
     }
 
     private string GetString(string area, string key, CultureInfo culture)
     {
-        if (string.IsNullOrWhiteSpace(area))
+        if (string.IsNullOrWhiteSpace(area) || string.IsNullOrWhiteSpace(key))
         {
-            throw new ArgumentException("Area cannot be empty.", nameof(area));
-        }
-
-        if (string.IsNullOrWhiteSpace(key))
-        {
-            throw new ArgumentException("Key cannot be empty.", nameof(key));
+            return string.Empty;
         }
 
         var manager = _managers.GetOrAdd(
             area,
             static a => new ResourceManager($"{ResourceNamespacePrefix}{a}", typeof(CoreAssembly).Assembly));
 
-        return manager.GetString(key, culture)
-            ?? throw new MissingManifestResourceException(
-                $"Missing localization key '{key}' in area '{area}' for culture '{culture.Name}'.");
+        try
+        {
+            return manager.GetString(key, culture)
+                ?? manager.GetString(key, CultureInfo.InvariantCulture)
+                ?? string.Empty;
+        }
+        catch (MissingManifestResourceException)
+        {
+            return string.Empty;
+        }
     }
 }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using SubFloat.Core.Localization;
 
 namespace SubFloat.Core.Languages;
 
@@ -13,9 +14,15 @@ public sealed record LanguageInfo(
     string? DecoderCode,
     bool IsSourceOnly = false)
 {
+    public string GetDisplayName(Localizer localizer)
+    {
+        ArgumentNullException.ThrowIfNull(localizer);
+        return GetDisplayName(localizer.CurrentCulture);
+    }
+
     public string GetDisplayName(CultureInfo? culture = null)
     {
-        var lang = (culture ?? CultureInfo.CurrentUICulture).TwoLetterISOLanguageName;
+        var lang = (culture ?? Localizer.DefaultCulture).TwoLetterISOLanguageName;
         return string.Equals(lang, "vi", StringComparison.OrdinalIgnoreCase) ? VietnameseName : EnglishName;
     }
 }
