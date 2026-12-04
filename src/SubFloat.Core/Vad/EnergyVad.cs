@@ -1,15 +1,46 @@
 namespace SubFloat.Core.Vad;
 
 /// <summary>Per-frame RMS energy detector with adaptive noise floor and start/end hysteresis.</summary>
+/// <remarks>
+/// <para>
+/// Idle (not in speech): non-speech frames move the floor toward the frame RMS with
+/// <see cref="VadOptions.NoiseFloorAttackRate"/> (up) or <see cref="VadOptions.NoiseFloorReleaseRate"/> (down).
+/// </para>
+/// <para>
+/// In speech: frame energy is averaged into short blocks of about <see cref="NoiseFloorBlockMs"/> ms, and the floor
+/// follows the minimum block RMS over the last <see cref="VadOptions.NoiseFloorWindowMs"/> ms. A lower minimum
+/// releases the floor with <see cref="VadOptions.NoiseFloorReleaseRate"/>; a higher minimum raises it by at most
+/// <see cref="VadOptions.InSpeechNoiseFloorAttackDbPerSec"/>, never above the minimum. Speech has frequent short
+/// dips (syllable gaps), so its windowed minimum stays near the background and long continuous speech is not cut,
+/// while a stationary noise step lifts the minimum and the segment ends once the floor catches up.
+/// </para>
+/// <para>Memory is fixed at construction; <see cref="IsSpeechFrame"/> does not allocate.</para>
+/// </remarks>
 public sealed class EnergyVad
 {
+    /// <summary>Length of the energy blocks fed into the sliding minimum (local smoothing).</summary>
+    public const int NoiseFloorBlockMs = 40;
+
     private readonly VadOptions options;
+    private readonly int blockFrames;
+    private readonly float[] blockRmsWindow;
+    private int windowHead;
+    private int windowCount;
+    private float windowMin;
+    private double blockSumSquares;
+    private long blockSampleCount;
+    private int blockFrameCount;
 
     public EnergyVad(VadOptions? options = null)
     {
         this.options = options ?? new VadOptions();
         this.options.Validate();
-        NoiseFloorRms = Math.Max(this.options.MinNoiseFloorRms, this.options.InitialNoiseFloorRms);
+
+        double frameMs = this.options.FrameSize * 1000.0 / this.options.SampleRate;
+        blockFrames = Math.Max(1, (int)Math.Round(NoiseFloorBlockMs / frameMs));
+        double blockMs = blockFrames * frameMs;
+        blockRmsWindow = new float[Math.Max(1, (int)Math.Ceiling(this.options.NoiseFloorWindowMs / blockMs))];
+        Reset();
     }
 
     public float NoiseFloorRms { get; private set; }
@@ -24,13 +55,61 @@ public sealed class EnergyVad
 
     public static float ComputeRms(ReadOnlySpan<float> frame)
     {
-        if (frame.IsEmpty)
+        double sumSquares = SumFiniteSquares(frame, out int finiteCount);
+        return finiteCount == 0 ? 0f : (float)Math.Sqrt(sumSquares / finiteCount);
+    }
+
+    /// <summary>Evaluates a frame and adapts the noise floor when appropriate.</summary>
+    public bool IsSpeechFrame(ReadOnlySpan<float> frame, bool currentlyInSpeech)
+    {
+        double sumSquares = SumFiniteSquares(frame, out int finiteCount);
+        float rms = finiteCount == 0 ? 0f : (float)Math.Sqrt(sumSquares / finiteCount);
+        AccumulateBlock(sumSquares, finiteCount);
+
+        float threshold = currentlyInSpeech ? EndThresholdRms : StartThresholdRms;
+        bool isSpeech = rms >= threshold;
+
+        if (!currentlyInSpeech)
         {
-            return 0f;
+            if (!isSpeech)
+            {
+                float rate = rms > NoiseFloorRms ? options.NoiseFloorAttackRate : options.NoiseFloorReleaseRate;
+                SetNoiseFloor(NoiseFloorRms + ((rms - NoiseFloorRms) * rate));
+            }
+        }
+        else if (windowCount == blockRmsWindow.Length)
+        {
+            if (windowMin < NoiseFloorRms)
+            {
+                SetNoiseFloor(NoiseFloorRms + ((windowMin - NoiseFloorRms) * options.NoiseFloorReleaseRate));
+            }
+            else if (windowMin > NoiseFloorRms)
+            {
+                double frameDurationSec = (double)frame.Length / options.SampleRate;
+                double factor = Math.Pow(10.0, options.InSpeechNoiseFloorAttackDbPerSec * frameDurationSec / 20.0);
+                SetNoiseFloor(Math.Min(windowMin, (float)(NoiseFloorRms * factor)));
+            }
         }
 
+        return isSpeech;
+    }
+
+    public void Reset()
+    {
+        NoiseFloorRms = Math.Max(options.MinNoiseFloorRms, options.InitialNoiseFloorRms);
+        Array.Clear(blockRmsWindow);
+        windowHead = 0;
+        windowCount = 0;
+        windowMin = 0f;
+        blockSumSquares = 0;
+        blockSampleCount = 0;
+        blockFrameCount = 0;
+    }
+
+    private static double SumFiniteSquares(ReadOnlySpan<float> frame, out int finiteCount)
+    {
         double sumSquares = 0;
-        int finiteCount = 0;
+        finiteCount = 0;
         for (int i = 0; i < frame.Length; i++)
         {
             float sample = frame[i];
@@ -41,34 +120,38 @@ public sealed class EnergyVad
             }
         }
 
-        return finiteCount == 0 ? 0f : (float)Math.Sqrt(sumSquares / finiteCount);
+        return sumSquares;
     }
 
-    /// <summary>Evaluates a frame and adapts the noise floor when appropriate.</summary>
-    public bool IsSpeechFrame(ReadOnlySpan<float> frame, bool currentlyInSpeech, double inSpeechElapsedMs = 0)
-    {
-        float rms = ComputeRms(frame);
-        float threshold = currentlyInSpeech ? EndThresholdRms : StartThresholdRms;
-        bool isSpeech = rms >= threshold;
+    private void SetNoiseFloor(float value) => NoiseFloorRms = Math.Max(options.MinNoiseFloorRms, value);
 
-        if (!currentlyInSpeech && !isSpeech)
+    private void AccumulateBlock(double sumSquares, int sampleCount)
+    {
+        blockSumSquares += sumSquares;
+        blockSampleCount += sampleCount;
+        if (++blockFrameCount < blockFrames)
         {
-            float rate = rms > NoiseFloorRms ? options.NoiseFloorAttackRate : options.NoiseFloorReleaseRate;
-            float updated = NoiseFloorRms + (rms - NoiseFloorRms) * rate;
-            NoiseFloorRms = Math.Max(options.MinNoiseFloorRms, updated);
-        }
-        else if (currentlyInSpeech && inSpeechElapsedMs >= options.InSpeechNoiseFloorHoldMs && rms > NoiseFloorRms)
-        {
-            double frameDurationSec = (double)frame.Length / options.SampleRate;
-            float factor = MathF.Pow(10f, (float)(options.InSpeechNoiseFloorRiseDbPerSec * frameDurationSec / 20.0));
-            NoiseFloorRms = Math.Min(rms, NoiseFloorRms * factor);
+            return;
         }
 
-        return isSpeech;
-    }
+        float blockRms = blockSampleCount == 0 ? 0f : (float)Math.Sqrt(blockSumSquares / blockSampleCount);
+        blockSumSquares = 0;
+        blockSampleCount = 0;
+        blockFrameCount = 0;
 
-    public void Reset()
-    {
-        NoiseFloorRms = Math.Max(options.MinNoiseFloorRms, options.InitialNoiseFloorRms);
+        blockRmsWindow[windowHead] = blockRms;
+        windowHead = (windowHead + 1) % blockRmsWindow.Length;
+        if (windowCount < blockRmsWindow.Length)
+        {
+            windowCount++;
+        }
+
+        float min = float.MaxValue;
+        for (int i = 0; i < windowCount; i++)
+        {
+            min = Math.Min(min, blockRmsWindow[i]);
+        }
+
+        windowMin = min;
     }
 }

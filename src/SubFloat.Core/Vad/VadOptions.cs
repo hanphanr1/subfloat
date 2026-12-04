@@ -7,6 +7,8 @@ public sealed record VadOptions
 {
     public const int MinEndSilenceMs = 300;
     public const int MaxEndSilenceMs = 800;
+    public const int MinNoiseFloorWindowMs = 200;
+    public const int MaxNoiseFloorWindowMs = 10_000;
 
     public int SampleRate { get; init; } = AudioFormat.CaptionSampleRate;
     public int FrameSize { get; init; } = AudioFormat.CaptionFrameSize;
@@ -18,8 +20,13 @@ public sealed record VadOptions
     public float MinNoiseFloorRms { get; init; } = 1e-4f;
     public float NoiseFloorAttackRate { get; init; } = 0.02f;
     public float NoiseFloorReleaseRate { get; init; } = 0.05f;
-    public int InSpeechNoiseFloorHoldMs { get; init; } = 5_000;
-    public float InSpeechNoiseFloorRiseDbPerSec { get; init; } = 1.0f;
+
+    /// <summary>Sliding window over which the in-speech noise floor tracks the minimum block RMS.</summary>
+    public int NoiseFloorWindowMs { get; init; } = 1_200;
+
+    /// <summary>Maximum rise of the in-speech noise floor toward the windowed minimum, in dB per second of audio.</summary>
+    public float InSpeechNoiseFloorAttackDbPerSec { get; init; } = 0.8f;
+
     public float StartThresholdMultiplier { get; init; } = 3.0f;
     public float EndThresholdMultiplier { get; init; } = 1.8f;
     public float MinStartThresholdRms { get; init; } = 0.01f;
@@ -43,25 +50,17 @@ public sealed record VadOptions
         ArgumentOutOfRangeException.ThrowIfGreaterThan(EndSilenceMs, MaxEndSilenceMs);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxSegmentMs, 1_000);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxSegmentMs, 300_000);
-        ThrowIfNotFinitePositive(InitialNoiseFloorRms, nameof(InitialNoiseFloorRms));
-        ThrowIfNotFinitePositive(MinNoiseFloorRms, nameof(MinNoiseFloorRms));
+        ThrowIfNotFiniteInRange(InitialNoiseFloorRms, 0f, 1f, nameof(InitialNoiseFloorRms));
+        ThrowIfNotFiniteInRange(MinNoiseFloorRms, 0f, 1f, nameof(MinNoiseFloorRms));
         ThrowIfNotFiniteInRange(NoiseFloorAttackRate, 0f, 1f, nameof(NoiseFloorAttackRate));
         ThrowIfNotFiniteInRange(NoiseFloorReleaseRate, 0f, 1f, nameof(NoiseFloorReleaseRate));
-        ArgumentOutOfRangeException.ThrowIfLessThan(InSpeechNoiseFloorHoldMs, 0);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(InSpeechNoiseFloorHoldMs, 30_000);
-        ThrowIfNotFiniteInInclusiveRange(InSpeechNoiseFloorRiseDbPerSec, 0.1f, 10.0f, nameof(InSpeechNoiseFloorRiseDbPerSec));
+        ArgumentOutOfRangeException.ThrowIfLessThan(NoiseFloorWindowMs, MinNoiseFloorWindowMs);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(NoiseFloorWindowMs, MaxNoiseFloorWindowMs);
+        ThrowIfNotFiniteInInclusiveRange(InSpeechNoiseFloorAttackDbPerSec, 0.1f, 10.0f, nameof(InSpeechNoiseFloorAttackDbPerSec));
         ThrowIfNotFiniteGreaterThan(StartThresholdMultiplier, 1f, nameof(StartThresholdMultiplier));
         ThrowIfNotFiniteGreaterThan(EndThresholdMultiplier, 1f, nameof(EndThresholdMultiplier));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(EndThresholdMultiplier, StartThresholdMultiplier);
-        ThrowIfNotFinitePositive(MinStartThresholdRms, nameof(MinStartThresholdRms));
-    }
-
-    private static void ThrowIfNotFinitePositive(float value, string paramName)
-    {
-        if (!float.IsFinite(value) || value <= 0f)
-        {
-            throw new ArgumentOutOfRangeException(paramName, value, "Value must be finite and greater than zero.");
-        }
+        ThrowIfNotFiniteInRange(MinStartThresholdRms, 0f, 1f, nameof(MinStartThresholdRms));
     }
 
     private static void ThrowIfNotFiniteInRange(float value, float minExclusive, float maxInclusive, string paramName)

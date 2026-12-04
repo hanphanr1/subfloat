@@ -240,8 +240,33 @@ public sealed class SpeechSegmenterTests
         new VadOptions { EndSilenceMs = 800 }.Validate();
         Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { PreRollMs = int.MaxValue }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { SpeechStartMs = int.MaxValue }.Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { InSpeechNoiseFloorHoldMs = -1 }.Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { InSpeechNoiseFloorRiseDbPerSec = 0.05f }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { InSpeechNoiseFloorAttackDbPerSec = 0.05f }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { InSpeechNoiseFloorAttackDbPerSec = float.NaN }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { NoiseFloorWindowMs = VadOptions.MinNoiseFloorWindowMs - 1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { NoiseFloorWindowMs = VadOptions.MaxNoiseFloorWindowMs + 1 }.Validate());
+        new VadOptions { NoiseFloorWindowMs = VadOptions.MinNoiseFloorWindowMs }.Validate();
+        new VadOptions { NoiseFloorWindowMs = VadOptions.MaxNoiseFloorWindowMs }.Validate();
+    }
+
+    [Theory]
+    [InlineData(1.0001f)]
+    [InlineData(2f)]
+    [InlineData(float.PositiveInfinity)]
+    [InlineData(0f)]
+    [InlineData(-0.001f)]
+    public void OptionsValidation_RejectsLevelsOutsideNormalizedRange(float level)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { InitialNoiseFloorRms = level }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { MinNoiseFloorRms = level }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { MinStartThresholdRms = level }.Validate());
+    }
+
+    [Fact]
+    public void OptionsValidation_AcceptsLevelsAtFullScale()
+    {
+        new VadOptions { InitialNoiseFloorRms = 1f }.Validate();
+        new VadOptions { MinNoiseFloorRms = 1f }.Validate();
+        new VadOptions { MinStartThresholdRms = 1f }.Validate();
     }
 
     [Fact]
@@ -497,12 +522,119 @@ public sealed class SpeechSegmenterTests
     {
         var segmenter = new SpeechSegmenter();
         var maxEvents = new List<MaxLengthReachedEvent>();
+        var ended = new List<SpeechEndedEvent>();
         segmenter.MaxLengthReached += e => maxEvents.Add(e);
+        segmenter.SpeechEnded += e => ended.Add(e);
 
         FeedTone(segmenter, frames: 1600);
 
         Assert.Single(maxEvents);
         Assert.InRange(maxEvents[0].CurrentTime.TotalMilliseconds, 30_000.0, 30_020.0);
+        Assert.Empty(ended);
+    }
+
+    [Fact]
+    public void MaxLength_IsMeasuredFromOnsetNotFromPreRoll()
+    {
+        var options = new VadOptions();
+        var segmenter = new SpeechSegmenter(options);
+        var started = new List<SpeechStartedEvent>();
+        var maxEvents = new List<MaxLengthReachedEvent>();
+        segmenter.SpeechStarted += e => started.Add(e);
+        segmenter.MaxLengthReached += e => maxEvents.Add(e);
+
+        // 500 ms silence fills the full 200 ms pre-roll; speech onset is at sample 25 * FrameSize (500 ms).
+        FeedSilence(segmenter, frames: 25);
+        FeedTone(segmenter, frames: 1530);
+
+        long onsetSample = 25L * FrameSize;
+        Assert.Single(started);
+        Assert.Equal(onsetSample - options.PreRollSamples, started[0].StartSample);
+        Assert.Single(maxEvents);
+        Assert.Equal(onsetSample - options.PreRollSamples, maxEvents[0].StartSample);
+        Assert.Equal(onsetSample + options.MaxSegmentSamples, maxEvents[0].CurrentSample);
+        Assert.Equal(30_500.0, maxEvents[0].CurrentTime.TotalMilliseconds);
+    }
+
+    [Theory]
+    [InlineData(SignalKind.Tone, 0.015f, 0.002f)]
+    [InlineData(SignalKind.Tone, 0.020f, 0.002f)]
+    [InlineData(SignalKind.Tone, 0.025f, 0.002f)]
+    [InlineData(SignalKind.Tone, 0.030f, 0.002f)]
+    [InlineData(SignalKind.Noise, 0.015f, 0.002f)]
+    [InlineData(SignalKind.Noise, 0.020f, 0.002f)]
+    [InlineData(SignalKind.Noise, 0.030f, 0.002f)]
+    [InlineData(SignalKind.Voiced, 0.015f, 0.002f)]
+    [InlineData(SignalKind.Voiced, 0.020f, 0.002f)]
+    [InlineData(SignalKind.Voiced, 0.030f, 0.002f)]
+    [InlineData(SignalKind.Tone, 0.030f, 0.006f)]
+    [InlineData(SignalKind.Noise, 0.030f, 0.006f)]
+    [InlineData(SignalKind.Voiced, 0.030f, 0.006f)]
+    public void LongContinuousModulatedSpeech_IsNotCutBeforeItEnds(SignalKind kind, float peak, float bedRms)
+    {
+        var segmenter = new SpeechSegmenter();
+        var started = new List<SpeechStartedEvent>();
+        var ended = new List<SpeechEndedEvent>();
+        var maxEvents = new List<MaxLengthReachedEvent>();
+        segmenter.SpeechStarted += e => started.Add(e);
+        segmenter.SpeechEnded += e => ended.Add(e);
+        segmenter.MaxLengthReached += e => maxEvents.Add(e);
+
+        // 1 s noise bed, 40 s of 4 Hz syllable-modulated speech over the same bed, 2 s bed tail.
+        var signal = new SyntheticSignal(kind, peak, bedRms, seed: 1234);
+        signal.Feed(segmenter, frames: 50, speech: false);
+        signal.Feed(segmenter, frames: 2000, speech: true);
+        Assert.Single(started);
+        Assert.Empty(ended);
+        signal.Feed(segmenter, frames: 100, speech: false);
+
+        const double speechEndMs = 41_000;
+        Assert.Single(started);
+        Assert.InRange(started[0].StartTime.TotalMilliseconds, 800, 1_300);
+        Assert.Single(maxEvents);
+        Assert.Single(ended);
+        Assert.True(ended[0].MaxLengthReached);
+        Assert.InRange(ended[0].EndTime.TotalMilliseconds, speechEndMs, speechEndMs + 500 + 250);
+    }
+
+    [Fact]
+    public void Constructor_WithLargestSegmentOptions_DoesNotPreallocateSegmentBuffer()
+    {
+        var options = new VadOptions { SampleRate = 192_000, MaxSegmentMs = 300_000 };
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var segmenter = new SpeechSegmenter(options);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        GC.KeepAlive(segmenter);
+        Assert.InRange(allocated, 0L, 2L * 1024 * 1024);
+    }
+
+    [Fact]
+    public void ChunkSlices_StayValidWhileSegmentBufferGrows()
+    {
+        var segmenter = new SpeechSegmenter();
+        var chunks = new List<SpeechChunkEvent>();
+        segmenter.SpeechChunk += e => chunks.Add(e);
+
+        // 12 s of loud speech-level audio (> 65_536 initial samples) forces several buffer growths.
+        var frame = new float[FrameSize];
+        const int frames = 600;
+        for (int f = 0; f < frames; f++)
+        {
+            Array.Fill(frame, FrameMarker(f));
+            segmenter.ProcessFrame(frame);
+        }
+
+        Assert.Equal(frames - 2, chunks.Count);
+        Assert.Equal(3 * FrameSize, chunks[0].Samples.Length);
+        for (int c = 1; c < chunks.Count; c++)
+        {
+            float expected = FrameMarker(c + 2);
+            Assert.All(chunks[c].Samples.ToArray(), s => Assert.Equal(expected, s));
+        }
+
+        static float FrameMarker(int f) => 0.1f + (f % 97) * 0.001f;
     }
 
     [Fact]
@@ -529,6 +661,13 @@ public sealed class SpeechSegmenterTests
 
         Assert.Equal(100, chunkCount - chunksBefore);
         Assert.Equal(0, after - before);
+    }
+
+    public enum SignalKind
+    {
+        Tone,
+        Noise,
+        Voiced,
     }
 
     private static void FeedConstantRms(SpeechSegmenter segmenter, float rms, int frames)
@@ -560,6 +699,108 @@ public sealed class SpeechSegmenterTests
                 tone[s] = amplitude * MathF.Sin(2f * MathF.PI * 440f * (f * FrameSize + s) / SampleRate);
             }
             segmenter.ProcessFrame(tone);
+        }
+    }
+
+    /// <summary>
+    /// Deterministic speech-like signal: a uniform-noise bed plus a carrier under a 4 Hz syllable envelope
+    /// (250 ms cycle: 70 ms gap, 30 ms raised-cosine rise, 120 ms nucleus, 30 ms fall). Carriers are scaled so
+    /// their RMS equals that of a sine with amplitude <c>peak</c>.
+    /// </summary>
+    private sealed class SyntheticSignal(SignalKind kind, float peak, float bedRms, int seed)
+    {
+        private const double CycleMs = 250;
+        private const double GapMs = 70;
+        private const double RampMs = 30;
+        private const double NucleusMs = 120;
+        private static readonly float[] VoicedWeights = NormalizedHarmonicWeights(6);
+
+        private readonly Random rng = new(seed);
+        private readonly float[] frame = new float[FrameSize];
+        private long sampleIndex;
+
+        public void Feed(SpeechSegmenter segmenter, int frames, bool speech)
+        {
+            float bedAmplitude = bedRms * MathF.Sqrt(3f);
+            float noiseAmplitude = peak * MathF.Sqrt(3f / 2f);
+            for (int f = 0; f < frames; f++)
+            {
+                for (int s = 0; s < FrameSize; s++, sampleIndex++)
+                {
+                    float sample = NextUniform() * bedAmplitude;
+                    if (speech)
+                    {
+                        double t = (double)sampleIndex / SampleRate;
+                        float carrier = kind switch
+                        {
+                            SignalKind.Tone => peak * MathF.Sin((float)(2 * Math.PI * 220 * t)),
+                            SignalKind.Noise => NextUniform() * noiseAmplitude,
+                            _ => Voiced(t),
+                        };
+                        sample += Envelope(t) * carrier;
+                    }
+
+                    frame[s] = sample;
+                }
+
+                segmenter.ProcessFrame(frame);
+            }
+        }
+
+        private float Voiced(double t)
+        {
+            float sum = 0f;
+            for (int k = 0; k < VoicedWeights.Length; k++)
+            {
+                sum += VoicedWeights[k] * MathF.Sin((float)(2 * Math.PI * 120 * (k + 1) * t));
+            }
+
+            return peak * sum;
+        }
+
+        private float NextUniform() => (float)((rng.NextDouble() * 2.0) - 1.0);
+
+        private static float Envelope(double t)
+        {
+            double ms = (t * 1000.0) % CycleMs;
+            if (ms < GapMs)
+            {
+                return 0f;
+            }
+
+            ms -= GapMs;
+            if (ms < RampMs)
+            {
+                return (float)(0.5 - (0.5 * Math.Cos(Math.PI * ms / RampMs)));
+            }
+
+            ms -= RampMs;
+            if (ms < NucleusMs)
+            {
+                return 1f;
+            }
+
+            ms -= NucleusMs;
+            return (float)(0.5 + (0.5 * Math.Cos(Math.PI * ms / RampMs)));
+        }
+
+        private static float[] NormalizedHarmonicWeights(int count)
+        {
+            var weights = new float[count];
+            double sumSquares = 0;
+            for (int k = 0; k < count; k++)
+            {
+                weights[k] = 1f / (k + 1);
+                sumSquares += weights[k] * weights[k];
+            }
+
+            float scale = (float)(1.0 / Math.Sqrt(sumSquares));
+            for (int k = 0; k < count; k++)
+            {
+                weights[k] *= scale;
+            }
+
+            return weights;
         }
     }
 }

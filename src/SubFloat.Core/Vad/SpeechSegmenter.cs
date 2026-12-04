@@ -18,11 +18,14 @@ public sealed class SpeechSegmenter
         InSpeech,
     }
 
+    private const int SegmentBufferBaseCapacity = 65_536;
+
     private readonly VadOptions options;
     private readonly EnergyVad vad;
     private readonly RingBuffer<float> preRollBuffer;
     private readonly float[] frameScratch;
-    private float[] segmentBuffer;
+    private readonly int segmentBufferInitialCapacity;
+    private float[] segmentBuffer = Array.Empty<float>();
     private int segmentBufferCount;
 
     private State state = State.Idle;
@@ -30,7 +33,7 @@ public sealed class SpeechSegmenter
     private int nextSegmentId = 1;
     private int currentSegmentId;
     private long segmentStartSample;
-    private long segmentSamples;
+    private long speechSamplesSinceOnset;
     private int onsetFrames;
     private int silenceFrames;
     private bool maxLengthSignaled;
@@ -46,10 +49,11 @@ public sealed class SpeechSegmenter
             this.options.PreRollSamples + (this.options.SpeechStartFrames * this.options.FrameSize));
         preRollBuffer = new RingBuffer<float>(preRollCapacity);
         frameScratch = new float[this.options.FrameSize];
-        int initialSegmentCapacity = Math.Max(
-            preRollCapacity,
-            (int)Math.Min(int.MaxValue, this.options.PreRollSamples + this.options.MaxSegmentSamples));
-        segmentBuffer = new float[initialSegmentCapacity];
+
+        // The segment buffer is allocated lazily on the first segment and starts modest; it grows on demand
+        // and is released after a segment that outgrew this size.
+        long maxSegmentTotal = this.options.PreRollSamples + this.options.MaxSegmentSamples;
+        segmentBufferInitialCapacity = Math.Max(preRollCapacity, (int)Math.Min(SegmentBufferBaseCapacity, maxSegmentTotal));
     }
 
     public event Action<SpeechStartedEvent>? SpeechStarted;
@@ -68,8 +72,10 @@ public sealed class SpeechSegmenter
     public event Action<SpeechEndedEvent>? SpeechEnded;
 
     /// <summary>
-    /// Raised once per segment when <see cref="VadOptions.MaxSegmentMs"/> is reached.
-    /// Sample count includes the pre-roll from <see cref="MaxLengthReachedEvent.StartSample"/>.
+    /// Raised once per segment when <see cref="VadOptions.MaxSegmentMs"/> of audio has elapsed since the speech
+    /// onset (the first frame of the confirmed start window). Pre-roll is not counted, so
+    /// <see cref="MaxLengthReachedEvent.CurrentSample"/> is onset + <see cref="VadOptions.MaxSegmentSamples"/>;
+    /// <see cref="MaxLengthReachedEvent.StartSample"/> is still the segment start including pre-roll.
     /// </summary>
     public event Action<MaxLengthReachedEvent>? MaxLengthReached;
 
@@ -89,10 +95,7 @@ public sealed class SpeechSegmenter
         long frameStartSample = totalSamples;
         totalSamples += frame.Length;
 
-        double inSpeechElapsedMs = state == State.InSpeech
-            ? (double)segmentSamples * 1000.0 / options.SampleRate
-            : 0.0;
-        bool isSpeech = vad.IsSpeechFrame(frame, currentlyInSpeech: state == State.InSpeech, inSpeechElapsedMs);
+        bool isSpeech = vad.IsSpeechFrame(frame, currentlyInSpeech: state == State.InSpeech);
 
         switch (state)
         {
@@ -128,7 +131,7 @@ public sealed class SpeechSegmenter
 
             case State.InSpeech:
                 EmitChunk(frameStartSample, AppendToSegmentBuffer(frameScratch));
-                segmentSamples += frame.Length;
+                speechSamplesSinceOnset += frame.Length;
                 CheckMaxLength();
 
                 if (isSpeech)
@@ -176,8 +179,8 @@ public sealed class SpeechSegmenter
         nextSegmentId = 1;
         currentSegmentId = 0;
         segmentStartSample = 0;
-        segmentSamples = 0;
-        segmentBufferCount = 0;
+        speechSamplesSinceOnset = 0;
+        ReleaseSegmentBuffer();
         onsetFrames = 0;
         silenceFrames = 0;
         maxLengthSignaled = false;
@@ -185,10 +188,11 @@ public sealed class SpeechSegmenter
 
     private void StartSegment()
     {
+        long onsetSamples = (long)onsetFrames * options.FrameSize;
         var initialSamples = DrainPreRollToSegmentBuffer();
         currentSegmentId = nextSegmentId++;
         segmentStartSample = totalSamples - initialSamples.Length;
-        segmentSamples = initialSamples.Length;
+        speechSamplesSinceOnset = onsetSamples;
         silenceFrames = 0;
         onsetFrames = 0;
         maxLengthSignaled = false;
@@ -205,7 +209,7 @@ public sealed class SpeechSegmenter
 
     private void CheckMaxLength()
     {
-        if (!maxLengthSignaled && segmentSamples >= options.MaxSegmentSamples)
+        if (!maxLengthSignaled && speechSamplesSinceOnset >= options.MaxSegmentSamples)
         {
             maxLengthSignaled = true;
             MaxLengthReached?.Invoke(new MaxLengthReachedEvent(
@@ -238,9 +242,19 @@ public sealed class SpeechSegmenter
 
         state = State.Idle;
         silenceFrames = 0;
-        segmentSamples = 0;
-        segmentBufferCount = 0;
+        speechSamplesSinceOnset = 0;
+        ReleaseSegmentBuffer();
         maxLengthSignaled = false;
+    }
+
+    /// <summary>Forgets the segment contents and drops a buffer that grew beyond the initial size.</summary>
+    private void ReleaseSegmentBuffer()
+    {
+        segmentBufferCount = 0;
+        if (segmentBuffer.Length > segmentBufferInitialCapacity)
+        {
+            segmentBuffer = Array.Empty<float>();
+        }
     }
 
     private void ClearPreRoll()
@@ -282,7 +296,9 @@ public sealed class SpeechSegmenter
             return;
         }
 
-        int newCapacity = Math.Max(segmentBuffer.Length * 2, requiredCapacity);
+        // A new array is allocated (never reused) so chunk slices emitted earlier in this segment stay valid.
+        long doubled = Math.Max((long)segmentBuffer.Length * 2, segmentBufferInitialCapacity);
+        int newCapacity = (int)Math.Min(Array.MaxLength, Math.Max(doubled, requiredCapacity));
         Array.Resize(ref segmentBuffer, newCapacity);
     }
 
