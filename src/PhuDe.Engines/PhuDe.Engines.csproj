@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IncludeWindowsRuntimes Condition="'$(IncludeWindowsRuntimes)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">true</IncludeWindowsRuntimes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../PhuDe.Core/PhuDe.Core.csproj" />
+    <PackageReference Include="LLamaSharp" />
+    <PackageReference Include="LLamaSharp.Backend.Cpu" />
+    <PackageReference Include="Whisper.net" />
+    <PackageReference Include="Whisper.net.Runtime" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(IncludeWindowsRuntimes)' == 'true'">
+    <PackageReference Include="LLamaSharp.Backend.Vulkan" />
+    <PackageReference Include="Whisper.net.Runtime.Vulkan" />
+  </ItemGroup>
+</Project>

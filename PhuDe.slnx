@@ -1,0 +1,16 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PhuDe.App/PhuDe.App.csproj" />
+    <Project Path="src/PhuDe.Audio.Windows/PhuDe.Audio.Windows.csproj" />
+    <Project Path="src/PhuDe.Core/PhuDe.Core.csproj" />
+    <Project Path="src/PhuDe.Engines/PhuDe.Engines.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PhuDe.App.Tests/PhuDe.App.Tests.csproj" />
+    <Project Path="tests/PhuDe.Core.Tests/PhuDe.Core.Tests.csproj" />
+    <Project Path="tests/PhuDe.Engines.Tests/PhuDe.Engines.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/PhuDe.Bench/PhuDe.Bench.csproj" />
+  </Folder>
+</Solution>

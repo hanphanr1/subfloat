@@ -22,3 +22,16 @@ models/
 *.bin
 *.gguf
 *.onnx
+
+# Additional model formats
+*.ggml
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.tflite
+*.weights
+
+# Local overrides and package symbols
+.env.*
+*.snupkg

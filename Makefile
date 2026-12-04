@@ -1,0 +1,37 @@
+SOLUTION := PhuDe.slnx
+LINUX_SOLUTION := PhuDe.Linux.slnf
+CORE_TESTS := tests/PhuDe.Core.Tests
+FAST_FILTER := Category!=LocalLlm&Category!=ModelBase&Category!=AudioDevice&Category!=Gpu
+LINUX_FILTER := Category!=AudioDevice&Category!=Gpu
+
+.PHONY: setup build build-win test test-fast test-all lint format hygiene
+.DEFAULT_GOAL := build
+
+setup:
+	dotnet tool restore
+	dotnet restore $(LINUX_SOLUTION)
+
+build:
+	dotnet build $(LINUX_SOLUTION)
+
+build-win:
+	dotnet build $(SOLUTION) -p:IncludeWindowsRuntimes=true
+
+test:
+	dotnet test $(LINUX_SOLUTION) --filter '$(FAST_FILTER)' --logger trx
+
+test-fast:
+	dotnet test $(CORE_TESTS)
+
+test-all:
+	dotnet test $(LINUX_SOLUTION) --filter '$(LINUX_FILTER)'
+
+lint:
+	dotnet format $(SOLUTION) --verify-no-changes
+	./tools/check-repo.sh
+
+format:
+	dotnet format $(SOLUTION)
+
+hygiene:
+	@if [ -f scripts/hygiene.sh ]; then bash scripts/hygiene.sh; else echo 'hygiene: local script unavailable'; fi
