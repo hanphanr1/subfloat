@@ -1,10 +1,11 @@
+REPO_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 SOLUTION := PhuDe.slnx
 LINUX_SOLUTION := PhuDe.Linux.slnf
 CORE_TESTS := tests/PhuDe.Core.Tests
 FAST_FILTER := Category!=LocalLlm&Category!=ModelBase&Category!=AudioDevice&Category!=Gpu
 LINUX_FILTER := Category!=AudioDevice&Category!=Gpu
 
-.PHONY: setup build build-win test test-fast test-all lint format hygiene
+.PHONY: setup build build-win clean test test-fast test-all lint format hygiene
 .DEFAULT_GOAL := build
 
 setup:
@@ -16,6 +17,9 @@ build:
 
 build-win:
 	dotnet build $(SOLUTION) -p:IncludeWindowsRuntimes=true
+
+clean:
+	cd "$(REPO_DIR)" && find -P src tests tools -type d \( -name bin -o -name obj \) -prune -exec rm -rf -- {} +
 
 test:
 	dotnet test $(LINUX_SOLUTION) --filter '$(FAST_FILTER)' --logger trx
