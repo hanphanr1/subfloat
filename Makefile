@@ -4,6 +4,7 @@ LINUX_SOLUTION := SubFloat.Linux.slnf
 CORE_TESTS := tests/SubFloat.Core.Tests
 FAST_FILTER := Category!=LocalLlm&Category!=ModelBase&Category!=AudioDevice&Category!=Gpu
 LINUX_FILTER := Category!=AudioDevice&Category!=Gpu
+HYGIENE ?= scripts/hygiene.sh
 
 .PHONY: setup build build-win clean test test-fast test-all lint format hygiene
 .DEFAULT_GOAL := build
@@ -32,10 +33,15 @@ test-all:
 
 lint:
 	dotnet format $(SOLUTION) --verify-no-changes
+	./tools/check-repo.sh --self-test
 	./tools/check-repo.sh
 
 format:
 	dotnet format $(SOLUTION)
 
 hygiene:
-	@if [ -f scripts/hygiene.sh ]; then bash scripts/hygiene.sh; else echo 'hygiene: local script unavailable'; fi
+	@if [ -f "$(HYGIENE)" ]; then \
+		bash "$(HYGIENE)"; \
+	else \
+		printf '%s\n' 'hygiene: SKIPPED - scripts/hygiene.sh not found (run it from the main checkout or pass HYGIENE=<path>)' >&2; \
+	fi
