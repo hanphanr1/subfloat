@@ -5,7 +5,7 @@ namespace SubFloat.Core.Settings;
 /// <summary>
 /// v0 is the flat, unversioned layout of the pre-release prototype (for example <c>"fontSize": 28</c> at the root).
 /// v1 groups members into sections. A member already present in its v1 section wins over the flat one.
-/// Flat members this step does not know stay at the root and are preserved as unknown fields.
+/// Flat members this step does not know stay at the root as unknown members, which binding then drops (see <see cref="SettingsJson"/>).
 /// </summary>
 public sealed class SettingsV0ToV1Migration : ISettingsMigration
 {

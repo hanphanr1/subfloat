@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using SubFloat.Core.Settings;
 using Xunit;
 
@@ -76,51 +77,50 @@ public sealed class SecretTests : IDisposable
         foreach (string text in new[] { json, File.ReadAllText(_temp.Combine("settings.json")) })
         {
             Assert.DoesNotContain(FixtureValue, text, StringComparison.Ordinal);
-            Assert.DoesNotContain(PropertyNames(JsonNode.Parse(text)!), SecretNames.LooksLikeSecretName);
+            Assert.DoesNotContain(PropertyNames(JsonNode.Parse(text)!), LooksLikeSecretName);
         }
     }
 
     [Fact]
-    public void Secret_looking_unknown_members_are_dropped_while_safe_siblings_survive()
+    public void Unknown_members_are_dropped_on_load_reported_by_name_only_and_scrubbed_from_disk()
     {
-        AppSettings settings = SettingsJson.Deserialize("""
+        string path = _temp.Combine("settings.json");
+        File.WriteAllText(path, """
             {
+              "schemaVersion": 1,
               "apiKey": "fixture-a",
-              "future": { "keepTop": 1, "nested": { "password": "fixture-b", "maxTokens": 256 } },
-              "futureSafe": { "label": "kept" },
-              "translation": { "endpoint": { "baseUrl": "", "authorization": "fixture-c", "timeoutMs": 8000 } },
-              "overlay": { "placements": { "DISPLAY1": { "x": 0.5, "y": 0.9, "token": "fixture-d" } } }
+              "future": { "nested": { "password": "fixture-b" } },
+              "translation": { "clientToken": "fixture-c", "endpoint": { "baseUrl": "", "authorization": "fixture-d" } },
+              "overlay": { "placements": { "Secretary desk": { "x": 0.5, "y": 0.9, "token": "fixture-e" } } }
             }
             """);
+        using var store = new SettingsStore(path);
 
-        SettingsCorrections corrections = SettingsValidator.Validate(settings);
-        string json = SettingsJson.Serialize(settings);
+        SettingsLoadResult result = store.Load();
 
-        Assert.True(corrections.RemovedSecretLikeMembers);
+        Assert.Equal(SettingsLoadStatus.Loaded, result.Status);
         Assert.Equal(
-            ["apiKey", "future.nested.password", "overlay.placements.DISPLAY1.token", "translation.endpoint.authorization"],
-            corrections.Order(StringComparer.Ordinal));
-        Assert.DoesNotContain("fixture-", json, StringComparison.Ordinal);
-        Assert.Contains("\"keepTop\": 1", json, StringComparison.Ordinal);
-        Assert.Contains("\"maxTokens\": 256", json, StringComparison.Ordinal);
-        Assert.Contains("\"label\": \"kept\"", json, StringComparison.Ordinal);
-        Assert.Contains("\"timeoutMs\": 8000", json, StringComparison.Ordinal);
+            ["apiKey", "future", "overlay.placements.Secretary desk.token", "translation.clientToken", "translation.endpoint.authorization"],
+            result.Corrections.Order(StringComparer.Ordinal));
+        Assert.All(result.Corrections, correction => Assert.DoesNotContain("fixture-", correction, StringComparison.Ordinal));
+        string onDisk = File.ReadAllText(path);
+        Assert.DoesNotContain("fixture-", onDisk, StringComparison.Ordinal);
+        Assert.Equal(SettingsJson.Serialize(result.Settings), onDisk);
+        Assert.True(result.Settings.Overlay.Placements.ContainsKey("Secretary desk"));
     }
 
     [Fact]
-    public void Direct_serialize_save_and_scheduled_save_strip_nested_credentials_without_prior_validate()
+    public void Direct_serialize_save_and_scheduled_save_never_write_unknown_members()
     {
         AppSettings settings = SettingsJson.Deserialize("""
             {
               "schemaVersion": 1,
-              "future": { "keep": "ok", "nested": { "apiKey": "fixture-direct-leak", "maxTokens": 512 } }
+              "future": { "keep": "fixture-direct-1", "nested": { "apiKey": "fixture-direct-2" } },
+              "translation": { "clientToken": "fixture-direct-3" }
             }
             """);
 
-        string serialized = SettingsJson.Serialize(settings);
-        Assert.DoesNotContain("fixture-direct-leak", serialized, StringComparison.Ordinal);
-        Assert.Contains("\"keep\": \"ok\"", serialized, StringComparison.Ordinal);
-        Assert.Contains("\"maxTokens\": 512", serialized, StringComparison.Ordinal);
+        Assert.DoesNotContain("fixture-direct", SettingsJson.Serialize(settings), StringComparison.Ordinal);
 
         var time = new ManualTimeProvider();
         string immediatePath = _temp.Combine("immediate", "settings.json");
@@ -129,10 +129,6 @@ public sealed class SecretTests : IDisposable
             store.Save(settings);
         }
 
-        string immediateText = File.ReadAllText(immediatePath);
-        Assert.DoesNotContain("fixture-direct-leak", immediateText, StringComparison.Ordinal);
-        Assert.Contains("\"maxTokens\": 512", immediateText, StringComparison.Ordinal);
-
         string scheduledPath = _temp.Combine("scheduled", "settings.json");
         using (var store = new SettingsStore(scheduledPath, TimeSpan.FromMilliseconds(100), time))
         {
@@ -140,37 +136,70 @@ public sealed class SecretTests : IDisposable
             time.Advance(TimeSpan.FromMilliseconds(100));
         }
 
-        string scheduledText = File.ReadAllText(scheduledPath);
-        Assert.DoesNotContain("fixture-direct-leak", scheduledText, StringComparison.Ordinal);
-        Assert.Contains("\"maxTokens\": 512", scheduledText, StringComparison.Ordinal);
+        Assert.DoesNotContain("fixture-direct", File.ReadAllText(immediatePath), StringComparison.Ordinal);
+        Assert.DoesNotContain("fixture-direct", File.ReadAllText(scheduledPath), StringComparison.Ordinal);
     }
 
     [Theory]
     [InlineData("https://user:fixture-pass@example.com/v1")]
+    [InlineData("https://:fixture-pass@example.com/v1")]
+    [InlineData("user:fixture-pass@api.example.com/v1")]
+    [InlineData("//user:fixture-pass@api.example.com/v1")]
+    [InlineData("api.example.com/v1?api_key=fixture-q")]
     [InlineData("https://example.com/v1?api_key=fixture-q&mode=fast")]
     [InlineData("https://example.com/v1?key=fixture-k")]
-    [InlineData("https://example.com/v1?access_token=fixture-t")]
-    public void Endpoint_urls_with_embedded_credentials_are_rejected_on_save_and_stripped_on_load(string badUrl)
+    [InlineData("https://example.com/v1?auth=fixture-k")]
+    [InlineData("https://example.com/v1?sig=fixture-k")]
+    [InlineData("https://example.com/v1?client_token=fixture-k")]
+    [InlineData("https://example.com/v1#access_token=fixture-t")]
+    [InlineData("wss://example.com/fixture-ws")]
+    [InlineData("ftp://example.com/fixture-ftp")]
+    [InlineData("file:///etc/fixture-file")]
+    public void Endpoint_urls_that_are_not_plain_http_urls_are_refused_on_save_and_cleared_on_load(string badUrl)
     {
         var settings = new AppSettings();
         settings.Translation.Endpoint.BaseUrl = badUrl;
 
+        Assert.False(SettingsUrl.IsAllowed(badUrl));
         Assert.Throws<ArgumentException>(() => SettingsJson.Serialize(settings));
 
         string path = _temp.Combine(Guid.NewGuid().ToString("N"), "settings.json");
         using var store = new SettingsStore(path);
         Assert.Throws<ArgumentException>(() => store.Save(settings));
         Assert.Throws<ArgumentException>(() => store.ScheduleSave(settings));
+        Assert.False(store.HasPendingSave);
         Assert.False(File.Exists(path));
 
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, $$"""{ "schemaVersion": 1, "translation": { "endpoint": { "baseUrl": "{{badUrl}}" } } }""");
+        var file = new JsonObject
+        {
+            ["schemaVersion"] = 1,
+            ["translation"] = new JsonObject { ["endpoint"] = new JsonObject { ["baseUrl"] = badUrl } },
+        };
+        File.WriteAllText(path, file.ToJsonString());
 
         SettingsLoadResult loaded = store.Load();
         Assert.Equal(SettingsLoadStatus.Loaded, loaded.Status);
-        Assert.False(SecretNames.UrlContainsEmbeddedCredentials(loaded.Settings.Translation.Endpoint.BaseUrl));
-        string onDisk = File.ReadAllText(path);
-        Assert.DoesNotContain("fixture-", onDisk, StringComparison.Ordinal);
+        Assert.Equal("", loaded.Settings.Translation.Endpoint.BaseUrl);
+        Assert.Contains("translation.endpoint.baseUrl", loaded.Corrections);
+        Assert.DoesNotContain("fixture-", File.ReadAllText(path), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("http://127.0.0.1:18080/v1")]
+    [InlineData("https://api.example.com")]
+    [InlineData("https://api.example.com/")]
+    [InlineData("HTTPS://API.EXAMPLE.COM:8443/openai/v1")]
+    [InlineData("http://[::1]:8080/v1")]
+    public void Plain_http_urls_are_allowed(string url)
+    {
+        var settings = new AppSettings();
+        settings.Translation.Endpoint.BaseUrl = url;
+
+        Assert.True(SettingsUrl.IsAllowed(url));
+        Assert.Equal(url, SettingsJson.Deserialize(SettingsJson.Serialize(settings)).Translation.Endpoint.BaseUrl);
     }
 
     [Fact]
@@ -183,29 +212,8 @@ public sealed class SecretTests : IDisposable
         SettingsLoadResult result = store.Load();
 
         Assert.Equal(SettingsLoadStatus.Loaded, result.Status);
+        Assert.Equal(["translation.apiKey"], result.Corrections);
         Assert.DoesNotContain("fixture-plaintext", File.ReadAllText(path), StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("apiKey", true)]
-    [InlineData("api_key", true)]
-    [InlineData("clientSecret", true)]
-    [InlineData("accessToken", true)]
-    [InlineData("refresh_token", true)]
-    [InlineData("token", true)]
-    [InlineData("password", true)]
-    [InlineData("Authorization", true)]
-    [InlineData("credentials", true)]
-    [InlineData("maxTokens", false)]
-    [InlineData("tokenCount", false)]
-    [InlineData("tokensPerSecond", false)]
-    [InlineData("hotkeys", false)]
-    [InlineData("showHideCaptions", false)]
-    [InlineData("baseUrl", false)]
-    [InlineData("keyboard", false)]
-    public void Recognises_secret_like_member_names(string name, bool expected)
-    {
-        Assert.Equal(expected, SecretNames.LooksLikeSecretName(name));
     }
 
     [Fact]
@@ -250,7 +258,7 @@ public sealed class SecretTests : IDisposable
 
         foreach (PropertyInfo property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
-            if (SecretNames.LooksLikeSecretName(property.Name))
+            if (LooksLikeSecretName(property.Name))
             {
                 offenders.Add($"{path}.{property.Name}");
             }
@@ -258,6 +266,10 @@ public sealed class SecretTests : IDisposable
             Walk(property.PropertyType, $"{path}.{property.Name}", seen, offenders);
         }
     }
+
+    // Test-only guard on the schema's own member names; the product code has no name deny-list.
+    private static bool LooksLikeSecretName(string name) =>
+        Regex.IsMatch(name, "api[-_]?key|secret|passw(or)?d|credential|bearer|authori[sz]ation|^token$|[-_a-z]token$", RegexOptions.IgnoreCase);
 
     private static IEnumerable<string> PropertyNames(JsonNode node)
     {

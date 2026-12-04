@@ -1,23 +1,13 @@
-using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace SubFloat.Core.Settings;
 
 /// <summary>
-/// Base of every settings object: JSON members this version does not know are kept here and written back,
-/// so a file touched by a newer build loses nothing when an older build saves it.
+/// The whole persisted settings document (<c>settings.json</c>). Only the typed members below are read and written:
+/// unknown JSON members are dropped (an allowlist), so nothing but this schema ever reaches the file.
+/// It never holds a secret: keys live in <see cref="ISecretStore"/>, referenced by name (see <see cref="SecretNames"/>).
 /// </summary>
-public abstract class SettingsNode
-{
-    [JsonExtensionData]
-    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
-}
-
-/// <summary>
-/// The whole persisted settings document (<c>settings.json</c>). It never holds a secret:
-/// keys live in <see cref="ISecretStore"/>.
-/// </summary>
-public sealed class AppSettings : SettingsNode
+public sealed class AppSettings
 {
     /// <summary>Schema written by this build. Bump it together with a new step in <see cref="SettingsMigrator"/>.</summary>
     public const int CurrentSchemaVersion = 1;
@@ -50,7 +40,7 @@ public sealed class AppSettings : SettingsNode
     public List<LicenceAcceptance> LicenceAcceptances { get; set; } = [];
 }
 
-public sealed class UiSettings : SettingsNode
+public sealed class UiSettings
 {
     /// <summary>UI language code: <c>vi</c> or <c>en</c>.</summary>
     public string Language { get; set; } = "vi";
@@ -60,7 +50,7 @@ public sealed class UiSettings : SettingsNode
     public ReducedMotionPreference ReducedMotion { get; set; } = ReducedMotionPreference.System;
 }
 
-public sealed class CaptionSettings : SettingsNode
+public sealed class CaptionSettings
 {
     public CaptionMode Mode { get; set; } = CaptionMode.Dual;
 
@@ -83,7 +73,7 @@ public sealed class CaptionSettings : SettingsNode
     public bool EffectiveOutline => Outline || PlateOpacity < SettingsLimits.ForcedOutlineBelowPlateOpacity;
 }
 
-public sealed class OverlaySettings : SettingsNode
+public sealed class OverlaySettings
 {
     /// <summary>Locked = click-through with no frame.</summary>
     public bool Locked { get; set; } = true;
@@ -100,14 +90,14 @@ public sealed class OverlaySettings : SettingsNode
 /// <summary>
 /// Centre of the overlay as a fraction (0–1) of the monitor's work area, so it survives resolution and DPI changes.
 /// </summary>
-public sealed class OverlayPlacement : SettingsNode
+public sealed class OverlayPlacement
 {
     public double X { get; set; } = 0.5;
 
     public double Y { get; set; } = 0.9;
 }
 
-public sealed class AudioSettings : SettingsNode
+public sealed class AudioSettings
 {
     public AudioSourceKind Source { get; set; } = AudioSourceKind.System;
 
@@ -122,7 +112,7 @@ public sealed class AudioSettings : SettingsNode
     public bool IncludeChildren { get; set; } = true;
 }
 
-public sealed class LanguageSettings : SettingsNode
+public sealed class LanguageSettings
 {
     public const string AutoDetect = "auto";
 
@@ -132,7 +122,7 @@ public sealed class LanguageSettings : SettingsNode
     public string Target { get; set; } = "vi";
 }
 
-public sealed class AsrSettings : SettingsNode
+public sealed class AsrSettings
 {
     public string ModelId { get; set; } = "whisper-small-q5_1";
 
@@ -140,7 +130,7 @@ public sealed class AsrSettings : SettingsNode
     public int VadEndMs { get; set; } = 500;
 }
 
-public sealed class TranslationSettings : SettingsNode
+public sealed class TranslationSettings
 {
     public TranslationProvider Provider { get; set; } = TranslationProvider.Local;
 
@@ -156,21 +146,22 @@ public sealed class TranslationSettings : SettingsNode
     public List<GlossaryEntry> Glossary { get; set; } = [];
 }
 
-public sealed class TranslationEndpoint : SettingsNode
+public sealed class TranslationEndpoint
 {
+    /// <summary>Plain <c>http</c>/<c>https</c> URL without user-info, query or fragment (see <see cref="SettingsUrl"/>); empty = unset.</summary>
     public string BaseUrl { get; set; } = "";
 
     public string Model { get; set; } = "";
 }
 
-public sealed class GlossaryEntry : SettingsNode
+public sealed class GlossaryEntry
 {
     public string Source { get; set; } = "";
 
     public string Target { get; set; } = "";
 }
 
-public sealed class ComputeSettings : SettingsNode
+public sealed class ComputeSettings
 {
     public ComputeMode Mode { get; set; } = ComputeMode.Auto;
 
@@ -178,7 +169,7 @@ public sealed class ComputeSettings : SettingsNode
     public GpuProbeRecord GpuProbe { get; set; } = new();
 }
 
-public sealed class GpuProbeRecord : SettingsNode
+public sealed class GpuProbeRecord
 {
     public GpuProbeResult Result { get; set; } = GpuProbeResult.Unknown;
 
@@ -192,7 +183,7 @@ public sealed class GpuProbeRecord : SettingsNode
 }
 
 /// <summary>Global hotkey gestures (parsed by the hotkey layer). An empty string means unbound.</summary>
-public sealed class HotkeySettings : SettingsNode
+public sealed class HotkeySettings
 {
     public string ShowHideCaptions { get; set; } = "Ctrl+Alt+C";
 
@@ -203,7 +194,7 @@ public sealed class HotkeySettings : SettingsNode
     public string PauseResume { get; set; } = "Ctrl+Alt+P";
 }
 
-public sealed class HistorySettings : SettingsNode
+public sealed class HistorySettings
 {
     public bool Enabled { get; set; } = true;
 
@@ -211,19 +202,20 @@ public sealed class HistorySettings : SettingsNode
     public int RetentionDays { get; set; } = 30;
 }
 
-public sealed class PrivacySettings : SettingsNode
+public sealed class PrivacySettings
 {
     /// <summary>Include transcript text in log files (for bug reports only).</summary>
     public bool LogTranscripts { get; set; }
 }
 
-public sealed class LicenceAcceptance : SettingsNode
+public sealed class LicenceAcceptance
 {
     public string ModelId { get; set; } = "";
 
     /// <summary>Licence name as shown on the licence screen, e.g. <c>MIT</c>.</summary>
     public string Licence { get; set; } = "";
 
+    /// <summary>Plain <c>http</c>/<c>https</c> URL without user-info, query or fragment (see <see cref="SettingsUrl"/>).</summary>
     public string LicenceUrl { get; set; } = "";
 
     public DateTimeOffset AcceptedAt { get; set; }

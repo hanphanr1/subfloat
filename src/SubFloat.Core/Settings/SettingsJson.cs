@@ -1,17 +1,22 @@
+using System.Collections;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 
 namespace SubFloat.Core.Settings;
 
 /// <summary>
 /// JSON form of <see cref="AppSettings"/>: camelCase, enum names, invariant numbers, LF line ends.
-/// Only the types registered on <see cref="SettingsJsonContext"/> can be written.
+/// Writing is an allowlist: only the typed members of <see cref="AppSettings"/> are ever emitted, never a member
+/// the file had that this build does not know.
 /// </summary>
 public static class SettingsJson
 {
+    private const string VersionProperty = "schemaVersion";
+
     // The file is local data read by this app and by people editing it, never embedded in HTML, so only the
     // characters JSON itself requires are escaped: "Ctrl+Alt+C" and Vietnamese text stay readable.
     private static readonly JsonSerializerOptions WriteOptions = new(SettingsJsonContext.Default.Options)
@@ -20,6 +25,12 @@ public static class SettingsJson
     };
 
     private static readonly SettingsJsonContext Context = new(WriteOptions);
+
+    private static readonly JsonReaderOptions ReaderOptions = new()
+    {
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
 
     /// <summary>Case-insensitive node options shared across parsing, version detection, and migration.</summary>
     public static JsonNodeOptions NodeOptions { get; } = new()
@@ -35,31 +46,38 @@ public static class SettingsJson
     };
 
     /// <summary>
-    /// Serialises <paramref name="settings"/>, stripping any secret-like extension members and rejecting
-    /// endpoint URLs with embedded user-info or credential query parameters.
+    /// Serialises the typed members of <paramref name="settings"/> as an indented document at
+    /// <see cref="AppSettings.CurrentSchemaVersion"/>. Nothing outside the schema is written.
     /// </summary>
-    /// <exception cref="ArgumentException">The endpoint base URL embeds credentials.</exception>
-    public static string Serialize(AppSettings settings)
+    /// <exception cref="ArgumentException">A URL field is not an allowed URL (see <see cref="SettingsUrl"/>).</exception>
+    public static string Serialize(AppSettings settings) => Serialize(settings, indented: true);
+
+    /// <inheritdoc cref="Serialize(AppSettings)"/>
+    /// <param name="settings">The settings to write.</param>
+    /// <param name="indented"><c>false</c> writes the compact form, used when the indented one is too large.</param>
+    internal static string Serialize(AppSettings settings, bool indented)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        if (SecretNames.UrlContainsEmbeddedCredentials(settings.Translation?.Endpoint?.BaseUrl))
+        RejectDisallowedUrls(settings);
+
+        // Through a node so the version written is always this build's: a document read from a newer schema is
+        // bound only to the members this build knows, so it must not claim that newer version when written.
+        JsonNode node = JsonSerializer.SerializeToNode(settings, Context.AppSettings)
+            ?? throw new InvalidOperationException("Settings serialised to null.");
+        node[VersionProperty] = AppSettings.CurrentSchemaVersion;
+
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
         {
-            throw new ArgumentException("Endpoint baseUrl must not contain embedded user-info or credential query parameters.", nameof(settings));
+            Indented = indented,
+            NewLine = "\n",
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }))
+        {
+            node.WriteTo(writer);
         }
 
-        byte[] utf8 = JsonSerializer.SerializeToUtf8Bytes(settings, Context.AppSettings);
-        JsonNode? root = JsonNode.Parse(utf8, NodeOptions);
-        if (root is not JsonObject obj)
-        {
-            throw new InvalidOperationException("Serialized settings did not produce a JSON object.");
-        }
-
-        if (StripSecretMembers(obj, redactUrlCredentials: false))
-        {
-            return obj.ToJsonString(WriteOptions);
-        }
-
-        return Encoding.UTF8.GetString(utf8);
+        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
 
     /// <summary>Parses and binds a document as-is (no migration, no validation).</summary>
@@ -78,7 +96,7 @@ public static class SettingsJson
         {
             node = JsonNode.Parse(json, nodeOptions: NodeOptions, documentOptions: DocumentOptions);
         }
-        catch (Exception exception) when (exception is JsonException or ArgumentException)
+        catch (Exception exception) when (IsContentError(exception))
         {
             throw new SettingsFormatException("Settings file is not valid JSON.", exception);
         }
@@ -86,42 +104,8 @@ public static class SettingsJson
         return node as JsonObject ?? throw new SettingsFormatException("Settings file is not a JSON object.");
     }
 
-    /// <summary>
-    /// Attempts to parse <paramref name="json"/> leniently (even if it is not an object or has duplicate keys)
-    /// and returns a sanitized JSON string with all secret-looking members and URL credentials removed.
-    /// Returns <c>null</c> when the input is not valid JSON syntax.
-    /// </summary>
-    internal static string? TrySanitizeRawJson(string json)
-    {
-        try
-        {
-            byte[] utf8 = Encoding.UTF8.GetBytes(json);
-            var readerOptions = new JsonReaderOptions
-            {
-                CommentHandling = JsonCommentHandling.Skip,
-                AllowTrailingCommas = true,
-            };
-            using var buffer = new MemoryStream();
-            using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
-            {
-                Indented = true,
-                NewLine = "\n",
-                Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-            }))
-            {
-                var reader = new Utf8JsonReader(utf8, readerOptions);
-                WriteSanitizedTokenStream(ref reader, writer);
-            }
-
-            return Encoding.UTF8.GetString(buffer.ToArray());
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
-    /// <exception cref="SettingsFormatException">A member has the wrong JSON type.</exception>
+    /// <summary>Binds the typed members strictly: a member of the wrong JSON type fails the whole document.</summary>
+    /// <exception cref="SettingsFormatException">A member has the wrong JSON type or unreadable text.</exception>
     public static AppSettings Bind(JsonObject root)
     {
         ArgumentNullException.ThrowIfNull(root);
@@ -130,83 +114,244 @@ public static class SettingsJson
             return root.Deserialize(Context.AppSettings)
                 ?? throw new SettingsFormatException("Settings file is empty.");
         }
-        catch (JsonException exception)
+        catch (Exception exception) when (IsContentError(exception) && exception is not SettingsFormatException)
         {
             throw new SettingsFormatException("Settings file has a member of the wrong type.", exception);
         }
     }
 
-    internal static bool StripSecretMembers(JsonNode node, bool redactUrlCredentials)
+    /// <summary>
+    /// Binds every typed member that can be read and leaves the default for any member that cannot (wrong JSON type,
+    /// unreadable text). Used for documents of a newer schema and to salvage a corrupt document. Never throws on content.
+    /// </summary>
+    internal static AppSettings BindTolerant(JsonObject root)
     {
-        bool changed = false;
-        switch (node)
+        ArgumentNullException.ThrowIfNull(root);
+        try
         {
-            case JsonObject obj:
-                foreach (string name in obj.Select(pair => pair.Key).ToArray())
+            return TryRead(root, Context.AppSettings, out object? value) && value is AppSettings settings ? settings : new AppSettings();
+        }
+        catch (Exception exception) when (IsContentError(exception))
+        {
+            return new AppSettings();
+        }
+    }
+
+    /// <summary>
+    /// JSON paths of members in <paramref name="root"/> that <paramref name="bound"/> does not carry, i.e. what an
+    /// allowlist write drops. Paths hold member names only, never values.
+    /// </summary>
+    internal static List<string> FindUnknownMembers(JsonObject root, AppSettings bound)
+    {
+        ArgumentNullException.ThrowIfNull(root);
+        ArgumentNullException.ThrowIfNull(bound);
+        JsonNode? known = JsonSerializer.SerializeToNode(bound, Context.AppSettings);
+        var paths = new List<string>();
+        CollectUnknown(root, known, "", paths);
+        return paths;
+    }
+
+    /// <summary>
+    /// Finds the root-level <c>schemaVersion</c> (any letter case) without requiring the rest of the document to be valid,
+    /// so a damaged file can still be recognised as written by a newer build. With several, the highest wins.
+    /// </summary>
+    /// <param name="utf8">The file bytes, or a prefix of them.</param>
+    /// <param name="isFinalBlock"><c>false</c> when <paramref name="utf8"/> is only a prefix of the file.</param>
+    /// <param name="version">The version found.</param>
+    internal static bool TryReadSchemaVersion(ReadOnlySpan<byte> utf8, bool isFinalBlock, out int version)
+    {
+        version = -1;
+        if (utf8.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]))
+        {
+            utf8 = utf8[3..];
+        }
+
+        try
+        {
+            var reader = new Utf8JsonReader(utf8, isFinalBlock, new JsonReaderState(ReaderOptions));
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                return false;
+            }
+
+            while (reader.Read())
+            {
+                if (reader.TokenType != JsonTokenType.PropertyName || reader.CurrentDepth != 1)
                 {
-                    if (SecretNames.LooksLikeSecretName(name))
-                    {
-                        obj.Remove(name);
-                        changed = true;
-                        continue;
-                    }
+                    continue;
+                }
 
-                    JsonNode? child = obj[name];
-                    if (child is null)
-                    {
-                        continue;
-                    }
+                bool isVersion = string.Equals(reader.GetString(), VersionProperty, StringComparison.OrdinalIgnoreCase);
+                if (!reader.Read())
+                {
+                    break;
+                }
 
-                    if (redactUrlCredentials && child is JsonValue value && value.TryGetValue(out string? text) && SecretNames.UrlContainsEmbeddedCredentials(text))
+                if (isVersion && reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int found) && found > version)
+                {
+                    version = found;
+                }
+            }
+        }
+        catch (Exception exception) when (IsContentError(exception))
+        {
+            // Damage after the version is expected here; what was found so far stands.
+        }
+
+        return version >= 0;
+    }
+
+    /// <summary>Errors that mean "this text is not a usable settings document" rather than a bug or an I/O failure.</summary>
+    internal static bool IsContentError(Exception exception) =>
+        exception is JsonException
+            or FormatException
+            or ArgumentException
+            or NotSupportedException
+            or OverflowException
+            or KeyNotFoundException
+            or InvalidOperationException
+            or DecoderFallbackException;
+
+    private static void RejectDisallowedUrls(AppSettings settings)
+    {
+        if (!SettingsUrl.IsAllowed(settings.Translation?.Endpoint?.BaseUrl))
+        {
+            throw new ArgumentException(
+                "translation.endpoint.baseUrl must be an http(s) URL without user-info, query or fragment.", nameof(settings));
+        }
+
+        foreach (LicenceAcceptance? licence in settings.LicenceAcceptances ?? [])
+        {
+            if (licence is not null && !SettingsUrl.IsAllowed(licence.LicenceUrl))
+            {
+                throw new ArgumentException(
+                    "licenceAcceptances[].licenceUrl must be an http(s) URL without user-info, query or fragment.", nameof(settings));
+            }
+        }
+    }
+
+    private static bool TryRead(JsonNode? node, JsonTypeInfo info, out object? value)
+    {
+        try
+        {
+            value = JsonSerializer.Deserialize(node, info);
+            return true;
+        }
+        catch (Exception exception) when (IsContentError(exception))
+        {
+            value = null;
+        }
+
+        switch (info.Kind)
+        {
+            case JsonTypeInfoKind.Object when node is JsonObject obj && info.CreateObject is not null:
+                object target = info.CreateObject();
+                foreach (JsonPropertyInfo property in info.Properties)
+                {
+                    if (property.Set is not null
+                        && TryGetMember(obj, property.Name, out JsonNode? child)
+                        && Context.GetTypeInfo(property.PropertyType) is { } memberInfo
+                        && TryRead(child, memberInfo, out object? member))
                     {
-                        obj[name] = SecretNames.StripUrlCredentials(text, out _);
-                        changed = true;
+                        property.Set(target, member);
                     }
-                    else if (StripSecretMembers(child, redactUrlCredentials))
+                }
+
+                value = target;
+                return true;
+
+            case JsonTypeInfoKind.Enumerable when node is JsonArray array
+                && info.CreateObject?.Invoke() is IList list
+                && info.ElementType is not null
+                && Context.GetTypeInfo(info.ElementType) is { } elementInfo:
+                foreach (JsonNode? item in array)
+                {
+                    if (TryRead(item, elementInfo, out object? element))
                     {
-                        changed = true;
+                        list.Add(element);
+                    }
+                }
+
+                value = list;
+                return true;
+
+            case JsonTypeInfoKind.Dictionary when node is JsonObject map
+                && info.CreateObject?.Invoke() is IDictionary dictionary
+                && info.ElementType is not null
+                && Context.GetTypeInfo(info.ElementType) is { } entryInfo:
+                foreach ((string key, JsonNode? item) in map)
+                {
+                    if (TryRead(item, entryInfo, out object? entry))
+                    {
+                        dictionary[key] = entry;
+                    }
+                }
+
+                value = dictionary;
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    private static void CollectUnknown(JsonNode? raw, JsonNode? known, string path, List<string> paths)
+    {
+        switch (raw)
+        {
+            case JsonObject rawObject when known is JsonObject knownObject:
+                foreach ((string name, JsonNode? child) in rawObject)
+                {
+                    string childPath = path.Length == 0 ? name : $"{path}.{name}";
+                    if (TryGetMember(knownObject, name, out JsonNode? knownChild))
+                    {
+                        CollectUnknown(child, knownChild, childPath, paths);
+                    }
+                    else
+                    {
+                        paths.Add(childPath);
                     }
                 }
 
                 break;
-            case JsonArray array:
-                for (int i = 0; i < array.Count; i++)
-                {
-                    JsonNode? item = array[i];
-                    if (item is null)
-                    {
-                        continue;
-                    }
 
-                    if (redactUrlCredentials && item is JsonValue value && value.TryGetValue(out string? text) && SecretNames.UrlContainsEmbeddedCredentials(text))
-                    {
-                        array[i] = SecretNames.StripUrlCredentials(text, out _);
-                        changed = true;
-                    }
-                    else if (StripSecretMembers(item, redactUrlCredentials))
-                    {
-                        changed = true;
-                    }
+            case JsonArray rawArray when known is JsonArray knownArray:
+                for (int i = 0; i < rawArray.Count && i < knownArray.Count; i++)
+                {
+                    CollectUnknown(rawArray[i], knownArray[i], $"{path}[{i}]", paths);
                 }
 
                 break;
         }
+    }
 
-        return changed;
+    private static bool TryGetMember(JsonObject obj, string name, out JsonNode? value)
+    {
+        if (obj.TryGetPropertyValue(name, out value))
+        {
+            return true;
+        }
+
+        foreach ((string key, JsonNode? candidate) in obj)
+        {
+            if (string.Equals(key, name, StringComparison.OrdinalIgnoreCase))
+            {
+                value = candidate;
+                return true;
+            }
+        }
+
+        value = null;
+        return false;
     }
 
     private static void RejectDuplicateProperties(string json)
     {
-        byte[] utf8 = Encoding.UTF8.GetBytes(json);
-        var options = new JsonReaderOptions
-        {
-            CommentHandling = JsonCommentHandling.Skip,
-            AllowTrailingCommas = true,
-        };
-        var reader = new Utf8JsonReader(utf8, options);
-        var scopes = new Stack<HashSet<string>>();
         try
         {
+            byte[] utf8 = Encoding.UTF8.GetBytes(json);
+            var reader = new Utf8JsonReader(utf8, ReaderOptions);
+            var scopes = new Stack<HashSet<string>>();
             while (reader.Read())
             {
                 switch (reader.TokenType)
@@ -222,106 +367,21 @@ public static class SettingsJson
 
                         break;
                     case JsonTokenType.PropertyName:
+                        // GetString throws on malformed text such as an unpaired UTF-16 surrogate escape.
                         string name = reader.GetString()!;
                         if (scopes.Count > 0 && !scopes.Peek().Add(name))
                         {
-                            throw new SettingsFormatException($"Settings file contains duplicate property '{name}'.");
+                            // The name is file content: keep it out of the message, which may be logged or backed up.
+                            throw new SettingsFormatException("Settings file contains a duplicate property.");
                         }
 
                         break;
                 }
             }
         }
-        catch (JsonException exception)
+        catch (Exception exception) when (IsContentError(exception) && exception is not SettingsFormatException)
         {
             throw new SettingsFormatException("Settings file is not valid JSON.", exception);
-        }
-    }
-
-    private static void WriteSanitizedTokenStream(ref Utf8JsonReader reader, Utf8JsonWriter writer)
-    {
-        if (!reader.Read())
-        {
-            throw new JsonException("Empty JSON input.");
-        }
-
-        WriteSanitizedValue(ref reader, writer);
-        if (reader.Read())
-        {
-            throw new JsonException("Trailing tokens after JSON value.");
-        }
-    }
-
-    private static void WriteSanitizedValue(ref Utf8JsonReader reader, Utf8JsonWriter writer)
-    {
-        switch (reader.TokenType)
-        {
-            case JsonTokenType.StartObject:
-                writer.WriteStartObject();
-                while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
-                {
-                    if (reader.TokenType != JsonTokenType.PropertyName)
-                    {
-                        throw new JsonException("Expected property name.");
-                    }
-
-                    string name = reader.GetString()!;
-                    if (!reader.Read())
-                    {
-                        throw new JsonException("Unexpected end of JSON object.");
-                    }
-
-                    if (SecretNames.LooksLikeSecretName(name))
-                    {
-                        reader.Skip();
-                        continue;
-                    }
-
-                    writer.WritePropertyName(name);
-                    WriteSanitizedValue(ref reader, writer);
-                }
-
-                writer.WriteEndObject();
-                break;
-
-            case JsonTokenType.StartArray:
-                writer.WriteStartArray();
-                while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
-                {
-                    WriteSanitizedValue(ref reader, writer);
-                }
-
-                writer.WriteEndArray();
-                break;
-
-            case JsonTokenType.String:
-                string text = reader.GetString()!;
-                if (SecretNames.UrlContainsEmbeddedCredentials(text))
-                {
-                    text = SecretNames.StripUrlCredentials(text, out _);
-                }
-
-                writer.WriteStringValue(text);
-                break;
-
-            case JsonTokenType.Number:
-                writer.WriteRawValue(reader.ValueSpan, skipInputValidation: true);
-                break;
-
-            case JsonTokenType.True:
-                writer.WriteBooleanValue(true);
-                break;
-
-            case JsonTokenType.False:
-                writer.WriteBooleanValue(false);
-                break;
-
-            case JsonTokenType.Null:
-                writer.WriteNullValue();
-                break;
-
-            default:
-                throw new JsonException($"Unexpected JSON token {reader.TokenType}.");
         }
     }
 }

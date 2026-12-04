@@ -74,25 +74,62 @@ public sealed class SettingsJsonTests
     }
 
     [Fact]
-    public void Unknown_fields_are_preserved_at_every_level()
+    public void Only_schema_members_are_written_and_unknown_fields_are_dropped_at_every_level()
     {
         const string json = """
             {
               "schemaVersion": 1,
               "futureRoot": { "nested": [1, 2, 3] },
-              "captions": { "fontSize": 30, "futureCaption": "kept" },
-              "translation": { "endpoint": { "baseUrl": "", "futureEndpoint": true } }
+              "captions": { "fontSize": 30, "futureCaption": "dropped" },
+              "overlay": { "placements": { "DISPLAY1": { "x": 0.5, "y": 0.9, "futurePlacement": 1 } } },
+              "translation": {
+                "endpoint": { "baseUrl": "", "futureEndpoint": true },
+                "glossary": [ { "source": "a", "target": "b", "futureEntry": 2 } ]
+              },
+              "licenceAcceptances": [ { "modelId": "m", "futureLicence": 3 } ]
             }
             """;
 
         AppSettings settings = SettingsJson.Deserialize(json);
         settings.Captions.FontSize = 32;
-        JsonObject root = JsonNode.Parse(SettingsJson.Serialize(settings))!.AsObject();
+        string written = SettingsJson.Serialize(settings);
 
-        Assert.Equal(3, (int)root["futureRoot"]!["nested"]![2]!);
-        Assert.Equal("kept", (string)root["captions"]!["futureCaption"]!);
+        Assert.Equal(SettingsJson.Serialize(new AppSettings()), SettingsJson.Serialize(SettingsJson.Deserialize("""{ "future": 1 }""")));
+        Assert.DoesNotContain("future", written, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("dropped", written, StringComparison.Ordinal);
+        JsonObject root = JsonNode.Parse(written)!.AsObject();
         Assert.Equal(32, (double)root["captions"]!["fontSize"]!);
-        Assert.True((bool)root["translation"]!["endpoint"]!["futureEndpoint"]!);
+        Assert.Equal(0.9, (double)root["overlay"]!["placements"]!["DISPLAY1"]!["y"]!);
+        Assert.Equal("b", (string)root["translation"]!["glossary"]![0]!["target"]!);
+    }
+
+    [Fact]
+    public void The_schema_version_written_is_always_this_builds()
+    {
+        AppSettings settings = SettingsJson.Deserialize("""{ "schemaVersion": 9, "captions": { "fontSize": 30 } }""");
+
+        Assert.Equal(9, settings.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, (int)JsonNode.Parse(SettingsJson.Serialize(settings))!["schemaVersion"]!);
+    }
+
+    [Fact]
+    public void A_dictionary_key_or_display_name_that_resembles_a_secret_name_round_trips_untouched()
+    {
+        var settings = new AppSettings();
+        settings.Overlay.Placements["Secretary desk"] = new OverlayPlacement { X = 0.25, Y = 0.75 };
+        settings.Overlay.Placements["token-monitor"] = new OverlayPlacement { X = 0.5, Y = 0.5 };
+        settings.Overlay.MonitorId = "Secretary desk";
+        settings.Audio.ProcessName = "password-manager-player";
+        settings.Translation.Glossary.Add(new GlossaryEntry { Source = "api key", Target = "khoá API" });
+
+        AppSettings copy = SettingsJson.Deserialize(SettingsJson.Serialize(settings));
+
+        Assert.Empty(SettingsValidator.Validate(copy));
+        Assert.Equal((0.25, 0.75), (copy.Overlay.Placements["Secretary desk"].X, copy.Overlay.Placements["Secretary desk"].Y));
+        Assert.True(copy.Overlay.Placements.ContainsKey("token-monitor"));
+        Assert.Equal("Secretary desk", copy.Overlay.MonitorId);
+        Assert.Equal("password-manager-player", copy.Audio.ProcessName);
+        Assert.Equal("api key", Assert.Single(copy.Translation.Glossary).Source);
     }
 
     [Fact]

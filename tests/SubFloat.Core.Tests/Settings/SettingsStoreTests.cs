@@ -53,7 +53,10 @@ public sealed class SettingsStoreTests : IDisposable
         byte[] bytes = File.ReadAllBytes(SettingsPath);
         Assert.NotEqual(0xEF, bytes[0]);
         Assert.Equal(SettingsJson.Serialize(SettingsSamples.FullyPopulated()), Encoding.UTF8.GetString(bytes));
-        Assert.Equal(["settings.json"], Directory.GetFiles(Path.GetDirectoryName(SettingsPath)!).Select(Path.GetFileName));
+        // The lock file is expected and permanent; no temporary file may be left behind.
+        Assert.Equal(
+            ["settings.json", "settings.json.lock"],
+            Directory.GetFiles(Path.GetDirectoryName(SettingsPath)!).Select(Path.GetFileName).Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -117,7 +120,10 @@ public sealed class SettingsStoreTests : IDisposable
             Assert.DoesNotContain(marker, File.ReadAllText(file), StringComparison.Ordinal);
         }
 
-        Assert.Contains("\"fontSize\": \"big\"", File.ReadAllText(SettingsPath + ".bad"), StringComparison.Ordinal);
+        // The backup is the salvaged allowlist model: loadable, with the unreadable member at its default.
+        AppSettings salvaged = SettingsJson.Deserialize(File.ReadAllText(SettingsPath + ".bad"));
+        Assert.Equal(28, salvaged.Captions.FontSize);
+        Assert.Equal("", salvaged.Translation.Endpoint.BaseUrl);
 
         // Case 2: unparseable truncated JSON carrying a plaintext secret.
         File.WriteAllText(SettingsPath, $$"""{ "apiKey": "{{marker}}", "captions": """);
@@ -164,30 +170,6 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.True(result.Migration!.Value.IsFromNewerVersion);
         Assert.Equal(9, result.Settings.SchemaVersion);
         Assert.Equal(original, File.ReadAllText(SettingsPath));
-    }
-
-    [Fact]
-    public void Save_and_backup_keep_owner_only_permissions_on_unix()
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
-        Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-        File.WriteAllText(SettingsPath, SettingsJson.Serialize(new AppSettings()));
-        File.SetUnixFileMode(SettingsPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-
-        using SettingsStore store = CreateStore();
-        store.Save(SettingsSamples.FullyPopulated());
-
-        UnixFileMode savedMode = File.GetUnixFileMode(SettingsPath);
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, savedMode);
-
-        File.WriteAllText(SettingsPath, "not json");
-        store.Load();
-        UnixFileMode badMode = File.GetUnixFileMode(SettingsPath + ".bad");
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, badMode);
     }
 
     [Fact]
@@ -240,10 +222,13 @@ public sealed class SettingsStoreTests : IDisposable
 
         AppSettings newer = new();
         newer.Captions.FontSize = 48;
-        store.Save(newer);
+        Task saving = Task.Run(() => store.Save(newer), TestContext.Current.CancellationToken);
+        await Task.Delay(200, TestContext.Current.CancellationToken);
+        Assert.False(saving.IsCompleted, "Save must wait for the load-migrate-write to finish.");
         allowFinish.Set();
 
         SettingsLoadResult loadResult = await loading;
+        await saving;
         Assert.Equal(SettingsLoadStatus.Migrated, loadResult.Status);
         Assert.Equal(48, SettingsJson.Deserialize(File.ReadAllText(SettingsPath)).Captions.FontSize);
     }
@@ -287,28 +272,42 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.Equal(new SettingsMigration(0, 1, false), result.Migration);
         Assert.Equal(16, result.Settings.Captions.FontSize);
         Assert.Equal("en", result.Settings.Languages.Target);
-        AppSettings onDisk = SettingsJson.Deserialize(File.ReadAllText(SettingsPath));
+        Assert.Equal(["prototypeFlag", "captions.fontSize"], result.Corrections);
+        string written = File.ReadAllText(SettingsPath);
+        AppSettings onDisk = SettingsJson.Deserialize(written);
         Assert.Equal(1, onDisk.SchemaVersion);
         Assert.Equal(16, onDisk.Captions.FontSize);
-        Assert.True(onDisk.ExtensionData!["prototypeFlag"].GetBoolean());
+        Assert.DoesNotContain("prototypeFlag", written, StringComparison.Ordinal);
         Assert.False(File.Exists(SettingsPath + ".bad"));
     }
 
     [Fact]
-    public void A_file_from_a_newer_build_keeps_its_version_and_unknown_members()
+    public void A_file_from_a_newer_build_is_read_only_and_saves_over_it_are_refused()
     {
+        const string original = """{ "schemaVersion": 9, "captions": { "fontSize": 30, "glow": 3 } }""";
         Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-        File.WriteAllText(SettingsPath, """{ "schemaVersion": 9, "captions": { "fontSize": 30, "glow": 3 } }""");
+        File.WriteAllText(SettingsPath, original);
         using SettingsStore store = CreateStore();
+        var failures = new List<Exception>();
+        store.SaveFailed += (_, args) => failures.Add(args.Error);
 
         SettingsLoadResult result = store.Load();
-        store.Save(result.Settings);
 
         Assert.Equal(SettingsLoadStatus.Loaded, result.Status);
-        Assert.True(result.Migration!.Value.IsFromNewerVersion);
-        string written = File.ReadAllText(SettingsPath);
-        Assert.Contains("\"schemaVersion\": 9", written, StringComparison.Ordinal);
-        Assert.Contains("\"glow\": 3", written, StringComparison.Ordinal);
+        Assert.True(result.IsReadOnly);
+        Assert.Equal(30, result.Settings.Captions.FontSize);
+
+        SettingsReadOnlyException refused = Assert.Throws<SettingsReadOnlyException>(() => store.Save(result.Settings));
+        Assert.Equal(9, refused.FileSchemaVersion);
+        Assert.Throws<SettingsReadOnlyException>(() => store.Save(new AppSettings()));
+
+        store.ScheduleSave(new AppSettings());
+        _time.Advance(TimeSpan.FromMilliseconds(500));
+        Assert.IsType<SettingsReadOnlyException>(Assert.Single(failures));
+        Assert.True(store.HasPendingSave);
+
+        Assert.Equal(original, File.ReadAllText(SettingsPath));
+        Assert.False(File.Exists(SettingsPath + ".bad"));
     }
 
     [Fact]

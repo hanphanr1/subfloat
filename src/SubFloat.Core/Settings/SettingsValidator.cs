@@ -1,13 +1,12 @@
 using System.Collections;
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace SubFloat.Core.Settings;
 
 /// <summary>
 /// Brings loaded settings into range in place: clamps numbers, resets unknown enum values and missing
-/// sections to defaults, and drops list entries that cannot be used. Never throws on bad data.
+/// sections to defaults, clears URLs that are not plain http(s) URLs, and drops list entries that cannot be used.
+/// Never throws on bad data.
 /// </summary>
 public static partial class SettingsValidator
 {
@@ -44,130 +43,8 @@ public static partial class SettingsValidator
         settings.Privacy = Section(settings.Privacy, "privacy", corrections);
         settings.LicenceAcceptances = Section(settings.LicenceAcceptances, "licenceAcceptances", corrections);
         ValidateLicences(settings.LicenceAcceptances, corrections);
-        RemoveSecretLikeMembers(settings, corrections);
 
         return corrections;
-    }
-
-    // Unknown members are normally kept, but one that looks like a key (e.g. a hand-added "apiKey") must not be
-    // written back in plain text: keys belong in ISecretStore. The whole unknown member is dropped.
-    private static void RemoveSecretLikeMembers(AppSettings settings, SettingsCorrections corrections)
-    {
-        Strip(settings, "", corrections);
-        Strip(settings.Ui, "ui", corrections);
-        Strip(settings.Captions, "captions", corrections);
-        Strip(settings.Overlay, "overlay", corrections);
-        foreach ((string monitor, OverlayPlacement placement) in settings.Overlay.Placements)
-        {
-            Strip(placement, $"overlay.placements.{monitor}", corrections);
-        }
-
-        Strip(settings.Audio, "audio", corrections);
-        Strip(settings.Languages, "languages", corrections);
-        Strip(settings.Asr, "asr", corrections);
-        Strip(settings.Translation, "translation", corrections);
-        Strip(settings.Translation.Endpoint, "translation.endpoint", corrections);
-        for (int i = 0; i < settings.Translation.Glossary.Count; i++)
-        {
-            Strip(settings.Translation.Glossary[i], $"translation.glossary[{i}]", corrections);
-        }
-
-        Strip(settings.Compute, "compute", corrections);
-        Strip(settings.Compute.GpuProbe, "compute.gpuProbe", corrections);
-        Strip(settings.Hotkeys, "hotkeys", corrections);
-        Strip(settings.History, "history", corrections);
-        Strip(settings.Privacy, "privacy", corrections);
-        for (int i = 0; i < settings.LicenceAcceptances.Count; i++)
-        {
-            Strip(settings.LicenceAcceptances[i], $"licenceAcceptances[{i}]", corrections);
-        }
-    }
-
-    private static void Strip(SettingsNode node, string path, SettingsCorrections corrections)
-    {
-        if (node.ExtensionData is not { Count: > 0 } members)
-        {
-            return;
-        }
-
-        foreach ((string name, JsonElement value) in members.ToArray())
-        {
-            string memberPath = path.Length == 0 ? name : $"{path}.{name}";
-            if (SecretNames.LooksLikeSecretName(name))
-            {
-                members.Remove(name);
-                corrections.AddRemovedSecret(memberPath);
-                continue;
-            }
-
-            if (TrySanitizeElement(value, memberPath, corrections, out JsonElement sanitized))
-            {
-                members[name] = sanitized;
-            }
-        }
-    }
-
-    private static bool TrySanitizeElement(JsonElement value, string path, SettingsCorrections corrections, out JsonElement sanitized)
-    {
-        sanitized = value;
-        if (value.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array))
-        {
-            return false;
-        }
-
-        JsonNode? clone = JsonNode.Parse(value.GetRawText(), SettingsJson.NodeOptions);
-        if (clone is null)
-        {
-            return false;
-        }
-
-        bool changed = RemoveSecretNodes(clone, path, corrections);
-        if (!changed)
-        {
-            return false;
-        }
-
-        using var doc = JsonDocument.Parse(clone.ToJsonString());
-        sanitized = doc.RootElement.Clone();
-        return true;
-    }
-
-    private static bool RemoveSecretNodes(JsonNode node, string path, SettingsCorrections corrections)
-    {
-        bool changed = false;
-        switch (node)
-        {
-            case JsonObject obj:
-                foreach (string name in obj.Select(pair => pair.Key).ToArray())
-                {
-                    string childPath = $"{path}.{name}";
-                    if (SecretNames.LooksLikeSecretName(name))
-                    {
-                        obj.Remove(name);
-                        corrections.AddRemovedSecret(childPath);
-                        changed = true;
-                    }
-                    else if (obj[name] is JsonNode child && RemoveSecretNodes(child, childPath, corrections))
-                    {
-                        changed = true;
-                    }
-                }
-
-                break;
-
-            case JsonArray array:
-                for (int i = 0; i < array.Count; i++)
-                {
-                    if (array[i] is JsonNode item && RemoveSecretNodes(item, $"{path}[{i}]", corrections))
-                    {
-                        changed = true;
-                    }
-                }
-
-                break;
-        }
-
-        return changed;
     }
 
     private static void ValidateUi(UiSettings ui, UiSettings defaults, SettingsCorrections corrections)
@@ -244,17 +121,7 @@ public static partial class SettingsValidator
         translation.Provider = Defined(translation.Provider, defaults.Provider, "translation.provider", corrections);
         translation.ModelId = Required(translation.ModelId, defaults.ModelId, "translation.modelId", corrections);
         translation.Endpoint = Section(translation.Endpoint, "translation.endpoint", corrections);
-        string trimmedBaseUrl = (translation.Endpoint.BaseUrl ?? "").Trim();
-        string cleanedBaseUrl = SecretNames.StripUrlCredentials(trimmedBaseUrl, out bool strippedUrlCreds);
-        if (strippedUrlCreds)
-        {
-            translation.Endpoint.BaseUrl = cleanedBaseUrl;
-            corrections.AddRemovedSecret("translation.endpoint.baseUrl");
-        }
-        else
-        {
-            translation.Endpoint.BaseUrl = Text(translation.Endpoint.BaseUrl, trimmedBaseUrl, "translation.endpoint.baseUrl", corrections);
-        }
+        translation.Endpoint.BaseUrl = Url(translation.Endpoint.BaseUrl, "translation.endpoint.baseUrl", corrections);
         translation.Endpoint.Model = Text(translation.Endpoint.Model, (translation.Endpoint.Model ?? "").Trim(), "translation.endpoint.model", corrections);
         translation.Glossary = Section(translation.Glossary, "translation.glossary", corrections);
 
@@ -300,7 +167,7 @@ public static partial class SettingsValidator
         foreach (LicenceAcceptance licence in licences)
         {
             licence.Licence = Text(licence.Licence, licence.Licence ?? "", "licenceAcceptances", corrections);
-            licence.LicenceUrl = Text(licence.LicenceUrl, licence.LicenceUrl ?? "", "licenceAcceptances", corrections);
+            licence.LicenceUrl = Url(licence.LicenceUrl, "licenceAcceptances", corrections);
         }
     }
 
@@ -374,6 +241,14 @@ public static partial class SettingsValidator
         return Text(value, trimmed.Length > 0 ? trimmed : fallback, path, corrections);
     }
 
+    // A URL that is not a plain http(s) URL is cleared rather than repaired: whatever made it invalid (user-info,
+    // a query, a fragment, no scheme) may be a credential, and none of it is kept.
+    private static string Url(string? value, string path, SettingsCorrections corrections)
+    {
+        string trimmed = (value ?? "").Trim();
+        return Text(value, SettingsUrl.IsAllowed(trimmed) ? trimmed : "", path, corrections);
+    }
+
     private static string Gesture(string? value, string fallback, string path, SettingsCorrections corrections)
     {
         return Text(value, value is null ? fallback : value.Trim(), path, corrections);
@@ -402,9 +277,6 @@ public sealed class SettingsCorrections : IReadOnlyList<string>
 {
     private readonly List<string> _paths = [];
 
-    /// <summary>An unknown member that looked like a secret was dropped; the file should be rewritten now.</summary>
-    public bool RemovedSecretLikeMembers { get; private set; }
-
     public int Count => _paths.Count;
 
     public string this[int index] => _paths[index];
@@ -414,10 +286,4 @@ public sealed class SettingsCorrections : IReadOnlyList<string>
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
     internal void Add(string path) => _paths.Add(path);
-
-    internal void AddRemovedSecret(string path)
-    {
-        _paths.Add(path);
-        RemovedSecretLikeMembers = true;
-    }
 }

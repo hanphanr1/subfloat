@@ -47,8 +47,9 @@ public sealed class SettingsMigratorTests
         Assert.Equal(("en", "ja"), (settings.Languages.Source, settings.Languages.Target));
         Assert.Equal("whisper-tiny", settings.Asr.ModelId);
         Assert.Equal(14, settings.History.RetentionDays);
-        Assert.Equal("kept", settings.ExtensionData!["prototypeFlag"].GetString());
-        Assert.False(settings.ExtensionData.ContainsKey("fontSize"));
+        // The step leaves members it does not know in the raw document; binding (an allowlist) then ignores them.
+        Assert.Equal("kept", (string)root["prototypeFlag"]!);
+        Assert.Null(root["fontSize"]);
         Assert.Equal("Be Vietnam Pro", settings.Captions.FontFamily);
     }
 
