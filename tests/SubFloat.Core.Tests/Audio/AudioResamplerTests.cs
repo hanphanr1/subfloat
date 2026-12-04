@@ -1,0 +1,165 @@
+using SubFloat.Core.Audio;
+using Xunit;
+
+namespace SubFloat.Core.Tests.Audio;
+
+public sealed class AudioResamplerTests
+{
+    [Theory]
+    [InlineData(48_000)]
+    [InlineData(44_100)]
+    public void Passband_keeps_1_khz_amplitude_within_half_a_decibel(int sampleRate)
+    {
+        const float amplitude = 0.5f;
+        float[] input = TestSignals.Sine(sampleRate, sampleRate, 1_000, amplitude);
+        float[] output = Resample(input, new AudioFormat(sampleRate, 1));
+
+        Assert.Equal(16_000, output.Length);
+        double gainDb = 20 * Math.Log10(Rms(output.AsSpan(512, 14_976)) / (amplitude / Math.Sqrt(2)));
+        Assert.InRange(gainDb, -0.5, 0.5);
+    }
+
+    [Theory]
+    [InlineData(48_000)]
+    [InlineData(44_100)]
+    public void Suppresses_9_khz_aliasing_below_minus_60_decibels(int sampleRate)
+    {
+        float[] input = TestSignals.Sine(sampleRate, sampleRate, 9_000);
+        float[] output = Resample(input, new AudioFormat(sampleRate, 1));
+
+        // Leave out the beginning and end transients caused by the finite tone.
+        double gainDb = 20 * Math.Log10(Rms(output.AsSpan(512, 14_976)) * Math.Sqrt(2));
+        Assert.True(gainDb < -60, $"Stopband gain was {gainDb:F2} dB.");
+    }
+
+    [Fact]
+    public void Stereo_is_averaged_at_the_output_rate()
+    {
+        float[] output = Resample([1, -1, 1, 0, 0.5f, 0.5f], new AudioFormat(16_000, 2));
+
+        Assert.Equal(new float[] { 0, 0.5f, 0.5f }, output);
+    }
+
+    [Theory]
+    [InlineData(0x3fu)]
+    [InlineData(0x60fu)]
+    public void Surround_keeps_dialogue_and_surround_energy_and_omits_lfe(uint mask)
+    {
+        float[] output = Resample(
+            [0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1],
+            new AudioFormat(16_000, 6, mask));
+
+        Assert.InRange(output[0], 0.17f, 0.18f);
+        Assert.Equal(0, output[1]);
+        Assert.Equal(output[0], output[2]);
+        Assert.InRange(output[3], 0.99999f, 1.00001f);
+    }
+
+    [Theory]
+    [InlineData(48_000, 1)]
+    [InlineData(44_100, 2)]
+    [InlineData(44_100, 3)]
+    [InlineData(48_000, 4)]
+    [InlineData(44_100, 5)]
+    [InlineData(48_000, 6)]
+    [InlineData(44_100, 7)]
+    [InlineData(48_000, 8)]
+    [InlineData(8_000, 1)]
+    [InlineData(22_050, 1)]
+    [InlineData(47_999, 1)]
+    public void Odd_chunk_sizes_match_one_shot_for_float_and_pcm16(int sampleRate, int channels)
+    {
+        const int inputFrames = 4_117;
+        var format = new AudioFormat(sampleRate, channels);
+        float[] noise = TestSignals.Noise(inputFrames * channels);
+        short[] pcm = Array.ConvertAll(noise, Pcm16.FromFloat);
+        float[] input = Array.ConvertAll(pcm, Pcm16.ToFloat);
+        float[] expected = Resample(input, format);
+        var streamedFloat = new AudioResampler(format);
+        var streamedPcm = new AudioResampler(format);
+        var floatOutput = new float[expected.Length];
+        var pcmOutput = new float[expected.Length];
+
+        int[] chunkSizes = [1, 3, 97, 5, 129, 11, 255];
+        int written = 0;
+        int chunk = 0;
+        for (int offset = 0; offset < inputFrames;)
+        {
+            int count = Math.Min(chunkSizes[chunk++ % chunkSizes.Length], inputFrames - offset);
+            int available = streamedFloat.GetOutputCount(count);
+            Assert.Equal(available, streamedFloat.Process(input.AsSpan(offset * channels, count * channels), floatOutput.AsSpan(written, available)));
+            Assert.Equal(available, streamedPcm.Process(pcm.AsSpan(offset * channels, count * channels), pcmOutput.AsSpan(written, available)));
+            written += available;
+            offset += count;
+        }
+
+        Assert.Equal(expected.Length - written, streamedFloat.Flush(floatOutput.AsSpan(written)));
+        Assert.Equal(expected.Length - written, streamedPcm.Flush(pcmOutput.AsSpan(written)));
+        Assert.Equal(expected, floatOutput);
+        Assert.Equal(expected, pcmOutput);
+        Assert.Equal((int)Math.Ceiling(inputFrames * 16_000.0 / sampleRate), expected.Length);
+    }
+
+    [Fact]
+    public void Rejecting_short_output_does_not_consume_input_or_tail()
+    {
+        var format = new AudioFormat(48_000, 1);
+        float[] input = TestSignals.Sweep(48_000, 1_001, 100, 11_000);
+        float[] expected = Resample(input, format);
+        var resampler = new AudioResampler(format);
+        var output = new float[expected.Length];
+
+        Assert.Throws<ArgumentException>(() => resampler.Process(input, Span<float>.Empty));
+        int written = resampler.Process(input, output);
+        Assert.Equal(expected.Length - written, resampler.PendingOutputCount);
+        Assert.Throws<ArgumentException>(() => resampler.Flush(Span<float>.Empty));
+        Assert.Equal(expected.Length - written, resampler.Flush(output.AsSpan(written)));
+        Assert.Equal(expected, output);
+        Assert.Equal(0, resampler.Flush(Span<float>.Empty));
+        Assert.Throws<InvalidOperationException>(() => resampler.Process(input, output));
+    }
+
+    [Fact]
+    public void Live_float_and_pcm16_conversion_allocate_no_managed_memory()
+    {
+        var format = new AudioFormat(48_000, 2);
+        var resampler = new AudioResampler(format);
+        float[] samples = TestSignals.Silence(960 * format.Channels);
+        var pcmSamples = new short[samples.Length];
+        var output = new float[320];
+        resampler.Process(samples, output);
+        resampler.Process(pcmSamples, output);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 100; i++)
+        {
+            resampler.Process(samples, output);
+            resampler.Process(pcmSamples, output);
+        }
+
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, bytes);
+    }
+
+    private static float[] Resample(float[] input, AudioFormat format)
+    {
+        var resampler = new AudioResampler(format);
+        int frames = input.Length / format.Channels;
+        var output = new float[(int)Math.Ceiling(frames * 16_000.0 / format.SampleRate)];
+        int written = resampler.Process(input, output);
+        written += resampler.Flush(output.AsSpan(written));
+        Assert.Equal(output.Length, written);
+        return output;
+    }
+
+    private static double Rms(ReadOnlySpan<float> samples)
+    {
+        double sum = 0;
+        foreach (float sample in samples)
+        {
+            sum += (double)sample * sample;
+        }
+
+        return Math.Sqrt(sum / samples.Length);
+    }
+}
