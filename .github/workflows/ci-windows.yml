@@ -2,7 +2,10 @@ name: CI Windows
 
 on:
   push:
+    branches: [main]
     paths:
+      - '.editorconfig'
+      - '.gitattributes'
       - '.github/workflows/ci-windows.yml'
       - 'build.ps1'
       - 'Directory.Build.props'
@@ -39,8 +42,22 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Packages.props', '**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
+
       - name: Build
         run: ./build.ps1 -Task Build
 
       - name: Test
         run: ./build.ps1 -Task Test
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-test-results
+          path: tests/**/TestResults/*.trx
