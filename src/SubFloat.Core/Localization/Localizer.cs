@@ -8,6 +8,17 @@ using System.Resources;
 namespace SubFloat.Core.Localization;
 
 /// <summary>
+/// Event data for <see cref="Localizer.CultureChanged"/> carrying the newly active culture and a strictly increasing
+/// transition version so subscribers running outside the culture lock can ignore stale notifications.
+/// </summary>
+public sealed class CultureChangedEventArgs(CultureInfo culture, long version) : EventArgs
+{
+    public CultureInfo Culture { get; } = culture;
+
+    public long Version { get; } = version;
+}
+
+/// <summary>
 /// Provides runtime-switchable localized strings backed by embedded .resx resource areas.
 /// </summary>
 public sealed class Localizer
@@ -25,8 +36,9 @@ public sealed class Localizer
     private readonly ConcurrentDictionary<string, ResourceManager> _managers = new(StringComparer.Ordinal);
     private readonly Lock _cultureGate = new();
     private volatile CultureInfo _currentCulture = DefaultCulture;
+    private long _cultureVersion;
 
-    public event EventHandler? CultureChanged;
+    public event EventHandler<CultureChangedEventArgs>? CultureChanged;
 
     public CultureInfo CurrentCulture => _currentCulture;
 
@@ -57,6 +69,7 @@ public sealed class Localizer
             throw new CultureNotFoundException(nameof(culture), $"Unknown culture '{culture.Name}'.");
         }
 
+        long version;
         lock (_cultureGate)
         {
             if (string.Equals(_currentCulture.Name, culture.Name, StringComparison.OrdinalIgnoreCase))
@@ -65,9 +78,12 @@ public sealed class Localizer
             }
 
             _currentCulture = culture;
-            // Deliver under the culture gate so subscribers always observe transitions in strict order.
-            CultureChanged?.Invoke(this, EventArgs.Empty);
+            version = ++_cultureVersion;
         }
+
+        // Raised outside _cultureGate so handlers cannot deadlock against another thread calling SetCulture
+        // (for example via Dispatcher.Invoke). Subscribers can compare args.Version to ignore stale events.
+        CultureChanged?.Invoke(this, new CultureChangedEventArgs(culture, version));
     }
 
     /// <summary>

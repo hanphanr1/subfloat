@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using SubFloat.Core.Localization;
 using Xunit;
@@ -127,23 +128,66 @@ public sealed class LocalizerTests
     }
 
     [Fact]
-    public async Task SetCulture_DeliversCultureChangedEventsInStrictAlternatingOrderUnderConcurrency()
+    public void SetCulture_RaisesCultureChangedOutsideLock_DoesNotDeadlockAcrossThreads()
     {
         var localizer = new Localizer();
-        string? lastObserved = localizer.CurrentCulture.Name;
-        int adjacentDuplicates = 0;
-        int totalDelivered = 0;
+        int nestedInvoked = 0;
+        localizer.CultureChanged += (_, args) =>
+        {
+            if (args.Version == 1 && Interlocked.Exchange(ref nestedInvoked, 1) == 0)
+            {
+                // Mimics Dispatcher.Invoke waiting on another thread that calls SetCulture.
+                bool finished = Task.Run(() => localizer.SetCulture("vi")).Wait(TimeSpan.FromSeconds(3));
+                Assert.True(finished, "CultureChanged handler deadlocked waiting on a cross-thread SetCulture call.");
+            }
+        };
+
+        localizer.SetCulture("en");
+
+        Assert.Equal(1, nestedInvoked);
+        Assert.Equal("vi", localizer.CurrentCulture.TwoLetterISOLanguageName);
+    }
+
+    [Fact]
+    public async Task SetCulture_SlowCultureChangedHandler_DoesNotBlockConcurrentSetCulture()
+    {
+        var localizer = new Localizer();
+        using var enteredHandler = new ManualResetEventSlim(false);
+        using var releaseHandler = new ManualResetEventSlim(false);
+        int blockedOnce = 0;
+
         localizer.CultureChanged += (_, _) =>
         {
-            string current = localizer.CurrentCulture.Name;
-            if (string.Equals(current, lastObserved, StringComparison.OrdinalIgnoreCase))
+            if (Interlocked.Exchange(ref blockedOnce, 1) == 0)
             {
-                adjacentDuplicates++;
+                enteredHandler.Set();
+                releaseHandler.Wait(TimeSpan.FromSeconds(5));
             }
-
-            lastObserved = current;
-            totalDelivered++;
         };
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        Task first = Task.Run(() => localizer.SetCulture("en"), ct);
+        Assert.True(enteredHandler.Wait(TimeSpan.FromSeconds(3), ct));
+
+        try
+        {
+            Task second = Task.Run(() => localizer.SetCulture("vi"), ct);
+            await second.WaitAsync(TimeSpan.FromSeconds(3), ct);
+            Assert.Equal("vi", localizer.CurrentCulture.TwoLetterISOLanguageName);
+        }
+        finally
+        {
+            releaseHandler.Set();
+            await first.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        }
+    }
+
+    [Fact]
+    public async Task SetCulture_AssignsUniqueMonotonicVersionsOutsideLockUnderConcurrency()
+    {
+        var localizer = new Localizer();
+        var observed = new ConcurrentBag<(long Version, string CultureName)>();
+        localizer.CultureChanged += (_, args) => observed.Add((args.Version, args.Culture.Name));
 
         using var start = new ManualResetEventSlim(false);
         var tasks = Enumerable.Range(0, 8)
@@ -160,8 +204,19 @@ public sealed class LocalizerTests
         start.Set();
         await Task.WhenAll(tasks);
 
-        Assert.True(totalDelivered > 0);
-        Assert.Equal(0, adjacentDuplicates);
-        Assert.Equal(localizer.CurrentCulture.Name, lastObserved);
+        var ordered = observed.OrderBy(static x => x.Version).ToArray();
+        Assert.NotEmpty(ordered);
+        for (int i = 0; i < ordered.Length; i++)
+        {
+            Assert.Equal(i + 1, ordered[i].Version);
+            if (i > 0)
+            {
+                Assert.False(
+                    string.Equals(ordered[i].CultureName, ordered[i - 1].CultureName, StringComparison.OrdinalIgnoreCase),
+                    $"Adjacent versions {ordered[i - 1].Version} and {ordered[i].Version} had the same culture '{ordered[i].CultureName}'.");
+            }
+        }
+
+        Assert.Equal(localizer.CurrentCulture.Name, ordered[^1].CultureName);
     }
 }

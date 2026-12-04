@@ -22,7 +22,7 @@ public sealed class LocalizationParityTests
     };
 
     private static readonly Regex StrictPlaceholderRegex =
-        new(@"(?<!\{)(?:\{\{)*\{(\d+)\s*(?:,\s*-?\d+\s*)?(?::[^{}]*)?\}", RegexOptions.Compiled);
+        new(@"(?<!\{)(?:\{\{)*\{(\d+) *(?:, *-?\d+ *)?(?::[^{}]*)?\}", RegexOptions.Compiled);
 
     [Fact]
     public void AllAreas_HaveCompleteValidParityBetweenEnglishAndVietnamese()
@@ -90,17 +90,20 @@ public sealed class LocalizationParityTests
     }
 
     [Fact]
-    public void PlaceholderExtractor_CapturesSpacedIndicesAndDetectsMismatchedArgCounts()
+    public void PlaceholderExtractor_CapturesSpacedIndicesAndNormalizesLeadingZeros()
     {
         var (enMinArgs, enPlaceholders) = ParseAndExtractPlaceholders("Downloading model {0 }...", "Common", "Test", "en");
         var (viMinArgs, viPlaceholders) = ParseAndExtractPlaceholders("Đang tải mô hình {1 }...", "Common", "Test", "vi");
+        var (paddedMinArgs, paddedPlaceholders) = ParseAndExtractPlaceholders("Downloading model {00}...", "Common", "Test", "en");
 
         Assert.Equal(1, enMinArgs);
-        Assert.Equal(new[] { "0" }, enPlaceholders);
+        Assert.Equal(new[] { 0 }, enPlaceholders);
         Assert.Equal(2, viMinArgs);
-        Assert.Equal(new[] { "1" }, viPlaceholders);
+        Assert.Equal(new[] { 1 }, viPlaceholders);
         Assert.NotEqual(enMinArgs, viMinArgs);
         Assert.NotEqual(enPlaceholders, viPlaceholders);
+        Assert.Equal(enMinArgs, paddedMinArgs);
+        Assert.Equal(enPlaceholders, paddedPlaceholders);
     }
 
     [Theory]
@@ -143,7 +146,7 @@ public sealed class LocalizationParityTests
         return dict;
     }
 
-    private static (int MinimumArgumentCount, string[] Placeholders) ParseAndExtractPlaceholders(string value, string area, string key, string culture)
+    private static (int MinimumArgumentCount, int[] Placeholders) ParseAndExtractPlaceholders(string value, string area, string key, string culture)
     {
         // Validate exact runtime string.Format syntax first (rejects e.g. "{0oops}", stray braces).
         CompositeFormat? parsed = null;
@@ -156,10 +159,10 @@ public sealed class LocalizationParityTests
             Assert.Fail($"[{area}.{key}] ({culture}) has invalid format template '{value}': {ex.Message}");
         }
 
-        string[] placeholders = StrictPlaceholderRegex
+        int[] placeholders = StrictPlaceholderRegex
             .Matches(value)
-            .Select(m => m.Groups[1].Value)
-            .OrderBy(x => x, StringComparer.Ordinal)
+            .Select(m => int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture))
+            .OrderBy(x => x)
             .ToArray();
 
         return (parsed!.MinimumArgumentCount, placeholders);
