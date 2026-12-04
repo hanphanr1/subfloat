@@ -20,11 +20,13 @@ public sealed class AudioResamplerTests
     }
 
     [Theory]
-    [InlineData(48_000)]
-    [InlineData(44_100)]
-    public void Suppresses_9_khz_aliasing_below_minus_60_decibels(int sampleRate)
+    [InlineData(48_000, 8_050)]
+    [InlineData(44_100, 8_050)]
+    [InlineData(48_000, 9_000)]
+    [InlineData(44_100, 9_000)]
+    public void Suppresses_aliasing_below_minus_60_decibels(int sampleRate, int frequency)
     {
-        float[] input = TestSignals.Sine(sampleRate, sampleRate, 9_000);
+        float[] input = TestSignals.Sine(sampleRate, sampleRate, frequency);
         float[] output = Resample(input, new AudioFormat(sampleRate, 1));
 
         // Leave out the beginning and end transients caused by the finite tone.

@@ -9,6 +9,8 @@ public sealed class AudioResampler
     private const int OutputRate = AudioFormat.CaptionSampleRate;
     private const int PhaseCount = 160;
     private const int MaxInputRate = 384_000;
+    private const int FilterHalfWidth = 48;
+    private const double CutoffRatio = 0.93;
 
     private readonly float[] weights;
     private readonly float[] kernels;
@@ -32,9 +34,10 @@ public sealed class AudioResampler
 
         InputFormat = inputFormat;
         double rateRatio = (double)inputFormat.SampleRate / OutputRate;
-        radius = inputFormat.SampleRate == OutputRate ? 0 : (int)Math.Ceiling(32 * Math.Max(1, rateRatio));
+        radius = inputFormat.SampleRate == OutputRate ? 0 : (int)Math.Ceiling(FilterHalfWidth * Math.Max(1, rateRatio));
         taps = 2 * radius + 1;
-        kernels = radius == 0 ? [1] : BuildFilter(0.94 * Math.Min(1, 1 / rateRatio));
+        // Keep the Blackman transition band below the lower Nyquist frequency.
+        kernels = radius == 0 ? [1] : BuildFilter(CutoffRatio * Math.Min(1, 1 / rateRatio));
         // Mirror the delay line so each convolution reads one contiguous history window.
         history = new float[2 * taps];
         weights = BuildMixWeights(inputFormat);
