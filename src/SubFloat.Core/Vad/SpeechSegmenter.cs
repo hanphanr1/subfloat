@@ -2,7 +2,13 @@ using SubFloat.Core.Audio;
 
 namespace SubFloat.Core.Vad;
 
-/// <summary>Deterministic sample-counted speech segmenter with pre-roll, hysteresis, and max-length signaling.</summary>
+/// <summary>
+/// Deterministic sample-counted speech segmenter with pre-roll, hysteresis, and max-length signaling.
+/// </summary>
+/// <remarks>
+/// This class is single-owner, not thread-safe, and not reentrant: event handlers must not
+/// synchronously invoke <see cref="ProcessFrame"/>, <see cref="Flush"/>, or <see cref="Reset"/>.
+/// </remarks>
 public sealed class SpeechSegmenter
 {
     private enum State
@@ -15,6 +21,9 @@ public sealed class SpeechSegmenter
     private readonly VadOptions options;
     private readonly EnergyVad vad;
     private readonly RingBuffer<float> preRollBuffer;
+    private readonly float[] frameScratch;
+    private float[] segmentBuffer;
+    private int segmentBufferCount;
 
     private State state = State.Idle;
     private long totalSamples;
@@ -36,11 +45,32 @@ public sealed class SpeechSegmenter
             this.options.FrameSize,
             this.options.PreRollSamples + (this.options.SpeechStartFrames * this.options.FrameSize));
         preRollBuffer = new RingBuffer<float>(preRollCapacity);
+        frameScratch = new float[this.options.FrameSize];
+        int initialSegmentCapacity = Math.Max(
+            preRollCapacity,
+            (int)Math.Min(int.MaxValue, this.options.PreRollSamples + this.options.MaxSegmentSamples));
+        segmentBuffer = new float[initialSegmentCapacity];
     }
 
     public event Action<SpeechStartedEvent>? SpeechStarted;
+
+    /// <summary>
+    /// Raised for each audio chunk in an active segment.
+    /// <see cref="SpeechChunkEvent.Samples"/> is backed by an internal reusable buffer and remains valid
+    /// only for the lifetime of the current segment (until <see cref="SpeechEnded"/>, <see cref="Flush"/>,
+    /// or <see cref="Reset"/>); callers retaining samples across segments must copy them.
+    /// </summary>
     public event Action<SpeechChunkEvent>? SpeechChunk;
+
+    /// <summary>
+    /// Raised when a speech segment ends. <see cref="SpeechEndedEvent.EndSample"/> includes the trailing end-silence window.
+    /// </summary>
     public event Action<SpeechEndedEvent>? SpeechEnded;
+
+    /// <summary>
+    /// Raised once per segment when <see cref="VadOptions.MaxSegmentMs"/> is reached.
+    /// Sample count includes the pre-roll from <see cref="MaxLengthReachedEvent.StartSample"/>.
+    /// </summary>
     public event Action<MaxLengthReachedEvent>? MaxLengthReached;
 
     public void ProcessFrame(ReadOnlySpan<float> frame)
@@ -50,15 +80,24 @@ public sealed class SpeechSegmenter
             throw new ArgumentException($"Expected frame of {options.FrameSize} samples, got {frame.Length}.", nameof(frame));
         }
 
+        for (int i = 0; i < frame.Length; i++)
+        {
+            float sample = frame[i];
+            frameScratch[i] = float.IsFinite(sample) ? sample : 0f;
+        }
+
         long frameStartSample = totalSamples;
         totalSamples += frame.Length;
 
-        bool isSpeech = vad.IsSpeechFrame(frame, currentlyInSpeech: state == State.InSpeech);
+        double inSpeechElapsedMs = state == State.InSpeech
+            ? (double)segmentSamples * 1000.0 / options.SampleRate
+            : 0.0;
+        bool isSpeech = vad.IsSpeechFrame(frameScratch, currentlyInSpeech: state == State.InSpeech, inSpeechElapsedMs);
 
         switch (state)
         {
             case State.Idle:
-                preRollBuffer.Write(frame);
+                preRollBuffer.Write(frameScratch);
                 if (isSpeech)
                 {
                     state = State.PendingStart;
@@ -71,7 +110,7 @@ public sealed class SpeechSegmenter
                 break;
 
             case State.PendingStart:
-                preRollBuffer.Write(frame);
+                preRollBuffer.Write(frameScratch);
                 if (isSpeech)
                 {
                     onsetFrames++;
@@ -88,7 +127,7 @@ public sealed class SpeechSegmenter
                 break;
 
             case State.InSpeech:
-                EmitChunk(frameStartSample, frame.ToArray());
+                EmitChunk(frameStartSample, AppendToSegmentBuffer(frameScratch));
                 segmentSamples += frame.Length;
                 CheckMaxLength();
 
@@ -108,6 +147,11 @@ public sealed class SpeechSegmenter
         }
     }
 
+    /// <summary>
+    /// Ends any active speech segment and clears buffered pre-roll.
+    /// Any unconfirmed <c>PendingStart</c> onset frames (shorter than <see cref="VadOptions.SpeechStartMs"/>)
+    /// are discarded without emitting events so subsequent speech starts clean.
+    /// </summary>
     public void Flush()
     {
         if (state == State.InSpeech)
@@ -119,18 +163,21 @@ public sealed class SpeechSegmenter
             state = State.Idle;
             onsetFrames = 0;
         }
+
+        ClearPreRoll();
     }
 
     public void Reset()
     {
         vad.Reset();
-        DrainPreRoll();
+        ClearPreRoll();
         state = State.Idle;
         totalSamples = 0;
         nextSegmentId = 1;
         currentSegmentId = 0;
         segmentStartSample = 0;
         segmentSamples = 0;
+        segmentBufferCount = 0;
         onsetFrames = 0;
         silenceFrames = 0;
         maxLengthSignaled = false;
@@ -138,7 +185,7 @@ public sealed class SpeechSegmenter
 
     private void StartSegment()
     {
-        var initialSamples = DrainPreRoll();
+        var initialSamples = DrainPreRollToSegmentBuffer();
         currentSegmentId = nextSegmentId++;
         segmentStartSample = totalSamples - initialSamples.Length;
         segmentSamples = initialSamples.Length;
@@ -170,7 +217,7 @@ public sealed class SpeechSegmenter
         }
     }
 
-    private void EmitChunk(long chunkStartSample, float[] samples)
+    private void EmitChunk(long chunkStartSample, ReadOnlyMemory<float> samples)
     {
         SpeechChunk?.Invoke(new SpeechChunkEvent(
             currentSegmentId,
@@ -192,20 +239,53 @@ public sealed class SpeechSegmenter
         state = State.Idle;
         silenceFrames = 0;
         segmentSamples = 0;
+        segmentBufferCount = 0;
         maxLengthSignaled = false;
     }
 
-    private float[] DrainPreRoll()
+    private void ClearPreRoll()
     {
+        int count = preRollBuffer.Count;
+        if (count > 0)
+        {
+            EnsureSegmentBufferCapacity(count);
+            preRollBuffer.Read(segmentBuffer.AsSpan(0, count));
+        }
+    }
+
+    private ReadOnlyMemory<float> DrainPreRollToSegmentBuffer()
+    {
+        segmentBufferCount = 0;
         int count = preRollBuffer.Count;
         if (count == 0)
         {
-            return Array.Empty<float>();
+            return ReadOnlyMemory<float>.Empty;
         }
 
-        var buffer = new float[count];
-        preRollBuffer.Read(buffer);
-        return buffer;
+        EnsureSegmentBufferCapacity(count);
+        preRollBuffer.Read(segmentBuffer.AsSpan(0, count));
+        segmentBufferCount = count;
+        return segmentBuffer.AsMemory(0, count);
+    }
+
+    private ReadOnlyMemory<float> AppendToSegmentBuffer(ReadOnlySpan<float> samples)
+    {
+        EnsureSegmentBufferCapacity(segmentBufferCount + samples.Length);
+        samples.CopyTo(segmentBuffer.AsSpan(segmentBufferCount, samples.Length));
+        var slice = segmentBuffer.AsMemory(segmentBufferCount, samples.Length);
+        segmentBufferCount += samples.Length;
+        return slice;
+    }
+
+    private void EnsureSegmentBufferCapacity(int requiredCapacity)
+    {
+        if (requiredCapacity <= segmentBuffer.Length)
+        {
+            return;
+        }
+
+        int newCapacity = Math.Max(segmentBuffer.Length * 2, requiredCapacity);
+        Array.Resize(ref segmentBuffer, newCapacity);
     }
 
     private TimeSpan SampleToTime(long sampleIndex) =>

@@ -5,6 +5,9 @@ namespace SubFloat.Core.Vad;
 /// <summary>Configuration for energy-based voice activity detection and speech segmentation.</summary>
 public sealed record VadOptions
 {
+    public const int MinEndSilenceMs = 300;
+    public const int MaxEndSilenceMs = 800;
+
     public int SampleRate { get; init; } = AudioFormat.CaptionSampleRate;
     public int FrameSize { get; init; } = AudioFormat.CaptionFrameSize;
     public int PreRollMs { get; init; } = 200;
@@ -15,6 +18,8 @@ public sealed record VadOptions
     public float MinNoiseFloorRms { get; init; } = 1e-4f;
     public float NoiseFloorAttackRate { get; init; } = 0.02f;
     public float NoiseFloorReleaseRate { get; init; } = 0.05f;
+    public int InSpeechNoiseFloorHoldMs { get; init; } = 5_000;
+    public float InSpeechNoiseFloorRiseDbPerSec { get; init; } = 1.0f;
     public float StartThresholdMultiplier { get; init; } = 3.0f;
     public float EndThresholdMultiplier { get; init; } = 1.8f;
     public float MinStartThresholdRms { get; init; } = 0.01f;
@@ -26,16 +31,25 @@ public sealed record VadOptions
 
     public void Validate()
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(SampleRate);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(FrameSize);
-        ArgumentOutOfRangeException.ThrowIfNegative(PreRollMs);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(SpeechStartMs);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(EndSilenceMs);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxSegmentMs);
+        ArgumentOutOfRangeException.ThrowIfLessThan(SampleRate, 8_000);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(SampleRate, 192_000);
+        ArgumentOutOfRangeException.ThrowIfLessThan(FrameSize, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(FrameSize, SampleRate);
+        ArgumentOutOfRangeException.ThrowIfLessThan(PreRollMs, 0);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(PreRollMs, 2_000);
+        ArgumentOutOfRangeException.ThrowIfLessThan(SpeechStartMs, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(SpeechStartMs, 5_000);
+        ArgumentOutOfRangeException.ThrowIfLessThan(EndSilenceMs, MinEndSilenceMs);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(EndSilenceMs, MaxEndSilenceMs);
+        ArgumentOutOfRangeException.ThrowIfLessThan(MaxSegmentMs, 1_000);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxSegmentMs, 300_000);
         ThrowIfNotFinitePositive(InitialNoiseFloorRms, nameof(InitialNoiseFloorRms));
         ThrowIfNotFinitePositive(MinNoiseFloorRms, nameof(MinNoiseFloorRms));
         ThrowIfNotFiniteInRange(NoiseFloorAttackRate, 0f, 1f, nameof(NoiseFloorAttackRate));
         ThrowIfNotFiniteInRange(NoiseFloorReleaseRate, 0f, 1f, nameof(NoiseFloorReleaseRate));
+        ArgumentOutOfRangeException.ThrowIfLessThan(InSpeechNoiseFloorHoldMs, 0);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(InSpeechNoiseFloorHoldMs, 30_000);
+        ThrowIfNotFiniteInInclusiveRange(InSpeechNoiseFloorRiseDbPerSec, 0.1f, 10.0f, nameof(InSpeechNoiseFloorRiseDbPerSec));
         ThrowIfNotFiniteGreaterThan(StartThresholdMultiplier, 1f, nameof(StartThresholdMultiplier));
         ThrowIfNotFiniteGreaterThan(EndThresholdMultiplier, 1f, nameof(EndThresholdMultiplier));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(EndThresholdMultiplier, StartThresholdMultiplier);
@@ -55,6 +69,14 @@ public sealed record VadOptions
         if (!float.IsFinite(value) || value <= minExclusive || value > maxInclusive)
         {
             throw new ArgumentOutOfRangeException(paramName, value, $"Value must be finite and in ({minExclusive}, {maxInclusive}].");
+        }
+    }
+
+    private static void ThrowIfNotFiniteInInclusiveRange(float value, float minInclusive, float maxInclusive, string paramName)
+    {
+        if (!float.IsFinite(value) || value < minInclusive || value > maxInclusive)
+        {
+            throw new ArgumentOutOfRangeException(paramName, value, $"Value must be finite and in [{minInclusive}, {maxInclusive}].");
         }
     }
 

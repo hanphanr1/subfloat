@@ -234,6 +234,14 @@ public sealed class SpeechSegmenterTests
 
         Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { InitialNoiseFloorRms = float.NaN }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { EndThresholdMultiplier = 4f, StartThresholdMultiplier = 3f }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { EndSilenceMs = 299 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { EndSilenceMs = 801 }.Validate());
+        new VadOptions { EndSilenceMs = 300 }.Validate();
+        new VadOptions { EndSilenceMs = 800 }.Validate();
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { PreRollMs = int.MaxValue }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { SpeechStartMs = int.MaxValue }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { InSpeechNoiseFloorHoldMs = -1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VadOptions { InSpeechNoiseFloorRiseDbPerSec = 0.05f }.Validate());
     }
 
     [Fact]
@@ -253,6 +261,249 @@ public sealed class SpeechSegmenterTests
         Assert.Equal(2, started.Count);
         Assert.Equal(1, started[1].SegmentId);
         Assert.Equal(started[0].StartSample, started[1].StartSample);
+    }
+
+    [Theory]
+    [InlineData(0.012f)]
+    [InlineData(0.020f)]
+    [InlineData(0.050f)]
+    public void NoiseStep_AdaptsInSpeechAndEndsSegment(float noiseRms)
+    {
+        var segmenter = new SpeechSegmenter();
+        var started = new List<SpeechStartedEvent>();
+        var ended = new List<SpeechEndedEvent>();
+        segmenter.SpeechStarted += e => started.Add(e);
+        segmenter.SpeechEnded += e => ended.Add(e);
+
+        FeedConstantRms(segmenter, rms: 0.002f, frames: 50);
+        FeedConstantRms(segmenter, rms: noiseRms, frames: 3000);
+
+        Assert.Single(started);
+        Assert.Single(ended);
+    }
+
+    [Fact]
+    public void SpeechFollowedByFluctuatingNoise_AdaptsAndEndsSegment()
+    {
+        var segmenter = new SpeechSegmenter();
+        var started = new List<SpeechStartedEvent>();
+        var ended = new List<SpeechEndedEvent>();
+        segmenter.SpeechStarted += e => started.Add(e);
+        segmenter.SpeechEnded += e => ended.Add(e);
+
+        FeedSilence(segmenter, frames: 25);
+        FeedTone(segmenter, frames: 100);
+        for (int i = 0; i < 3000; i++)
+        {
+            float rms = (i % 2 == 0) ? 0.004f : 0.008f;
+            FeedConstantRms(segmenter, rms, frames: 1);
+        }
+
+        Assert.Single(started);
+        Assert.Single(ended);
+    }
+
+    [Fact]
+    public void BorderlineChatter_DoesNotTriggerOrChatter()
+    {
+        var segmenter = new SpeechSegmenter();
+        var started = new List<SpeechStartedEvent>();
+        var ended = new List<SpeechEndedEvent>();
+        segmenter.SpeechStarted += e => started.Add(e);
+        segmenter.SpeechEnded += e => ended.Add(e);
+
+        for (int i = 0; i < 100; i++)
+        {
+            FeedConstantRms(segmenter, (i % 2 == 0) ? 0.0099f : 0.0101f, frames: 1);
+        }
+        for (int i = 0; i < 100; i++)
+        {
+            FeedConstantRms(segmenter, (i % 2 == 0) ? 0.0059f : 0.0061f, frames: 1);
+        }
+        Assert.Empty(started);
+
+        segmenter.Reset();
+        FeedTone(segmenter, frames: 50);
+        FeedConstantRms(segmenter, 0.007f, frames: 200);
+        Assert.Single(started);
+        Assert.Empty(ended);
+    }
+
+    [Theory]
+    [InlineData(44_100, 882)]
+    [InlineData(48_000, 960)]
+    public void AlternateSampleRates_PreservePreRollAndBoundaries(int sampleRate, int frameSize)
+    {
+        var options = new VadOptions { SampleRate = sampleRate, FrameSize = frameSize };
+        var segmenter = new SpeechSegmenter(options);
+        var chunks = new List<SpeechChunkEvent>();
+        SpeechEndedEvent? ended = null;
+        segmenter.SpeechChunk += e => chunks.Add(e);
+        segmenter.SpeechEnded += e => ended = e;
+
+        var silence = new float[frameSize];
+        var tone = new float[frameSize];
+        Array.Fill(tone, 0.2f);
+
+        for (int i = 0; i < 20; i++) segmenter.ProcessFrame(silence);
+        for (int i = 0; i < 50; i++) segmenter.ProcessFrame(tone);
+        for (int i = 0; i < 40; i++) segmenter.ProcessFrame(silence);
+
+        Assert.NotNull(ended);
+        int expectedPreRollSamples = sampleRate * 200 / 1000;
+        int expectedOnsetSamples = options.SpeechStartFrames * frameSize;
+        Assert.Equal(expectedPreRollSamples + expectedOnsetSamples, chunks[0].Samples.Length);
+        Assert.InRange(ended.Value.StartTime.TotalMilliseconds, 160, 240);
+    }
+
+    [Fact]
+    public void Flush_DuringPendingStart_DiscardsOnsetAndClearsPreRoll()
+    {
+        var segmenter = new SpeechSegmenter();
+        var started = new List<SpeechStartedEvent>();
+        var chunks = new List<SpeechChunkEvent>();
+        var ended = new List<SpeechEndedEvent>();
+        segmenter.SpeechStarted += e => started.Add(e);
+        segmenter.SpeechChunk += e => chunks.Add(e);
+        segmenter.SpeechEnded += e => ended.Add(e);
+
+        FeedSilence(segmenter, frames: 15);
+        FeedTone(segmenter, frames: 2);
+        segmenter.Flush();
+
+        Assert.Empty(started);
+        Assert.Empty(chunks);
+        Assert.Empty(ended);
+
+        FeedTone(segmenter, frames: 10);
+        Assert.Single(started);
+        Assert.Equal(17L * FrameSize, started[0].StartSample);
+        Assert.Equal(3 * FrameSize, chunks[0].Samples.Length);
+    }
+
+    [Fact]
+    public void ProcessFrame_WrongFrameSize_ThrowsArgumentException()
+    {
+        var segmenter = new SpeechSegmenter();
+        Assert.Throws<ArgumentException>(() => segmenter.ProcessFrame(new float[FrameSize - 1]));
+    }
+
+    [Fact]
+    public void PreRoll_PreservesExactSampleContentAndPosition()
+    {
+        var segmenter = new SpeechSegmenter();
+        float[]? firstChunkCopy = null;
+        segmenter.SpeechChunk += e =>
+        {
+            firstChunkCopy ??= e.Samples.ToArray();
+        };
+
+        for (int f = 0; f < 15; f++)
+        {
+            var frame = new float[FrameSize];
+            frame[0] = (f + 1) * 1e-4f;
+            segmenter.ProcessFrame(frame);
+        }
+
+        FeedTone(segmenter, frames: 5);
+
+        Assert.NotNull(firstChunkCopy);
+        Assert.Equal(13 * FrameSize, firstChunkCopy.Length);
+        for (int p = 0; p < 10; p++)
+        {
+            float expectedMarker = (5 + p + 1) * 1e-4f;
+            Assert.Equal(expectedMarker, firstChunkCopy[p * FrameSize]);
+        }
+    }
+
+    [Fact]
+    public void NonFiniteSamples_SanitizedInChunksAndNotDilutedInRms()
+    {
+        var frame = new float[FrameSize];
+        for (int i = 0; i < FrameSize / 2; i++)
+        {
+            frame[i] = 0.035f;
+        }
+        for (int i = FrameSize / 2; i < FrameSize; i++)
+        {
+            frame[i] = float.NaN;
+        }
+        Assert.Equal(0.035f, EnergyVad.ComputeRms(frame), precision: 4);
+
+        var segmenter = new SpeechSegmenter();
+        var chunks = new List<float[]>();
+        segmenter.SpeechChunk += e => chunks.Add(e.Samples.ToArray());
+
+        FeedTone(segmenter, frames: 5);
+        var badTone = new float[FrameSize];
+        Array.Fill(badTone, 0.2f);
+        badTone[0] = float.NaN;
+        badTone[1] = float.PositiveInfinity;
+        badTone[2] = float.NegativeInfinity;
+        segmenter.ProcessFrame(badTone);
+        segmenter.Flush();
+
+        Assert.NotEmpty(chunks);
+        foreach (var chunk in chunks)
+        {
+            Assert.All(chunk, s => Assert.True(float.IsFinite(s)));
+        }
+    }
+
+    [Fact]
+    public void RisingNoiseFloor_WithDefaultOptions_AdaptsUpward()
+    {
+        var segmenter = new SpeechSegmenter();
+        var started = new List<SpeechStartedEvent>();
+        segmenter.SpeechStarted += e => started.Add(e);
+
+        FeedConstantRms(segmenter, 0.005f, frames: 200);
+        Assert.Empty(started);
+    }
+
+    [Fact]
+    public void ContinuousTone_ReachesMaxLengthAtExact30Seconds()
+    {
+        var segmenter = new SpeechSegmenter();
+        var maxEvents = new List<MaxLengthReachedEvent>();
+        segmenter.MaxLengthReached += e => maxEvents.Add(e);
+
+        FeedTone(segmenter, frames: 1600);
+
+        Assert.Single(maxEvents);
+        Assert.InRange(maxEvents[0].CurrentTime.TotalMilliseconds, 30_000.0, 30_020.0);
+    }
+
+    [Fact]
+    public void SteadyStateInSpeech_AllocatesZeroBytesPerFrame()
+    {
+        var segmenter = new SpeechSegmenter();
+        var tone = new float[FrameSize];
+        Array.Fill(tone, 0.2f);
+
+        for (int i = 0; i < 10; i++)
+        {
+            segmenter.ProcessFrame(tone);
+        }
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 100; i++)
+        {
+            segmenter.ProcessFrame(tone);
+        }
+        long after = GC.GetAllocatedBytesForCurrentThread();
+
+        Assert.Equal(0, after - before);
+    }
+
+    private static void FeedConstantRms(SpeechSegmenter segmenter, float rms, int frames)
+    {
+        var frame = new float[FrameSize];
+        Array.Fill(frame, rms);
+        for (int i = 0; i < frames; i++)
+        {
+            segmenter.ProcessFrame(frame);
+        }
     }
 
     private static void FeedSilence(SpeechSegmenter segmenter, int frames)
