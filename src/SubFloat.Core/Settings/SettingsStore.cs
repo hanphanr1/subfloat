@@ -114,14 +114,15 @@ public sealed class SettingsStore : IDisposable
             return Recover(error);
         }
 
-        IReadOnlyList<string> corrections = SettingsValidator.Validate(settings);
-        if (!migration.Changed)
+        SettingsCorrections corrections = SettingsValidator.Validate(settings);
+        if (migration.Changed || corrections.RemovedSecretLikeMembers)
         {
-            return new SettingsLoadResult(settings, SettingsLoadStatus.Loaded, corrections, migration);
+            // Persist the new schema, and never leave a plain-text key the validator dropped on disk.
+            SaveOrReport(settings);
         }
 
-        SaveOrReport(settings);
-        return new SettingsLoadResult(settings, SettingsLoadStatus.Migrated, corrections, migration);
+        SettingsLoadStatus status = migration.Changed ? SettingsLoadStatus.Migrated : SettingsLoadStatus.Loaded;
+        return new SettingsLoadResult(settings, status, corrections, migration);
     }
 
     /// <summary>Writes <paramref name="settings"/> now, replacing any pending scheduled save.</summary>
