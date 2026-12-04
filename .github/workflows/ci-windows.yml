@@ -1,0 +1,46 @@
+name: CI Windows
+
+on:
+  push:
+    paths:
+      - '.github/workflows/ci-windows.yml'
+      - 'build.ps1'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'global.json'
+      - 'SubFloat.slnx'
+      - 'src/SubFloat.App/**'
+      - 'src/SubFloat.Audio.Windows/**'
+      - 'src/SubFloat.Engines/**'
+      - 'tests/SubFloat.App.Tests/**'
+      - 'tests/SubFloat.Engines.Tests/**'
+      - 'tests/fixtures/**'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          global-json-file: global.json
+
+      - name: Build
+        run: ./build.ps1 -Task Build
+
+      - name: Test
+        run: ./build.ps1 -Task Test
