@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Resources;
 
 namespace SubFloat.Core.Localization;
@@ -11,6 +13,12 @@ namespace SubFloat.Core.Localization;
 public sealed class Localizer
 {
     private const string ResourceNamespacePrefix = "SubFloat.Core.Localization.Resources.";
+
+    private static readonly HashSet<string> KnownCultures = new(
+        CultureInfo.GetCultures(CultureTypes.AllCultures)
+            .Select(c => c.Name)
+            .Where(static name => name.Length > 0),
+        StringComparer.OrdinalIgnoreCase);
 
     public static CultureInfo DefaultCulture { get; } = CultureInfo.GetCultureInfo("vi");
 
@@ -31,25 +39,33 @@ public sealed class Localizer
             throw new ArgumentException("Culture name cannot be empty.", nameof(cultureName));
         }
 
-        SetCulture(CultureInfo.GetCultureInfo(cultureName));
+        string trimmed = cultureName.Trim();
+        if (!KnownCultures.Contains(trimmed))
+        {
+            throw new CultureNotFoundException(nameof(cultureName), $"Unknown culture '{trimmed}'.");
+        }
+
+        SetCulture(CultureInfo.GetCultureInfo(trimmed));
     }
 
     public void SetCulture(CultureInfo culture)
     {
         ArgumentNullException.ThrowIfNull(culture);
 
-        bool changed = false;
-        lock (_cultureGate)
+        if (culture.Name.Length > 0 && !KnownCultures.Contains(culture.Name))
         {
-            if (!string.Equals(_currentCulture.Name, culture.Name, StringComparison.OrdinalIgnoreCase))
-            {
-                _currentCulture = culture;
-                changed = true;
-            }
+            throw new CultureNotFoundException(nameof(culture), $"Unknown culture '{culture.Name}'.");
         }
 
-        if (changed)
+        lock (_cultureGate)
         {
+            if (string.Equals(_currentCulture.Name, culture.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            _currentCulture = culture;
+            // Deliver under the culture gate so subscribers always observe transitions in strict order.
             CultureChanged?.Invoke(this, EventArgs.Empty);
         }
     }
@@ -60,13 +76,18 @@ public sealed class Localizer
     /// </summary>
     public string GetString(string area, string key) => GetString(area, key, _currentCulture);
 
-    public string Format(string area, string key, params object[] args)
+    public string Format(string area, string key, params object?[]? args)
     {
         var culture = _currentCulture;
         var template = GetString(area, key, culture);
         if (template.Length == 0)
         {
             return string.Empty;
+        }
+
+        if (args is null)
+        {
+            return template;
         }
 
         try

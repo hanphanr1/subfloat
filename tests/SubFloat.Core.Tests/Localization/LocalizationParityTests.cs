@@ -22,7 +22,7 @@ public sealed class LocalizationParityTests
     };
 
     private static readonly Regex StrictPlaceholderRegex =
-        new(@"(?<!\{)(?:\{\{)*\{(\d+)(?:,-?\d+)?(?::[^{}]*)?\}", RegexOptions.Compiled);
+        new(@"(?<!\{)(?:\{\{)*\{(\d+)\s*(?:,\s*-?\d+\s*)?(?::[^{}]*)?\}", RegexOptions.Compiled);
 
     [Fact]
     public void AllAreas_HaveCompleteValidParityBetweenEnglishAndVietnamese()
@@ -62,8 +62,9 @@ public sealed class LocalizationParityTests
                 AssertNoEmoji(enVal, area, key, "en");
                 AssertNoEmoji(viVal!, area, key, "vi");
 
-                var enPlaceholders = ParseAndExtractPlaceholders(enVal, area, key, "en");
-                var viPlaceholders = ParseAndExtractPlaceholders(viVal!, area, key, "vi");
+                var (enMinArgs, enPlaceholders) = ParseAndExtractPlaceholders(enVal, area, key, "en");
+                var (viMinArgs, viPlaceholders) = ParseAndExtractPlaceholders(viVal!, area, key, "vi");
+                Assert.Equal(enMinArgs, viMinArgs);
                 Assert.Equal(enPlaceholders, viPlaceholders);
 
                 if (!IdenticalAllowlist.Contains(key))
@@ -86,6 +87,20 @@ public sealed class LocalizationParityTests
     public void TemplateValidator_RejectsMalformedFormatStrings(string invalidTemplate)
     {
         Assert.Throws<FormatException>(() => CompositeFormat.Parse(invalidTemplate));
+    }
+
+    [Fact]
+    public void PlaceholderExtractor_CapturesSpacedIndicesAndDetectsMismatchedArgCounts()
+    {
+        var (enMinArgs, enPlaceholders) = ParseAndExtractPlaceholders("Downloading model {0 }...", "Common", "Test", "en");
+        var (viMinArgs, viPlaceholders) = ParseAndExtractPlaceholders("Đang tải mô hình {1 }...", "Common", "Test", "vi");
+
+        Assert.Equal(1, enMinArgs);
+        Assert.Equal(new[] { "0" }, enPlaceholders);
+        Assert.Equal(2, viMinArgs);
+        Assert.Equal(new[] { "1" }, viPlaceholders);
+        Assert.NotEqual(enMinArgs, viMinArgs);
+        Assert.NotEqual(enPlaceholders, viPlaceholders);
     }
 
     [Theory]
@@ -128,23 +143,26 @@ public sealed class LocalizationParityTests
         return dict;
     }
 
-    private static string[] ParseAndExtractPlaceholders(string value, string area, string key, string culture)
+    private static (int MinimumArgumentCount, string[] Placeholders) ParseAndExtractPlaceholders(string value, string area, string key, string culture)
     {
         // Validate exact runtime string.Format syntax first (rejects e.g. "{0oops}", stray braces).
+        CompositeFormat? parsed = null;
         try
         {
-            _ = CompositeFormat.Parse(value);
+            parsed = CompositeFormat.Parse(value);
         }
         catch (FormatException ex)
         {
             Assert.Fail($"[{area}.{key}] ({culture}) has invalid format template '{value}': {ex.Message}");
         }
 
-        return StrictPlaceholderRegex
+        string[] placeholders = StrictPlaceholderRegex
             .Matches(value)
             .Select(m => m.Groups[1].Value)
             .OrderBy(x => x, StringComparer.Ordinal)
             .ToArray();
+
+        return (parsed!.MinimumArgumentCount, placeholders);
     }
 
     private static void AssertNoEmoji(string value, string area, string key, string culture)

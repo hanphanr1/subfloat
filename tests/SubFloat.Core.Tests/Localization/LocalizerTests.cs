@@ -99,4 +99,69 @@ public sealed class LocalizerTests
         Assert.Equal(1, raised);
         Assert.Equal("en", localizer.CurrentCulture.TwoLetterISOLanguageName);
     }
+
+    [Fact]
+    public void Format_WithNullArgs_ReturnsTemplateSafelyWithoutThrowing()
+    {
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+
+        string result = localizer.Format("Common", "Status_DownloadingModel", null);
+
+        Assert.Equal("Downloading model {0}...", result);
+    }
+
+    [Theory]
+    [InlineData("not-a-culture-xyz")]
+    [InlineData("xx-INVALID")]
+    [InlineData("12345")]
+    public void SetCulture_RejectsUnknownCultureNamesWithoutChangingCurrentCulture(string badCulture)
+    {
+        var localizer = new Localizer();
+        int raised = 0;
+        localizer.CultureChanged += (_, _) => raised++;
+
+        Assert.Throws<CultureNotFoundException>(() => localizer.SetCulture(badCulture));
+        Assert.Equal("vi", localizer.CurrentCulture.TwoLetterISOLanguageName);
+        Assert.Equal(0, raised);
+    }
+
+    [Fact]
+    public async Task SetCulture_DeliversCultureChangedEventsInStrictAlternatingOrderUnderConcurrency()
+    {
+        var localizer = new Localizer();
+        string? lastObserved = localizer.CurrentCulture.Name;
+        int adjacentDuplicates = 0;
+        int totalDelivered = 0;
+        localizer.CultureChanged += (_, _) =>
+        {
+            string current = localizer.CurrentCulture.Name;
+            if (string.Equals(current, lastObserved, StringComparison.OrdinalIgnoreCase))
+            {
+                adjacentDuplicates++;
+            }
+
+            lastObserved = current;
+            totalDelivered++;
+        };
+
+        using var start = new ManualResetEventSlim(false);
+        var tasks = Enumerable.Range(0, 8)
+            .Select(worker => Task.Run(() =>
+            {
+                start.Wait(TestContext.Current.CancellationToken);
+                for (int i = 0; i < 500; i++)
+                {
+                    localizer.SetCulture(((worker + i) & 1) == 0 ? "en" : "vi");
+                }
+            }, TestContext.Current.CancellationToken))
+            .ToArray();
+
+        start.Set();
+        await Task.WhenAll(tasks);
+
+        Assert.True(totalDelivered > 0);
+        Assert.Equal(0, adjacentDuplicates);
+        Assert.Equal(localizer.CurrentCulture.Name, lastObserved);
+    }
 }
