@@ -1,0 +1,28 @@
+.claude/worktrees/
+.claude/settings.local.json
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+node_modules/
+.superpowers/
+# Local-only agent skills and tool state. Never push.
+.claude/
+.agents/
+# .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+TestResults/
+artifacts/
+publish/
+*.nupkg
+# runtime model weights are downloaded at runtime, never committed
+models/
+*.bin
+*.gguf
+*.onnx
