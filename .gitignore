@@ -1,5 +1,3 @@
-.claude/worktrees/
-.claude/settings.local.json
 .env
 .venv/
 __pycache__/
@@ -7,9 +5,7 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 node_modules/
-.superpowers/
 # Local-only agent skills and tool state. Never push.
-.claude/
 .agents/
 # .NET
 bin/
