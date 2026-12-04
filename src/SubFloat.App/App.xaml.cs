@@ -1,6 +1,6 @@
 using System.Windows;
 
-namespace PhuDe.App;
+namespace SubFloat.App;
 
 public partial class App : Application
 {

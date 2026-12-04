@@ -1,0 +1,12 @@
+{
+  "solution": {
+    "path": "SubFloat.slnx",
+    "projects": [
+      "src\\SubFloat.Core\\SubFloat.Core.csproj",
+      "src\\SubFloat.Engines\\SubFloat.Engines.csproj",
+      "tests\\SubFloat.Core.Tests\\SubFloat.Core.Tests.csproj",
+      "tests\\SubFloat.Engines.Tests\\SubFloat.Engines.Tests.csproj",
+      "tools\\SubFloat.Bench\\SubFloat.Bench.csproj"
+    ]
+  }
+}

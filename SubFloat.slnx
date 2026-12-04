@@ -1,0 +1,16 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SubFloat.App/SubFloat.App.csproj" />
+    <Project Path="src/SubFloat.Audio.Windows/SubFloat.Audio.Windows.csproj" />
+    <Project Path="src/SubFloat.Core/SubFloat.Core.csproj" />
+    <Project Path="src/SubFloat.Engines/SubFloat.Engines.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SubFloat.App.Tests/SubFloat.App.Tests.csproj" />
+    <Project Path="tests/SubFloat.Core.Tests/SubFloat.Core.Tests.csproj" />
+    <Project Path="tests/SubFloat.Engines.Tests/SubFloat.Engines.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/SubFloat.Bench/SubFloat.Bench.csproj" />
+  </Folder>
+</Solution>

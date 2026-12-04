@@ -1,6 +1,6 @@
 using Xunit;
 
-namespace PhuDe.Core.Tests;
+namespace SubFloat.Core.Tests;
 
 public sealed class SmokeTests
 {

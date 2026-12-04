@@ -1,7 +1,7 @@
 REPO_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
-SOLUTION := PhuDe.slnx
-LINUX_SOLUTION := PhuDe.Linux.slnf
-CORE_TESTS := tests/PhuDe.Core.Tests
+SOLUTION := SubFloat.slnx
+LINUX_SOLUTION := SubFloat.Linux.slnf
+CORE_TESTS := tests/SubFloat.Core.Tests
 FAST_FILTER := Category!=LocalLlm&Category!=ModelBase&Category!=AudioDevice&Category!=Gpu
 LINUX_FILTER := Category!=AudioDevice&Category!=Gpu
 

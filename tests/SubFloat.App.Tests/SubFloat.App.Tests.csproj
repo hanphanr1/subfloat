@@ -1,14 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <OutputType>Exe</OutputType>
+    <UseWPF>true</UseWPF>
     <!-- Use VSTest for dotnet test filters. -->
     <IsTestingPlatformApplication>false</IsTestingPlatformApplication>
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../../src/PhuDe.Core/PhuDe.Core.csproj" />
-    <ProjectReference Include="../../src/PhuDe.Engines/PhuDe.Engines.csproj" />
+    <ProjectReference Include="../../src/SubFloat.App/SubFloat.App.csproj" />
+    <ProjectReference Include="../../src/SubFloat.Audio.Windows/SubFloat.Audio.Windows.csproj" />
+    <ProjectReference Include="../../src/SubFloat.Core/SubFloat.Core.csproj" />
+    <ProjectReference Include="../../src/SubFloat.Engines/SubFloat.Engines.csproj" />
+    <PackageReference Include="FlaUI.UIA3" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />

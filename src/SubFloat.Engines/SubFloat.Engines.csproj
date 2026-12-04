@@ -5,7 +5,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../PhuDe.Core/PhuDe.Core.csproj" />
+    <ProjectReference Include="../SubFloat.Core/SubFloat.Core.csproj" />
     <PackageReference Include="LLamaSharp" />
     <PackageReference Include="LLamaSharp.Backend.Cpu" />
     <PackageReference Include="Whisper.net" />

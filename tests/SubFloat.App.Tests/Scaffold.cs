@@ -1,4 +1,4 @@
-namespace PhuDe.App.Tests;
+namespace SubFloat.App.Tests;
 
 internal static class Scaffold
 {

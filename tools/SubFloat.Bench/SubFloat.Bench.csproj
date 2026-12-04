@@ -5,7 +5,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../../src/PhuDe.Core/PhuDe.Core.csproj" />
-    <ProjectReference Include="../../src/PhuDe.Engines/PhuDe.Engines.csproj" />
+    <ProjectReference Include="../../src/SubFloat.Core/SubFloat.Core.csproj" />
+    <ProjectReference Include="../../src/SubFloat.Engines/SubFloat.Engines.csproj" />
   </ItemGroup>
 </Project>

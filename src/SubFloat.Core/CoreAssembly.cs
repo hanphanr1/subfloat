@@ -1,4 +1,4 @@
-namespace PhuDe.Core;
+namespace SubFloat.Core;
 
 public static class CoreAssembly
 {

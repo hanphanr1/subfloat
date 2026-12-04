@@ -16,14 +16,14 @@ Push-Location -LiteralPath $PSScriptRoot
 try {
     switch ($Task) {
         'Build' {
-            Invoke-DotNet build PhuDe.slnx
+            Invoke-DotNet build SubFloat.slnx
         }
         'Test' {
             $filter = 'Category!=LocalLlm&Category!=ModelBase&Category!=Gpu&FullyQualifiedName!~.UiSmoke.'
-            Invoke-DotNet test PhuDe.slnx --filter $filter --logger trx
+            Invoke-DotNet test SubFloat.slnx --filter $filter --logger trx
         }
         'TestUi' {
-            Invoke-DotNet test tests/PhuDe.App.Tests --filter 'FullyQualifiedName~.UiSmoke.' --logger trx
+            Invoke-DotNet test tests/SubFloat.App.Tests --filter 'FullyQualifiedName~.UiSmoke.' --logger trx
         }
         'Publish' {
             Write-Output 'Publish is added in LC-42.'
