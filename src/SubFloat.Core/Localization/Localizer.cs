@@ -13,7 +13,7 @@ public sealed class Localizer
     private const string ResourceNamespacePrefix = "SubFloat.Core.Localization.Resources.";
 
     private readonly ConcurrentDictionary<string, ResourceManager> _managers = new(StringComparer.Ordinal);
-    private CultureInfo _currentCulture = CultureInfo.GetCultureInfo("vi");
+    private volatile CultureInfo _currentCulture = CultureInfo.GetCultureInfo("vi");
 
     public event EventHandler? CultureChanged;
 
@@ -44,7 +44,16 @@ public sealed class Localizer
         CultureChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    public string GetString(string area, string key)
+    public string GetString(string area, string key) => GetString(area, key, _currentCulture);
+
+    public string Format(string area, string key, params object[] args)
+    {
+        var culture = _currentCulture;
+        var template = GetString(area, key, culture);
+        return string.Format(culture, template, args);
+    }
+
+    private string GetString(string area, string key, CultureInfo culture)
     {
         if (string.IsNullOrWhiteSpace(area))
         {
@@ -60,14 +69,8 @@ public sealed class Localizer
             area,
             static a => new ResourceManager($"{ResourceNamespacePrefix}{a}", typeof(CoreAssembly).Assembly));
 
-        return manager.GetString(key, _currentCulture)
+        return manager.GetString(key, culture)
             ?? throw new MissingManifestResourceException(
-                $"Missing localization key '{key}' in area '{area}' for culture '{_currentCulture.Name}'.");
-    }
-
-    public string Format(string area, string key, params object[] args)
-    {
-        var template = GetString(area, key);
-        return string.Format(_currentCulture, template, args);
+                $"Missing localization key '{key}' in area '{area}' for culture '{culture.Name}'.");
     }
 }

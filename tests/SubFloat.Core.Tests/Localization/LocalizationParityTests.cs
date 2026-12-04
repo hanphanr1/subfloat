@@ -20,7 +20,7 @@ public sealed class LocalizationParityTests
         "AppName",
     };
 
-    private static readonly Regex PlaceholderRegex = new(@"\{(\d+)(?:[^}]*)\}", RegexOptions.Compiled);
+    private static readonly Regex PlaceholderRegex = new(@"(?<!\{)(?:\{\{)*\{(\d+)(?:[^{}]*)\}", RegexOptions.Compiled);
 
     [Fact]
     public void AllAreas_HaveCompleteValidParityBetweenEnglishAndVietnamese()
@@ -111,8 +111,10 @@ public sealed class LocalizationParityTests
         {
             var cp = rune.Value;
             var isEmoji =
+                (cp >= 0x1F1E6 && cp <= 0x1F1FF) ||
                 (cp >= 0x1F300 && cp <= 0x1FAFF) ||
                 (cp >= 0x2600 && cp <= 0x27BF) ||
+                cp == 0x20E3 ||
                 cp == 0xFE0F ||
                 cp == 0x200D;
 

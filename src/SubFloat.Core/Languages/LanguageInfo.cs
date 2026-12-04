@@ -16,6 +16,6 @@ public sealed record LanguageInfo(
     public string GetDisplayName(CultureInfo? culture = null)
     {
         var lang = (culture ?? CultureInfo.CurrentUICulture).TwoLetterISOLanguageName;
-        return lang == "vi" ? VietnameseName : EnglishName;
+        return string.Equals(lang, "vi", StringComparison.OrdinalIgnoreCase) ? VietnameseName : EnglishName;
     }
 }
