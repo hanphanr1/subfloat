@@ -92,7 +92,7 @@ public sealed class SpeechSegmenter
         double inSpeechElapsedMs = state == State.InSpeech
             ? (double)segmentSamples * 1000.0 / options.SampleRate
             : 0.0;
-        bool isSpeech = vad.IsSpeechFrame(frameScratch, currentlyInSpeech: state == State.InSpeech, inSpeechElapsedMs);
+        bool isSpeech = vad.IsSpeechFrame(frame, currentlyInSpeech: state == State.InSpeech, inSpeechElapsedMs);
 
         switch (state)
         {
@@ -245,11 +245,9 @@ public sealed class SpeechSegmenter
 
     private void ClearPreRoll()
     {
-        int count = preRollBuffer.Count;
-        if (count > 0)
+        while (preRollBuffer.Count > 0)
         {
-            EnsureSegmentBufferCapacity(count);
-            preRollBuffer.Read(segmentBuffer.AsSpan(0, count));
+            preRollBuffer.Read(frameScratch);
         }
     }
 

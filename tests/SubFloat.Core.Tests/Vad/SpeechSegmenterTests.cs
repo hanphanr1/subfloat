@@ -448,16 +448,47 @@ public sealed class SpeechSegmenterTests
         {
             Assert.All(chunk, s => Assert.True(float.IsFinite(s)));
         }
+        // Feed half-NaN frame with 0.012f clean half: diluted RMS would be ~0.0085 (< 0.01),
+        // non-diluted RMS is 0.012 (>= 0.01), so 3 frames must trigger speech cleanly with finite chunks.
+        var halfNanSpeech = new float[FrameSize];
+        for (int i = 0; i < FrameSize / 2; i++)
+        {
+            halfNanSpeech[i] = 0.012f;
+        }
+        for (int i = FrameSize / 2; i < FrameSize; i++)
+        {
+            halfNanSpeech[i] = float.NaN;
+        }
+
+        var halfNanSegmenter = new SpeechSegmenter();
+        var halfNanChunks = new List<float[]>();
+        halfNanSegmenter.SpeechChunk += e => halfNanChunks.Add(e.Samples.ToArray());
+        for (int i = 0; i < 4; i++)
+        {
+            halfNanSegmenter.ProcessFrame(halfNanSpeech);
+        }
+        halfNanSegmenter.Flush();
+        Assert.NotEmpty(halfNanChunks);
+        foreach (var chunk in halfNanChunks)
+        {
+            Assert.All(chunk, s => Assert.True(float.IsFinite(s)));
+        }
     }
 
     [Fact]
-    public void RisingNoiseFloor_WithDefaultOptions_AdaptsUpward()
+    public void RisingNoiseFloor_WithDefaultOptions_AdaptsAboveInitialStartThresholdWithoutFalseStart()
     {
         var segmenter = new SpeechSegmenter();
         var started = new List<SpeechStartedEvent>();
         segmenter.SpeechStarted += e => started.Add(e);
 
-        FeedConstantRms(segmenter, 0.005f, frames: 200);
+        // Ramp RMS gradually from 0.002 to 0.030 (3x MinStartThresholdRms) over 20 seconds using default options.
+        for (int f = 0; f < 1000; f++)
+        {
+            float rms = 0.002f + (0.028f * f / 1000f);
+            FeedConstantRms(segmenter, rms, frames: 1);
+        }
+
         Assert.Empty(started);
     }
 
@@ -478,6 +509,8 @@ public sealed class SpeechSegmenterTests
     public void SteadyStateInSpeech_AllocatesZeroBytesPerFrame()
     {
         var segmenter = new SpeechSegmenter();
+        int chunkCount = 0;
+        segmenter.SpeechChunk += _ => chunkCount++;
         var tone = new float[FrameSize];
         Array.Fill(tone, 0.2f);
 
@@ -486,6 +519,7 @@ public sealed class SpeechSegmenterTests
             segmenter.ProcessFrame(tone);
         }
 
+        int chunksBefore = chunkCount;
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 100; i++)
         {
@@ -493,6 +527,7 @@ public sealed class SpeechSegmenterTests
         }
         long after = GC.GetAllocatedBytesForCurrentThread();
 
+        Assert.Equal(100, chunkCount - chunksBefore);
         Assert.Equal(0, after - before);
     }
 
