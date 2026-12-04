@@ -40,8 +40,16 @@ format:
 	dotnet format $(SOLUTION)
 
 hygiene:
-	@if [ -f "$(HYGIENE)" ]; then \
-		bash "$(HYGIENE)"; \
+	@script="$(HYGIENE)"; \
+	if [ ! -f "$$script" ] && [ "$$script" = "scripts/hygiene.sh" ]; then \
+		common_dir="$$(git rev-parse --git-common-dir 2>/dev/null || true)"; \
+		if [ -n "$$common_dir" ] && [ -f "$$common_dir/../scripts/hygiene.sh" ]; then \
+			script="$$common_dir/../scripts/hygiene.sh"; \
+		fi; \
+	fi; \
+	if [ -f "$$script" ]; then \
+		bash "$$script"; \
 	else \
-		printf '%s\n' 'hygiene: SKIPPED - scripts/hygiene.sh not found (run it from the main checkout or pass HYGIENE=<path>)' >&2; \
+		printf '%s\n' "hygiene: FAILED - $$script not found (pass HYGIENE=<path>)" >&2; \
+		exit 1; \
 	fi
