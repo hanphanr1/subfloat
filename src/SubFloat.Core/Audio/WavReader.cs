@@ -30,9 +30,10 @@ public sealed class WavReader
     /// <summary>Fills the destination with up to its capacity in whole interleaved frames.</summary>
     /// <returns>The number of frames read, or zero at the end of the audio data.</returns>
     /// <remarks>
-    /// If a read throws <see cref="WavFormatException"/> (for example on a truncated stream),
-    /// part of <paramref name="destination"/> may already have been written and this reader is
-    /// unusable afterwards; subsequent calls throw <see cref="InvalidOperationException"/>.
+    /// If a read fails (for example throwing <see cref="WavFormatException"/> on a truncated stream or an
+    /// underlying stream I/O exception such as <see cref="IOException"/>), part of <paramref name="destination"/>
+    /// may already have been written and this reader is unusable afterwards; subsequent calls throw
+    /// <see cref="InvalidOperationException"/>. The caller still owns and may safely dispose the stream.
     /// </remarks>
     public int ReadFrames(Span<float> destination)
     {

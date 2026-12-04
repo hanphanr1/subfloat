@@ -43,21 +43,30 @@ public sealed class AudioResamplerTests
     }
 
     [Theory]
-    [InlineData(0x3fu)]
-    [InlineData(0x60fu)]
-    public void Surround_keeps_dialogue_and_surround_energy_and_omits_lfe(uint mask)
+    [InlineData(6, 0x3fu)]
+    [InlineData(6, 0x60fu)]
+    [InlineData(8, 0x63fu)]
+    public void Surround_keeps_dialogue_and_surround_energy_omits_lfe_and_avoids_coherent_clipping(int channels, uint mask)
     {
-        float[] output = Resample(
-            [0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0],
-            new AudioFormat(16_000, 6, mask));
+        var input = new float[5 * channels];
+        // Frame 0: centre-only dialogue (channel 2 = FC)
+        input[2] = 1f;
+        // Frame 1: LFE-only (channel 3 = LFE)
+        input[channels + 3] = 1f;
+        // Frame 2: last surround channel only
+        input[2 * channels + (channels - 1)] = 1f;
+        // Frame 3: full-scale coherent positive across all channels
+        input.AsSpan(3 * channels, channels).Fill(1f);
+        // Frame 4: full-scale coherent negative across all channels
+        input.AsSpan(4 * channels, channels).Fill(-1f);
 
-        // Centre channel (FC) preserves dialogue energy, LFE is omitted, surrounds are attenuated below FC,
-        // and coherent front L+R stays close to unity.
-        Assert.InRange(output[0], 0.60f, 0.66f);
+        float[] output = Resample(input, new AudioFormat(16_000, channels, mask));
+
+        Assert.InRange(output[0], 0.502f, 0.55f);
         Assert.Equal(0, output[1]);
-        Assert.InRange(output[2], 0.25f, 0.36f);
-        Assert.True(output[0] > output[2]);
-        Assert.InRange(output[3], 0.85f, 1.0f);
+        Assert.True(output[2] > 0 && output[0] > output[2]);
+        Assert.InRange(output[3], 0.99999f, 1.00001f);
+        Assert.InRange(output[4], -1.00001f, -0.99999f);
     }
 
     [Theory]

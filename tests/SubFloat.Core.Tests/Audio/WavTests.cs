@@ -115,6 +115,22 @@ public sealed class WavTests
     }
 
     [Fact]
+    public void Stream_io_failure_after_partial_output_faults_reader_and_allows_stream_disposal()
+    {
+        using var source = new MemoryStream();
+        WavWriter.Write(source, AudioFormat.Caption, WavEncoding.Pcm16, new float[3_000]);
+        byte[] wavBytes = source.ToArray();
+
+        // Fail after the header (44 bytes) plus one full 4,096-byte internal read chunk (2,048 PCM16 samples).
+        using var stream = new FailingAfterBytesStream(wavBytes, failAfterBytes: 44 + 4_096);
+        var reader = new WavReader(stream);
+        var output = new float[3_000];
+
+        Assert.Throws<IOException>(() => reader.ReadFrames(output));
+        Assert.Throws<InvalidOperationException>(() => reader.ReadFrames(output));
+    }
+
+    [Fact]
     public void Supports_an_empty_wave()
     {
         using var stream = new MemoryStream();
@@ -147,5 +163,23 @@ public sealed class WavTests
         public override int Read(Span<byte> buffer) => base.Read(buffer[..Math.Min(buffer.Length, 3)]);
 
         public override long Seek(long offset, SeekOrigin loc) => throw new NotSupportedException();
+    }
+
+    private sealed class FailingAfterBytesStream(byte[] bytes, int failAfterBytes) : MemoryStream(bytes)
+    {
+        private int totalRead;
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (totalRead >= failAfterBytes)
+            {
+                throw new IOException("Simulated stream read failure.");
+            }
+
+            int allowed = Math.Min(buffer.Length, failAfterBytes - totalRead);
+            int read = base.Read(buffer[..allowed]);
+            totalRead += read;
+            return read;
+        }
     }
 }

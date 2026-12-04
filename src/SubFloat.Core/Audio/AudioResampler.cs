@@ -237,38 +237,52 @@ public sealed class AudioResampler
 
     private static float[] BuildMixWeights(AudioFormat format)
     {
+        const float minCentreWeight = 0.51f; // ~-5.85 dB: keeps centre-only dialogue within 6 dB of mono while keeping coherent sum <= 1.
+
         var mix = new float[format.Channels];
         uint speakers = format.ChannelMask;
-        float sum = 0;
-        float energy = 0;
+        int centreIndex = -1;
+        float total = 0;
         for (int channel = 0; channel < mix.Length; channel++)
         {
             int speaker = BitOperations.TrailingZeroCount(speakers);
             speakers &= speakers - 1;
+            if (speaker == 2)
+            {
+                centreIndex = channel;
+            }
+
             mix[channel] = speaker switch
             {
-                0 or 1 => 1f, // Front left and right
-                2 => 1.41421356f, // Front centre (+3 dB vs single L/R, matching ITU-R BS.775 mono downmix)
+                0 or 1 or 2 => 1f, // Front left, right and centre
                 3 => 0f, // Low-frequency effects
                 _ => 0.70710678f,
             };
-            sum += mix[channel];
-            energy += mix[channel] * mix[channel];
+            total += mix[channel];
         }
 
-        if (sum == 0)
+        if (total == 0)
         {
             // Fall back to equal weights when all declared channels are LFE-only (e.g. mask 0x8).
             Array.Fill(mix, 1f / mix.Length);
             return mix;
         }
 
-        // Preserve exact averaging for mono/stereo and unit RMS energy for surround layouts so
-        // centre-channel dialogue stays within 6 dB of mono across 5.1 and 7.1 streams.
-        float scale = mix.Length <= 2 ? sum : MathF.Sqrt(energy);
+        float otherTotal = centreIndex >= 0 ? total - mix[centreIndex] : total;
+        if (centreIndex >= 0 && otherTotal > 0 && mix[centreIndex] / total < minCentreWeight)
+        {
+            float otherScale = (1f - minCentreWeight) / otherTotal;
+            for (int channel = 0; channel < mix.Length; channel++)
+            {
+                mix[channel] = channel == centreIndex ? minCentreWeight : mix[channel] * otherScale;
+            }
+
+            return mix;
+        }
+
         for (int channel = 0; channel < mix.Length; channel++)
         {
-            mix[channel] /= scale;
+            mix[channel] /= total;
         }
 
         return mix;
