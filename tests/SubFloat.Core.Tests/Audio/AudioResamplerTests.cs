@@ -48,13 +48,48 @@ public sealed class AudioResamplerTests
     public void Surround_keeps_dialogue_and_surround_energy_and_omits_lfe(uint mask)
     {
         float[] output = Resample(
-            [0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1],
+            [0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0],
             new AudioFormat(16_000, 6, mask));
 
-        Assert.InRange(output[0], 0.17f, 0.18f);
+        // Centre channel (FC) preserves dialogue energy, LFE is omitted, surrounds are attenuated below FC,
+        // and coherent front L+R stays close to unity.
+        Assert.InRange(output[0], 0.60f, 0.66f);
         Assert.Equal(0, output[1]);
-        Assert.Equal(output[0], output[2]);
-        Assert.InRange(output[3], 0.99999f, 1.00001f);
+        Assert.InRange(output[2], 0.25f, 0.36f);
+        Assert.True(output[0] > output[2]);
+        Assert.InRange(output[3], 0.85f, 1.0f);
+    }
+
+    [Theory]
+    [InlineData(6, 0x3fu)]
+    [InlineData(6, 0x60fu)]
+    [InlineData(8, 0x63fu)]
+    public void Centre_channel_speech_stays_within_6_decibels_of_mono(int channels, uint mask)
+    {
+        const int sampleRate = 48_000;
+        const float amplitude = 0.5f;
+        float[] monoInput = TestSignals.Sine(sampleRate, sampleRate, 1_000, amplitude);
+        float[] monoOutput = Resample(monoInput, new AudioFormat(sampleRate, 1));
+
+        var surroundInput = new float[sampleRate * channels];
+        for (int frame = 0; frame < sampleRate; frame++)
+        {
+            // Bit 2 (0x4, Front Centre) is channel index 2 in 5.1 and 7.1 masks (FL=0, FR=1, FC=2).
+            surroundInput[frame * channels + 2] = monoInput[frame];
+        }
+
+        float[] surroundOutput = Resample(surroundInput, new AudioFormat(sampleRate, channels, mask));
+        double relativeDb = 20 * Math.Log10(
+            Rms(surroundOutput.AsSpan(512, 14_976)) / Rms(monoOutput.AsSpan(512, 14_976)));
+        Assert.InRange(relativeDb, -6.0, 0.5);
+    }
+
+    [Fact]
+    public void Lfe_only_mono_uses_equal_weight_instead_of_silence()
+    {
+        float[] output = Resample([0.5f, -0.25f, 0.75f], new AudioFormat(16_000, 1, 0x8));
+
+        Assert.Equal(new float[] { 0.5f, -0.25f, 0.75f }, output);
     }
 
     [Theory]

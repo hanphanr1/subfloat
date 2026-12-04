@@ -239,26 +239,36 @@ public sealed class AudioResampler
     {
         var mix = new float[format.Channels];
         uint speakers = format.ChannelMask;
-        float total = 0;
+        float sum = 0;
+        float energy = 0;
         for (int channel = 0; channel < mix.Length; channel++)
         {
             int speaker = BitOperations.TrailingZeroCount(speakers);
             speakers &= speakers - 1;
             mix[channel] = speaker switch
             {
-                0 or 1 => 1, // Front left and right
-                3 => 0, // Low-frequency effects
+                0 or 1 => 1f, // Front left and right
+                2 => 1.41421356f, // Front centre (+3 dB vs single L/R, matching ITU-R BS.775 mono downmix)
+                3 => 0f, // Low-frequency effects
                 _ => 0.70710678f,
             };
-            total += mix[channel];
+            sum += mix[channel];
+            energy += mix[channel] * mix[channel];
         }
 
-        if (total > 0)
+        if (sum == 0)
         {
-            for (int channel = 0; channel < mix.Length; channel++)
-            {
-                mix[channel] /= total;
-            }
+            // Fall back to equal weights when all declared channels are LFE-only (e.g. mask 0x8).
+            Array.Fill(mix, 1f / mix.Length);
+            return mix;
+        }
+
+        // Preserve exact averaging for mono/stereo and unit RMS energy for surround layouts so
+        // centre-channel dialogue stays within 6 dB of mono across 5.1 and 7.1 streams.
+        float scale = mix.Length <= 2 ? sum : MathF.Sqrt(energy);
+        for (int channel = 0; channel < mix.Length; channel++)
+        {
+            mix[channel] /= scale;
         }
 
         return mix;

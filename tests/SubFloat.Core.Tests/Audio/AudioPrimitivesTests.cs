@@ -44,6 +44,10 @@ public sealed class AudioPrimitivesTests
     [Fact]
     public void Pcm16_conversion_rounds_and_saturates()
     {
+        Assert.Equal((short)1, Pcm16.FromFloat(0.5f / 32768f));
+        Assert.Equal((short)-1, Pcm16.FromFloat(-0.5f / 32768f));
+        Assert.Equal((short)2, Pcm16.FromFloat(1.5f / 32768f));
+        Assert.Equal((short)-2, Pcm16.FromFloat(-1.5f / 32768f));
         Assert.Equal((short)2, Pcm16.FromFloat(1.75f / 32768f));
         Assert.Equal((short)-2, Pcm16.FromFloat(-1.75f / 32768f));
         Assert.Equal(short.MaxValue, Pcm16.FromFloat(1f));

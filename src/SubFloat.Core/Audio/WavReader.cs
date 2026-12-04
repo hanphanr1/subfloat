@@ -8,6 +8,7 @@ public sealed class WavReader
 {
     private readonly Stream stream;
     private readonly int sampleSize;
+    private bool faulted;
 
     public WavReader(Stream stream)
     {
@@ -28,8 +29,18 @@ public sealed class WavReader
 
     /// <summary>Fills the destination with up to its capacity in whole interleaved frames.</summary>
     /// <returns>The number of frames read, or zero at the end of the audio data.</returns>
+    /// <remarks>
+    /// If a read throws <see cref="WavFormatException"/> (for example on a truncated stream),
+    /// part of <paramref name="destination"/> may already have been written and this reader is
+    /// unusable afterwards; subsequent calls throw <see cref="InvalidOperationException"/>.
+    /// </remarks>
     public int ReadFrames(Span<float> destination)
     {
+        if (faulted)
+        {
+            throw new InvalidOperationException("This WAVE reader failed on an earlier read and cannot be reused.");
+        }
+
         int channels = Format.Channels;
         if (destination.Length % channels != 0)
         {
@@ -39,19 +50,27 @@ public sealed class WavReader
         int frames = (int)Math.Min(destination.Length / channels, RemainingFrames);
         Span<float> output = destination[..(frames * channels)];
         Span<byte> buffer = stackalloc byte[4096];
-        while (!output.IsEmpty)
+        try
         {
-            int count = Math.Min(output.Length, buffer.Length / sampleSize);
-            ReadExactly(stream, buffer[..(count * sampleSize)]);
-            for (int i = 0; i < count; i++)
+            while (!output.IsEmpty)
             {
-                ReadOnlySpan<byte> sample = buffer[(i * sampleSize)..];
-                output[i] = Encoding == WavEncoding.Pcm16
-                    ? Pcm16.ToFloat(BinaryPrimitives.ReadInt16LittleEndian(sample))
-                    : BinaryPrimitives.ReadSingleLittleEndian(sample);
-            }
+                int count = Math.Min(output.Length, buffer.Length / sampleSize);
+                ReadExactly(stream, buffer[..(count * sampleSize)]);
+                for (int i = 0; i < count; i++)
+                {
+                    ReadOnlySpan<byte> sample = buffer[(i * sampleSize)..];
+                    output[i] = Encoding == WavEncoding.Pcm16
+                        ? Pcm16.ToFloat(BinaryPrimitives.ReadInt16LittleEndian(sample))
+                        : BinaryPrimitives.ReadSingleLittleEndian(sample);
+                }
 
-            output = output[count..];
+                output = output[count..];
+            }
+        }
+        catch
+        {
+            faulted = true;
+            throw;
         }
 
         RemainingFrames -= frames;

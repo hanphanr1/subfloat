@@ -111,6 +111,7 @@ public sealed class WavTests
         var output = new float[2];
 
         Assert.Throws<WavFormatException>(() => reader.ReadFrames(output));
+        Assert.Throws<InvalidOperationException>(() => reader.ReadFrames(output));
     }
 
     [Fact]

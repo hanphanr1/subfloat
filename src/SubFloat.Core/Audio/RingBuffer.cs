@@ -1,6 +1,7 @@
 namespace SubFloat.Core.Audio;
 
 /// <summary>A fixed-capacity FIFO for one owner. Overflow discards the oldest items.</summary>
+/// <remarks>Not thread-safe. Cross-thread capture-to-pipeline handoff must use a bounded drop-oldest channel.</remarks>
 public sealed class RingBuffer<T> where T : unmanaged
 {
     private readonly T[] buffer;
