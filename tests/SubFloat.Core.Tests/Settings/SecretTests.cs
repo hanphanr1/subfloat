@@ -8,6 +8,7 @@ using Xunit;
 
 namespace SubFloat.Core.Tests.Settings;
 
+[Collection(SettingsIoCollection.Name)]
 public sealed class SecretTests : IDisposable
 {
     private const string FixtureValue = "fixture-secret-value-0001";

@@ -5,6 +5,7 @@ using Xunit;
 
 namespace SubFloat.Core.Tests.Settings;
 
+[Collection(SettingsIoCollection.Name)]
 public sealed class SettingsStoreTests : IDisposable
 {
     private readonly TempDirectory _temp = new();

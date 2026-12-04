@@ -5,6 +5,7 @@ using Xunit;
 
 namespace SubFloat.Core.Tests.Settings;
 
+[Collection(SettingsIoCollection.Name)]
 public sealed class SettingsStoreHardeningTests : IDisposable
 {
     private const UnixFileMode Mode0600 = UnixFileMode.UserRead | UnixFileMode.UserWrite;

@@ -10,6 +10,7 @@ namespace SubFloat.Core.Tests.Settings;
 /// kind of damage, is pushed through every write path (Save, ScheduleSave + Flush, the Load write-back, and the
 /// <c>.bad</c> recovery). The placeholder must never appear in any file under the settings directory.
 /// </summary>
+[Collection(SettingsIoCollection.Name)]
 public sealed class SettingsLeakProbeTests : IDisposable
 {
     private const string Marker = "SUBFLOAT_SECRET_PLACEHOLDER_9F3A";
