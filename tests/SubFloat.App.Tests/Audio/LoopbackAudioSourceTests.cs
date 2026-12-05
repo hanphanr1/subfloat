@@ -25,9 +25,12 @@ public sealed class LoopbackAudioSourceTests
         var client = backend.LatestClient!;
         await client.Started.WaitAsync(TestTimeout, token);
 
-        byte[] packet = SyntheticAudioPackets.Sine(format, durationMs: 200, frequencyHz: 1_000, amplitude: 0.5f);
-        clock.AdvanceMs(200);
-        client.Push(packet);
+        byte[] packet1 = SyntheticAudioPackets.Sine(format, durationMs: 100, frequencyHz: 1_000, amplitude: 0.5f, startFrame: 0);
+        byte[] packet2 = SyntheticAudioPackets.Sine(format, durationMs: 100, frequencyHz: 1_000, amplitude: 0.5f, startFrame: 4_800);
+        clock.AdvanceMs(100);
+        client.Push(packet1);
+        clock.AdvanceMs(100);
+        client.Push(packet2);
 
         Assert.True(await moveTask.WaitAsync(TestTimeout, token));
         List<float> collected = [];
@@ -122,22 +125,27 @@ public sealed class LoopbackAudioSourceTests
         // Silence gap [120..580 ms] = samples [1,920..9,280) is pure silence.
         Assert.Equal(0f, SyntheticAudioPackets.Peak(timeline.AsSpan(1_920, 7_360)));
 
-        // Count contiguous silent samples between tone 1 and tone 2 (threshold 1e-4).
-        int gapStart = 1_500;
-        while (gapStart < 1_800 && MathF.Abs(timeline[gapStart]) > 1e-4f)
+        // Find the longest contiguous silent run between tone 1 and tone 2 (threshold 1e-4).
+        int longestSilentRun = 0;
+        int currentRun = 0;
+        for (int i = 1_400; i < 10_000; i++)
         {
-            gapStart++;
+            if (MathF.Abs(timeline[i]) <= 1e-4f)
+            {
+                currentRun++;
+                if (currentRun > longestSilentRun)
+                {
+                    longestSilentRun = currentRun;
+                }
+            }
+            else
+            {
+                currentRun = 0;
+            }
         }
 
-        int gapEnd = gapStart;
-        while (gapEnd < 10_000 && MathF.Abs(timeline[gapEnd]) <= 1e-4f)
-        {
-            gapEnd++;
-        }
-
-        int silentSamples = gapEnd - gapStart;
         // 500 ms at 16 kHz = 8,000 samples (allow ±64 samples = ±4 ms for FIR filter skirts at both edges).
-        Assert.InRange(silentSamples, 7_936, 8_064);
+        Assert.InRange(longestSilentRun, 7_936, 8_064);
 
         // Tone 2 interior [620..680 ms] = samples [9,920..10,880) is loud again.
         Assert.True(SyntheticAudioPackets.Rms(timeline.AsSpan(9_920, 960)) > 0.35f);
@@ -233,13 +241,14 @@ public sealed class LoopbackAudioSourceTests
             MaxGapSynthesis = TimeSpan.FromSeconds(1),
         };
         await using var source = new LoopbackAudioSource(backend, timeProvider: clock, options: options);
-        await using var enumerator = source.ReadFramesAsync(token).GetAsyncEnumerator(token);
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await using var enumerator = source.ReadFramesAsync(runCts.Token).GetAsyncEnumerator(runCts.Token);
 
         var firstMove = enumerator.MoveNextAsync().AsTask();
         await backend.LatestClient!.Started.WaitAsync(TestTimeout, token);
 
         // Simulate a 1-hour system sleep/wake jump.
-        clock.Advance(TimeSpan.FromHours(1));
+        clock.Jump(TimeSpan.FromHours(1));
 
         int frames = 0;
         Assert.True(await firstMove.WaitAsync(TestTimeout, token));
@@ -257,6 +266,10 @@ public sealed class LoopbackAudioSourceTests
         Assert.False(waitingMove.IsCompleted);
         Assert.Equal(50, frames);
         Assert.Equal(50, source.SynthesizedSilenceFrames);
+
+        // Complete the pending MoveNextAsync cleanly before disposing the async enumerator.
+        runCts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waitingMove.WaitAsync(TestTimeout, token));
     }
 
     [Fact]
@@ -555,6 +568,31 @@ public sealed class LoopbackAudioSourceTests
 
         Assert.Equal(0, after - before);
         Assert.True(source.DroppedPackets >= 190);
+    }
+
+    [Fact]
+    public async Task Silent_flag_packet_replaces_stale_driver_bytes_with_zero_silence()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var clock = new ManualAudioClock();
+        var backend = new FakeCaptureBackend();
+        var format = new CaptureWaveFormat(48_000, 2, CaptureSampleEncoding.IeeeFloat32);
+        backend.AddEndpoint("speakers-1", "Speakers", AudioDeviceFlow.Render, format, isDefault: true);
+
+        await using var source = new LoopbackAudioSource(backend, timeProvider: clock);
+        await using var enumerator = source.ReadFramesAsync(token).GetAsyncEnumerator(token);
+
+        var moveTask = enumerator.MoveNextAsync().AsTask();
+        var client = backend.LatestClient!;
+        await client.Started.WaitAsync(TestTimeout, token);
+
+        // Non-zero bytes flagged as AUDCLNT_BUFFERFLAGS_SILENT must output exact silence.
+        byte[] noisyBytes = SyntheticAudioPackets.Sine(format, durationMs: 100, amplitude: 0.9f);
+        clock.AdvanceMs(100);
+        client.Push(noisyBytes, isSilent: true);
+
+        Assert.True(await moveTask.WaitAsync(TestTimeout, token));
+        Assert.Equal(0f, SyntheticAudioPackets.Peak(enumerator.Current.Samples.Span));
     }
 
     [Fact]

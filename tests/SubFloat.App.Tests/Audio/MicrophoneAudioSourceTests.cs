@@ -25,8 +25,10 @@ public sealed class MicrophoneAudioSourceTests
         var client = backend.LatestClient!;
         await client.Started.WaitAsync(TestTimeout, token);
 
-        clock.AdvanceMs(160);
-        client.Push(SyntheticAudioPackets.Sine(format, durationMs: 160, frequencyHz: 1_000, amplitude: 0.5f));
+        clock.AdvanceMs(80);
+        client.Push(SyntheticAudioPackets.Sine(format, durationMs: 80, frequencyHz: 1_000, amplitude: 0.5f, startFrame: 0));
+        clock.AdvanceMs(80);
+        client.Push(SyntheticAudioPackets.Sine(format, durationMs: 80, frequencyHz: 1_000, amplitude: 0.5f, startFrame: 3_840));
 
         List<float> samples = [];
         Assert.True(await firstMove.WaitAsync(TestTimeout, token));

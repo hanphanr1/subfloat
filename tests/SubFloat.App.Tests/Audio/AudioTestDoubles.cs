@@ -93,6 +93,37 @@ internal sealed class ManualAudioClock : TimeProvider
 
     public void AdvanceMs(int milliseconds) => Advance(TimeSpan.FromMilliseconds(milliseconds));
 
+    /// <summary>
+    /// Simulates a monotonic clock jump (such as OS sleep/wake): jumps <see cref="GetUtcNow"/> forward
+    /// in one step and fires each due timer once.
+    /// </summary>
+    public void Jump(TimeSpan duration)
+    {
+        if (duration < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(duration), duration, "Duration cannot be negative.");
+        }
+
+        List<ManualTimer> due = [];
+        lock (gate)
+        {
+            now += duration;
+            foreach (ManualTimer timer in timers)
+            {
+                if (timer.DueAt <= now)
+                {
+                    due.Add(timer);
+                    timer.DueAt = timer.Period == Timeout.InfiniteTimeSpan ? null : now + timer.Period;
+                }
+            }
+        }
+
+        foreach (ManualTimer timer in due)
+        {
+            timer.Fire();
+        }
+    }
+
     private sealed class ManualTimer(ManualAudioClock owner, TimerCallback callback, object? state) : ITimer
     {
         public DateTimeOffset? DueAt { get; set; }
@@ -176,9 +207,9 @@ internal sealed class FakeCaptureClient(string deviceId, CaptureWaveFormat forma
         Interlocked.Increment(ref stopCalls);
     }
 
-    public void Push(ReadOnlySpan<byte> data)
+    public void Push(ReadOnlySpan<byte> data, bool isSilent = false)
     {
-        DataAvailable?.Invoke(data);
+        DataAvailable?.Invoke(data, isSilent);
     }
 
     public void RaiseStopped(Exception? exception = null)
