@@ -1,0 +1,97 @@
+using SubFloat.App.Design;
+using SubFloat.App.Infrastructure.Motion;
+using SubFloat.Core.Settings;
+using Xunit;
+
+namespace SubFloat.App.Tests.Design;
+
+/// <summary>Verifies theme resolution, WCAG contrast maths, and motion policy / reduced-motion rules.</summary>
+public sealed class ThemeAndMotionTests
+{
+    [Theory]
+    [InlineData(ThemePreference.Dark, false, false, ResolvedTheme.Dark)]
+    [InlineData(ThemePreference.Dark, false, true, ResolvedTheme.Dark)]
+    [InlineData(ThemePreference.Light, false, false, ResolvedTheme.Light)]
+    [InlineData(ThemePreference.System, false, false, ResolvedTheme.Dark)]
+    [InlineData(ThemePreference.System, false, true, ResolvedTheme.Light)]
+    [InlineData(ThemePreference.Dark, true, false, ResolvedTheme.HighContrast)]
+    [InlineData(ThemePreference.Light, true, true, ResolvedTheme.HighContrast)]
+    [InlineData(ThemePreference.System, true, true, ResolvedTheme.HighContrast)]
+    public void Theme_resolver_honours_preference_and_high_contrast_override(
+        ThemePreference preference,
+        bool systemHighContrast,
+        bool systemLight,
+        ResolvedTheme expected)
+    {
+        Assert.Equal(expected, ThemeResolver.Resolve(preference, systemHighContrast, systemLight));
+    }
+
+    [Fact]
+    public void Color_contrast_matches_wcag_reference_values()
+    {
+        SrgbColor black = ColorContrast.ParseHex("#000000");
+        SrgbColor white = ColorContrast.ParseHex("#FFFFFF");
+
+        Assert.Equal(21.0, ColorContrast.ContrastRatio(white, black), precision: 2);
+        Assert.Equal(1.0, ColorContrast.ContrastRatio(white, white), precision: 2);
+        Assert.Equal(ColorContrast.ParseHex("#FF8800"), ColorContrast.ParseHex("#F80"));
+    }
+
+    [Fact]
+    public void Motion_policy_keeps_all_durations_under_300ms_and_exit_faster_than_enter()
+    {
+        TimeSpan[] allDurations =
+        [
+            MotionPolicy.Instant,
+            MotionPolicy.ReducedFade,
+            MotionPolicy.Press,
+            MotionPolicy.PopoverEnter,
+            MotionPolicy.PopoverExit,
+            MotionPolicy.PageEnter,
+            MotionPolicy.PageExit,
+            MotionPolicy.DialogEnter,
+            MotionPolicy.DialogExit,
+            MotionPolicy.CaptionEnter,
+            MotionPolicy.CaptionPromote,
+            MotionPolicy.CaptionExit,
+            MotionPolicy.CaptionTailSettle,
+        ];
+
+        Assert.All(allDurations, d => Assert.True(d <= MotionPolicy.MaxAllowedDuration, $"Duration {d} exceeds 300 ms."));
+
+        Assert.True(MotionPolicy.PopoverExit < MotionPolicy.PopoverEnter);
+        Assert.True(MotionPolicy.PageExit < MotionPolicy.PageEnter);
+        Assert.True(MotionPolicy.DialogExit < MotionPolicy.DialogEnter);
+        Assert.True(MotionPolicy.CaptionExit < MotionPolicy.CaptionEnter);
+        Assert.True(MotionPolicy.PageEnter <= TimeSpan.FromMilliseconds(280));
+        Assert.True(MotionPolicy.DialogEnter <= TimeSpan.FromMilliseconds(280));
+    }
+
+    [Fact]
+    public void Motion_policy_respects_reduced_motion_service()
+    {
+        var source = new ToggleAnimationSource { AnimationsEnabled = false };
+        using var reduced = new ReducedMotionService(source, ReducedMotionPreference.System);
+
+        Assert.Equal(TimeSpan.Zero, MotionPolicy.Resolve(MotionPolicy.CaptionEnter, MotionKind.Transform, reduced));
+        Assert.Equal(TimeSpan.FromMilliseconds(80), MotionPolicy.Resolve(MotionPolicy.CaptionEnter, MotionKind.Opacity, reduced));
+        Assert.Equal(TimeSpan.Zero, MotionPolicy.Resolve(MotionPolicy.Instant, MotionKind.Opacity, reduced));
+
+        source.SetEnabled(true);
+        Assert.Equal(MotionPolicy.CaptionEnter, MotionPolicy.Resolve(MotionPolicy.CaptionEnter, MotionKind.Transform, reduced));
+        Assert.Equal(MotionPolicy.CaptionEnter, MotionPolicy.Resolve(MotionPolicy.CaptionEnter, MotionKind.Opacity, reduced));
+    }
+
+    private sealed class ToggleAnimationSource : ISystemAnimationSource
+    {
+        public bool AnimationsEnabled { get; set; }
+
+        public event EventHandler? Changed;
+
+        public void SetEnabled(bool enabled)
+        {
+            AnimationsEnabled = enabled;
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+    }
+}
