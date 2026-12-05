@@ -510,6 +510,30 @@ public sealed class SettingsStoreFollowUpTests : IDisposable
     }
 
     [Fact]
+    public void A_directory_at_the_settings_path_loads_read_only_with_or_without_a_lock_file()
+    {
+        Directory.CreateDirectory(SettingsPath);
+        using SettingsStore store = CreateStore();
+
+        SettingsLoadResult beforeLock = store.Load();
+        Assert.False(File.Exists(store.LockPath));
+        Assert.Throws<IOException>(() => store.Save(new AppSettings()));
+        Assert.True(File.Exists(store.LockPath));
+        SettingsLoadResult afterLock = store.Load();
+
+        foreach (SettingsLoadResult result in new[] { beforeLock, afterLock })
+        {
+            Assert.Equal(SettingsLoadStatus.ReadOnly, result.Status);
+            Assert.True(result.IsReadOnly);
+            Assert.Null(result.Migration);
+            Assert.Equal("A directory occupies the settings file path.", Assert.IsType<IOException>(result.Error).Message);
+        }
+
+        Assert.True(Directory.Exists(SettingsPath));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(SettingsPath));
+    }
+
+    [Fact]
     public void A_save_blocked_by_a_held_lock_waits_one_lock_timeout_and_dispose_does_not_wait_again()
     {
         TimeSpan lockTimeout = TimeSpan.FromMilliseconds(500);

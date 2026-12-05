@@ -300,7 +300,7 @@ public sealed class SettingsStore : IDisposable
         if (file.Error is UnauthorizedAccessException denied && Directory.Exists(FilePath))
         {
             // A directory blocking the destination is an I/O failure. Scheduled writes can retry after it is removed.
-            throw new IOException("A directory occupies the settings file path.", denied);
+            throw DirectoryOccupiesFilePath(denied);
         }
 
         if (file.Version > _migrator.CurrentVersion || (file.Version is null && file.Error is not null))
@@ -316,6 +316,12 @@ public sealed class SettingsStore : IDisposable
     // lock file is always taken, since another store may be creating the settings file right now.
     private SettingsLoadResult LoadUnderFileLock(List<Exception> failures)
     {
+        if (Directory.Exists(FilePath))
+        {
+            // Same result whether or not a save has already created the lock file.
+            return ReadOnlyResult(new AppSettings(), version: null, DirectoryOccupiesFilePath());
+        }
+
         bool createLockFile = File.Exists(FilePath);
         while (true)
         {
@@ -405,6 +411,9 @@ public sealed class SettingsStore : IDisposable
 
         return new SettingsLoadResult(settings, SettingsLoadStatus.ReadOnly, [], Error: error);
     }
+
+    private static IOException DirectoryOccupiesFilePath(Exception? inner = null) =>
+        new("A directory occupies the settings file path.", inner);
 
     private static SettingsFormatException OversizedFileError() =>
         new($"Settings file is larger than {MaxFileBytes} bytes.");
