@@ -3,11 +3,16 @@ namespace SubFloat.Core.Translation.Scheduling;
 /// <summary>A translation for the corresponding live caption or final history entry.</summary>
 public readonly record struct TranslationUpdatedEvent(int SegmentId, string Text, bool IsFinal);
 
-/// <summary>A source-only outcome. Reasons exclude provider exception messages and transcript text.</summary>
-public readonly record struct TranslationUnavailableEvent(int SegmentId, TranslationUnavailableReason Reason);
+/// <summary>
+/// A source-only outcome for either a live partial (<see cref="IsFinal"/> is <see langword="false"/>)
+/// or a final history entry (<see cref="IsFinal"/> is <see langword="true"/>).
+/// Reasons exclude provider exception messages and transcript text.
+/// </summary>
+public readonly record struct TranslationUnavailableEvent(int SegmentId, TranslationUnavailableReason Reason, bool IsFinal);
 
 public enum TranslationUnavailableReason
 {
     ProviderError,
     InvalidOutput,
+    Timeout,
 }
