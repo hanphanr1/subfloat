@@ -280,31 +280,55 @@ public sealed class CaptionPresenterTests
     public void Translation_attaches_to_the_right_segment_including_partials_and_out_of_order_delivery()
     {
         var clock = new ManualTimeProvider();
-        using var presenter = new CaptionPresenter(
+        using var inOrderPresenter = new CaptionPresenter(
             new CaptionPresenterOptions { Mode = CaptionMode.Dual, CellsPerLine = 40, TargetLanguage = "vi" },
             clock);
 
-        presenter.ApplyFinal(new CaptionFinalUpdate(1, "Hello.", TimeSpan.Zero, TimeSpan.FromMilliseconds(500), "en"));
-        presenter.ApplyFinal(new CaptionFinalUpdate(2, "Welcome.", TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(1), "en"));
+        inOrderPresenter.ApplyFinal(new CaptionFinalUpdate(1, "Hello.", TimeSpan.Zero, TimeSpan.FromMilliseconds(500), "en"));
+        inOrderPresenter.ApplyFinal(new CaptionFinalUpdate(2, "Welcome.", TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(1), "en"));
 
         // Partial translation for segment 1 appears as unstable tail.
-        CaptionTranslationResult partial1 = presenter.UpdateTranslation(
+        CaptionTranslationResult partial1 = inOrderPresenter.UpdateTranslation(
             new CaptionTranslationUpdate(1, "Xin", IsFinal: false));
         Assert.Equal(CaptionTranslationDisposition.Displayed, partial1.Disposition);
         Assert.Equal("Xin", partial1.Snapshot.TranslationLines[0].TailText.ToString());
         Assert.True(partial1.Snapshot.TranslationLines[0].CommittedSpan.IsEmpty);
 
-        // Segment 2 arrives before segment 1 finalises.
-        CaptionTranslationResult final2 = presenter.UpdateTranslation(
+        // Segment 1 finalises while still the tail of the translation track.
+        CaptionTranslationResult inOrderFinal1 = inOrderPresenter.UpdateTranslation(
+            new CaptionTranslationUpdate(1, "Xin chào.", IsFinal: true));
+        Assert.Equal(CaptionTranslationDisposition.Displayed, inOrderFinal1.Disposition);
+        Assert.Equal("Xin chào.", inOrderFinal1.Snapshot.TranslationLines[0].Text);
+        Assert.True(inOrderFinal1.Snapshot.TranslationLines[0].TailSpan.IsEmpty);
+
+        // Segment 2 appends cleanly after segment 1.
+        CaptionTranslationResult inOrderFinal2 = inOrderPresenter.UpdateTranslation(
+            new CaptionTranslationUpdate(2, "Chào mừng.", IsFinal: true));
+        Assert.Equal(CaptionTranslationDisposition.Displayed, inOrderFinal2.Disposition);
+        Assert.Equal("Xin chào. Chào mừng.", inOrderFinal2.Snapshot.TranslationLines[0].Text);
+        Assert.True(inOrderFinal2.Snapshot.TranslationLines[0].TailSpan.IsEmpty);
+
+        // Out-of-order: once segment 2 is placed on the translation track, an earlier segment 1 update routes to HistoryOnly without mutating display state.
+        using var outOfOrderPresenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Dual, CellsPerLine = 40, TargetLanguage = "vi" },
+            clock);
+
+        outOfOrderPresenter.ApplyFinal(new CaptionFinalUpdate(1, "Hello.", TimeSpan.Zero, TimeSpan.FromMilliseconds(500), "en"));
+        outOfOrderPresenter.ApplyFinal(new CaptionFinalUpdate(2, "Welcome.", TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(1), "en"));
+
+        Assert.Equal(
+            CaptionTranslationDisposition.Displayed,
+            outOfOrderPresenter.UpdateTranslation(new CaptionTranslationUpdate(1, "Xin", IsFinal: false)).Disposition);
+
+        CaptionTranslationResult final2 = outOfOrderPresenter.UpdateTranslation(
             new CaptionTranslationUpdate(2, "Chào mừng.", IsFinal: true));
         Assert.Equal(CaptionTranslationDisposition.Displayed, final2.Disposition);
+        Assert.Equal("Xin Chào mừng.", final2.Snapshot.TranslationLines[0].Text);
 
-        // Segment 1 finalises and updates segment 1 without losing segment 2.
-        CaptionTranslationResult final1 = presenter.UpdateTranslation(
+        CaptionTranslationResult lateFinal1 = outOfOrderPresenter.UpdateTranslation(
             new CaptionTranslationUpdate(1, "Xin chào.", IsFinal: true));
-        Assert.Equal(CaptionTranslationDisposition.Displayed, final1.Disposition);
-        Assert.Equal("Xin chào. Chào mừng.", final1.Snapshot.TranslationLines[0].Text);
-        Assert.True(final1.Snapshot.TranslationLines[0].TailSpan.IsEmpty);
+        Assert.Equal(CaptionTranslationDisposition.HistoryOnly, lateFinal1.Disposition);
+        Assert.Equal("Xin Chào mừng.", lateFinal1.Snapshot.TranslationLines[0].Text);
     }
 
     [Theory]
@@ -741,6 +765,279 @@ public sealed class CaptionPresenterTests
 
         CaptionPresentationSnapshot dualAgain = presenter.SetMode(CaptionMode.Dual);
         Assert.Equal(t0 + TimeSpan.FromSeconds(6), dualAgain.ExpiresAtUtc);
+    }
+
+    [Fact]
+    public void Out_of_order_and_stale_translations_never_drop_duplicate_or_truncate_visible_text()
+    {
+        var clock = new ManualTimeProvider();
+
+        // Repro 1 (dropped translation): seg 2 partial, then late seg 1 final routes to HistoryOnly without mutating display.
+        using (var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Dual, CellsPerLine = 42, TargetLanguage = "vi" },
+            clock))
+        {
+            presenter.ApplyFinal(new CaptionFinalUpdate(1, "one", TimeSpan.Zero, TimeSpan.FromMilliseconds(300), "en"));
+            presenter.UpdatePartial(new CaptionPartialUpdate(2, "two", string.Empty, "en"));
+
+            CaptionTranslationResult tr2Partial = presenter.UpdateTranslation(new CaptionTranslationUpdate(2, "hai", IsFinal: false));
+            Assert.Equal(CaptionTranslationDisposition.Displayed, tr2Partial.Disposition);
+            Assert.Equal("hai", tr2Partial.Snapshot.TranslationLines[0].Text);
+
+            CaptionTranslationResult tr1Late = presenter.UpdateTranslation(new CaptionTranslationUpdate(1, "mot", IsFinal: true));
+            Assert.Equal(CaptionTranslationDisposition.HistoryOnly, tr1Late.Disposition);
+            Assert.Equal("hai", tr1Late.Snapshot.TranslationLines[0].Text);
+
+            CaptionTranslationResult tr2Next = presenter.UpdateTranslation(new CaptionTranslationUpdate(2, "hai ba", IsFinal: false));
+            Assert.Equal(CaptionTranslationDisposition.Displayed, tr2Next.Disposition);
+            Assert.Equal("hai ba", tr2Next.Snapshot.TranslationLines[0].Text);
+        }
+
+        // Repro 2 (duplicated words): seg 1 shown, seg 3 partial, late seg 2 final -> HistoryOnly, then seg 3 updates must not duplicate words.
+        using (var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Dual, CellsPerLine = 42, TargetLanguage = "vi" },
+            clock))
+        {
+            presenter.ApplyFinal(new CaptionFinalUpdate(1, "zero", TimeSpan.Zero, TimeSpan.FromMilliseconds(200), "en"));
+            Assert.Equal(
+                CaptionTranslationDisposition.Displayed,
+                presenter.UpdateTranslation(new CaptionTranslationUpdate(1, "khong", IsFinal: true)).Disposition);
+
+            presenter.ApplyFinal(new CaptionFinalUpdate(2, "one", TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(400), "en"));
+            presenter.UpdatePartial(new CaptionPartialUpdate(3, "two", string.Empty, "en"));
+
+            CaptionTranslationResult tr3First = presenter.UpdateTranslation(new CaptionTranslationUpdate(3, "hai", IsFinal: false));
+            Assert.Equal(CaptionTranslationDisposition.Displayed, tr3First.Disposition);
+            Assert.Equal("khong hai", tr3First.Snapshot.TranslationLines[0].Text);
+
+            CaptionTranslationResult tr2Late = presenter.UpdateTranslation(new CaptionTranslationUpdate(2, "mot", IsFinal: true));
+            Assert.Equal(CaptionTranslationDisposition.HistoryOnly, tr2Late.Disposition);
+            Assert.Equal("khong hai", tr2Late.Snapshot.TranslationLines[0].Text);
+
+            CaptionTranslationResult tr3Second = presenter.UpdateTranslation(new CaptionTranslationUpdate(3, "hai ba", IsFinal: false));
+            Assert.Equal(CaptionTranslationDisposition.Displayed, tr3Second.Disposition);
+            Assert.Equal("khong hai ba", tr3Second.Snapshot.TranslationLines[0].Text);
+
+            CaptionTranslationResult tr3Final = presenter.UpdateTranslation(new CaptionTranslationUpdate(3, "hai ba bon", IsFinal: true));
+            Assert.Equal(CaptionTranslationDisposition.Displayed, tr3Final.Disposition);
+            Assert.Equal("khong hai ba bon", tr3Final.Snapshot.TranslationLines[0].Text);
+        }
+
+        // Repro 3 (truncated final): stale partial after final must be ignored (not stored, not Displayed), including across resize.
+        using (var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Dual, CellsPerLine = 42, TargetLanguage = "vi" },
+            clock))
+        {
+            presenter.ApplyFinal(new CaptionFinalUpdate(1, "zero", TimeSpan.Zero, TimeSpan.FromMilliseconds(200), "en"));
+            presenter.ApplyFinal(new CaptionFinalUpdate(2, "hello world", TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(500), "en"));
+
+            CaptionTranslationResult tr2Final = presenter.UpdateTranslation(new CaptionTranslationUpdate(2, "xin chao the gioi", IsFinal: true));
+            Assert.Equal(CaptionTranslationDisposition.Displayed, tr2Final.Disposition);
+            Assert.Equal("xin chao the gioi", tr2Final.Snapshot.TranslationLines[0].Text);
+
+            CaptionTranslationResult tr2StalePartial = presenter.UpdateTranslation(new CaptionTranslationUpdate(2, "xin", IsFinal: false));
+            Assert.Equal(CaptionTranslationDisposition.HistoryOnly, tr2StalePartial.Disposition);
+            Assert.Equal("xin chao the gioi", tr2StalePartial.Snapshot.TranslationLines[0].Text);
+
+            CaptionTranslationResult tr1Late = presenter.UpdateTranslation(new CaptionTranslationUpdate(1, "khong", IsFinal: true));
+            Assert.Equal(CaptionTranslationDisposition.HistoryOnly, tr1Late.Disposition);
+            Assert.Equal("xin chao the gioi", tr1Late.Snapshot.TranslationLines[0].Text);
+
+            CaptionPresentationSnapshot resized = presenter.SetCellsPerLine(30);
+            Assert.Equal("xin chao the gioi", resized.TranslationLines[0].Text);
+        }
+    }
+
+    [Fact]
+    public void Long_final_at_narrow_width_and_40_line_burst_display_every_line_in_order()
+    {
+        // Width 20: single 185-char final spanning 11 lines — fresh display starts at line 1 and all 11 lines appear in order.
+        string[] expectedLines11 = Enumerable.Range(1, 11)
+            .Select(i => $"word{i:D2}a word{i:D2}b")
+            .ToArray();
+        string longFinal185 = string.Join(' ', expectedLines11); // 11 * 15 + 10 = 175 chars; pad to >= 185 chars on 11 lines.
+        expectedLines11 = Enumerable.Range(1, 11)
+            .Select(i => $"token{i:D2}a token{i:D2}b")
+            .ToArray();
+        longFinal185 = string.Join(' ', expectedLines11); // 11 * 17 + 10 = 197 chars, each line 17 cells <= 20.
+        Assert.True(longFinal185.Length >= 185);
+
+        var clock20 = new ManualTimeProvider();
+        using (var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Source, CellsPerLine = 20, TargetLanguage = "vi" },
+            clock20))
+        {
+            var seenLines = new List<string>();
+            void RecordVisible(CaptionPresentationSnapshot snap)
+            {
+                foreach (CaptionLine line in snap.SourceLines)
+                {
+                    if (!line.IsEmpty && (seenLines.Count == 0 || seenLines[^1] != line.Text) && !seenLines.Contains(line.Text))
+                    {
+                        seenLines.Add(line.Text);
+                    }
+                }
+            }
+
+            presenter.SnapshotChanged += (_, snap) => RecordVisible(snap);
+            presenter.ApplyFinal(new CaptionFinalUpdate(1, longFinal185, TimeSpan.Zero, TimeSpan.FromSeconds(1), "en"));
+
+            Assert.Equal(expectedLines11[0], presenter.CurrentSnapshot.SourceLines[0].Text);
+            Assert.Equal(expectedLines11[1], presenter.CurrentSnapshot.SourceLines[1].Text);
+
+            for (int step = 0; step < 12; step++)
+            {
+                clock20.Advance(TimeSpan.FromMilliseconds(1_200));
+            }
+
+            Assert.Equal(expectedLines11, seenLines);
+        }
+
+        // Width 8: 40-line burst during a 1.2 s hold — all 40 lines displayed in exact order.
+        string[] burst40 = Enumerable.Range(1, 40)
+            .Select(i => $"ln{i:D2}xx")
+            .ToArray(); // 6 cells each; two words = 13 > 8, so exactly 1 line per word = 40 lines.
+
+        var clock8 = new ManualTimeProvider();
+        using (var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Source, CellsPerLine = 8, TargetLanguage = "vi" },
+            clock8))
+        {
+            var seenLines = new List<string>();
+            presenter.SnapshotChanged += (_, snap) =>
+            {
+                foreach (CaptionLine line in snap.SourceLines)
+                {
+                    if (!line.IsEmpty && !seenLines.Contains(line.Text))
+                    {
+                        seenLines.Add(line.Text);
+                    }
+                }
+            };
+
+            for (int i = 0; i < burst40.Length; i++)
+            {
+                presenter.ApplyFinal(new CaptionFinalUpdate(i + 1, burst40[i], TimeSpan.Zero, TimeSpan.FromMilliseconds(50), "en"));
+            }
+
+            Assert.Equal(burst40[0], presenter.CurrentSnapshot.SourceLines[0].Text);
+            Assert.Equal(burst40[1], presenter.CurrentSnapshot.SourceLines[1].Text);
+
+            for (int step = 0; step < 40; step++)
+            {
+                clock8.Advance(TimeSpan.FromMilliseconds(1_200));
+            }
+
+            Assert.Equal(burst40, seenLines);
+        }
+
+        // Widths 28 and 42 remain unchanged: every line of a multi-line final is displayed in order.
+        foreach (int width in new[] { 28, 42 })
+        {
+            var clock = new ManualTimeProvider();
+            using var presenter = new CaptionPresenter(
+                new CaptionPresenterOptions { Mode = CaptionMode.Source, CellsPerLine = width, TargetLanguage = "vi" },
+                clock);
+
+            string unit = new('w', width - 4);
+            string[] expected = Enumerable.Range(1, 6).Select(i => $"{unit}{i:D2}").ToArray();
+            var seen = new List<string>();
+            presenter.SnapshotChanged += (_, snap) =>
+            {
+                foreach (CaptionLine line in snap.SourceLines)
+                {
+                    if (!line.IsEmpty && !seen.Contains(line.Text))
+                    {
+                        seen.Add(line.Text);
+                    }
+                }
+            };
+
+            presenter.ApplyFinal(new CaptionFinalUpdate(1, string.Join(' ', expected), TimeSpan.Zero, TimeSpan.FromSeconds(1), "en"));
+            for (int step = 0; step < 8; step++)
+            {
+                clock.Advance(TimeSpan.FromMilliseconds(1_200));
+            }
+
+            Assert.Equal(expected, seen);
+        }
+    }
+
+    [Fact]
+    public void Stale_partial_for_older_segment_after_expiry_or_reset_is_ignored_without_translation_request()
+    {
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Dual, CellsPerLine = 30, TargetLanguage = "vi" },
+            clock);
+
+        CaptionSourceUpdateResult seg5 = presenter.ApplyFinal(
+            new CaptionFinalUpdate(5, "newest", TimeSpan.Zero, TimeSpan.FromMilliseconds(500), "en"));
+        Assert.True(seg5.RequiresTranslation);
+        Assert.Equal("newest", seg5.Snapshot.SourceLines[0].Text);
+
+        // Advance past expiry (+3 s), then send a late partial for older segment 3.
+        clock.Advance(TimeSpan.FromSeconds(3));
+        CaptionSourceUpdateResult late3 = presenter.UpdatePartial(
+            new CaptionPartialUpdate(3, "old", string.Empty, "en"));
+        Assert.False(late3.Snapshot.HasVisibleText);
+        Assert.False(late3.RequiresTranslation);
+
+        // A stale partial for already-finalised segment 5 after expiry is also ignored.
+        CaptionSourceUpdateResult late5 = presenter.UpdatePartial(
+            new CaptionPartialUpdate(5, "old five", string.Empty, "en"));
+        Assert.False(late5.Snapshot.HasVisibleText);
+        Assert.False(late5.RequiresTranslation);
+
+        // New segment 8 displays normally; after explicit Reset, older segment 6 is still ignored while segment 9 works.
+        CaptionSourceUpdateResult seg8 = presenter.ApplyFinal(
+            new CaptionFinalUpdate(8, "segment eight", TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(4), "en"));
+        Assert.True(seg8.RequiresTranslation);
+        Assert.Equal("segment eight", seg8.Snapshot.SourceLines[0].Text);
+
+        presenter.Reset();
+        Assert.False(presenter.CurrentSnapshot.HasVisibleText);
+
+        CaptionSourceUpdateResult late6 = presenter.UpdatePartial(
+            new CaptionPartialUpdate(6, "stale after reset", string.Empty, "en"));
+        Assert.False(late6.Snapshot.HasVisibleText);
+        Assert.False(late6.RequiresTranslation);
+
+        CaptionSourceUpdateResult seg9 = presenter.UpdatePartial(
+            new CaptionPartialUpdate(9, "fresh", string.Empty, "en"));
+        Assert.True(seg9.RequiresTranslation);
+        Assert.Equal("fresh", seg9.Snapshot.SourceLines[0].Text);
+    }
+
+    [Fact]
+    public void Resize_during_hold_reanchors_to_first_visible_segment_without_dropping_text()
+    {
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Source, CellsPerLine = 10, TargetLanguage = "vi" },
+            clock);
+
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, "aaaa bbbb", TimeSpan.Zero, TimeSpan.FromMilliseconds(100), "en"));
+        presenter.ApplyFinal(new CaptionFinalUpdate(2, "cccc dddd", TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(200), "en"));
+        presenter.ApplyFinal(new CaptionFinalUpdate(3, "eeee ffff", TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(300), "en"));
+
+        Assert.Equal("aaaa bbbb", presenter.CurrentSnapshot.SourceLines[0].Text);
+        Assert.Equal("cccc dddd", presenter.CurrentSnapshot.SourceLines[1].Text);
+
+        // Resize narrower during the 1.2 s hold: must re-anchor to the first visible segment, not jump to ['eeee' | 'ffff'].
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+        CaptionPresentationSnapshot resized = presenter.SetCellsPerLine(7);
+        Assert.Equal("aaaa", resized.SourceLines[0].Text);
+        Assert.Equal("bbbb", resized.SourceLines[1].Text);
+
+        // Subsequent holds reveal every remaining line in order without dropping visible text.
+        clock.Advance(TimeSpan.FromMilliseconds(1_200));
+        Assert.Equal("cccc", presenter.CurrentSnapshot.SourceLines[0].Text);
+        Assert.Equal("dddd", presenter.CurrentSnapshot.SourceLines[1].Text);
+
+        clock.Advance(TimeSpan.FromMilliseconds(1_200));
+        Assert.Equal("eeee", presenter.CurrentSnapshot.SourceLines[0].Text);
+        Assert.Equal("ffff", presenter.CurrentSnapshot.SourceLines[1].Text);
     }
 
     private sealed class DeferredTimerTimeProvider : TimeProvider

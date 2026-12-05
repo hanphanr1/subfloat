@@ -51,6 +51,14 @@ public sealed class CaptionPresentationAllocationTests
             $"Source-mode presenter allocated {allocated:N0} bytes over {MeasuredIterations:N0} updates (budget {SourceModeBudgetBytes:N0} bytes).");
     }
 
+    private static readonly string[] CyclingTranslations =
+    [
+        "Phụ đề song ngữ trực tiếp ổn định đang chạy",
+        "Phụ đề song ngữ trực tiếp ổn định hiển thị",
+        "Phụ đề song ngữ trực tiếp ổn định mượt mà",
+        "Phụ đề song ngữ trực tiếp ổn định hôm nay",
+    ];
+
     [Fact]
     public void Presenter_10k_live_updates_stay_within_allocation_budget()
     {
@@ -61,20 +69,37 @@ public sealed class CaptionPresentationAllocationTests
 
         const string committed = "Live bilingual captions stay steady on screen while";
         presenter.UpdatePartial(new CaptionPartialUpdate(1, committed, CyclingTails[0], "en"));
-        presenter.UpdateTranslation(new CaptionTranslationUpdate(1, "Phụ đề song ngữ trực tiếp ổn định trên màn hình", IsFinal: true));
+        Assert.Equal(
+            CaptionTranslationDisposition.Displayed,
+            presenter.UpdateTranslation(new CaptionTranslationUpdate(1, CyclingTranslations[0], IsFinal: false)).Disposition);
 
         for (int i = 0; i < WarmupIterations; i++)
         {
             presenter.UpdatePartial(new CaptionPartialUpdate(1, committed, CyclingTails[i & 3], "en"));
+            presenter.UpdateTranslation(new CaptionTranslationUpdate(1, CyclingTranslations[i & 3], IsFinal: false));
         }
 
+        int translationDisplayed = 0;
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < MeasuredIterations; i++)
         {
-            presenter.UpdatePartial(new CaptionPartialUpdate(1, committed, CyclingTails[i & 3], "en"));
+            if ((i & 1) == 0)
+            {
+                presenter.UpdatePartial(new CaptionPartialUpdate(1, committed, CyclingTails[(i >> 1) & 3], "en"));
+            }
+            else
+            {
+                CaptionTranslationResult tr = presenter.UpdateTranslation(
+                    new CaptionTranslationUpdate(1, CyclingTranslations[(i >> 1) & 3], IsFinal: false));
+                if (tr.Disposition == CaptionTranslationDisposition.Displayed)
+                {
+                    translationDisplayed++;
+                }
+            }
         }
 
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(MeasuredIterations / 2, translationDisplayed);
         Assert.True(
             allocated <= DualModeBudgetBytes,
             $"Dual-mode presenter allocated {allocated:N0} bytes over {MeasuredIterations:N0} updates (budget {DualModeBudgetBytes:N0} bytes).");

@@ -256,7 +256,7 @@ public sealed class CaptionLineLayouterPropertyTests
                     string token = vocabulary[rng.Next(vocabulary.Length)];
                     if (!isCharLang)
                     {
-                        string tagged = $"{token}#{++uniqueWordSeq}";
+                        string tagged = $"w{++uniqueWordSeq}#{token}";
                         if (TextUnits.GetCellWidth(tagged) <= cellsPerLine)
                         {
                             token = tagged;
@@ -339,6 +339,230 @@ public sealed class CaptionLineLayouterPropertyTests
                     segmentId++;
                     committedBuilder.Clear();
                     tailBuilder.Clear();
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(31_001, CaptionMode.Dual, 0)]
+    [InlineData(31_002, CaptionMode.Dual, 1_200)]
+    [InlineData(31_003, CaptionMode.Translation, 0)]
+    [InlineData(31_004, CaptionMode.Translation, 1_200)]
+    public void Out_of_order_translations_and_narrow_long_finals_preserve_invariants_in_dual_and_translation_modes(
+        int seed,
+        CaptionMode initialMode,
+        int minDisplayMs)
+    {
+        var rng = new Random(seed);
+
+        for (int trial = 0; trial < 80; trial++)
+        {
+            int cellsPerLine = rng.Next(6, 28);
+            var clock = new ManualTimeProvider();
+            using var presenter = new CaptionPresenter(
+                new CaptionPresenterOptions
+                {
+                    Mode = initialMode,
+                    CellsPerLine = cellsPerLine,
+                    TargetLanguage = "vi",
+                    MinDisplayDuration = TimeSpan.FromMilliseconds(minDisplayMs),
+                },
+                clock);
+
+            var committedTranslationPrefixByLineId = new Dictionary<long, string>();
+            var translationSlotByLineId = new Dictionary<long, int>();
+            var translationLineIdByUniqueWord = new Dictionary<string, long>(StringComparer.Ordinal);
+            var finalizedTranslations = new HashSet<long>();
+            long highestTranslatedSegId = 0;
+            long segmentId = 1;
+            int wordSeq = 0;
+            bool hasDisplayedTranslation = false;
+
+            int steps = rng.Next(14, 34);
+            for (int step = 0; step < steps; step++)
+            {
+                if (rng.Next(0, 3) == 0 && hasDisplayedTranslation)
+                {
+                    clock.Advance(TimeSpan.FromMilliseconds(rng.Next(50, 300)));
+                    if (presenter.CurrentSnapshot.TranslationTransition == CaptionTrackTransition.Expired)
+                    {
+                        hasDisplayedTranslation = false;
+                        committedTranslationPrefixByLineId.Clear();
+                        translationSlotByLineId.Clear();
+                        translationLineIdByUniqueWord.Clear();
+                    }
+                }
+
+                // Emit a source partial or (occasionally long) final so segments are live on screen.
+                if (step == 0 || rng.Next(0, 2) == 0)
+                {
+                    bool sendLongFinal = rng.Next(0, 6) == 0;
+                    int tokenCount = sendLongFinal ? rng.Next(12, 24) : rng.Next(1, 5);
+                    var sb = new StringBuilder();
+                    for (int i = 0; i < tokenCount; i++)
+                    {
+                        AppendToken(sb, EnglishWords[rng.Next(EnglishWords.Length)], isCharLang: false);
+                    }
+
+                    CaptionPresentationSnapshot srcSnap = sendLongFinal || rng.Next(0, 2) == 0
+                        ? presenter.ApplyFinal(new CaptionFinalUpdate(segmentId, sb.ToString(), TimeSpan.Zero, TimeSpan.FromMilliseconds(300), "en")).Snapshot
+                        : presenter.UpdatePartial(new CaptionPartialUpdate(segmentId, sb.ToString(), EnglishWords[rng.Next(EnglishWords.Length)], "en")).Snapshot;
+
+                    AssertModeSlotCounts(srcSnap);
+                    if (hasDisplayedTranslation)
+                    {
+                        Assert.True(srcSnap.HasVisibleText, $"Trial {trial} step {step}: went blank after source update.");
+                    }
+
+                    if (sendLongFinal || rng.Next(0, 2) == 0)
+                    {
+                        segmentId++;
+                    }
+                }
+
+                // Send 1..2 random (often out-of-order or stale) partial/final translations.
+                int trCount = rng.Next(1, 3);
+                for (int t = 0; t < trCount; t++)
+                {
+                    long maxKnown = Math.Max(1, segmentId);
+                    long minPick = Math.Max(1, maxKnown - 3);
+                    long targetSeg = rng.NextInt64(minPick, maxKnown + 1);
+                    bool isFinal = rng.Next(0, 2) == 0;
+
+                    int words = rng.Next(1, 5);
+                    var tb = new StringBuilder();
+                    for (int w = 0; w < words; w++)
+                    {
+                        string token = $"t{++wordSeq}";
+                        AppendToken(tb, token, isCharLang: false);
+                    }
+
+                    string text = tb.ToString();
+                    CaptionTranslationResult res = presenter.UpdateTranslation(
+                        new CaptionTranslationUpdate(targetSeg, text, isFinal));
+
+                    AssertModeSlotCounts(res.Snapshot);
+
+                    // Stale partial/final for an already-final translation or out-of-order earlier segment must NEVER report Displayed.
+                    if (finalizedTranslations.Contains(targetSeg) || targetSeg < highestTranslatedSegId)
+                    {
+                        Assert.NotEqual(CaptionTranslationDisposition.Displayed, res.Disposition);
+                    }
+
+                    if (res.Disposition == CaptionTranslationDisposition.Displayed)
+                    {
+                        hasDisplayedTranslation = true;
+                        highestTranslatedSegId = Math.Max(highestTranslatedSegId, targetSeg);
+                        if (isFinal)
+                        {
+                            finalizedTranslations.Add(targetSeg);
+                        }
+                    }
+
+                    if (hasDisplayedTranslation)
+                    {
+                        Assert.True(
+                            res.Snapshot.HasVisibleText,
+                            $"Trial {trial} step {step} (seed {seed}): Translation/Dual output went blank.");
+                        Assert.True(
+                            !res.Snapshot.TranslationLines[0].IsEmpty || !res.Snapshot.TranslationLines[1].IsEmpty,
+                            $"Trial {trial} step {step} (seed {seed}): translation track went blank.");
+                    }
+
+                    AssertTranslationLineInvariants(
+                        res.Snapshot.TranslationLines,
+                        cellsPerLine,
+                        trial,
+                        step,
+                        committedTranslationPrefixByLineId,
+                        translationSlotByLineId,
+                        translationLineIdByUniqueWord);
+                }
+
+                // Occasionally resize and assert translation track does not go blank or corrupt.
+                if (rng.Next(0, 12) == 0 && hasDisplayedTranslation)
+                {
+                    cellsPerLine = rng.Next(6, 30);
+                    CaptionPresentationSnapshot resized = presenter.SetCellsPerLine(cellsPerLine);
+                    committedTranslationPrefixByLineId.Clear();
+                    translationSlotByLineId.Clear();
+                    translationLineIdByUniqueWord.Clear();
+                    AssertModeSlotCounts(resized);
+                    Assert.True(resized.HasVisibleText, $"Trial {trial} step {step}: blank after resize to {cellsPerLine}.");
+                }
+            }
+        }
+    }
+
+    private static void AssertTranslationLineInvariants(
+        System.Collections.Immutable.ImmutableArray<CaptionLine> lines,
+        int cellsPerLine,
+        int trial,
+        int step,
+        Dictionary<long, string> committedPrefixByLineId,
+        Dictionary<long, int> slotByLineId,
+        Dictionary<string, long> lineIdByUniqueWord)
+    {
+        var seenWordsInSnapshot = new HashSet<string>(StringComparer.Ordinal);
+        for (int slot = 0; slot < lines.Length; slot++)
+        {
+            CaptionLine line = lines[slot];
+            Assert.Equal(0, line.CommittedSpan.Start);
+            Assert.Equal(line.CommittedSpan.End, line.TailSpan.Start);
+            Assert.Equal(line.Text.Length, line.TailSpan.End);
+
+            if (line.IsEmpty)
+            {
+                continue;
+            }
+
+            Assert.True(
+                line.CellWidth <= cellsPerLine,
+                $"Trial {trial} step {step}: translation line '{line.Text}' width {line.CellWidth} exceeded {cellsPerLine}.");
+            Assert.Equal(TextUnits.GetCellWidth(line.Text), line.CellWidth);
+
+            // Unique tokens within the visible translation snapshot must never repeat/duplicate.
+            foreach (string word in line.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                Assert.True(
+                    seenWordsInSnapshot.Add(word),
+                    $"Trial {trial} step {step}: duplicate translation token '{word}' in visible lines.");
+            }
+
+            if (slotByLineId.TryGetValue(line.LineId, out int previousSlot))
+            {
+                Assert.True(
+                    slot <= previousSlot,
+                    $"Trial {trial} step {step}: translation line {line.LineId} moved backward from slot {previousSlot} to slot {slot}.");
+            }
+
+            slotByLineId[line.LineId] = slot;
+
+            string committedOnLine = line.CommittedText.ToString();
+            if (committedOnLine.Length > 0)
+            {
+                if (committedPrefixByLineId.TryGetValue(line.LineId, out string? previousCommitted))
+                {
+                    Assert.True(
+                        committedOnLine.StartsWith(previousCommitted, StringComparison.Ordinal),
+                        $"Trial {trial} step {step}: translation committed text on line {line.LineId} disappeared/retracted from '{previousCommitted}' to '{committedOnLine}'.");
+                }
+
+                committedPrefixByLineId[line.LineId] = committedOnLine;
+
+                foreach (string word in committedOnLine.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (lineIdByUniqueWord.TryGetValue(word, out long expectedLineId))
+                    {
+                        Assert.True(
+                            expectedLineId == line.LineId,
+                            $"Trial {trial} step {step}: committed translation token '{word}' moved from line {expectedLineId} to line {line.LineId}.");
+                    }
+                    else
+                    {
+                        lineIdByUniqueWord[word] = line.LineId;
+                    }
                 }
             }
         }
