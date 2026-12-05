@@ -251,6 +251,10 @@ internal sealed class PipelineProbe : IDisposable
 
     public static string TranslationText(CaptionPresentationSnapshot snapshot) => Join(snapshot.TranslationLines);
 
+    /// <summary>Matches a snapshot showing exactly <paramref name="text"/> as committed source text.</summary>
+    public static Func<CaptionPresentationSnapshot, bool> IsFinal(string text) => snapshot =>
+        SourceText(snapshot) == text && snapshot.SourceLines.All(line => line.TailSpan.IsEmpty);
+
     /// <summary>Returns the first snapshot at or after index <paramref name="from"/> that matches, waiting if needed.</summary>
     public Task<CaptionPresentationSnapshot> SnapshotAsync(Func<CaptionPresentationSnapshot, bool> match, int from = 0) =>
         WaitAsync(() => snapshots.Skip(from).FirstOrDefault(match), match, null);

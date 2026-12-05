@@ -31,10 +31,12 @@ public sealed class CaptionPipelineTests
         await pipeline.StartAsync(source, "demo");
         Assert.Equal(new CaptionPipelineState(CaptionPipelineStatus.Silence), pipeline.State);
         Assert.Equal(CaptionPillKind.Listening, pipeline.Presenter.CurrentSnapshot.Pill.Kind);
-        Speech.Utterance(source);
+        source.Push(Speech.Tone(1_000));
 
+        // The first partial is all unstable tail; the endpoint then finalises it.
         await probe.SnapshotAsync(snapshot => PipelineProbe.SourceText(snapshot) == ScriptedTranscriber.QuietText &&
             snapshot.SourceLines.Any(line => !line.TailSpan.IsEmpty));
+        source.Push(Speech.Silence(600));
         var translated = await probe.TranslationAsync(QuietTranslation);
         Assert.Equal(ScriptedTranscriber.QuietText, PipelineProbe.SourceText(translated));
         Assert.All(translated.SourceLines.Where(line => !line.IsEmpty), line => Assert.True(line.TailSpan.IsEmpty));
@@ -92,6 +94,7 @@ public sealed class CaptionPipelineTests
 
         await pipeline.StartAsync(source);
         Speech.Utterance(source, Speech.Quiet);
+        await probe.SnapshotAsync(PipelineProbe.IsFinal(ScriptedTranscriber.QuietText));
         Speech.Utterance(source, Speech.Loud);
         await probe.TranslationAsync(LoudTranslation);
         firstGate.SetResult();
@@ -144,8 +147,9 @@ public sealed class CaptionPipelineTests
         Assert.Equal(decodes, transcriber.Calls);
         Assert.Equal(CaptionPipelineStatus.Paused, pipeline.State.Status);
 
+        int paused = probe.StateCount;
         await pipeline.ResumeAsync();
-        Assert.Equal(CaptionPipelineStatus.Silence, pipeline.State.Status);
+        await probe.StatusAsync(CaptionPipelineStatus.Silence, paused);
         Assert.Equal(2, pipeline.RunningLoops);
         await probe.TranslationAsync(LoudTranslation);
         Assert.Equal(2, source.Enumerations);
@@ -261,12 +265,14 @@ public sealed class CaptionPipelineTests
         Assert.Equal(nameof(CaptionPipelineError.TranscriptionFailed), (await probe.SnapshotAsync(snapshot =>
             snapshot.Pill.Kind == CaptionPillKind.Error)).Pill.ReasonCode);
 
+        // At least 600 ms of the first utterance was consumed, so one more second stays within the 2 s audio queue.
         transcriber.Failure = null;
         int mark = probe.StateCount;
-        Speech.Utterance(source, Speech.Loud);
+        source.Push(Speech.Tone(1_000, Speech.Loud));
         await probe.SourceAsync(ScriptedTranscriber.LoudText);
         var recovered = await probe.StateAsync(state => state.Error == CaptionPipelineError.None, mark);
         Assert.Equal(CaptionPipelineStatus.Listening, recovered.Status);
+        source.Push(Speech.Silence(600));
         Assert.Equal(CaptionPipelineError.None, (await probe.StatusAsync(CaptionPipelineStatus.Silence, mark)).Error);
     }
 
