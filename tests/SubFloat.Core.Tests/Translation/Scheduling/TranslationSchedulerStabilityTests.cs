@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 using SubFloat.Core.Tests.Settings;
 using SubFloat.Core.Translation.Primitives;
+using SubFloat.Core.Translation.Scheduling;
 using Xunit;
 
 namespace SubFloat.Core.Tests.Translation.Scheduling;
@@ -150,6 +151,121 @@ public sealed class TranslationSchedulerStabilityTests
         Assert.Equal(0, probe.Clock.ActiveTimers);
         Assert.Equal(0, providerClock.ActiveTimers);
         Assert.False(probe.HasNotice);
+    }
+
+    [Theory]
+    [InlineData(TranslatorKind.Local, 1, 4711)]
+    [InlineData(TranslatorKind.Local, 1, 90210)]
+    [InlineData(TranslatorKind.Remote, 2, 4711)]
+    [InlineData(TranslatorKind.Remote, 2, 90210)]
+    public async Task Randomised_token_ignoring_slow_provider_never_exceeds_concurrency_and_resolves_every_final(
+        TranslatorKind kind, int concurrency, int seed)
+    {
+        const int count = 40;
+        const int deadlineMs = 1_000;
+        var random = new Random(seed);
+        var delays = new Dictionary<string, int>();
+        for (int id = 1; id <= count + 1; id++)
+        {
+            delays[$"final {id}"] = RandomDelay();
+            delays[$"partial words for {id}"] = RandomDelay();
+        }
+
+        int inFlight = 0;
+        int peak = 0;
+        var providerClock = new FakeProviderClock();
+        await using var probe = new SchedulerProbe(kind, gate: async (request, _) =>
+        {
+            int current = Interlocked.Increment(ref inFlight);
+            int observed = Volatile.Read(ref peak);
+            while (current > observed && Interlocked.CompareExchange(ref peak, current, observed) != observed)
+            {
+                observed = Volatile.Read(ref peak);
+            }
+
+            try
+            {
+                // Ignores its token: a timed-out call keeps running until its scripted delay passes.
+                await Task.Delay(TimeSpan.FromMilliseconds(delays[request.SourceText]), providerClock);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref inFlight);
+            }
+        }, requestDeadline: TimeSpan.FromMilliseconds(deadlineMs));
+
+        var outcomes = new Dictionary<int, SchedulerProbe.Notice>();
+        int submitted = 0;
+        int steps = 0;
+        while (outcomes.Count < count)
+        {
+            Assert.True(++steps < 20_000, $"No progress: {outcomes.Count}/{count} finals resolved.");
+            if (submitted < count && random.Next(8) == 0)
+            {
+                submitted++;
+                probe.Final(submitted, $"final {submitted}");
+                if (random.Next(2) == 0)
+                {
+                    // A live partial for the next segment races the remaining finals for the slots.
+                    probe.Partial(submitted + 1, $"partial words for {submitted + 1}");
+                }
+            }
+
+            bool progressed = false;
+            while (probe.HasNotice)
+            {
+                progressed = true;
+                var notice = await probe.Next();
+                if (notice.IsFinal)
+                {
+                    Assert.True(outcomes.TryAdd(notice.Id, notice), $"Duplicate final outcome for segment {notice.Id}");
+                    Assert.True(notice.Text is not null || notice.Reason is TranslationUnavailableReason.Timeout
+                        or TranslationUnavailableReason.Stalled, $"Unexpected outcome {notice}");
+                }
+                else
+                {
+                    Assert.DoesNotContain(notice.Id, outcomes.Keys);
+                }
+            }
+
+            Assert.InRange(Volatile.Read(ref peak), 0, concurrency);
+            if (!progressed && submitted == count)
+            {
+                await Task.Delay(1, TestContext.Current.CancellationToken);
+            }
+            else
+            {
+                await Task.Yield();
+            }
+
+            int step = random.Next(1, 120);
+            providerClock.Advance(step);
+            probe.Clock.Advance(step);
+        }
+
+        Task drained = probe.Scheduler.WhenProviderCallsDrained();
+        for (int i = 0; i < 2_000 && !drained.IsCompleted; i++)
+        {
+            await Task.Yield();
+            providerClock.Advance(100);
+            probe.Clock.Advance(100);
+        }
+
+        await SchedulerProbe.Within(drained);
+        await SchedulerProbe.Within(probe.Scheduler.StopAsync());
+        Assert.InRange(Volatile.Read(ref peak), 1, concurrency);
+        Assert.Contains(outcomes.Values, notice => notice.Text is not null);
+        Assert.Contains(outcomes.Values, notice => notice.Reason == TranslationUnavailableReason.Timeout);
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+        Assert.Equal(0, providerClock.ActiveTimers);
+        Assert.False(probe.HasNotice);
+
+        int RandomDelay() => random.Next(20) switch
+        {
+            < 14 => random.Next(20, 800),
+            < 19 => random.Next(deadlineMs - 100, deadlineMs + 600),
+            _ => 5 * deadlineMs,
+        };
     }
 
     [Fact]
