@@ -19,19 +19,28 @@ public sealed partial class TrayIconGeometryTests
     public void All_tray_state_icons_in_xaml_exist_and_have_pairwise_distinct_geometry()
     {
         XDocument iconsDoc = XDocument.Load(Path.Combine(DesignTestPaths.DesignDir, "Icons.xaml"));
-        var signatures = new Dictionary<TrayIconKind, string>();
+        var darkSignatures = new Dictionary<TrayIconKind, string>();
+        var lightSignatures = new Dictionary<TrayIconKind, string>();
 
         foreach (TrayIconKind kind in TrayIconCatalog.All)
         {
-            string key = TrayIconCatalog.GetResourceKey(kind);
-            XElement? resource = iconsDoc.Root!.Elements()
-                .FirstOrDefault(e => string.Equals(e.Attribute(Xaml + "Key")?.Value, key, StringComparison.Ordinal));
+            string darkKey = TrayIconCatalog.GetResourceKey(kind, lightTaskbar: false);
+            XElement? darkResource = iconsDoc.Root!.Elements()
+                .FirstOrDefault(e => string.Equals(e.Attribute(Xaml + "Key")?.Value, darkKey, StringComparison.Ordinal));
+            Assert.True(darkResource is not null, $"Icons.xaml is missing dark-taskbar tray icon resource '{darkKey}'.");
 
-            Assert.True(resource is not null, $"Icons.xaml is missing tray icon resource '{key}'.");
+            string darkSignature = ExtractXamlGeometrySignature(darkResource!);
+            Assert.False(string.IsNullOrWhiteSpace(darkSignature), $"Tray icon '{darkKey}' has empty vector geometry.");
+            darkSignatures[kind] = darkSignature;
 
-            string geometrySignature = ExtractXamlGeometrySignature(resource!);
-            Assert.False(string.IsNullOrWhiteSpace(geometrySignature), $"Tray icon '{key}' has empty vector geometry.");
-            signatures[kind] = geometrySignature;
+            string lightKey = TrayIconCatalog.GetResourceKey(kind, lightTaskbar: true);
+            XElement? lightResource = iconsDoc.Root!.Elements()
+                .FirstOrDefault(e => string.Equals(e.Attribute(Xaml + "Key")?.Value, lightKey, StringComparison.Ordinal));
+            Assert.True(lightResource is not null, $"Icons.xaml is missing light-taskbar tray icon resource '{lightKey}'.");
+
+            string lightSignature = ExtractXamlGeometrySignature(lightResource!);
+            Assert.Equal(darkSignature, lightSignature);
+            lightSignatures[kind] = lightSignature;
         }
 
         // Every pair of tray states must differ in geometry alone (stripping all brushes/colours).
@@ -40,9 +49,8 @@ public sealed partial class TrayIconGeometryTests
         {
             for (int j = i + 1; j < kinds.Length; j++)
             {
-                Assert.NotEqual(
-                    signatures[kinds[i]],
-                    signatures[kinds[j]]);
+                Assert.NotEqual(darkSignatures[kinds[i]], darkSignatures[kinds[j]]);
+                Assert.NotEqual(lightSignatures[kinds[i]], lightSignatures[kinds[j]]);
             }
         }
     }

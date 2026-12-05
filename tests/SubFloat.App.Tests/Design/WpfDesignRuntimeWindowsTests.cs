@@ -1,6 +1,7 @@
 using System.IO;
 using System.IO.Packaging;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using SubFloat.App.Design;
@@ -28,6 +29,65 @@ public sealed class WpfDesignRuntimeWindowsTests
         {
             EnsurePackScheme();
 
+            var initialThemesDict = new ThemesDictionary { Theme = ApplicationTheme.Dark };
+            var root = new ResourceDictionary();
+            root.MergedDictionaries.Add(initialThemesDict);
+            root.MergedDictionaries.Add(new ControlsDictionary());
+            root.MergedDictionaries.Add(new ResourceDictionary { Source = ThemeManager.GetPackUri("Design/Tokens.Dark.xaml") });
+            root.MergedDictionaries.Add(new ResourceDictionary { Source = ThemeManager.GetPackUri("Design/Typography.xaml") });
+            root.MergedDictionaries.Add(new ResourceDictionary { Source = ThemeManager.GetPackUri("Design/Layout.xaml") });
+            root.MergedDictionaries.Add(new ResourceDictionary { Source = ThemeManager.GetPackUri("Design/Motion.xaml") });
+            root.MergedDictionaries.Add(new ResourceDictionary { Source = ThemeManager.GetPackUri("Design/Icons.xaml") });
+            root.MergedDictionaries.Add(new ResourceDictionary { Source = ThemeManager.GetPackUri("Design/Controls.xaml") });
+
+            // Host root on a Grid with a DynamicResource consumer to prove live brush updates on theme switch.
+            var host = new Grid { Resources = root };
+            var surfaceConsumer = new Border();
+            surfaceConsumer.SetResourceReference(Border.BackgroundProperty, DesignTokenKeys.Brushes.Background);
+            host.Children.Add(surfaceConsumer);
+
+            Assert.Equal(Color.FromRgb(0x12, 0x12, 0x14), Assert.IsType<Color>(root[DesignTokenKeys.Colors.Background]));
+            Assert.Equal(Color.FromRgb(0xF2, 0xB8, 0x4B), Assert.IsType<Color>(root[DesignTokenKeys.Colors.Accent]));
+            Assert.Equal(Color.FromRgb(0x12, 0x12, 0x14), Assert.IsType<SolidColorBrush>(surfaceConsumer.Background).Color);
+            Assert.True(Assert.IsType<SolidColorBrush>(root[DesignTokenKeys.Brushes.Accent]).IsFrozen);
+            Assert.True(Assert.IsType<DrawingImage>(root[DesignTokenKeys.Icons.App]).IsFrozen);
+            Assert.True(Assert.IsType<DrawingImage>(root[DesignTokenKeys.Icons.TrayListening]).IsFrozen);
+            Assert.True(Assert.IsType<DrawingImage>(root[DesignTokenKeys.Icons.TrayLightListening]).IsFrozen);
+
+            int countBefore = root.MergedDictionaries.Count;
+            ThemeManager.ApplyTo(root, ResolvedTheme.Light);
+            Assert.Equal(countBefore, root.MergedDictionaries.Count);
+            ThemesDictionary lightThemesDict = Assert.IsType<ThemesDictionary>(root.MergedDictionaries[0]);
+            Assert.NotSame(initialThemesDict, lightThemesDict);
+            Assert.Contains("Light", lightThemesDict.Source?.OriginalString ?? "", StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(Color.FromRgb(0xFA, 0xFA, 0xFA), Assert.IsType<Color>(root[DesignTokenKeys.Colors.Background]));
+            Assert.Equal(Color.FromRgb(0x8A, 0x5A, 0x00), Assert.IsType<Color>(root[DesignTokenKeys.Colors.Accent]));
+            Assert.Equal(Color.FromRgb(0xFA, 0xFA, 0xFA), Assert.IsType<SolidColorBrush>(surfaceConsumer.Background).Color);
+
+            ThemeManager.ApplyTo(root, ResolvedTheme.HighContrast);
+            Assert.Equal(countBefore, root.MergedDictionaries.Count);
+            ThemesDictionary hcThemesDict = Assert.IsType<ThemesDictionary>(root.MergedDictionaries[0]);
+            Assert.NotSame(lightThemesDict, hcThemesDict);
+            Assert.Contains("HighContrast", hcThemesDict.Source?.OriginalString ?? "", StringComparison.OrdinalIgnoreCase);
+            Assert.IsType<SolidColorBrush>(root[DesignTokenKeys.Brushes.Background]);
+
+            ThemeManager.ApplyTo(root, ResolvedTheme.Dark);
+            Assert.Equal(countBefore, root.MergedDictionaries.Count);
+            ThemesDictionary darkThemesDict = Assert.IsType<ThemesDictionary>(root.MergedDictionaries[0]);
+            Assert.NotSame(hcThemesDict, darkThemesDict);
+            Assert.Contains("Dark", darkThemesDict.Source?.OriginalString ?? "", StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(Color.FromRgb(0x12, 0x12, 0x14), Assert.IsType<Color>(root[DesignTokenKeys.Colors.Background]));
+            Assert.Equal(Color.FromRgb(0x12, 0x12, 0x14), Assert.IsType<SolidColorBrush>(surfaceConsumer.Background).Color);
+        });
+    }
+
+    [Fact]
+    public void All_control_and_typography_styles_resolve_apply_template_and_measure_cleanly()
+    {
+        RunOnSta(() =>
+        {
+            EnsurePackScheme();
+
             var root = new ResourceDictionary();
             root.MergedDictionaries.Add(new ThemesDictionary { Theme = ApplicationTheme.Dark });
             root.MergedDictionaries.Add(new ControlsDictionary());
@@ -38,25 +98,63 @@ public sealed class WpfDesignRuntimeWindowsTests
             root.MergedDictionaries.Add(new ResourceDictionary { Source = ThemeManager.GetPackUri("Design/Icons.xaml") });
             root.MergedDictionaries.Add(new ResourceDictionary { Source = ThemeManager.GetPackUri("Design/Controls.xaml") });
 
-            Assert.Equal(Color.FromRgb(0x12, 0x12, 0x14), Assert.IsType<Color>(root[DesignTokenKeys.Colors.Background]));
-            Assert.Equal(Color.FromRgb(0xF2, 0xB8, 0x4B), Assert.IsType<Color>(root[DesignTokenKeys.Colors.Accent]));
-            Assert.True(Assert.IsType<SolidColorBrush>(root[DesignTokenKeys.Brushes.Accent]).IsFrozen);
-            Assert.True(Assert.IsType<DrawingImage>(root[DesignTokenKeys.Icons.App]).IsFrozen);
-            Assert.True(Assert.IsType<DrawingImage>(root[DesignTokenKeys.Icons.TrayListening]).IsFrozen);
+            var panel = new Grid { Resources = root };
+            var available = new Size(320, 80);
 
-            int countBefore = root.MergedDictionaries.Count;
-            ThemeManager.ApplyTo(root, ResolvedTheme.Light);
-            Assert.Equal(countBefore, root.MergedDictionaries.Count);
-            Assert.Equal(Color.FromRgb(0xFA, 0xFA, 0xFA), Assert.IsType<Color>(root[DesignTokenKeys.Colors.Background]));
-            Assert.Equal(Color.FromRgb(0x8A, 0x5A, 0x00), Assert.IsType<Color>(root[DesignTokenKeys.Colors.Accent]));
+            (string StyleKey, FrameworkElement Element)[] cases =
+            [
+                ("SubFloat.Button.Primary", new Button { Content = "Tải mô hình" }),
+                ("SubFloat.Button.Secondary", new Button { Content = "Khóa vị trí" }),
+                ("SubFloat.Button.Ghost", new Button { Content = "Đổi phím tắt" }),
+                ("SubFloat.Button.Destructive", new Button { Content = "Xóa lịch sử" }),
+                ("SubFloat.Border.Card", new Border()),
+                ("SubFloat.Border.Elevated", new Border()),
+                ("SubFloat.Border.Popover", new Border()),
+                ("SubFloat.Border.Dialog", new Border()),
+                ("SubFloat.Border.Chip", new Border()),
+                ("SubFloat.Border.StatusPill", new Border()),
+                ("SubFloat.Border.CaptionPlate", new Border()),
+                ("SubFloat.TextBox", new TextBox { Text = "Tiếng Việt" }),
+                ("SubFloat.ListBoxItem.Row", new ListBoxItem { Content = "Hàng cài đặt" }),
+                ("SubFloat.ListBoxItem.Nav", new ListBoxItem { Content = "Lịch sử" }),
+                ("SubFloat.Separator", new Separator()),
+                ("Text.Base", new TextBlock { Text = "Base" }),
+                ("Text.Caption", new TextBlock { Text = "Caption" }),
+                ("Text.CaptionMuted", new TextBlock { Text = "Muted" }),
+                ("Text.Body", new TextBlock { Text = "Body" }),
+                ("Text.BodyStrong", new TextBlock { Text = "BodyStrong" }),
+                ("Text.Muted", new TextBlock { Text = "Muted" }),
+                ("Text.Tabular", new TextBlock { Text = "128 ms" }),
+                ("Text.TabularMuted", new TextBlock { Text = "42%" }),
+                ("Text.Subtitle", new TextBlock { Text = "Subtitle" }),
+                ("Text.Title", new TextBlock { Text = "Title" }),
+                ("Text.Display", new TextBlock { Text = "Display" }),
+                ("Text.Caption.Translation", new TextBlock { Text = "Phụ đề tiếng Việt" }),
+                ("Text.Caption.Source", new TextBlock { Text = "English source" }),
+            ];
 
-            ThemeManager.ApplyTo(root, ResolvedTheme.HighContrast);
-            Assert.Equal(countBefore, root.MergedDictionaries.Count);
-            Assert.IsType<SolidColorBrush>(root[DesignTokenKeys.Brushes.Background]);
+            foreach ((string key, FrameworkElement element) in cases)
+            {
+                Style style = Assert.IsType<Style>(root[key]);
+                element.Style = style;
+                panel.Children.Add(element);
+                if (element is Control control)
+                {
+                    Assert.True(control.ApplyTemplate(), $"Control style '{key}' failed ApplyTemplate().");
+                }
 
-            ThemeManager.ApplyTo(root, ResolvedTheme.Dark);
-            Assert.Equal(countBefore, root.MergedDictionaries.Count);
-            Assert.Equal(Color.FromRgb(0x12, 0x12, 0x14), Assert.IsType<Color>(root[DesignTokenKeys.Colors.Background]));
+                element.Measure(available);
+                Assert.False(double.IsNaN(element.DesiredSize.Width));
+                Assert.False(double.IsNaN(element.DesiredSize.Height));
+            }
+
+            // Verify FocusVisual.Accent renders an outer 2 px ring outside primary button bounds (MAJOR-2).
+            Style focusStyle = Assert.IsType<Style>(root["FocusVisual.Accent"]);
+            Setter templateSetter = Assert.Single(focusStyle.Setters.OfType<Setter>(), s => s.Property == Control.TemplateProperty);
+            ControlTemplate focusTemplate = Assert.IsType<ControlTemplate>(templateSetter.Value);
+            Border focusRing = Assert.IsType<Border>(focusTemplate.LoadContent());
+            Assert.True(focusRing.Margin.Left < 0 && focusRing.Margin.Top < 0 && focusRing.Margin.Right < 0 && focusRing.Margin.Bottom < 0);
+            Assert.Equal(new Thickness(2), focusRing.BorderThickness);
         });
     }
 

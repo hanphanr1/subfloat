@@ -97,6 +97,8 @@ public sealed class DesignTokenContractTests
 
         Assert.True(ColorContrast.ContrastRatio(dark[DesignTokenKeys.Colors.Accent], dark[DesignTokenKeys.Colors.Surface]) >= 9.8);
         Assert.True(ColorContrast.ContrastRatio(dark[DesignTokenKeys.Colors.AccentForeground], dark[DesignTokenKeys.Colors.Accent]) >= ColorContrast.MinimumTextContrast);
+        Assert.True(ColorContrast.ContrastRatio(dark[DesignTokenKeys.Colors.AccentForeground], dark[DesignTokenKeys.Colors.AccentHover]) >= ColorContrast.MinimumTextContrast);
+        Assert.True(ColorContrast.ContrastRatio(dark[DesignTokenKeys.Colors.AccentForeground], dark[DesignTokenKeys.Colors.AccentPressed]) >= ColorContrast.MinimumTextContrast);
 
         Assert.True(ColorContrast.ContrastRatio(dark[DesignTokenKeys.Colors.Success], dark[DesignTokenKeys.Colors.Surface]) >= ColorContrast.MinimumTextContrast);
         Assert.True(ColorContrast.ContrastRatio(dark[DesignTokenKeys.Colors.Warning], dark[DesignTokenKeys.Colors.Surface]) >= ColorContrast.MinimumTextContrast);
@@ -112,6 +114,8 @@ public sealed class DesignTokenContractTests
         Assert.True(ColorContrast.ContrastRatio(light[DesignTokenKeys.Colors.Accent], light[DesignTokenKeys.Colors.Background]) >= 5.6);
         Assert.True(ColorContrast.ContrastRatio(light[DesignTokenKeys.Colors.Accent], light[DesignTokenKeys.Colors.Surface]) >= 5.6);
         Assert.True(ColorContrast.ContrastRatio(light[DesignTokenKeys.Colors.AccentForeground], light[DesignTokenKeys.Colors.Accent]) >= ColorContrast.MinimumTextContrast);
+        Assert.True(ColorContrast.ContrastRatio(light[DesignTokenKeys.Colors.AccentForeground], light[DesignTokenKeys.Colors.AccentHover]) >= ColorContrast.MinimumTextContrast);
+        Assert.True(ColorContrast.ContrastRatio(light[DesignTokenKeys.Colors.AccentForeground], light[DesignTokenKeys.Colors.AccentPressed]) >= ColorContrast.MinimumTextContrast);
 
         Assert.True(ColorContrast.ContrastRatio(light[DesignTokenKeys.Colors.Success], light[DesignTokenKeys.Colors.Surface]) >= ColorContrast.MinimumTextContrast);
         Assert.True(ColorContrast.ContrastRatio(light[DesignTokenKeys.Colors.Warning], light[DesignTokenKeys.Colors.Surface]) >= ColorContrast.MinimumTextContrast);
@@ -158,6 +162,10 @@ public sealed class DesignTokenContractTests
 
             Assert.InRange(accentHue, 35.0, 45.0);
             Assert.True(accentSat >= 0.65, $"{file} accent saturation should be vivid amber, got {accentSat:F2}.");
+            (double hoverHue, _) = ColorContrast.ToHslHueAndSaturation(colors[DesignTokenKeys.Colors.AccentHover]);
+            (double pressedHue, _) = ColorContrast.ToHslHueAndSaturation(colors[DesignTokenKeys.Colors.AccentPressed]);
+            Assert.InRange(hoverHue, 35.0, 45.0);
+            Assert.InRange(pressedHue, 35.0, 45.0);
             Assert.True(Math.Abs(accentHue - warningHue) >= 12.0, $"{file} warning hue ({warningHue:F1}) must stay distinct from accent amber ({accentHue:F1}).");
 
             // All surface/text/border tokens must stay neutral (low saturation).
@@ -261,6 +269,40 @@ public sealed class DesignTokenContractTests
             Assert.True(
                 mergedSources.Any(s => s.EndsWith(required, StringComparison.OrdinalIgnoreCase)),
                 $"App.xaml must merge '{required}'.");
+        }
+    }
+
+    [Fact]
+    public void Focus_ring_renders_outside_control_bounds_and_textbox_focus_has_zero_layout_shift()
+    {
+        XDocument layout = XDocument.Load(Path.Combine(DesignTestPaths.DesignDir, "Layout.xaml"));
+        string focusMargin = ReadElementText(layout, "Margin.FocusOuter");
+        double[] marginSides = focusMargin.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries)
+            .Select(s => double.Parse(s, NumberStyles.Float, CultureInfo.InvariantCulture))
+            .ToArray();
+        Assert.NotEmpty(marginSides);
+        Assert.All(marginSides, side => Assert.True(side < 0, $"Margin.FocusOuter must be negative so the primary-button focus ring renders outside the accent fill, got '{focusMargin}'."));
+
+        XDocument controls = XDocument.Load(Path.Combine(DesignTestPaths.DesignDir, "Controls.xaml"));
+
+        XElement? focusStyle = controls.Root!.Elements(Wpf + "Style")
+            .FirstOrDefault(e => string.Equals(e.Attribute(Xaml + "Key")?.Value, "FocusVisual.Accent", StringComparison.Ordinal));
+        Assert.NotNull(focusStyle);
+        XElement focusBorder = Assert.Single(focusStyle!.Descendants(Wpf + "Border"));
+        Assert.Equal("{StaticResource Margin.FocusOuter}", focusBorder.Attribute("Margin")?.Value);
+        Assert.Equal("{StaticResource Border.Thickness.Focus}", focusBorder.Attribute("BorderThickness")?.Value);
+        Assert.Equal("{DynamicResource Brush.Accent}", focusBorder.Attribute("BorderBrush")?.Value);
+
+        // TextBox focus must not mutate BorderThickness (which would shift text layout by 1 px).
+        XElement? textBoxStyle = controls.Root!.Elements(Wpf + "Style")
+            .FirstOrDefault(e => string.Equals(e.Attribute(Xaml + "Key")?.Value, "SubFloat.TextBox", StringComparison.Ordinal));
+        Assert.NotNull(textBoxStyle);
+        foreach (XElement trigger in textBoxStyle!.Descendants(Wpf + "Trigger"))
+        {
+            foreach (XElement setter in trigger.Elements(Wpf + "Setter"))
+            {
+                Assert.NotEqual("BorderThickness", setter.Attribute("Property")?.Value);
+            }
         }
     }
 

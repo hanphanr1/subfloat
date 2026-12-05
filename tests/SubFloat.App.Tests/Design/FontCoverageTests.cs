@@ -42,6 +42,11 @@ public sealed class FontCoverageTests
 
         Assert.True(missingVi.Count == 0, $"{fileName} is missing Vietnamese letters: {new string([.. missingVi])}");
         Assert.True(missingAscii.Count == 0, $"{fileName} is missing ASCII letters: {new string([.. missingAscii])}");
+
+        // Negative control (NIT-10): Latin/Vietnamese caption font must report CJK glyphs as missing so a broken parser cannot pass tautologically.
+        IReadOnlyList<char> missingCjk = OpenTypeFontInspector.FindMissingCharacters(codePoints, "字실");
+        Assert.Contains('字', missingCjk);
+        Assert.Contains('실', missingCjk);
     }
 
     [Fact]
