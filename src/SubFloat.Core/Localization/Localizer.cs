@@ -38,12 +38,36 @@ public sealed class Localizer
     private volatile CultureInfo _currentCulture = DefaultCulture;
     private long _cultureVersion;
 
+    /// <summary>
+    /// Raised after <see cref="CurrentCulture"/> switches to a different culture.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This event is invoked outside the internal culture lock after <see cref="CurrentCulture"/> has already updated.
+    /// Subscribers must ignore events whose <see cref="CultureChangedEventArgs.Version"/> is not greater than the last
+    /// applied version: arrival order across subscribers can differ (including delivering stale notifications last)
+    /// when a handler calls <see cref="SetCulture(string)"/> or <see cref="SetCulture(CultureInfo)"/>, or when multiple
+    /// threads switch cultures concurrently.
+    /// </para>
+    /// <para>
+    /// Standard multicast invocation semantics apply: a throwing handler skips later handlers for that notification,
+    /// <see cref="CurrentCulture"/> has already switched, and the internal culture lock is not held.
+    /// </para>
+    /// </remarks>
     public event EventHandler<CultureChangedEventArgs>? CultureChanged;
 
     public CultureInfo CurrentCulture => _currentCulture;
 
     public string this[string area, string key] => GetString(area, key);
 
+    /// <summary>
+    /// Switches <see cref="CurrentCulture"/> to the specified culture by name.
+    /// </summary>
+    /// <remarks>
+    /// Any known non-invariant system culture (<see cref="CultureTypes.AllCultures"/>, excluding
+    /// <see cref="CultureInfo.InvariantCulture"/> and empty names) is accepted so future catalogs can add languages
+    /// without changing validation. Cultures without dedicated translations fall back to neutral English resources.
+    /// </remarks>
     public void SetCulture(string cultureName)
     {
         if (string.IsNullOrWhiteSpace(cultureName))
@@ -60,11 +84,21 @@ public sealed class Localizer
         SetCulture(CultureInfo.GetCultureInfo(trimmed));
     }
 
+    /// <summary>
+    /// Switches <see cref="CurrentCulture"/> to the specified <see cref="CultureInfo"/>.
+    /// </summary>
+    /// <remarks>
+    /// Rejects <see cref="CultureInfo.InvariantCulture"/>, cultures with an empty name, and unknown cultures with
+    /// <see cref="CultureNotFoundException"/> without changing <see cref="CurrentCulture"/>, advancing the transition
+    /// version, or raising <see cref="CultureChanged"/>. Any other known system culture
+    /// (<see cref="CultureTypes.AllCultures"/>) is accepted so future catalogs can add languages; cultures without
+    /// dedicated translations fall back to neutral English resources.
+    /// </remarks>
     public void SetCulture(CultureInfo culture)
     {
         ArgumentNullException.ThrowIfNull(culture);
 
-        if (culture.Name.Length > 0 && !KnownCultures.Contains(culture.Name))
+        if (string.IsNullOrWhiteSpace(culture.Name) || !KnownCultures.Contains(culture.Name))
         {
             throw new CultureNotFoundException(nameof(culture), $"Unknown culture '{culture.Name}'.");
         }
