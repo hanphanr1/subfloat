@@ -1,0 +1,384 @@
+using System.Buffers;
+using System.Text.RegularExpressions;
+using SubFloat.Core.Settings;
+
+namespace SubFloat.Core.Catalog;
+
+/// <summary>
+/// Validates <see cref="ModelCatalogEntry"/> instances and whole model catalogs against security,
+/// integrity, path-safety, and commercial-permissive licence policies (SPEC §4.5, §7).
+/// </summary>
+public static partial class ModelCatalogValidator
+{
+    /// <summary>Maximum allowed length of a catalog model id or file name (128 characters).</summary>
+    public const int MaxIdentifierLength = 128;
+
+    /// <summary>Exact required length of a SHA-256 hex digest (64 ASCII hex characters).</summary>
+    public const int Sha256HexLength = 64;
+
+    private static readonly SearchValues<char> DisallowedUrlChars = SearchValues.Create("\\\r\n#");
+
+    private static readonly HashSet<string> ApprovedSpdxLicences = new(StringComparer.Ordinal)
+    {
+        "MIT",
+        "Apache-2.0",
+        "BSD-2-Clause",
+        "BSD-3-Clause",
+        "ISC",
+        "CC-BY-4.0",
+        "CC0-1.0",
+        "Unlicense",
+        "0BSD",
+        "OFL-1.1",
+        "Zlib",
+        "BSL-1.0",
+        "MPL-2.0",
+    };
+
+    private static readonly HashSet<string> WindowsReservedNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
+    private static readonly string[] FloatingRevisionMarkers =
+    [
+        "/resolve/main/",
+        "/resolve/master/",
+        "/raw/main/",
+        "/raw/master/",
+        "/blob/main/",
+        "/blob/master/",
+    ];
+
+    /// <summary>Validates a single catalog entry and returns all rule violations (empty when valid).</summary>
+    public static IReadOnlyList<string> ValidateEntry(ModelCatalogEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        var errors = new List<string>();
+        ValidateEntryCore(entry, errors);
+        return errors;
+    }
+
+    /// <summary>Validates a single catalog entry and throws <see cref="ModelCatalogValidationException"/> on any violation.</summary>
+    public static void ValidateEntryAndThrow(ModelCatalogEntry entry)
+    {
+        IReadOnlyList<string> errors = ValidateEntry(entry);
+        if (errors.Count > 0)
+        {
+            throw new ModelCatalogValidationException(errors);
+        }
+    }
+
+    /// <summary>Validates a full catalog entry collection, including uniqueness and default-per-role constraints.</summary>
+    public static IReadOnlyList<string> ValidateCatalog(IReadOnlyList<ModelCatalogEntry> entries)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        var errors = new List<string>();
+
+        if (entries.Count == 0)
+        {
+            errors.Add("Catalog must contain at least one entry.");
+            return errors;
+        }
+
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var defaultByRole = new Dictionary<ModelRole, string>();
+
+        for (int i = 0; i < entries.Count; i++)
+        {
+            ModelCatalogEntry? entry = entries[i];
+            if (entry is null)
+            {
+                errors.Add($"Catalog entry at index {i} is null.");
+                continue;
+            }
+
+            ValidateEntryCore(entry, errors);
+
+            if (!string.IsNullOrEmpty(entry.Id) && !seenIds.Add(entry.Id))
+            {
+                errors.Add($"Duplicate model id '{entry.Id}'.");
+            }
+
+            if (entry.IsDefault && Enum.IsDefined(entry.Role))
+            {
+                if (defaultByRole.TryGetValue(entry.Role, out string? existingDefault))
+                {
+                    errors.Add($"Multiple default models declared for role '{entry.Role}': '{existingDefault}' and '{entry.Id}'.");
+                }
+                else
+                {
+                    defaultByRole[entry.Role] = entry.Id;
+                }
+            }
+        }
+
+        return errors;
+    }
+
+    /// <summary>Validates a full catalog and throws <see cref="ModelCatalogValidationException"/> on any violation.</summary>
+    public static void ValidateCatalogAndThrow(IReadOnlyList<ModelCatalogEntry> entries)
+    {
+        IReadOnlyList<string> errors = ValidateCatalog(entries);
+        if (errors.Count > 0)
+        {
+            throw new ModelCatalogValidationException(errors);
+        }
+    }
+
+    /// <summary>Returns <c>true</c> if <paramref name="id"/> is a safe single path segment (<c>[a-z0-9._-]</c>, no <c>..</c>).</summary>
+    public static bool IsValidModelId(string? id)
+    {
+        if (string.IsNullOrEmpty(id) || id.Length > MaxIdentifierLength)
+        {
+            return false;
+        }
+
+        if (!ModelIdRegex().IsMatch(id))
+        {
+            return false;
+        }
+
+        if (id.Contains("..", StringComparison.Ordinal) || id.EndsWith('.'))
+        {
+            return false;
+        }
+
+        return !IsWindowsReservedName(id);
+    }
+
+    /// <summary>Returns <c>true</c> if <paramref name="fileName"/> is a safe single file name that cannot traverse paths or collide with <c>.part</c>.</summary>
+    public static bool IsValidFileName(string? fileName)
+    {
+        if (string.IsNullOrEmpty(fileName) || fileName.Length > MaxIdentifierLength)
+        {
+            return false;
+        }
+
+        if (!FileNameRegex().IsMatch(fileName))
+        {
+            return false;
+        }
+
+        if (fileName.Contains("..", StringComparison.Ordinal)
+            || fileName.EndsWith('.')
+            || fileName.EndsWith(".part", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return !IsWindowsReservedName(fileName);
+    }
+
+    /// <summary>Returns <c>true</c> if <paramref name="sha256"/> is exactly 64 ASCII hexadecimal characters.</summary>
+    public static bool IsValidSha256(string? sha256)
+    {
+        if (string.IsNullOrEmpty(sha256) || sha256.Length != Sha256HexLength)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < sha256.Length; i++)
+        {
+            if (!Uri.IsHexDigit(sha256[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>Returns <c>true</c> if <paramref name="url"/> is an absolute HTTPS URL without user-info, fragment, or control characters.</summary>
+    public static bool IsHttpsUrl(string? url, bool allowQuery, out Uri? parsedUri)
+    {
+        parsedUri = null;
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return false;
+        }
+
+        string trimmed = url.Trim();
+        if (!string.Equals(trimmed, url, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (trimmed.StartsWith("//", StringComparison.Ordinal)
+            || trimmed.AsSpan().IndexOfAny(DisallowedUrlChars) >= 0)
+        {
+            return false;
+        }
+
+        if (!allowQuery && trimmed.Contains('?', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? uri))
+        {
+            return false;
+        }
+
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Length == 0
+            || uri.UserInfo.Length > 0
+            || uri.Fragment.Length > 0)
+        {
+            return false;
+        }
+
+        if (!allowQuery && uri.Query.Length > 0)
+        {
+            return false;
+        }
+
+        parsedUri = uri;
+        return true;
+    }
+
+    private static void ValidateEntryCore(ModelCatalogEntry entry, List<string> errors)
+    {
+        string label = string.IsNullOrWhiteSpace(entry.Id) ? "<unknown>" : entry.Id;
+
+        if (!IsValidModelId(entry.Id))
+        {
+            errors.Add($"Model '{label}': id must match [a-z0-9][a-z0-9._-]{{0,127}}, contain no '..', no trailing '.', and no reserved device name.");
+        }
+
+        if (!Enum.IsDefined(entry.Role))
+        {
+            errors.Add($"Model '{label}': role '{entry.Role}' is not defined.");
+        }
+
+        if (!IsValidFileName(entry.FileName))
+        {
+            errors.Add($"Model '{label}': fileName '{entry.FileName}' must be a safe single file name and must not end with '.part'.");
+        }
+
+        if (!IsHttpsUrl(entry.DownloadUrl, allowQuery: false, out Uri? downloadUri))
+        {
+            errors.Add($"Model '{label}': downloadUrl must be a plain https:// URL without user-info, query, or fragment.");
+        }
+        else if (HasFloatingRevision(downloadUri!.AbsolutePath))
+        {
+            errors.Add($"Model '{label}': downloadUrl must pin an immutable revision rather than a floating branch reference.");
+        }
+
+        if (entry.Bytes <= 0)
+        {
+            errors.Add($"Model '{label}': bytes must be greater than zero.");
+        }
+
+        if (!IsValidSha256(entry.Sha256))
+        {
+            errors.Add($"Model '{label}': sha256 must be exactly 64 hexadecimal characters.");
+        }
+
+        ValidateLicence(label, entry.Licence, errors);
+
+        if (!IsHttpsUrl(entry.LicenceUrl, allowQuery: false, out _) || !SettingsUrl.IsAllowed(entry.LicenceUrl))
+        {
+            errors.Add($"Model '{label}': licenceUrl must be a plain https:// URL without user-info, query, or fragment.");
+        }
+
+        if (string.IsNullOrWhiteSpace(entry.Attribution))
+        {
+            errors.Add($"Model '{label}': attribution is required.");
+        }
+    }
+
+    private static void ValidateLicence(string label, string? licence, List<string> errors)
+    {
+        if (string.IsNullOrWhiteSpace(licence))
+        {
+            errors.Add($"Model '{label}': licence SPDX identifier is required.");
+            return;
+        }
+
+        string trimmed = licence.Trim();
+        if (!string.Equals(trimmed, licence, StringComparison.Ordinal))
+        {
+            errors.Add($"Model '{label}': licence must not contain leading or trailing whitespace.");
+            return;
+        }
+
+        if (IsNonCommercialOrRestrictedLicence(trimmed))
+        {
+            errors.Add($"Model '{label}': non-commercial or restricted licence '{trimmed}' is prohibited.");
+            return;
+        }
+
+        if (!ApprovedSpdxLicences.Contains(trimmed))
+        {
+            errors.Add($"Model '{label}': licence '{trimmed}' is not in the approved permissive SPDX list.");
+        }
+    }
+
+    private static bool IsNonCommercialOrRestrictedLicence(string licence)
+    {
+        if (licence.Contains("-NC", StringComparison.OrdinalIgnoreCase)
+            || licence.Contains("NonCommercial", StringComparison.OrdinalIgnoreCase)
+            || licence.Contains("Non-Commercial", StringComparison.OrdinalIgnoreCase)
+            || licence.Contains("Research", StringComparison.OrdinalIgnoreCase)
+            || licence.Contains("Community", StringComparison.OrdinalIgnoreCase)
+            || licence.Contains("Gated", StringComparison.OrdinalIgnoreCase)
+            || licence.Contains("Proprietary", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasFloatingRevision(string absolutePath)
+    {
+        for (int i = 0; i < FloatingRevisionMarkers.Length; i++)
+        {
+            if (absolutePath.Contains(FloatingRevisionMarkers[i], StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsWindowsReservedName(string identifier)
+    {
+        int dotIndex = identifier.IndexOf('.');
+        string baseName = dotIndex >= 0 ? identifier[..dotIndex] : identifier;
+        return WindowsReservedNames.Contains(baseName);
+    }
+
+    [GeneratedRegex("^[a-z0-9][a-z0-9._-]{0,127}$", RegexOptions.CultureInvariant)]
+    private static partial Regex ModelIdRegex();
+
+    [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", RegexOptions.CultureInvariant)]
+    private static partial Regex FileNameRegex();
+}
+
+/// <summary>Thrown when a model catalog or catalog entry fails validation.</summary>
+public sealed class ModelCatalogValidationException : Exception
+{
+    public ModelCatalogValidationException(IReadOnlyList<string> errors)
+        : base(BuildMessage(errors))
+    {
+        ArgumentNullException.ThrowIfNull(errors);
+        Errors = errors;
+    }
+
+    public IReadOnlyList<string> Errors { get; }
+
+    private static string BuildMessage(IReadOnlyList<string> errors)
+    {
+        if (errors is null || errors.Count == 0)
+        {
+            return "Model catalog validation failed.";
+        }
+
+        return $"Model catalog validation failed ({errors.Count} error(s)): {string.Join("; ", errors)}";
+    }
+}

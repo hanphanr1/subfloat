@@ -1,0 +1,100 @@
+{
+  "entries": [
+    {
+      "id": "whisper-tiny",
+      "role": "Asr",
+      "fileName": "ggml-tiny.bin",
+      "downloadUrl": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin",
+      "bytes": 77691713,
+      "sha256": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+      "licence": "MIT",
+      "licenceUrl": "https://spdx.org/licenses/MIT.html",
+      "attribution": "Whisper model weights (MIT) converted by ggml-org/whisper.cpp",
+      "isDefault": false
+    },
+    {
+      "id": "whisper-base",
+      "role": "Asr",
+      "fileName": "ggml-base.bin",
+      "downloadUrl": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
+      "bytes": 147951465,
+      "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+      "licence": "MIT",
+      "licenceUrl": "https://spdx.org/licenses/MIT.html",
+      "attribution": "Whisper model weights (MIT) converted by ggml-org/whisper.cpp",
+      "isDefault": false
+    },
+    {
+      "id": "whisper-small-q5_1",
+      "role": "Asr",
+      "fileName": "ggml-small-q5_1.bin",
+      "downloadUrl": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin",
+      "bytes": 190085487,
+      "sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+      "licence": "MIT",
+      "licenceUrl": "https://spdx.org/licenses/MIT.html",
+      "attribution": "Whisper model weights (MIT) converted by ggml-org/whisper.cpp",
+      "isDefault": true
+    },
+    {
+      "id": "whisper-small-q8_0",
+      "role": "Asr",
+      "fileName": "ggml-small-q8_0.bin",
+      "downloadUrl": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q8_0.bin",
+      "bytes": 264464607,
+      "sha256": "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f",
+      "licence": "MIT",
+      "licenceUrl": "https://spdx.org/licenses/MIT.html",
+      "attribution": "Whisper model weights (MIT) converted by ggml-org/whisper.cpp",
+      "isDefault": false
+    },
+    {
+      "id": "whisper-small",
+      "role": "Asr",
+      "fileName": "ggml-small.bin",
+      "downloadUrl": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin",
+      "bytes": 487601967,
+      "sha256": "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+      "licence": "MIT",
+      "licenceUrl": "https://spdx.org/licenses/MIT.html",
+      "attribution": "Whisper model weights (MIT) converted by ggml-org/whisper.cpp",
+      "isDefault": false
+    },
+    {
+      "id": "whisper-large-v3-turbo-q5",
+      "role": "Asr",
+      "fileName": "ggml-large-v3-turbo-q5_0.bin",
+      "downloadUrl": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin",
+      "bytes": 574041195,
+      "sha256": "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+      "licence": "MIT",
+      "licenceUrl": "https://spdx.org/licenses/MIT.html",
+      "attribution": "Whisper model weights (MIT) converted by ggml-org/whisper.cpp",
+      "isDefault": false
+    },
+    {
+      "id": "qwen2.5-1.5b-instruct-q4km",
+      "role": "Translation",
+      "fileName": "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+      "downloadUrl": "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+      "bytes": 1117320736,
+      "sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+      "licence": "Apache-2.0",
+      "licenceUrl": "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/blob/91cad51170dc346986eccefdc2dd33a9da36ead9/LICENSE",
+      "attribution": "Qwen2.5-1.5B-Instruct by Alibaba Cloud Qwen Team (Apache-2.0)",
+      "isDefault": false
+    },
+    {
+      "id": "qwen3-4b-q4km",
+      "role": "Translation",
+      "fileName": "Qwen3-4B-Q4_K_M.gguf",
+      "downloadUrl": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf",
+      "bytes": 2497280256,
+      "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+      "licence": "Apache-2.0",
+      "licenceUrl": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/blob/bc640142c66e1fdd12af0bd68f40445458f3869b/LICENSE",
+      "attribution": "Qwen3-4B by Alibaba Cloud Qwen Team (Apache-2.0)",
+      "isDefault": false
+    }
+  ]
+}

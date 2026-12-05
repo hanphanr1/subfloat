@@ -1,0 +1,937 @@
+using System.Buffers;
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+
+namespace SubFloat.Core.Catalog;
+
+/// <summary>
+/// Streaming, resuming, integrity-verifying model downloader (SPEC §4.5).
+/// <para>
+/// Resource bounds:
+/// <list type="bullet">
+/// <item>Streaming I/O uses a single fixed 80 KiB (<see cref="CopyBufferSizeBytes"/>) buffer rented from <see cref="ArrayPool{T}.Shared"/>; no whole-file buffering.</item>
+/// <item>No background polling timers; all timeouts and retries use the injected <see cref="TimeProvider"/> and are released immediately when idle.</item>
+/// <item>Progress callbacks are throttled by <see cref="ModelDownloaderOptions.ProgressReportInterval"/> with smoothed EMA speed and capped ETA.</item>
+/// <item>Redirects are bounded by <see cref="ModelDownloaderOptions.MaxRedirects"/> and restricted strictly to <c>https://</c>.</item>
+/// </list>
+/// </para>
+/// </summary>
+public sealed class ModelDownloader : IDisposable
+{
+    /// <summary>Fixed streaming copy and verification buffer size (80 KiB = 81,920 bytes).</summary>
+    public const int CopyBufferSizeBytes = 80 * 1024;
+
+    private static readonly TimeSpan MaxEstimatedRemaining = TimeSpan.FromDays(365);
+
+    private readonly ModelStore _store;
+    private readonly HttpClient _httpClient;
+    private readonly bool _ownsHttpClient;
+    private readonly ModelDownloaderOptions _options;
+    private readonly TimeProvider _timeProvider;
+    private readonly IDiskSpaceProvider _diskSpaceProvider;
+    private readonly ILicenceAcceptanceStore? _licenceStore;
+    private bool _disposed;
+
+    public ModelDownloader(
+        ModelStore store,
+        HttpMessageHandler? httpHandler = null,
+        bool disposeHandler = false,
+        ModelDownloaderOptions? options = null,
+        TimeProvider? timeProvider = null,
+        IDiskSpaceProvider? diskSpaceProvider = null,
+        ILicenceAcceptanceStore? licenceAcceptanceStore = null)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        _store = store;
+        _options = (options ?? new ModelDownloaderOptions()).Normalize();
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _diskSpaceProvider = diskSpaceProvider ?? DriveInfoDiskSpaceProvider.Instance;
+        _licenceStore = licenceAcceptanceStore;
+
+        if (httpHandler is null)
+        {
+            var defaultHandler = new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            };
+            _httpClient = new HttpClient(defaultHandler, disposeHandler: true)
+            {
+                Timeout = Timeout.InfiniteTimeSpan,
+            };
+        }
+        else
+        {
+            _httpClient = new HttpClient(httpHandler, disposeHandler)
+            {
+                Timeout = Timeout.InfiniteTimeSpan,
+            };
+        }
+
+        _ownsHttpClient = true;
+    }
+
+    public ModelDownloader(
+        ModelStore store,
+        HttpClient httpClient,
+        ModelDownloaderOptions? options = null,
+        TimeProvider? timeProvider = null,
+        IDiskSpaceProvider? diskSpaceProvider = null,
+        ILicenceAcceptanceStore? licenceAcceptanceStore = null)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(httpClient);
+        _store = store;
+        _httpClient = httpClient;
+        _ownsHttpClient = false;
+        _options = (options ?? new ModelDownloaderOptions()).Normalize();
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _diskSpaceProvider = diskSpaceProvider ?? DriveInfoDiskSpaceProvider.Instance;
+        _licenceStore = licenceAcceptanceStore;
+    }
+
+    /// <summary>
+    /// Downloads, verifies, and atomically installs <paramref name="entry"/> into <see cref="ModelStore"/>.
+    /// Resumes from any valid existing <c>.part</c> file, cleans up corrupt files on size/hash mismatch,
+    /// and preserves a resumable <c>.part</c> file when cancelled.
+    /// </summary>
+    public async Task<string> DownloadAsync(
+        ModelCatalogEntry entry,
+        IProgress<ModelDownloadProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(entry);
+        ModelCatalogValidator.ValidateEntryAndThrow(entry);
+
+        if (_licenceStore is not null && !_licenceStore.HasAccepted(entry))
+        {
+            throw new ModelDownloadException(
+                ModelDownloadErrorKind.LicenceNotAccepted,
+                entry.Id,
+                $"Licence '{entry.Licence}' must be accepted before downloading model '{entry.Id}'.");
+        }
+
+        string finalPath = _store.GetModelPath(entry);
+        string partPath = _store.GetPartialPath(entry);
+        string modelDir = Path.GetDirectoryName(finalPath)!;
+        byte[] expectedHashBytes = Convert.FromHexString(entry.Sha256);
+
+        // Short-circuit if the final model is already installed and passes full SHA-256 verification.
+        if (File.Exists(finalPath))
+        {
+            bool alreadyValid = await ModelStore.VerifyFileHashAsync(
+                finalPath,
+                entry.Bytes,
+                expectedHashBytes,
+                onBytesHashed: null,
+                cancellationToken).ConfigureAwait(false);
+
+            if (alreadyValid)
+            {
+                ModelStore.TryDeleteFile(partPath);
+                ReportPhase(progress, entry, ModelDownloadPhase.Completed, entry.Bytes, 0, TimeSpan.Zero);
+                return finalPath;
+            }
+
+            // Existing final file is corrupt; remove it before re-downloading.
+            ModelStore.TryDeleteFile(finalPath);
+        }
+
+        Directory.CreateDirectory(modelDir);
+
+        long resumeOffset = await InspectExistingPartialAsync(
+            entry,
+            partPath,
+            finalPath,
+            expectedHashBytes,
+            progress,
+            cancellationToken).ConfigureAwait(false);
+
+        if (resumeOffset == entry.Bytes && File.Exists(finalPath))
+        {
+            return finalPath;
+        }
+
+        EnsureSufficientDiskSpace(entry, modelDir, resumeOffset);
+
+        ReportPhase(progress, entry, ModelDownloadPhase.Starting, resumeOffset, 0, null);
+
+        var initialUri = new Uri(entry.DownloadUrl, UriKind.Absolute);
+        var progressTracker = new ProgressTracker(entry.Id, entry.Bytes, _options, _timeProvider, progress);
+        int consecutiveFailures = 0;
+        int totalAttempts = 0;
+        int rangeFallbackCount = 0;
+        bool sawShortCleanEofWithoutContentLength = false;
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            totalAttempts++;
+
+            long attemptStartOffset = resumeOffset;
+            long currentOffset = resumeOffset;
+            TimeSpan? retryAfterOverride = null;
+            ModelDownloadException? retryableFailure = null;
+
+            try
+            {
+                using HttpResponseMessage response = await SendWithHttpsRedirectsAsync(
+                    entry.Id,
+                    initialUri,
+                    resumeOffset,
+                    cancellationToken).ConfigureAwait(false);
+
+                if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable
+                    && resumeOffset > 0
+                    && rangeFallbackCount == 0)
+                {
+                    ModelStore.TryDeleteFile(partPath);
+                    resumeOffset = 0;
+                    rangeFallbackCount++;
+                    continue;
+                }
+
+                if (IsRetryableStatus(response.StatusCode))
+                {
+                    retryAfterOverride = ParseRetryAfter(response.Headers.RetryAfter);
+                    retryableFailure = new ModelDownloadException(
+                        ModelDownloadErrorKind.HttpError,
+                        entry.Id,
+                        $"Server returned HTTP {(int)response.StatusCode} ({response.StatusCode}) for model '{entry.Id}'.",
+                        statusCode: response.StatusCode);
+                }
+                else if (response.StatusCode is not HttpStatusCode.OK and not HttpStatusCode.PartialContent)
+                {
+                    throw new ModelDownloadException(
+                        ModelDownloadErrorKind.HttpError,
+                        entry.Id,
+                        $"Server returned HTTP {(int)response.StatusCode} ({response.StatusCode}) for model '{entry.Id}'.",
+                        statusCode: response.StatusCode);
+                }
+                else
+                {
+                    RangeDecision decision = EvaluateResponseHeaders(entry, response, resumeOffset, rangeFallbackCount);
+                    if (decision == RangeDecision.RestartFromZero)
+                    {
+                        ModelStore.TryDeleteFile(partPath);
+                        resumeOffset = 0;
+                        rangeFallbackCount++;
+                        continue;
+                    }
+
+                    if (decision == RangeDecision.ResetLocalOffsetAndStream)
+                    {
+                        resumeOffset = 0;
+                        attemptStartOffset = 0;
+                        currentOffset = 0;
+                    }
+
+                    bool freshStart = resumeOffset == 0;
+                    bool hasContentLength = response.Content.Headers.ContentLength.HasValue;
+
+                    StreamResult streamResult = await StreamResponseToPartAsync(
+                        entry,
+                        response,
+                        partPath,
+                        resumeOffset,
+                        freshStart,
+                        progressTracker,
+                        cancellationToken).ConfigureAwait(false);
+
+                    currentOffset = streamResult.FinalOffset;
+
+                    if (currentOffset == entry.Bytes)
+                    {
+                        ReportPhase(progress, entry, ModelDownloadPhase.Verifying, entry.Bytes, progressTracker.SmoothedBytesPerSecond, TimeSpan.Zero);
+
+                        bool hashValid;
+                        if (streamResult.InlineSha256 is not null)
+                        {
+                            hashValid = CryptographicOperations.FixedTimeEquals(streamResult.InlineSha256, expectedHashBytes);
+                        }
+                        else
+                        {
+                            hashValid = await ModelStore.VerifyFileHashAsync(
+                                partPath,
+                                entry.Bytes,
+                                expectedHashBytes,
+                                onBytesHashed: null,
+                                cancellationToken).ConfigureAwait(false);
+                        }
+
+                        if (!hashValid)
+                        {
+                            ModelStore.TryDeleteFile(partPath);
+                            throw new ModelDownloadException(
+                                ModelDownloadErrorKind.HashMismatch,
+                                entry.Id,
+                                $"SHA-256 verification failed for model '{entry.Id}'; corrupt partial file removed.");
+                        }
+
+                        File.Move(partPath, finalPath, overwrite: true);
+                        ReportPhase(progress, entry, ModelDownloadPhase.Completed, entry.Bytes, progressTracker.SmoothedBytesPerSecond, TimeSpan.Zero);
+                        return finalPath;
+                    }
+
+                    // Stream ended before reaching entry.Bytes.
+                    resumeOffset = currentOffset;
+
+                    if (!hasContentLength && (currentOffset == attemptStartOffset || sawShortCleanEofWithoutContentLength))
+                    {
+                        ModelStore.TryDeleteFile(partPath);
+                        throw new ModelDownloadException(
+                            ModelDownloadErrorKind.SizeMismatch,
+                            entry.Id,
+                            $"Server ended transfer early at {currentOffset} bytes (expected {entry.Bytes} bytes) for model '{entry.Id}'.",
+                            expectedBytes: entry.Bytes,
+                            actualBytes: currentOffset);
+                    }
+
+                    if (!hasContentLength)
+                    {
+                        sawShortCleanEofWithoutContentLength = true;
+                    }
+
+                    retryableFailure = new ModelDownloadException(
+                        ModelDownloadErrorKind.NetworkError,
+                        entry.Id,
+                        $"Transfer interrupted at {currentOffset}/{entry.Bytes} bytes for model '{entry.Id}'.",
+                        expectedBytes: entry.Bytes,
+                        actualBytes: currentOffset);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Preserve resumable .part file and propagate user cancellation immediately.
+                throw;
+            }
+            catch (ModelDownloadException)
+            {
+                throw;
+            }
+            catch (OperationCanceledException ex)
+            {
+                resumeOffset = ReadCurrentPartLength(partPath, resumeOffset, entry.Bytes);
+                retryableFailure = new ModelDownloadException(
+                    ModelDownloadErrorKind.Timeout,
+                    entry.Id,
+                    $"Download timed out for model '{entry.Id}'.",
+                    innerException: ex);
+            }
+            catch (HttpRequestException ex)
+            {
+                resumeOffset = ReadCurrentPartLength(partPath, resumeOffset, entry.Bytes);
+                retryableFailure = new ModelDownloadException(
+                    ModelDownloadErrorKind.NetworkError,
+                    entry.Id,
+                    $"Network error while downloading model '{entry.Id}': {ex.Message}",
+                    innerException: ex);
+            }
+            catch (IOException ex)
+            {
+                resumeOffset = ReadCurrentPartLength(partPath, resumeOffset, entry.Bytes);
+                retryableFailure = new ModelDownloadException(
+                    ModelDownloadErrorKind.NetworkError,
+                    entry.Id,
+                    $"I/O error while downloading model '{entry.Id}': {ex.Message}",
+                    innerException: ex);
+            }
+
+            bool madeProgress = resumeOffset > attemptStartOffset;
+            if (madeProgress)
+            {
+                consecutiveFailures = 0;
+            }
+            else
+            {
+                consecutiveFailures++;
+            }
+
+            if (consecutiveFailures > _options.MaxRetries || totalAttempts >= _options.MaxTotalAttempts)
+            {
+                throw retryableFailure!;
+            }
+
+            TimeSpan delay = ComputeRetryDelay(madeProgress ? 0 : consecutiveFailures - 1, retryAfterOverride);
+            if (delay > TimeSpan.Zero)
+            {
+                await Task.Delay(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        if (_ownsHttpClient)
+        {
+            _httpClient.Dispose();
+        }
+    }
+
+    private async Task<long> InspectExistingPartialAsync(
+        ModelCatalogEntry entry,
+        string partPath,
+        string finalPath,
+        ReadOnlyMemory<byte> expectedHashBytes,
+        IProgress<ModelDownloadProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        if (!File.Exists(partPath))
+        {
+            return 0;
+        }
+
+        long partLen = new FileInfo(partPath).Length;
+        if (partLen > entry.Bytes)
+        {
+            ModelStore.TryDeleteFile(partPath);
+            return 0;
+        }
+
+        if (partLen == entry.Bytes)
+        {
+            ReportPhase(progress, entry, ModelDownloadPhase.Verifying, entry.Bytes, 0, TimeSpan.Zero);
+            bool valid = await ModelStore.VerifyFileHashAsync(
+                partPath,
+                entry.Bytes,
+                expectedHashBytes,
+                onBytesHashed: null,
+                cancellationToken).ConfigureAwait(false);
+
+            if (valid)
+            {
+                File.Move(partPath, finalPath, overwrite: true);
+                ReportPhase(progress, entry, ModelDownloadPhase.Completed, entry.Bytes, 0, TimeSpan.Zero);
+                return entry.Bytes;
+            }
+
+            ModelStore.TryDeleteFile(partPath);
+            return 0;
+        }
+
+        return partLen;
+    }
+
+    private void EnsureSufficientDiskSpace(ModelCatalogEntry entry, string modelDir, long resumeOffset)
+    {
+        long remainingBytes = Math.Max(0L, entry.Bytes - resumeOffset);
+        long requiredBytes = remainingBytes > long.MaxValue - _options.DiskSpaceMarginBytes
+            ? long.MaxValue
+            : remainingBytes + _options.DiskSpaceMarginBytes;
+        long availableBytes = _diskSpaceProvider.GetAvailableFreeSpace(modelDir);
+
+        if (availableBytes < requiredBytes)
+        {
+            throw new ModelDownloadException(
+                ModelDownloadErrorKind.InsufficientDiskSpace,
+                entry.Id,
+                $"Insufficient disk space for model '{entry.Id}': requires {requiredBytes} bytes, available {availableBytes} bytes.",
+                requiredBytes: requiredBytes,
+                availableBytes: availableBytes);
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendWithHttpsRedirectsAsync(
+        string modelId,
+        Uri initialUri,
+        long resumeOffset,
+        CancellationToken cancellationToken)
+    {
+        Uri currentUri = initialUri;
+
+        for (int redirectCount = 0; ; redirectCount++)
+        {
+            EnsureHttpsUri(modelId, currentUri);
+
+            using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
+            if (resumeOffset > 0)
+            {
+                request.Headers.Range = new RangeHeaderValue(resumeOffset, null);
+            }
+
+            using var timeoutCts = _options.ReadTimeout == Timeout.InfiniteTimeSpan
+                ? null
+                : new CancellationTokenSource(_options.ReadTimeout, _timeProvider);
+            using var linkedCts = timeoutCts is null
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+                : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+            HttpResponseMessage response = await _httpClient
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linkedCts.Token)
+                .ConfigureAwait(false);
+
+            // Defense in depth: catch insecure downgrades even if a caller injected an auto-redirecting HttpClient.
+            Uri? effectiveUri = response.RequestMessage?.RequestUri;
+            if (effectiveUri is not null && !IsStrictHttpsUri(effectiveUri))
+            {
+                response.Dispose();
+                throw new ModelDownloadException(
+                    ModelDownloadErrorKind.InsecureUrl,
+                    modelId,
+                    $"Refused non-HTTPS response URI '{SanitizeUriForMessage(effectiveUri)}' for model '{modelId}'.");
+            }
+
+            if (!IsRedirectStatus(response.StatusCode))
+            {
+                return response;
+            }
+
+            Uri? location = response.Headers.Location;
+            HttpStatusCode statusCode = response.StatusCode;
+            response.Dispose();
+
+            if (location is null)
+            {
+                throw new ModelDownloadException(
+                    ModelDownloadErrorKind.HttpError,
+                    modelId,
+                    $"Redirect response {(int)statusCode} lacked a Location header for model '{modelId}'.",
+                    statusCode: statusCode);
+            }
+
+            if (redirectCount >= _options.MaxRedirects)
+            {
+                throw new ModelDownloadException(
+                    ModelDownloadErrorKind.TooManyRedirects,
+                    modelId,
+                    $"Exceeded maximum redirect count ({_options.MaxRedirects}) while downloading model '{modelId}'.",
+                    statusCode: statusCode);
+            }
+
+            Uri? nextUri;
+            if (location.IsAbsoluteUri)
+            {
+                nextUri = location;
+            }
+            else if (!Uri.TryCreate(currentUri, location, out nextUri))
+            {
+                throw new ModelDownloadException(
+                    ModelDownloadErrorKind.InsecureUrl,
+                    modelId,
+                    $"Redirect Location header could not be resolved safely for model '{modelId}'.",
+                    statusCode: statusCode);
+            }
+
+            EnsureHttpsUri(modelId, nextUri);
+            currentUri = nextUri;
+        }
+    }
+
+    private RangeDecision EvaluateResponseHeaders(
+        ModelCatalogEntry entry,
+        HttpResponseMessage response,
+        long resumeOffset,
+        int rangeFallbackCount)
+    {
+        long? contentLength = response.Content.Headers.ContentLength;
+
+        if (response.StatusCode == HttpStatusCode.OK)
+        {
+            if (contentLength.HasValue && contentLength.Value != entry.Bytes)
+            {
+                ModelStore.TryDeleteFile(_store.GetPartialPath(entry));
+                throw new ModelDownloadException(
+                    ModelDownloadErrorKind.SizeMismatch,
+                    entry.Id,
+                    $"Server declared {contentLength.Value} bytes, expected {entry.Bytes} bytes for model '{entry.Id}'.",
+                    expectedBytes: entry.Bytes,
+                    actualBytes: contentLength.Value);
+            }
+
+            return resumeOffset > 0
+                ? RangeDecision.ResetLocalOffsetAndStream
+                : RangeDecision.StreamAsRequested;
+        }
+
+        // 206 Partial Content
+        ContentRangeHeaderValue? contentRange = response.Content.Headers.ContentRange;
+        if (contentRange is null
+            || !string.Equals(contentRange.Unit, "bytes", StringComparison.OrdinalIgnoreCase)
+            || !contentRange.HasRange)
+        {
+            if (resumeOffset > 0 && rangeFallbackCount == 0)
+            {
+                return RangeDecision.RestartFromZero;
+            }
+
+            ModelStore.TryDeleteFile(_store.GetPartialPath(entry));
+            throw new ModelDownloadException(
+                ModelDownloadErrorKind.SizeMismatch,
+                entry.Id,
+                $"Server returned 206 Partial Content without a valid byte Content-Range header for model '{entry.Id}'.",
+                expectedBytes: entry.Bytes);
+        }
+
+        if (contentRange.Length.HasValue && contentRange.Length.Value != entry.Bytes)
+        {
+            ModelStore.TryDeleteFile(_store.GetPartialPath(entry));
+            throw new ModelDownloadException(
+                ModelDownloadErrorKind.SizeMismatch,
+                entry.Id,
+                $"Server Content-Range total length {contentRange.Length.Value} does not match expected {entry.Bytes} bytes for model '{entry.Id}'.",
+                expectedBytes: entry.Bytes,
+                actualBytes: contentRange.Length.Value);
+        }
+
+        if (contentRange.From != resumeOffset)
+        {
+            if (resumeOffset > 0 && rangeFallbackCount == 0)
+            {
+                return RangeDecision.RestartFromZero;
+            }
+
+            ModelStore.TryDeleteFile(_store.GetPartialPath(entry));
+            throw new ModelDownloadException(
+                ModelDownloadErrorKind.SizeMismatch,
+                entry.Id,
+                $"Server Content-Range start {contentRange.From} does not match requested offset {resumeOffset} for model '{entry.Id}'.",
+                expectedBytes: entry.Bytes);
+        }
+
+        if (contentLength.HasValue && resumeOffset + contentLength.Value != entry.Bytes)
+        {
+            ModelStore.TryDeleteFile(_store.GetPartialPath(entry));
+            throw new ModelDownloadException(
+                ModelDownloadErrorKind.SizeMismatch,
+                entry.Id,
+                $"Server partial Content-Length {contentLength.Value} at offset {resumeOffset} does not match expected {entry.Bytes} bytes for model '{entry.Id}'.",
+                expectedBytes: entry.Bytes,
+                actualBytes: resumeOffset + contentLength.Value);
+        }
+
+        return RangeDecision.StreamAsRequested;
+    }
+
+    private async Task<StreamResult> StreamResponseToPartAsync(
+        ModelCatalogEntry entry,
+        HttpResponseMessage response,
+        string partPath,
+        long resumeOffset,
+        bool freshStart,
+        ProgressTracker progressTracker,
+        CancellationToken cancellationToken)
+    {
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSizeBytes);
+        using IncrementalHash? inlineHasher = freshStart ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
+        using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using ITimer? readTimeoutTimer = _options.ReadTimeout != Timeout.InfiniteTimeSpan
+            ? _timeProvider.CreateTimer(
+                static state => ((CancellationTokenSource)state!).Cancel(),
+                readCts,
+                Timeout.InfiniteTimeSpan,
+                Timeout.InfiniteTimeSpan)
+            : null;
+
+        long currentOffset = resumeOffset;
+        bool deletePartOnExit = false;
+
+        try
+        {
+            await using Stream networkStream = await response.Content
+                .ReadAsStreamAsync(readCts.Token)
+                .ConfigureAwait(false);
+
+            await using var fileStream = new FileStream(
+                partPath,
+                freshStart ? FileMode.Create : FileMode.Open,
+                FileAccess.Write,
+                FileShare.None,
+                bufferSize: CopyBufferSizeBytes,
+                useAsync: true);
+
+            if (!freshStart)
+            {
+                fileStream.Seek(resumeOffset, SeekOrigin.Begin);
+                fileStream.SetLength(resumeOffset);
+            }
+
+            Memory<byte> slice = buffer.AsMemory(0, CopyBufferSizeBytes);
+            progressTracker.StartAttempt(currentOffset);
+
+            try
+            {
+                while (true)
+                {
+                    readTimeoutTimer?.Change(_options.ReadTimeout, Timeout.InfiniteTimeSpan);
+                    int bytesRead = await networkStream.ReadAsync(slice, readCts.Token).ConfigureAwait(false);
+                    readTimeoutTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+
+                    if (bytesRead == 0)
+                    {
+                        break;
+                    }
+
+                    if (currentOffset + bytesRead > entry.Bytes)
+                    {
+                        deletePartOnExit = true;
+                        throw new ModelDownloadException(
+                            ModelDownloadErrorKind.SizeMismatch,
+                            entry.Id,
+                            $"Server sent more than the expected {entry.Bytes} bytes for model '{entry.Id}'; partial file removed.",
+                            expectedBytes: entry.Bytes,
+                            actualBytes: currentOffset + bytesRead);
+                    }
+
+                    // Write already-received bytes completely before checking cancellation so .part stays consistent.
+                    await fileStream.WriteAsync(slice[..bytesRead], CancellationToken.None).ConfigureAwait(false);
+                    inlineHasher?.AppendData(buffer.AsSpan(0, bytesRead));
+                    currentOffset += bytesRead;
+
+                    progressTracker.OnBytesWritten(currentOffset, bytesRead);
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+            }
+            finally
+            {
+                readTimeoutTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                if (!deletePartOnExit)
+                {
+                    await fileStream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+
+            byte[]? computedHash = null;
+            if (inlineHasher is not null && currentOffset == entry.Bytes)
+            {
+                computedHash = inlineHasher.GetHashAndReset();
+            }
+
+            return new StreamResult(currentOffset, computedHash);
+        }
+        finally
+        {
+            if (deletePartOnExit)
+            {
+                ModelStore.TryDeleteFile(partPath);
+            }
+
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private TimeSpan ComputeRetryDelay(int exponent, TimeSpan? retryAfter)
+    {
+        if (retryAfter.HasValue)
+        {
+            TimeSpan clamped = retryAfter.Value < TimeSpan.Zero ? TimeSpan.Zero : retryAfter.Value;
+            return clamped > _options.MaxRetryDelay ? _options.MaxRetryDelay : clamped;
+        }
+
+        if (_options.InitialRetryDelay <= TimeSpan.Zero)
+        {
+            return TimeSpan.Zero;
+        }
+
+        double factor = Math.Pow(2.0, Math.Clamp(exponent, 0, 10));
+        double delayMs = Math.Min(_options.InitialRetryDelay.TotalMilliseconds * factor, _options.MaxRetryDelay.TotalMilliseconds);
+        return TimeSpan.FromMilliseconds(delayMs);
+    }
+
+    private TimeSpan? ParseRetryAfter(RetryConditionHeaderValue? retryAfter)
+    {
+        if (retryAfter is null)
+        {
+            return null;
+        }
+
+        if (retryAfter.Delta.HasValue)
+        {
+            return retryAfter.Delta.Value;
+        }
+
+        if (retryAfter.Date.HasValue)
+        {
+            return retryAfter.Date.Value - _timeProvider.GetUtcNow();
+        }
+
+        return null;
+    }
+
+    private static long ReadCurrentPartLength(string partPath, long fallback, long maxBytes)
+    {
+        try
+        {
+            var info = new FileInfo(partPath);
+            if (info.Exists && info.Length >= 0 && info.Length <= maxBytes)
+            {
+                return info.Length;
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+
+        return fallback;
+    }
+
+    private static void EnsureHttpsUri(string modelId, Uri uri)
+    {
+        if (!IsStrictHttpsUri(uri))
+        {
+            throw new ModelDownloadException(
+                ModelDownloadErrorKind.InsecureUrl,
+                modelId,
+                $"Only https:// URLs without user-info are permitted for model '{modelId}' (got '{SanitizeUriForMessage(uri)}').");
+        }
+    }
+
+    private static bool IsStrictHttpsUri(Uri uri) =>
+        uri.IsAbsoluteUri
+        && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+        && uri.Host.Length > 0
+        && uri.UserInfo.Length == 0;
+
+    private static string SanitizeUriForMessage(Uri uri) =>
+        uri.IsAbsoluteUri
+            ? string.Create(CultureInfo.InvariantCulture, $"{uri.Scheme}://{uri.Authority}{uri.AbsolutePath}")
+            : uri.OriginalString;
+
+    private static bool IsRedirectStatus(HttpStatusCode statusCode) => statusCode is
+        HttpStatusCode.MovedPermanently
+        or HttpStatusCode.Found
+        or HttpStatusCode.SeeOther
+        or HttpStatusCode.TemporaryRedirect
+        or HttpStatusCode.PermanentRedirect;
+
+    private static bool IsRetryableStatus(HttpStatusCode statusCode) =>
+        statusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests
+        || (int)statusCode >= 500;
+
+    private static void ReportPhase(
+        IProgress<ModelDownloadProgress>? progress,
+        ModelCatalogEntry entry,
+        ModelDownloadPhase phase,
+        long bytesDownloaded,
+        double bytesPerSecond,
+        TimeSpan? eta)
+    {
+        progress?.Report(new ModelDownloadProgress(
+            entry.Id,
+            phase,
+            bytesDownloaded,
+            entry.Bytes,
+            bytesPerSecond,
+            eta));
+    }
+
+    private enum RangeDecision
+    {
+        StreamAsRequested,
+        ResetLocalOffsetAndStream,
+        RestartFromZero,
+    }
+
+    private readonly record struct StreamResult(long FinalOffset, byte[]? InlineSha256);
+
+    private sealed class ProgressTracker(
+        string modelId,
+        long totalBytes,
+        ModelDownloaderOptions options,
+        TimeProvider timeProvider,
+        IProgress<ModelDownloadProgress>? sink)
+    {
+        private DateTimeOffset _lastSampleTime;
+        private DateTimeOffset _lastReportTime;
+        private long _windowBytes;
+        private bool _hasReportedDownloading;
+
+        public double SmoothedBytesPerSecond { get; private set; }
+
+        public void StartAttempt(long currentOffset)
+        {
+            DateTimeOffset now = timeProvider.GetUtcNow();
+            _lastSampleTime = now;
+            if (!_hasReportedDownloading)
+            {
+                _lastReportTime = now;
+            }
+
+            _windowBytes = 0;
+        }
+
+        public void OnBytesWritten(long currentOffset, int bytesAdded)
+        {
+            if (sink is null)
+            {
+                return;
+            }
+
+            _windowBytes += bytesAdded;
+            DateTimeOffset now = timeProvider.GetUtcNow();
+            TimeSpan sinceLastReport = now - _lastReportTime;
+            bool isFinalByte = currentOffset >= totalBytes;
+
+            if (_hasReportedDownloading
+                && !isFinalByte
+                && sinceLastReport < options.ProgressReportInterval)
+            {
+                return;
+            }
+
+            TimeSpan sampleDt = now - _lastSampleTime;
+            if (sampleDt > TimeSpan.Zero && _windowBytes > 0)
+            {
+                double instantRate = _windowBytes / sampleDt.TotalSeconds;
+                if (double.IsFinite(instantRate) && instantRate > 0)
+                {
+                    SmoothedBytesPerSecond = SmoothedBytesPerSecond <= 0
+                        ? instantRate
+                        : (options.SpeedSmoothingAlpha * instantRate) + ((1.0 - options.SpeedSmoothingAlpha) * SmoothedBytesPerSecond);
+                }
+
+                _windowBytes = 0;
+                _lastSampleTime = now;
+            }
+
+            TimeSpan? eta = ComputeEta(currentOffset);
+            _hasReportedDownloading = true;
+            _lastReportTime = now;
+
+            sink.Report(new ModelDownloadProgress(
+                modelId,
+                ModelDownloadPhase.Downloading,
+                currentOffset,
+                totalBytes,
+                SmoothedBytesPerSecond,
+                eta));
+        }
+
+        private TimeSpan? ComputeEta(long currentOffset)
+        {
+            long remaining = Math.Max(0L, totalBytes - currentOffset);
+            if (remaining == 0)
+            {
+                return TimeSpan.Zero;
+            }
+
+            if (SmoothedBytesPerSecond <= 0 || !double.IsFinite(SmoothedBytesPerSecond))
+            {
+                return null;
+            }
+
+            double seconds = remaining / SmoothedBytesPerSecond;
+            if (!double.IsFinite(seconds) || seconds < 0)
+            {
+                return null;
+            }
+
+            if (seconds >= MaxEstimatedRemaining.TotalSeconds)
+            {
+                return MaxEstimatedRemaining;
+            }
+
+            return TimeSpan.FromSeconds(seconds);
+        }
+    }
+}
