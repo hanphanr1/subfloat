@@ -11,7 +11,7 @@ namespace SubFloat.Core.Metrics;
 /// Memory bounds (allocated once in the constructor; zero growth over unbounded runs):
 /// four fixed-size ring buffers of <see cref="WindowSize"/> <see cref="long"/> ticks (default 256, max 4,096)
 /// and one fixed-size segment tracking ring of <see cref="MaxTrackedSegments"/> entries (default 64, max 1,024).
-/// At default sizes total resident storage is ~11 KB.
+/// At default sizes total resident storage is ~12 KB.
 /// </para>
 /// <para>
 /// Complexity and allocations: recording methods (<see cref="RecordOnset(long, TimeSpan)"/>,
@@ -27,9 +27,14 @@ namespace SubFloat.Core.Metrics;
 /// <para>
 /// Ordering and clock policy: enforces per-segment monotonic timestamps
 /// (<c>onset &lt;= firstPartial &lt;= final &lt;= translation</c>); short segments may omit <c>firstPartial</c>.
-/// A duplicate onset with a timestamp at or after the stored onset replaces an unfinalized entry so reused segment
-/// IDs (for example after <c>SpeechSegmenter.Reset()</c>) stay accurate; earlier duplicate onsets, duplicate onsets
-/// for finalized segments, unknown, evicted, late (e.g. partial after final), backwards, or overflowing events are
+/// When <see cref="RecordOnset(long, TimeSpan)"/> is called for an already-tracked segment ID: an exact duplicate
+/// (timestamp equal to the stored onset) or any timestamp at or before the entry's latest recorded timestamp
+/// (<c>translation</c>, else <c>final</c>, else <c>firstPartial</c>, else <c>onset</c>) is ignored; a timestamp
+/// strictly after that latest recorded timestamp replaces the entry with a fresh segment so monotonically later
+/// reused IDs (for example after <c>SpeechSegmenter.Reset()</c>) do not pair new events with stale timestamps.
+/// This heuristic does not distinguish a strictly-later mid-segment duplicate onset from a reused ID and does not
+/// clear prior rolling samples; the pipeline should still call <see cref="Reset"/> whenever the segmenter resets.
+/// All other unknown, evicted, duplicate, late (e.g. partial after final), backwards, or overflowing events are
 /// ignored (returning <see langword="false"/> and incrementing <see cref="LatencySnapshot.IgnoredEventCount"/>).
 /// No wall-clock or real-clock reads are performed directly; parameterless overloads read monotonic timestamps
 /// exclusively from the injected <see cref="TimeProvider"/>. Thread-safe via an internal <see cref="Lock"/> with
@@ -118,7 +123,7 @@ public sealed class LatencyTracker
             if (existingIndex >= 0)
             {
                 ref SegmentEntry existing = ref _segments[existingIndex];
-                if ((existing.Flags & FlagHasFinal) == 0 && timestamp >= existing.Onset)
+                if (timestamp != existing.Onset && timestamp > GetLatestTimestamp(in existing))
                 {
                     existing = new SegmentEntry
                     {
@@ -265,6 +270,7 @@ public sealed class LatencyTracker
                 return false;
             }
 
+            entry.Translation = timestamp;
             entry.Flags |= FlagHasTranslation;
             _finalToTranslation.Add(finalToTranslationTicks);
             _onsetToTranslation.Add(onsetToTranslationTicks);
@@ -452,12 +458,33 @@ public sealed class LatencyTracker
         return true;
     }
 
+    private static TimeSpan GetLatestTimestamp(in SegmentEntry entry)
+    {
+        if ((entry.Flags & FlagHasTranslation) != 0)
+        {
+            return entry.Translation;
+        }
+
+        if ((entry.Flags & FlagHasFinal) != 0)
+        {
+            return entry.Final;
+        }
+
+        if ((entry.Flags & FlagHasFirstPartial) != 0)
+        {
+            return entry.FirstPartial;
+        }
+
+        return entry.Onset;
+    }
+
     private struct SegmentEntry
     {
         public long SegmentId;
         public TimeSpan Onset;
         public TimeSpan FirstPartial;
         public TimeSpan Final;
+        public TimeSpan Translation;
         public byte Flags;
     }
 
