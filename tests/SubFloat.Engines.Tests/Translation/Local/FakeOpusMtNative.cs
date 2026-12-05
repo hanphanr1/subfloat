@@ -31,6 +31,9 @@ internal sealed class FakeOpusMtNative : IOpusMtNative
 
     public TimeSpan TranslateDelay { get; set; }
 
+    /// <summary>Simulated cold-load time of one pack.</summary>
+    public TimeSpan LoadDelay { get; set; }
+
     public ConcurrentQueue<string> LoadedDirectories { get; } = new();
 
     public ConcurrentQueue<string> UnloadedDirectories { get; } = new();
@@ -74,6 +77,11 @@ internal sealed class FakeOpusMtNative : IOpusMtNative
         {
             WriteError(error, errorCapacity, failure.Error);
             return failure.Status;
+        }
+
+        if (LoadDelay > TimeSpan.Zero)
+        {
+            Thread.Sleep(LoadDelay);
         }
 
         model = new IntPtr(Interlocked.Increment(ref _nextHandle));

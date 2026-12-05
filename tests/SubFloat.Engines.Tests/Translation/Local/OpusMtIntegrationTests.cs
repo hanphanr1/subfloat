@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using SubFloat.Core.Translation.Primitives;
 using SubFloat.Engines.Translation.Local;
@@ -23,6 +24,7 @@ public sealed class LocalMtCollection
 public sealed class OpusMtIntegrationTests
 {
     private const string PackRootVariable = "SUBFLOAT_CT2_MODEL_DIR";
+    private const int PivotCycles = 5;
 
     private static readonly string[] EnglishSentences =
     [
@@ -234,22 +236,69 @@ public sealed class OpusMtIntegrationTests
         await translator.UnloadAsync(Ct);
         double afterDirectUnload = ProcessMemory.ResidentMegabytes();
 
-        await translator.LoadAsync("ja", "vi", Ct);
-        foreach (string sentence in JapaneseSentences)
+        var report = new StringBuilder(string.Create(
+            CultureInfo.InvariantCulture,
+            $"RSS MB: baseline {baseline:F1}; en-vi loaded {loadedDirect:F1} (+{loadedDirect - baseline:F1}), active {activeDirect:F1} (+{activeDirect - baseline:F1}), after unload {afterDirectUnload:F1} (+{afterDirectUnload - baseline:F1})"));
+
+        // Repeated pivot cycles: freed native weights must leave the process, not pile up in allocator arenas.
+        var activePivot = new double[PivotCycles];
+        var afterPivotUnload = new double[PivotCycles];
+        for (int cycle = 0; cycle < PivotCycles; cycle++)
         {
-            await TranslateAsync(translator, sentence, "ja", "vi");
+            await translator.LoadAsync("ja", "vi", Ct);
+            foreach (string sentence in JapaneseSentences)
+            {
+                await TranslateAsync(translator, sentence, "ja", "vi");
+            }
+
+            activePivot[cycle] = ProcessMemory.ResidentMegabytes() - baseline;
+            await translator.UnloadAsync(Ct);
+            afterPivotUnload[cycle] = ProcessMemory.ResidentMegabytes() - baseline;
+            report.Append(CultureInfo.InvariantCulture, $"; pivot cycle {cycle + 1} active +{activePivot[cycle]:F1}, after unload +{afterPivotUnload[cycle]:F1}");
         }
 
-        double activePivot = ProcessMemory.ResidentMegabytes();
-        await translator.UnloadAsync(Ct);
-        double afterPivotUnload = ProcessMemory.ResidentMegabytes();
-
-        Write(string.Create(
-            CultureInfo.InvariantCulture,
-            $"RSS MB: baseline {baseline:F1}; en-vi loaded {loadedDirect:F1} (+{loadedDirect - baseline:F1}), active {activeDirect:F1} (+{activeDirect - baseline:F1}), after unload {afterDirectUnload:F1} (+{afterDirectUnload - baseline:F1}); ja-en+en-vi active {activePivot:F1} (+{activePivot - baseline:F1}), after unload {afterPivotUnload:F1} (+{afterPivotUnload - baseline:F1})"));
-        Assert.InRange(activePivot - baseline, 0, 250);
+        Write(report.ToString());
         Assert.InRange(afterDirectUnload - baseline, double.MinValue, 40);
-        Assert.InRange(afterPivotUnload - baseline, double.MinValue, 40);
+        for (int cycle = 0; cycle < PivotCycles; cycle++)
+        {
+            Assert.InRange(activePivot[cycle], 0, 250);
+            Assert.InRange(afterPivotUnload[cycle], double.MinValue, 40);
+        }
+    }
+
+    [Fact]
+    public void Load_errors_name_the_pack_directory_but_not_the_user_path()
+    {
+        OpusMtTranslatorOptions options = OptionsOrSkip();
+        OpusMtNative native = OpusMtNative.Load(options.NativeLibraryPath);
+        string parent = Path.Combine(Path.GetTempPath(), "subfloat-private-" + Guid.NewGuid().ToString("N"));
+        string directory = Path.Combine(parent, "opus-mt-no-weights");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            // Valid tokenizers but no model.bin: the failure comes from CTranslate2's own model reader.
+            foreach (string file in new[] { "source.spm", "target.spm" })
+            {
+                File.Copy(Path.Combine(options.PackRootDirectory, "opus-mt-en-vi", file), Path.Combine(directory, file));
+            }
+
+            var load = new OpusMtNativeLoadOptions { StructSize = Marshal.SizeOf<OpusMtNativeLoadOptions>(), IntraThreads = 1, InterThreads = 1 };
+            byte[] error = new byte[512];
+            int status = native.Load(Encoding.UTF8.GetBytes(directory + "\0"), ref load, out IntPtr model, error, error.Length);
+            int length = Array.IndexOf(error, (byte)0);
+            string message = Encoding.UTF8.GetString(error, 0, length < 0 ? error.Length : length);
+            Write("load error: " + message.Replace(parent, "<parent>", StringComparison.Ordinal));
+
+            Assert.Equal(OpusMtNativeStatus.LoadFailed, status);
+            Assert.Equal(IntPtr.Zero, model);
+            Assert.Contains("model.bin", message, StringComparison.Ordinal);
+            Assert.Contains("opus-mt-no-weights", message, StringComparison.Ordinal);
+            Assert.DoesNotContain(parent, message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(parent, recursive: true);
+        }
     }
 
     [Fact]
