@@ -22,6 +22,7 @@ internal sealed class EngineTimeProvider : TimeProvider
             : clock.GetUtcNow().Ticks - origin + Interlocked.Read(ref timestampOffset);
 
     public Action? LastTimerCallback { get; private set; }
+    public int ActiveTimers => clock.ActiveTimers;
     public bool HasTimerArm => armedTimers.Reader.TryPeek(out _);
 
     public void SetTimestampOffset(TimeSpan offset) => Interlocked.Exchange(ref timestampOffset, offset.Ticks);

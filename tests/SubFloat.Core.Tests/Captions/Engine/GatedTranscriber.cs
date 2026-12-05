@@ -25,7 +25,7 @@ internal sealed class GatedTranscriber : ITranscriber, IDisposable
         }
 
         Interlocked.Increment(ref callCount);
-        var request = new Request(samples, cancellationToken);
+        var request = new Request(samples, options, cancellationToken);
         using var registration = cancellationToken.Register(() => request.Cancelled.TrySetResult());
         requests.Writer.TryWrite(request);
         try
@@ -42,9 +42,10 @@ internal sealed class GatedTranscriber : ITranscriber, IDisposable
     public void ReleaseAll() => cleanup.Cancel();
     public void Dispose() => cleanup.Dispose();
 
-    internal sealed class Request(ReadOnlyMemory<float> samples, CancellationToken cancellationToken)
+    internal sealed class Request(ReadOnlyMemory<float> samples, TranscriptionOptions options, CancellationToken cancellationToken)
     {
         public ReadOnlyMemory<float> Samples { get; } = samples;
+        public TranscriptionOptions Options { get; } = options;
         public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<TranscriptionResult> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
