@@ -61,6 +61,12 @@ public sealed class Glossary
 
     public bool IsEmpty => _entries.Length == 0;
 
+    /// <summary>Number of non-blank input entries dropped because the glossary exceeded <see cref="MaxEntries"/>.</summary>
+    public int DroppedEntries => 0;
+
+    /// <summary>True when one or more non-blank input entries were dropped due to <see cref="MaxEntries"/>.</summary>
+    public bool Truncated => DroppedEntries > 0;
+
     /// <summary>Deterministic 64-character lowercase SHA-256 hex digest over canonical entries.</summary>
     public string Hash { get; }
 

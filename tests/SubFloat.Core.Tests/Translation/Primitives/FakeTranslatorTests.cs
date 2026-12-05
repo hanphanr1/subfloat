@@ -99,22 +99,39 @@ public sealed class FakeTranslatorTests
     }
 
     [Fact]
-    public async Task TranslateAsync_ScriptedException_ThrowsAndRecordsUnavailable()
+    public async Task TranslateAsync_ScriptedExceptionAndQueuedException_ThrowAndRecordUnavailable()
     {
         var translator = new FakeTranslator()
-            .WhenSource("Boom", new InvalidOperationException("Simulated backend error."));
+            .WhenSource("Boom", new InvalidOperationException("Simulated backend error."))
+            .WhenSource("TransientFail", TranslationResult.FailedValidation("Bad output."))
+            .EnqueueException(new TimeoutException("Simulated timeout."))
+            .EnqueueResult(TranslationResult.Succeeded("Recovered."));
 
         await Assert.ThrowsAsync<InvalidOperationException>(
             async () => await translator.TranslateAsync(new TranslationRequest("Boom", "en", "vi"), TestContext.Current.CancellationToken));
 
-        Assert.Equal(1, translator.CallCount);
+        await Assert.ThrowsAsync<TimeoutException>(
+            async () => await translator.TranslateAsync(new TranslationRequest("Queued", "en", "vi"), TestContext.Current.CancellationToken));
+
+        TranslationResult recovered = await translator.TranslateAsync(new TranslationRequest("Queued", "en", "vi"), TestContext.Current.CancellationToken);
+        TranslationResult failedVal = await translator.TranslateAsync(new TranslationRequest("TransientFail", "en", "vi"), TestContext.Current.CancellationToken);
+
+        Assert.True(recovered.IsSuccess);
+        Assert.Equal("Recovered.", recovered.Text);
+        Assert.Equal(TranslationStatus.ValidationFailed, failedVal.Status);
+
+        Assert.Equal(4, translator.CallCount);
         Assert.Equal(TranslationStatus.Unavailable, translator.Calls[0].OutcomeStatus);
+        Assert.Equal(TranslationStatus.Unavailable, translator.Calls[1].OutcomeStatus);
+        Assert.Equal(TranslationStatus.Success, translator.Calls[2].OutcomeStatus);
+        Assert.Equal(TranslationStatus.ValidationFailed, translator.Calls[3].OutcomeStatus);
     }
 
     [Fact]
     public async Task RecordedCalls_AreBoundedToMaxRecordedCalls()
     {
         var translator = new FakeTranslator(maxRecordedCalls: 3);
+        Assert.Equal(3, translator.MaxRecordedCalls);
         for (int i = 1; i <= 5; i++)
         {
             await translator.TranslateAsync(new TranslationRequest($"Line {i}", "en", "vi"), TestContext.Current.CancellationToken);
@@ -143,6 +160,11 @@ public sealed class FakeTranslatorTests
 
         Assert.DoesNotContain("999", result.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("nhạy cảm", result.ToString(), StringComparison.Ordinal);
+
+        TranslationResult cancelled = TranslationResult.Cancelled();
+        Assert.Equal(TranslationStatus.Cancelled, cancelled.Status);
+        Assert.False(cancelled.IsSuccess);
+        Assert.NotNull(cancelled.Reason);
     }
 
     [Fact]

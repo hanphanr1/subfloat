@@ -1,3 +1,4 @@
+using System.Reflection;
 using SubFloat.Core.Translation.Primitives;
 using Xunit;
 
@@ -18,33 +19,59 @@ public sealed class TranslationCacheTests
     }
 
     [Fact]
-    public void TryGetAndSet_TracksHitsMissesAndNormalizesKeysViaNfcAndCaseFold()
+    public void TryGetAndSet_TracksHitsMissesAndNormalizesKeysViaNfcAndWhitespacePreservingCase()
     {
         var cache = new TranslationCache(capacity: 8);
         Glossary glossary = Glossary.Create([new GlossaryTerm("SubFloat", "SubFloat")]);
 
         TranslationCacheKey key1 = TranslationCacheKey.Create("  Tie\u0302\u0301ng   Vie\u0323\u0302t  ", "VI", "EN", glossary);
-        TranslationCacheKey key2 = TranslationCacheKey.Create("tiếng việt", "vi", "en", glossary);
-        TranslationCacheKey differentPair = TranslationCacheKey.Create("tiếng việt", "vi", "ja", glossary);
-        TranslationCacheKey differentGlossary = TranslationCacheKey.Create("tiếng việt", "vi", "en", Glossary.Empty);
+        TranslationCacheKey key2 = TranslationCacheKey.Create("Tiếng Việt", "vi", "en", glossary);
+        TranslationCacheKey differentCase = TranslationCacheKey.Create("tiếng việt", "vi", "en", glossary);
+        TranslationCacheKey differentPair = TranslationCacheKey.Create("Tiếng Việt", "vi", "ja", glossary);
+        TranslationCacheKey differentGlossary = TranslationCacheKey.Create("Tiếng Việt", "vi", "en", Glossary.Empty);
 
         Assert.Equal(key1, key2);
+        Assert.NotEqual(key1, differentCase);
+        Assert.NotEqual(
+            TranslationCacheKey.Create("Polish", "en", "vi"),
+            TranslationCacheKey.Create("polish", "en", "vi"));
+        Assert.NotEqual(
+            TranslationCacheKey.Create("US", "en", "vi"),
+            TranslationCacheKey.Create("us", "en", "vi"));
         Assert.NotEqual(key1, differentPair);
         Assert.NotEqual(key1, differentGlossary);
+
+        // FromRequest produces the identical key
+        var request = new TranslationRequest("Tiếng Việt", "VI", "EN", glossary: glossary);
+        Assert.Equal(key1, TranslationCacheKey.FromRequest(request));
 
         Assert.False(cache.TryGet(key1, out _));
         Assert.True(cache.Set(key1, "Vietnamese"));
 
         Assert.True(cache.TryGet(key2, out string? hit));
         Assert.Equal("Vietnamese", hit);
+        Assert.False(cache.TryGet(differentCase, out _));
         Assert.False(cache.TryGet(differentPair, out _));
         Assert.False(cache.TryGet(differentGlossary, out _));
 
         TranslationCacheStats stats = cache.GetStats();
         Assert.Equal(1, stats.Count);
         Assert.Equal(1, stats.Hits);
-        Assert.Equal(3, stats.Misses);
+        Assert.Equal(4, stats.Misses);
         Assert.Equal(0, stats.Evictions);
+    }
+
+    [Fact]
+    public void CacheKey_HasNoPublicConstructorAndGuaranteesNonNullGlossaryHash()
+    {
+        Assert.Empty(typeof(TranslationCacheKey).GetConstructors(BindingFlags.Public | BindingFlags.Instance));
+
+        TranslationCacheKey withNullHash = TranslationCacheKey.Create("Hello", "en", "vi", (string?)null);
+        Assert.Equal(Glossary.Empty.Hash, withNullHash.GlossaryHash);
+
+        var cache = new TranslationCache(capacity: 4);
+        Assert.False(cache.Set(default, "should not store"));
+        Assert.False(cache.TryGet(default, out _));
     }
 
     [Fact]
@@ -146,11 +173,12 @@ public sealed class TranslationCacheTests
     {
         var cache = new TranslationCache(capacity: 16);
 
-        TranslationCacheKey hugeKey = TranslationCacheKey.Create(
-            new string('a', TranslationCache.MaxKeySourceChars + 1),
-            "en",
-            "vi");
+        string oversizedWithSpaces = "  " + new string('a', TranslationCache.MaxKeySourceChars) + "  ";
+        TranslationCacheKey hugeKey = TranslationCacheKey.Create(oversizedWithSpaces, "en", "vi");
+        // Length check happens before normalisation so oversized input is not copied/trimmed
+        Assert.Equal(oversizedWithSpaces.Length, hugeKey.NormalizedSource.Length);
         Assert.False(cache.Set(hugeKey, "ok"));
+        Assert.False(cache.TryGet(hugeKey, out _));
 
         TranslationCacheKey normalKey = TranslationCacheKey.Create("hello", "en", "vi");
         Assert.False(cache.Set(normalKey, new string('b', TranslationCache.MaxValueChars + 1)));

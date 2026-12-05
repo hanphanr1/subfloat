@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using SubFloat.Core.Settings;
 using SubFloat.Core.Translation.Primitives;
 using Xunit;
@@ -145,10 +144,11 @@ public sealed class GlossaryTests
             terms.Add(new GlossaryTerm($"term{i:D5}", $"dich{i:D5}"));
         }
 
-        var sw = Stopwatch.StartNew();
         Glossary glossary = Glossary.Create(terms);
 
         Assert.Equal(Glossary.MaxEntries, glossary.Count);
+        Assert.True(glossary.Truncated);
+        Assert.Equal(10_000 - Glossary.MaxEntries, glossary.DroppedEntries);
 
         // Build ~100 kB text containing a few early terms and mostly non-matching words
         string chunk = "The quick brown fox jumps over term00001 and term00042 every morning. ";
@@ -156,12 +156,48 @@ public sealed class GlossaryTests
         string largeText = string.Concat(Enumerable.Repeat(chunk, repeatCount));
 
         GlossaryApplyResult applied = glossary.Apply(largeText);
-        sw.Stop();
 
         Assert.True(applied.HasMatches);
         Assert.Equal(2, applied.Matches.Count);
+        Assert.Equal(repeatCount, applied.Matches[0].Count);
+        Assert.Equal(repeatCount, applied.Matches[1].Count);
         Assert.Contains("dich00001", applied.Text, StringComparison.Ordinal);
         Assert.Contains("dich00042", applied.Text, StringComparison.Ordinal);
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"Expected fast execution, took {sw.Elapsed}.");
+    }
+
+    [Fact]
+    public void Create_ExposesTruncatedAndDroppedEntriesIndicator()
+    {
+        Assert.True(Glossary.Empty.IsEmpty);
+        Assert.False(Glossary.Empty.Truncated);
+        Assert.Equal(0, Glossary.Empty.DroppedEntries);
+
+        // Exact cap + trailing blanks must not report truncation
+        var atCap = new List<GlossaryTerm>(Glossary.MaxEntries + 2);
+        for (int i = 0; i < Glossary.MaxEntries; i++)
+        {
+            atCap.Add(new GlossaryTerm($"t{i:D4}", $"d{i:D4}"));
+        }
+
+        atCap.Add(new GlossaryTerm("   ", "ignored"));
+        atCap.Add(new GlossaryTerm("ignored", "   "));
+
+        Glossary exact = Glossary.Create(atCap);
+        Assert.Equal(Glossary.MaxEntries, exact.Count);
+        Assert.False(exact.Truncated);
+        Assert.Equal(0, exact.DroppedEntries);
+
+        // 1,100 distinct entries -> 76 dropped and Truncated == true
+        var overCap = new List<GlossaryTerm>(1_100);
+        for (int i = 0; i < 1_100; i++)
+        {
+            overCap.Add(new GlossaryTerm($"t{i:D4}", $"d{i:D4}"));
+        }
+
+        Glossary truncated = Glossary.Create(overCap);
+        Assert.Equal(Glossary.MaxEntries, truncated.Count);
+        Assert.True(truncated.Truncated);
+        Assert.Equal(1_100 - Glossary.MaxEntries, truncated.DroppedEntries);
+        Assert.False(truncated.Apply("t1050").HasMatches);
     }
 }

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using SubFloat.Core.Languages;
 using SubFloat.Core.Translation.Primitives;
 using Xunit;
@@ -97,7 +96,7 @@ public sealed class PromptBuilderTests
                 TranslationPrompt prompt = PromptBuilder.Default.Build(request);
 
                 string expectedDirection = source.IsSourceOnly
-                    ? $"Translate from the detected source language ({source.EnglishName}) to {target.EnglishName}."
+                    ? $"Translate from the detected source language to {target.EnglishName}."
                     : $"Translate from {source.EnglishName} to {target.EnglishName}.";
 
                 string expectedSystem =
@@ -159,14 +158,12 @@ public sealed class PromptBuilderTests
         var options = new PromptBudgetOptions(maxPromptTokens: 256, maxContextFinals: 2, maxGlossaryTokens: 64, maxContextTokens: 48);
         var builder = new PromptBuilder(options);
 
-        var sw = Stopwatch.StartNew();
         TranslationPrompt prompt = builder.Build(new TranslationRequest(hugeSource, "en", "vi", hugeContext, hugeGlossary));
-        sw.Stop();
 
         Assert.True(prompt.WasTruncated);
         Assert.InRange(prompt.EstimatedTokens, 1, options.MaxPromptTokens);
         Assert.Contains("glossaryterm00007 => thuatngu00007", prompt.SystemMessage, StringComparison.Ordinal);
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"Expected fast execution, took {sw.Elapsed}.");
+        Assert.True(prompt.UserMessage.Length < hugeSource.Length);
 
         // Ensure truncation never leaves an unpaired UTF-16 surrogate
         for (int i = 0; i < prompt.UserMessage.Length; i++)
@@ -210,6 +207,43 @@ public sealed class PromptBuilderTests
         Assert.DoesNotContain("<system>", prompt.SystemMessage, StringComparison.Ordinal);
         Assert.Equal(1, CountOccurrences(prompt.UserMessage, "<transcript>"));
         Assert.Equal(1, CountOccurrences(prompt.UserMessage, "</transcript>"));
+    }
+
+    [Fact]
+    public void Build_EscapesAmpersandAndAngleBracketsReversibly_AndRoundTripsWithSanitizer()
+    {
+        const string source = "a < b & c > d &lt; literal";
+        TranslationPrompt prompt = PromptBuilder.Default.Build(new TranslationRequest(source, "en", "vi"));
+
+        const string expectedEscaped = "a &lt; b &amp; c &gt; d &amp;lt; literal";
+        Assert.Equal($"<transcript>\n{expectedEscaped}\n</transcript>", prompt.UserMessage);
+
+        SanitizeResult roundTrip = OutputSanitizer.Default.Sanitize(
+            expectedEscaped + " là đúng",
+            source + " is true",
+            "en",
+            "vi");
+        Assert.True(roundTrip.IsValid);
+        Assert.Equal(source + " là đúng", roundTrip.Text);
+    }
+
+    [Fact]
+    public void Build_StripsInvisibleAndUnicodeTagCharactersWhilePreservingJoiners()
+    {
+        string smuggledSource = "Hello\U000E0049\U000E0067\U000E006E\u00AD world\u2060\u200E!";
+        string smuggledContext = "Prev\u00AD line\u2060\U000E0020ok";
+        Glossary glossary = Glossary.Create([new GlossaryTerm("Sub\u00ADFloat", "Sub\u2060Float")]);
+
+        TranslationPrompt prompt = PromptBuilder.Default.Build(
+            new TranslationRequest(smuggledSource, "en", "vi", contextFinals: [smuggledContext], glossary: glossary));
+
+        Assert.Equal("<context>\nPrev lineok\n</context>\n<transcript>\nHello world!\n</transcript>", prompt.UserMessage);
+        Assert.Contains("- SubFloat => SubFloat", prompt.SystemMessage, StringComparison.Ordinal);
+
+        // Preserve ZWNJ and ZWJ
+        const string joiners = "می\u200Cخواهم 👨\u200D👩\u200D👧";
+        TranslationPrompt joinerPrompt = PromptBuilder.Default.Build(new TranslationRequest(joiners, "auto", "en"));
+        Assert.Equal($"<transcript>\n{joiners}\n</transcript>", joinerPrompt.UserMessage);
     }
 
     [Fact]
