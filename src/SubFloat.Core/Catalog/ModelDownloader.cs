@@ -569,7 +569,18 @@ public sealed class ModelDownloader : IDisposable
         long requiredBytes = remainingBytes > long.MaxValue - _options.DiskSpaceMarginBytes
             ? long.MaxValue
             : remainingBytes + _options.DiskSpaceMarginBytes;
-        long availableBytes = _diskSpaceProvider.GetAvailableFreeSpace(modelDir);
+        long availableBytes;
+        try
+        {
+            availableBytes = _diskSpaceProvider.GetAvailableFreeSpace(modelDir);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
+            or NotSupportedException or System.Security.SecurityException)
+        {
+            // Free space is unknown (e.g. a UNC share): skip the pre-check. A full disk during the transfer
+            // still surfaces as DiskFull and keeps the resumable .part file.
+            return;
+        }
 
         if (availableBytes < requiredBytes)
         {

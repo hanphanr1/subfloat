@@ -3,11 +3,19 @@ namespace SubFloat.Core.Catalog;
 /// <summary>Abstracts free-disk-space queries so downloads can fail fast before transfer and be tested deterministically.</summary>
 public interface IDiskSpaceProvider
 {
-    /// <summary>Returns the available free space in bytes on the volume containing <paramref name="directoryPath"/>.</summary>
+    /// <summary>
+    /// Returns the available free space in bytes on the volume containing <paramref name="directoryPath"/>.
+    /// Throws (<see cref="IOException"/>, <see cref="ArgumentException"/>, ...) when it cannot be determined;
+    /// <see cref="ModelDownloader"/> then skips its pre-check.
+    /// </summary>
     long GetAvailableFreeSpace(string directoryPath);
 }
 
-/// <summary>Default <see cref="IDiskSpaceProvider"/> backed by <see cref="DriveInfo"/>.</summary>
+/// <summary>
+/// Default <see cref="IDiskSpaceProvider"/> backed by <see cref="DriveInfo"/>.
+/// Limits: on Windows it queries the drive root, so UNC paths (<c>\\server\share</c>) throw and a folder-mounted
+/// volume reports its host drive's free space; the downloader treats both as best effort.
+/// </summary>
 public sealed class DriveInfoDiskSpaceProvider : IDiskSpaceProvider
 {
     public static DriveInfoDiskSpaceProvider Instance { get; } = new();
