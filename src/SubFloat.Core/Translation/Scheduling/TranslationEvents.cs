@@ -15,4 +15,9 @@ public enum TranslationUnavailableReason
     ProviderError,
     InvalidOutput,
     Timeout,
+
+    /// <summary>
+    /// Every provider slot is held by a timed-out call that has not returned, so no call was started.
+    /// </summary>
+    Stalled,
 }

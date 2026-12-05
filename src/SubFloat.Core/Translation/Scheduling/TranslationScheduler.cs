@@ -7,15 +7,19 @@ namespace SubFloat.Core.Translation.Scheduling;
 /// <summary>
 /// Schedules translations for one caption stream. Thread-safe input accepts up to 128 pending
 /// items, including at most one partial. Overflow discards the pending partial first, then
-/// the oldest queued final. There are at most two in-flight requests and one one-shot timer
-/// armed for the earliest pending debounce, backoff, or per-request deadline (disarmed when idle).
-/// Each request uses up to two preceding source finals, the LRU holds up to 512 entries
-/// (2,048 UTF-16 code units per source key and 4,096 per result), and throughput uses eight samples.
+/// the oldest queued final. Provider calls never exceed the translator's slots (one for a local
+/// translator, two for a remote translator advertising concurrency of at least two), and there is
+/// one one-shot timer armed for the earliest pending debounce, backoff, or per-request deadline
+/// (disarmed when idle). Each request uses up to two preceding source finals, the LRU holds up to
+/// 512 entries (2,048 UTF-16 code units per source key and 4,096 per result), and throughput uses eight samples.
 /// Every provider call is bounded by a per-request deadline (default <see cref="DefaultRequestDeadline"/>):
-/// on expiry the request is cancelled, abandoned if the provider ignores cancellation, and reported as
-/// <see cref="TranslationUnavailableReason.Timeout"/> using standard failure backoff. At most
-/// <see cref="MaxAbandonedFlights"/> uncompleted abandoned flights are tolerated before new uncached
-/// work is refused with <see cref="TranslationUnavailableReason.ProviderError"/> until abandoned calls drain.
+/// on expiry the request is cancelled, abandoned (its late result is never published or cached), and
+/// reported as <see cref="TranslationUnavailableReason.Timeout"/> using standard failure backoff.
+/// An abandoned call keeps its slot until the provider returns, so at most one abandoned call per slot
+/// can be outstanding. While every slot is held by an abandoned call the provider is stalled: each queued
+/// or new uncached final is published at once as <see cref="TranslationUnavailableReason.Stalled"/>
+/// (<see cref="TranslationUnavailableEvent.IsFinal"/> set) instead of starting a call, and partials are skipped.
+/// Work resumes when an abandoned call returns.
 /// Source text retained by pending requests and context is the caller's original string.
 /// The caller owns the translator. Target language and glossary apply for the scheduler's lifetime.
 /// </summary>
@@ -27,16 +31,17 @@ namespace SubFloat.Core.Translation.Scheduling;
 /// <c>"auto"</c> whenever known so <c>ja</c>/<c>zh</c> character-unit partial thresholds and same-language skipping
 /// apply accurately. Submitting a final via <see cref="OnFinal"/> cancels any in-flight partial and clears any
 /// queued partial so an unpublished partial for a higher segment ID cannot publish before that final.
+/// <para>
+/// <see cref="ITranslator.TranslateAsync"/> must return its task promptly and must not block synchronously
+/// (offload blocking native inference). The scheduler starts calls on its notification worker and can only
+/// time out or abandon a call once it has yielded: a call that blocks before returning its task stalls the
+/// worker, so its deadline cannot fire and <see cref="StopAsync"/> cannot complete until it returns.
+/// </para>
 /// </remarks>
 public sealed class TranslationScheduler : IAsyncDisposable
 {
     /// <summary>Default maximum duration allowed for a single provider call before it times out.</summary>
     public static readonly TimeSpan DefaultRequestDeadline = TimeSpan.FromSeconds(10);
-
-    /// <summary>
-    /// Maximum number of timed-out provider calls that have not yet returned before new uncached calls are refused.
-    /// </summary>
-    public const int MaxAbandonedFlights = 4;
 
     private const int QueueCapacity = 128;
     private const int MinimumNewWords = 3;
@@ -77,6 +82,8 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private long _failureVersion;
     private long _failedAt;
     private int _abandonedFlights;
+    private int _outstandingCalls;
+    private TaskCompletionSource? _drained;
 
     private ITimer? _timer;
     private bool _timerArmed;
@@ -246,7 +253,10 @@ public sealed class TranslationScheduler : IAsyncDisposable
     }
 
     /// <summary>
-    /// Stops accepting input, clears queued work and cancels and drains active requests and notifications.
+    /// Stops accepting input, clears queued work, releases the timer, cancels and abandons every unfinished
+    /// provider call, and drains notifications. It does not wait for provider calls to return, so a call that
+    /// ignores its token cannot delay it; nothing is published once it completes. Await
+    /// <see cref="WhenProviderCallsDrained"/> before disposing or unloading the translator.
     /// A direct call from a synchronous notification handler initiates shutdown and returns immediately so the
     /// handler can finish. Calls from outside handlers await the drain, including after handler-initiated stop.
     /// </summary>
@@ -267,11 +277,16 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 _cache = null;
                 _samples = null;
 
-                foreach (Flight flight in _flights)
+                for (int index = 0; index < _flights.Length; index++)
                 {
-                    if (flight.Cancellation is not null)
+                    Flight flight = _flights[index];
+                    if (flight.Ready)
                     {
-                        CancelLocked(flight);
+                        flight.Clear();
+                    }
+                    else if (flight.Cancellation is not null)
+                    {
+                        AbandonLocked(index);
                     }
                 }
 
@@ -283,6 +298,21 @@ public sealed class TranslationScheduler : IAsyncDisposable
     }
 
     public ValueTask DisposeAsync() => new(StopAsync());
+
+    /// <summary>
+    /// Returns a task that completes once every provider call this scheduler has started, including timed-out
+    /// and stop-abandoned calls, has returned (immediately when none is outstanding). It never faults, and it
+    /// does not complete while a provider call never returns.
+    /// </summary>
+    public Task WhenProviderCallsDrained()
+    {
+        lock (_gate)
+        {
+            return _outstandingCalls == 0
+                ? Task.CompletedTask
+                : (_drained ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+    }
 
     private int FinalIndex(int offset) => (_oldestFinal + offset) % QueueCapacity;
 
@@ -392,9 +422,11 @@ public sealed class TranslationScheduler : IAsyncDisposable
             }
         }
 
+        // Abandoned calls keep their slot until the provider returns, so they count against the budget.
+        bool slotAvailable = activeFlights + _abandonedFlights < _flights.Length;
         if (_finalCount > 0)
         {
-            if (free is null)
+            if (!slotAvailable && !IsStalledLocked())
             {
                 return false;
             }
@@ -402,7 +434,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             for (int offset = _finalCount - 1; offset >= 0; offset--)
             {
                 Work candidate = _finals![FinalIndex(offset)];
-                if (TryPrepareWorkLocked(candidate, free, activeFlights, out launch, out notice,
+                if (TryPrepareWorkLocked(candidate, free!, out launch, out notice,
                     out bool blockedByDuplicate, out waitDue))
                 {
                     RemoveFinalLocked(offset);
@@ -430,15 +462,15 @@ public sealed class TranslationScheduler : IAsyncDisposable
             if (translatingPartial is not null)
             {
                 CancelLocked(translatingPartial);
-                free = null;
+                return false;
             }
 
-            if (free is null)
+            if (!slotAvailable)
             {
                 return false;
             }
 
-            if (TryPrepareWorkLocked(work, free, activeFlights, out launch, out notice, out _, out waitDue))
+            if (TryPrepareWorkLocked(work, free!, out launch, out notice, out _, out waitDue))
             {
                 _partial = null;
                 _startedWords = _pendingWords;
@@ -451,7 +483,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
         return false;
     }
 
-    private bool TryPrepareWorkLocked(Work work, Flight free, int activeFlights, out Flight? launch, out Notice notice,
+    private bool TryPrepareWorkLocked(Work work, Flight free, out Flight? launch, out Notice notice,
         out bool blockedByDuplicate, out TimeSpan? waitDue)
     {
         launch = null;
@@ -483,15 +515,11 @@ public sealed class TranslationScheduler : IAsyncDisposable
             }
         }
 
-        if (_abandonedFlights >= MaxAbandonedFlights)
+        if (IsStalledLocked())
         {
-            notice = new Notice(work.SegmentId, work.IsFinal, Reason: TranslationUnavailableReason.ProviderError);
+            // Never start a call beyond the translator's concurrency: report the final instead of queueing it.
+            notice = new Notice(work.SegmentId, work.IsFinal, Reason: TranslationUnavailableReason.Stalled);
             return true;
-        }
-
-        if (_abandonedFlights + activeFlights >= MaxAbandonedFlights)
-        {
-            return false;
         }
 
         if (_failures != 0)
@@ -508,9 +536,12 @@ public sealed class TranslationScheduler : IAsyncDisposable
         free.Cancellation = new CancellationTokenSource();
         free.StartedAt = _time.GetTimestamp();
         free.FailureVersion = _failureVersion;
+        _outstandingCalls++;
         launch = free;
         return true;
     }
+
+    private bool IsStalledLocked() => _abandonedFlights >= _flights.Length;
 
     private void RemoveFinalLocked(int offset)
     {
@@ -590,6 +621,12 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
         lock (_gate)
         {
+            if (--_outstandingCalls == 0 && _drained is { } drained)
+            {
+                _drained = null;
+                drained.TrySetResult();
+            }
+
             if (flight.Abandoned)
             {
                 _abandonedFlights--;
@@ -655,12 +692,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
             Work work = flight.Work;
             bool wasSuppressed = flight.Suppressed;
-            CancelLocked(flight);
-            flight.Abandoned = true;
-            flight.Work = default;
-            flight.Key = default;
-            _flights[index] = new Flight();
-            _abandonedFlights++;
+            AbandonLocked(index);
 
             bool live = work.IsFinal || (work.SegmentId == _liveSegment && work.SegmentId > _latestFinalSegment);
             if (!wasSuppressed && live)
@@ -675,6 +707,19 @@ public sealed class TranslationScheduler : IAsyncDisposable
         }
 
         return false;
+    }
+
+    private void AbandonLocked(int index)
+    {
+        // The returning call still owns this flight; give the slot a fresh flight and count the abandoned call
+        // against the slot budget until the provider returns.
+        Flight flight = _flights[index];
+        CancelLocked(flight);
+        flight.Abandoned = true;
+        flight.Work = default;
+        flight.Key = default;
+        _flights[index] = new Flight();
+        _abandonedFlights++;
     }
 
     private bool TryTakeResultLocked(out Notice notice)
@@ -733,7 +778,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
     }
 
     private bool CanTranslatePartialLocked() =>
-        _failures == 0 && _abandonedFlights < MaxAbandonedFlights &&
+        _failures == 0 && !IsStalledLocked() &&
         (_capabilities.Kind == TranslatorKind.Remote || _capabilities.CanAffordPartials ||
             (_measuredTokensPerSecond ?? _capabilities.MeasuredTokensPerSecond) > PartialTokensPerSecond);
 
