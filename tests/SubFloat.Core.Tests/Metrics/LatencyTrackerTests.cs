@@ -174,8 +174,8 @@ public sealed class LatencyTrackerTests
         // Onset at 1000 ms.
         Assert.True(tracker.RecordOnset(1, TimeSpan.FromMilliseconds(1000)));
 
-        // Duplicate onset is ignored (does not reset onset timestamp).
-        Assert.False(tracker.RecordOnset(1, TimeSpan.FromMilliseconds(1500)));
+        // Earlier duplicate onset is ignored (does not reset onset timestamp).
+        Assert.False(tracker.RecordOnset(1, TimeSpan.FromMilliseconds(950)));
 
         // Partial earlier than onset is ignored.
         Assert.False(tracker.RecordFirstPartial(1, TimeSpan.FromMilliseconds(900)));
@@ -194,6 +194,9 @@ public sealed class LatencyTrackerTests
 
         // Valid final at 1800 ms (800 ms latency from onset).
         Assert.True(tracker.RecordFinal(1, TimeSpan.FromMilliseconds(1800)));
+
+        // Duplicate onset after final is ignored.
+        Assert.False(tracker.RecordOnset(1, TimeSpan.FromMilliseconds(2000)));
 
         // Duplicate final is ignored.
         Assert.False(tracker.RecordFinal(1, TimeSpan.FromMilliseconds(1900)));
@@ -217,7 +220,52 @@ public sealed class LatencyTrackerTests
         AssertStage(snapshot.OnsetToFinal, 2, 2, 575, 777.5, 350, 800, 350);
         AssertStage(snapshot.FinalToTranslation, 1, 1, 300, 300, 300, 300, 300);
         AssertStage(snapshot.OnsetToTranslation, 1, 1, 1100, 1100, 1100, 1100, 1100);
-        Assert.Equal(12, snapshot.IgnoredEventCount);
+        Assert.Equal(13, snapshot.IgnoredEventCount);
+    }
+
+    [Fact]
+    public void Duplicate_onset_at_or_after_stored_onset_replaces_unfinalized_segment()
+    {
+        var clock = new ManualMetricsTimeProvider();
+        var tracker = new LatencyTracker(clock);
+
+        // Abandoned segment 1 at 0 s (no final), then SpeechSegmenter.Reset() reuses ID 1 at 600 s.
+        Assert.True(tracker.RecordOnset(1));
+        clock.Advance(TimeSpan.FromSeconds(600));
+        Assert.True(tracker.RecordOnset(1));
+        clock.AdvanceMilliseconds(500);
+        Assert.True(tracker.RecordFirstPartial(1));
+
+        LatencySnapshot afterReuse = tracker.GetSnapshot();
+        AssertStage(afterReuse.OnsetToFirstPartial, 1, 1, 500, 500, 500, 500, 500);
+        Assert.Equal(1, afterReuse.TrackedSegmentCount);
+        Assert.Equal(0, afterReuse.EvictedSegmentCount);
+        Assert.Equal(0, afterReuse.IgnoredEventCount);
+
+        // Equal-timestamp duplicate onset also replaces an unfinalized entry.
+        Assert.True(tracker.RecordOnset(2));
+        Assert.True(tracker.RecordOnset(2));
+        clock.AdvanceMilliseconds(250);
+        Assert.True(tracker.RecordFinal(2));
+        Assert.Equal(TimeSpan.FromMilliseconds(250), tracker.GetSnapshot().OnsetToFinal.Last);
+
+        // Reusing segment 1 again after a partial (still no final) resets prior partial state.
+        clock.Advance(TimeSpan.FromSeconds(30));
+        Assert.True(tracker.RecordOnset(1));
+        clock.AdvanceMilliseconds(400);
+        Assert.True(tracker.RecordFirstPartial(1));
+        clock.AdvanceMilliseconds(600);
+        Assert.True(tracker.RecordFinal(1));
+
+        LatencySnapshot afterSecondReuse = tracker.GetSnapshot();
+        Assert.Equal(TimeSpan.FromMilliseconds(400), afterSecondReuse.OnsetToFirstPartial.Last);
+        Assert.Equal(TimeSpan.FromMilliseconds(1000), afterSecondReuse.OnsetToFinal.Last);
+
+        // Earlier duplicate onset on an unfinalized entry and duplicate onset on a finalized entry are still ignored.
+        Assert.True(tracker.RecordOnset(3, TimeSpan.FromSeconds(10)));
+        Assert.False(tracker.RecordOnset(3, TimeSpan.FromSeconds(9)));
+        Assert.False(tracker.RecordOnset(1));
+        Assert.Equal(2, tracker.GetSnapshot().IgnoredEventCount);
     }
 
     [Fact]
