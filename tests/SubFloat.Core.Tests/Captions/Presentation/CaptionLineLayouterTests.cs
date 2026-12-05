@@ -132,12 +132,17 @@ public sealed class CaptionLineLayouterTests
     [Fact]
     public void Hard_splits_unbreakable_vietnamese_and_cjk_tokens_without_splitting_graphemes_or_surrogates()
     {
+        using var viSingleLayouter = new CaptionLineLayouter(cellsPerLine: 6);
+        CaptionLayoutResult viSingleResult = viSingleLayouter.ApplyFinal(1, "nghiêng", "vi");
+        Assert.Equal("nghiên", viSingleResult.Lines[0].Text);
+        Assert.Equal("g", viSingleResult.Lines[1].Text);
+
         using var viLayouter = new CaptionLineLayouter(cellsPerLine: 6);
         CaptionLayoutResult viResult = viLayouter.ApplyFinal(1, "nghiêngnghiêng", "vi");
         Assert.True(viResult.Lines[0].CellWidth <= 6);
         Assert.True(viResult.Lines[1].CellWidth <= 6);
-        Assert.Equal("nghiên", viResult.Lines[0].Text);
-        Assert.Equal("g", viResult.Lines[1].Text);
+        Assert.Equal("gnghiê", viResult.Lines[0].Text);
+        Assert.Equal("ng", viResult.Lines[1].Text);
 
         // Odd cell limit (5) with 2-cell CJK characters in non-character language: at most 2 chars (4 cells) per line.
         using var cjkLayouter = new CaptionLineLayouter(cellsPerLine: 5);

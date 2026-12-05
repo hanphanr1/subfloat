@@ -393,6 +393,70 @@ public sealed class CaptionPresenterTests
         clock.Advance(TimeSpan.FromSeconds(10));
     }
 
+    [Fact]
+    public void Resize_re_layouts_visible_segments_without_resurrecting_scrolled_off_segments()
+    {
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Source, CellsPerLine = 12, TargetLanguage = "vi" },
+            clock);
+
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, "oldest line", TimeSpan.Zero, TimeSpan.FromSeconds(1), "en"));
+        clock.Advance(TimeSpan.FromSeconds(1.5));
+        presenter.ApplyFinal(new CaptionFinalUpdate(2, "second line", TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), "en"));
+        clock.Advance(TimeSpan.FromSeconds(1.5));
+        presenter.ApplyFinal(new CaptionFinalUpdate(3, "third line", TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(3), "en"));
+
+        // Widening the overlay must not bring back segment 1, which already scrolled away.
+        CaptionPresentationSnapshot resized = presenter.SetCellsPerLine(60);
+        Assert.DoesNotContain("oldest", resized.SourceLines[0].Text);
+        Assert.DoesNotContain("oldest", resized.SourceLines[1].Text);
+        Assert.Contains("second line", resized.SourceLines[0].Text);
+        Assert.Contains("third line", resized.SourceLines[0].Text);
+    }
+
+    [Fact]
+    public void Same_language_segment_scrolling_off_foreign_segment_clears_stale_translation()
+    {
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Dual, CellsPerLine = 16, TargetLanguage = "vi" },
+            clock);
+
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, "English line one", TimeSpan.Zero, TimeSpan.FromSeconds(1), "en"));
+        presenter.UpdateTranslation(new CaptionTranslationUpdate(1, "Dòng tiếng Anh", IsFinal: true));
+        Assert.Equal("Dòng tiếng Anh", presenter.CurrentSnapshot.TranslationLines[0].Text);
+
+        clock.Advance(TimeSpan.FromSeconds(1.5));
+        presenter.ApplyFinal(new CaptionFinalUpdate(2, "Bây giờ nói tiếng Việt nhé", TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2.5), "vi"));
+        clock.Advance(TimeSpan.FromSeconds(1.5));
+        presenter.ApplyFinal(new CaptionFinalUpdate(3, "Tiếp tục nói tiếng Việt luôn", TimeSpan.FromSeconds(2.5), TimeSpan.FromSeconds(4), "vi"));
+
+        Assert.True(presenter.CurrentSnapshot.IsSameLanguageActive);
+        Assert.All(presenter.CurrentSnapshot.TranslationLines, line => Assert.True(line.IsEmpty));
+    }
+
+    [Fact]
+    public void Translation_unavailable_in_translation_mode_falls_back_to_source_with_badge()
+    {
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Translation, CellsPerLine = 40, TargetLanguage = "vi" },
+            clock);
+
+        presenter.SetStatus(CaptionOverlayStatus.TranslationUnavailable, "model_missing");
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, "Source fallback line", TimeSpan.Zero, TimeSpan.FromSeconds(1), "en"));
+
+        CaptionPresentationSnapshot snapshot = presenter.CurrentSnapshot;
+        Assert.Empty(snapshot.SourceLines);
+        Assert.Equal(2, snapshot.TranslationLines.Length);
+        Assert.Equal("Source fallback line", snapshot.TranslationLines[0].Text);
+        Assert.True(snapshot.TranslationLines[0].IsSourceFallback);
+        Assert.Equal(CaptionPillKind.TranslationUnavailable, snapshot.Pill.Kind);
+        Assert.True(snapshot.Pill.IsVisible);
+        Assert.Equal("model_missing", snapshot.Pill.ReasonCode);
+    }
+
     private static void AssertSlotCounts(
         CaptionPresentationSnapshot snapshot,
         int expectedSourceSlots,
