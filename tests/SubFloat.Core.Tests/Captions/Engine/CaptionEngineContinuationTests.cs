@@ -13,25 +13,49 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
     private const int Rate = 16_000;
     private const int FrameSize = 320;
 
-    [Fact]
-    public async Task Forty_seconds_of_random_words_and_decode_latencies_preserve_every_word()
+    [Theory]
+    [InlineData(13)]
+    [InlineData(41)]
+    [InlineData(73)]
+    [InlineData(157)]
+    [InlineData(367)]
+    [InlineData(613)]
+    [InlineData(1_109)]
+    [InlineData(2_377)]
+    [InlineData(3_139)]
+    [InlineData(7_289)]
+    [InlineData(11_051)]
+    [InlineData(22_837)]
+    [InlineData(49_607)]
+    [InlineData(94_721)]
+    [InlineData(120_049)]
+    [InlineData(195_313)]
+    public async Task Forty_seconds_of_random_words_and_decode_latencies_preserve_every_word(int seed)
     {
-        var random = new Random(94721);
+        var random = new Random(seed);
         var samples = new float[40 * Rate];
         var words = new List<string>();
+        int nextWordFrame = 0;
         for (int frame = 0; frame < 40 * 50; frame++)
         {
-            // A trough closes each scripted second. Words begin on other frames.
-            if (frame % 50 == 49)
+            int withinSecond = frame % 50;
+            bool wordStarts = withinSecond < 46 && (withinSecond == 0 || frame >= nextWordFrame);
+            // Simulate a varying noise floor during phrase pauses and between words.
+            float amplitude = withinSecond >= 48 ? 0.001f + 0.01f * random.NextSingle()
+                : frame + 1 == nextWordFrame ? 0.018f + 0.02f * random.NextSingle()
+                : 0.04f + 0.18f * random.NextSingle();
+            var audio = samples.AsSpan(frame * FrameSize, FrameSize);
+            for (int i = 0; i < audio.Length; i++)
             {
-                continue;
+                audio[i] = i % 2 == 0 ? amplitude : -amplitude;
             }
 
-            samples.AsSpan(frame * FrameSize, FrameSize).Fill(0.25f);
-            if (frame % 50 == 0 || random.Next(18) == 0)
+            if (wordStarts)
             {
                 words.Add($"word{random.Next(100, 999)}");
-                samples[frame * FrameSize] = words.Count;
+                // A marker inside the speech amplitude range identifies the scripted word.
+                audio[0] = -(0.25f + words.Count / 4096f);
+                nextWordFrame = frame + random.Next(9, 26);
             }
         }
 
@@ -49,6 +73,8 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
             object caption = await run.NextCaption();
             if (caption is FinalizedEvent cut)
             {
+                Assert.True(cut.End <= TimeSpan.FromSeconds(second),
+                    $"Seed {seed}: cut at {cut.End.TotalSeconds}s after the prior snapshot at {second}s.");
                 finals.Add(cut);
                 prompt = cut.Text;
                 var continuation = await run.Decoder.NextAsync();
@@ -74,9 +100,9 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
             var heard = new List<string>();
             foreach (float sample in request.Samples.Span)
             {
-                if (sample >= 1)
+                if (sample < -0.25f)
                 {
-                    heard.Add(words[(int)sample - 1]);
+                    heard.Add(words[(int)((-sample - 0.25f) * 4096f) - 1]);
                 }
             }
 
@@ -96,11 +122,11 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         {
             if (second == 11)
             {
-                audio.AsSpan(Rate - FrameSize, FrameSize).Clear();
+                audio.AsSpan(Rate - FrameSize, FrameSize).Fill(0.003f);
             }
             else if (second == 12)
             {
-                audio.AsSpan(Rate - FrameSize, FrameSize).Fill(0.25f);
+                audio.AsSpan(Rate - FrameSize, FrameSize).Fill(0.001f);
             }
 
             run.Clock.Advance(1_000);
@@ -128,6 +154,89 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         var final = Assert.IsType<FinalizedEvent>(await run.NextCaption());
         Assert.Equal("next", final.Text);
         Assert.Equal(cut.End, final.Start);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("[Music]")]
+    [InlineData("...")]
+    public async Task Filtered_time_limit_decode_finalizes_the_last_partial_and_retains_later_audio(string filtered)
+    {
+        await using var run = new Run();
+        run.Begin();
+        var first = new float[Rate];
+        var later = new float[Rate];
+        Array.Fill(first, 0.25f);
+        Array.Fill(later, 0.15f);
+        const string heard = "the quick brown fox jumped over the fence";
+        for (int second = 1; second <= 11; second++)
+        {
+            run.Clock.Advance(1_000);
+            run.Append(first);
+            (await run.Decoder.NextAsync()).Complete(heard, "en");
+            var partial = Assert.IsType<PartialUpdatedEvent>(await run.NextCaption());
+            if (second == 11)
+            {
+                Assert.Equal(heard, partial.Committed);
+            }
+        }
+
+        run.Clock.Advance(1_000);
+        run.Append(later);
+        var limit = await run.Decoder.NextAsync();
+        Assert.Equal(12 * Rate, limit.Samples.Length);
+        run.Clock.Advance(1_000);
+        run.Append(first);
+        limit.Complete(filtered, "en");
+
+        var next = await run.Decoder.NextAsync();
+        Assert.Equal(heard, next.Options.Prompt);
+        Assert.Equal(2 * Rate, next.Samples.Length);
+        Assert.Equal(0.15f, next.Samples.Span[0]);
+        Assert.Equal(0.25f, next.Samples.Span[Rate]);
+        var final = Assert.IsType<FinalizedEvent>(await run.NextCaption());
+        Assert.Equal(new FinalizedEvent(1, heard, TimeSpan.Zero, TimeSpan.FromSeconds(11), "en"), final);
+        next.Complete("brand new sentence", "en");
+        var continuation = Assert.IsType<PartialUpdatedEvent>(await run.NextCaption());
+        Assert.NotEqual(final.SegmentId, continuation.SegmentId);
+        Assert.Equal("brand new sentence", continuation.Tail);
+    }
+
+    [Fact]
+    public async Task Filtered_time_limit_keeps_the_full_final_and_bounds_the_continuation_prompt()
+    {
+        await using var run = new Run(new() { VisibleCellsPerLine = 4_096 });
+        run.Begin();
+        var audio = new float[Rate];
+        Array.Fill(audio, 0.25f);
+        string committed = "hello" + new string('!', 4_000);
+        string tail = new('n', 200);
+        for (int second = 1; second <= 11; second++)
+        {
+            run.Clock.Advance(1_000);
+            run.Append(audio);
+            var request = await run.Decoder.NextAsync();
+            request.Complete(second == 11 ? "hello " + tail : committed, "en");
+            var partial = Assert.IsType<PartialUpdatedEvent>(await run.NextCaption());
+            if (second == 11)
+            {
+                Assert.Equal(committed, partial.Committed);
+                Assert.Equal(tail, partial.Tail);
+            }
+        }
+
+        run.Clock.Advance(1_000);
+        run.Append(audio);
+        var limit = await run.Decoder.NextAsync();
+        run.Append(audio);
+        limit.Complete("[Music]", "en");
+
+        var next = await run.Decoder.NextAsync();
+        string prompt = Assert.IsType<string>(next.Options.Prompt);
+        Assert.InRange(prompt.Length, tail.Length, 4_096);
+        Assert.EndsWith(tail, prompt);
+        var final = Assert.IsType<FinalizedEvent>(await run.NextCaption());
+        Assert.Equal(committed + " " + tail, final.Text);
     }
 
     [Fact]
@@ -159,6 +268,33 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData("international news report", "en", 5)]
+    [InlineData("𠀀ニュース速報", "ja", 1)]
+    public async Task Invalid_word_end_cannot_split_committed_text(string text, string language, int invalidEnd)
+    {
+        await using var run = new Run(new() { VisibleCellsPerLine = 4 });
+        run.Begin();
+        var audio = new float[Rate];
+        Array.Fill(audio, 0.25f);
+        run.Append(audio);
+        (await run.Decoder.NextAsync()).Complete(text, language);
+        Assert.IsType<PartialUpdatedEvent>(await run.NextCaption());
+
+        run.Clock.Advance(1_000);
+        run.Append(audio);
+        var decode = await run.Decoder.NextAsync();
+        decode.Result.SetResult(new(text, language)
+        {
+            WordBoundaries = [new(invalidEnd, 3_200)],
+        });
+
+        var cut = Assert.IsType<FinalizedEvent>(await run.NextCaption());
+        Assert.Equal(text, cut.Text);
+        Assert.Equal(TimeSpan.FromSeconds(1), cut.End);
+        Assert.Equal(text, (await run.Decoder.NextAsync()).Options.Prompt);
+    }
+
+    [Theory]
     [InlineData(false, null, null)]
     [InlineData(true, 30, 31)]
     public async Task Audio_context_hint_is_opt_in_and_tracks_each_window(bool enabled, int? partialHint, int? finalHint)
@@ -187,7 +323,7 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         run.Append(new float[9_600]);
         var request = await run.Decoder.NextAsync();
 
-        for (int pass = 0; pass < 7; pass++)
+        for (int pass = 0; pass < 5; pass++)
         {
             run.Clock.Advance(900);
             run.Append(new float[FrameSize]);
@@ -202,10 +338,97 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
             request = await run.Decoder.NextAsync();
         }
 
+        Assert.True(run.HasState);
         Assert.Equal(CaptionEngineState.Slow, (await run.NextState()).State);
+        run.Clock.Advance(700); // The request contains 600 ms plus five 20 ms frames.
         request.Complete("ordinary speech", "en");
         Assert.IsType<PartialUpdatedEvent>(await run.NextCaption());
         Assert.Equal(CaptionEngineState.Listening, (await run.NextState()).State);
+    }
+
+    [Fact]
+    public async Task First_slow_decode_counts_its_full_elapsed_time()
+    {
+        await using var run = new Run();
+        run.Begin();
+        Assert.Equal(CaptionEngineState.Listening, (await run.NextState()).State);
+        run.Append(new float[10 * Rate]);
+        var held = await run.Decoder.NextAsync();
+        run.Clock.Advance(10_500);
+        held.Complete("ordinary speech", "en");
+        Assert.IsType<PartialUpdatedEvent>(await run.NextCaption());
+
+        run.Append(new float[2 * Rate]);
+        await run.Decoder.NextAsync();
+        Assert.True(run.HasState);
+        Assert.Equal(CaptionEngineState.Slow, (await run.NextState()).State);
+    }
+
+    [Theory]
+    [InlineData(6_500, 1, true)]
+    [InlineData(6_500, 1, false)]
+    [InlineData(2_000, 3, true)]
+    public async Task Backlog_discards_measure_sustained_slowness_and_allow_recovery(
+        int elapsedMilliseconds, int slowPass, bool acknowledgeCancellation)
+    {
+        await using var run = new Run();
+        run.Begin();
+        Assert.Equal(CaptionEngineState.Listening, (await run.NextState()).State);
+        run.Append(new float[9_600]);
+        var held = await run.Decoder.NextAsync();
+        var backlog = new float[6 * Rate];
+        for (int pass = 1; pass <= 3; pass++)
+        {
+            run.Clock.Advance(elapsedMilliseconds);
+            run.Append(backlog);
+            await held.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            if (acknowledgeCancellation)
+            {
+                held.AcknowledgeCancellation();
+            }
+            else
+            {
+                held.Complete("discarded", "en");
+            }
+
+            held = await run.Decoder.NextAsync();
+            acknowledgeCancellation = !acknowledgeCancellation;
+            Assert.Equal(pass == slowPass, run.HasState);
+            if (pass == slowPass)
+            {
+                Assert.Equal(CaptionEngineState.Slow, (await run.NextState()).State);
+            }
+        }
+
+        Assert.Equal(9_600, held.Samples.Length);
+        run.Clock.Advance(600);
+        held.Complete("now live", "en");
+        Assert.Equal("now live", Assert.IsType<PartialUpdatedEvent>(await run.NextCaption()).Tail);
+        Assert.Equal(CaptionEngineState.Listening, (await run.NextState()).State);
+    }
+
+    [Fact]
+    public async Task Alternating_slow_and_realtime_decodes_never_raise_slow()
+    {
+        await using var run = new Run();
+        run.Begin();
+        Assert.Equal(CaptionEngineState.Listening, (await run.NextState()).State);
+        var frame = new float[FrameSize];
+        run.Append(new float[9_600]);
+        var request = await run.Decoder.NextAsync();
+        for (int pass = 0; pass < 8; pass++)
+        {
+            bool slowPass = pass % 2 == 0;
+            int elapsed = slowPass ? 900 : 600 + pass * 20;
+            run.Clock.Advance(elapsed);
+            run.Append(frame);
+            request.Complete("ordinary speech", "en");
+            Assert.IsType<PartialUpdatedEvent>(await run.NextCaption());
+            await run.Clock.AssertTimerAsync(elapsed / 5);
+            run.Clock.Advance(elapsed / 5);
+            request = await run.Decoder.NextAsync();
+            Assert.False(run.HasState);
+        }
     }
 
     [Fact]
@@ -236,8 +459,11 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         Assert.Equal(301f, live.Samples.Span[^1]);
         Assert.True(live.Samples.Span[0] >= 270);
         Assert.InRange(live.Samples.Length, 9_600, 10_240);
-        live.Complete("now live", "en");
-        Assert.NotEqual(forced.SegmentId, Assert.IsType<PartialUpdatedEvent>(await run.NextCaption()).SegmentId);
+        Assert.Null(live.Options.Prompt);
+        live.Complete("heard before the jump again", "en");
+        var resumed = Assert.IsType<PartialUpdatedEvent>(await run.NextCaption());
+        Assert.NotEqual(forced.SegmentId, resumed.SegmentId);
+        Assert.Equal("heard before the jump again", resumed.Tail);
         Assert.False(run.Decoder.Overlapped);
     }
 
@@ -265,6 +491,33 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         var next = await run.Decoder.NextAsync();
         next.Complete("next queued", "en");
         Assert.Equal(3, Assert.IsType<FinalizedEvent>(await run.NextCaption()).SegmentId);
+    }
+
+    [Theory]
+    [InlineData("no no no")]
+    [InlineData("no no no, please")]
+    public async Task Genuine_repeat_after_a_pause_is_kept(string utterance)
+    {
+        await using var run = new Run();
+        var audio = new float[FrameSize];
+        Array.Fill(audio, 0.25f);
+        for (int id = 1; id <= 3; id++)
+        {
+            run.Clock.Advance(60_000);
+            run.Begin(id);
+            run.Append(audio);
+            run.End();
+            var request = await run.Decoder.NextAsync();
+            Assert.Null(request.Options.Prompt);
+            request.Complete(id == 3 ? "following speech" : utterance, "en");
+        }
+
+        for (int id = 1; id <= 3; id++)
+        {
+            var final = Assert.IsType<FinalizedEvent>(await run.NextCaption());
+            Assert.Equal(id, final.SegmentId);
+            Assert.Equal(id == 3 ? "following speech" : utterance, final.Text);
+        }
     }
 
     [Theory]
