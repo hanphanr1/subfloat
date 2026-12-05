@@ -53,20 +53,78 @@ public sealed class RuntimeFingerprintTests
 
             string vulkanDir = Path.Combine(tempDir, "runtimes", "vulkan", "win-x64");
             Directory.CreateDirectory(vulkanDir);
-            File.WriteAllBytes(Path.Combine(vulkanDir, "whisper.dll"), [1, 2, 3, 4]);
+            string[] allFive =
+            [
+                "whisper.dll",
+                "ggml-whisper.dll",
+                "ggml-base-whisper.dll",
+                "ggml-cpu-whisper.dll",
+                "ggml-vulkan-whisper.dll",
+            ];
 
-            // Incomplete (missing ggml-vulkan-whisper.dll) must still report false.
-            Assert.False(VulkanRuntimeLocator.IsWindowsVulkanRuntimePresent(tempDir));
+            // Partial install (missing any of the 5 Vulkan DLLs) must report false.
+            for (int i = 0; i < allFive.Length - 1; i++)
+            {
+                File.WriteAllBytes(Path.Combine(vulkanDir, allFive[i]), [(byte)(i + 1), 2, 3, 4]);
+                Assert.False(VulkanRuntimeLocator.IsWindowsVulkanRuntimePresent(tempDir));
+            }
 
-            File.WriteAllBytes(Path.Combine(vulkanDir, "ggml-vulkan-whisper.dll"), [5, 6, 7, 8, 9]);
+            File.WriteAllBytes(Path.Combine(vulkanDir, allFive[^1]), [5, 6, 7, 8, 9]);
             Assert.True(VulkanRuntimeLocator.IsWindowsVulkanRuntimePresent(tempDir));
 
             string stamp1 = VulkanRuntimeLocator.ComputeRuntimeStamp(tempDir);
             Assert.NotEqual("missing", stamp1);
 
-            File.WriteAllBytes(Path.Combine(vulkanDir, "ggml-vulkan-whisper.dll"), [5, 6, 7, 8, 9, 10]);
+            File.WriteAllBytes(Path.Combine(vulkanDir, "ggml-base-whisper.dll"), [9, 8, 7, 6, 5, 4]);
             string stamp2 = VulkanRuntimeLocator.ComputeRuntimeStamp(tempDir);
             Assert.NotEqual(stamp1, stamp2);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Display_adapter_stamp_supports_slots_beyond_0007_and_tracks_vulkan_driver_file_changes()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"subfloat-vk-icd-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string icdPath = Path.Combine(tempDir, "adapter-icd.json");
+            File.WriteAllText(icdPath, "{\"file_format_version\":\"1.0.0\"}");
+
+            string stampA = RuntimeFingerprintProvider.FormatDisplayAdapterStamp(
+                "0012",
+                "32.0.15.6094",
+                "8-14-2025",
+                [icdPath]);
+            string stampB = RuntimeFingerprintProvider.FormatDisplayAdapterStamp(
+                "0012",
+                "32.0.15.6094",
+                "8-14-2025",
+                [icdPath]);
+            Assert.Equal(stampA, stampB);
+
+            // Different slot (> 0007) or VulkanDriverName file change alters the stamp.
+            string stampOtherSlot = RuntimeFingerprintProvider.FormatDisplayAdapterStamp(
+                "0013",
+                "32.0.15.6094",
+                "8-14-2025",
+                [icdPath]);
+            Assert.NotEqual(stampA, stampOtherSlot);
+
+            File.WriteAllText(icdPath, "{\"file_format_version\":\"1.0.0\",\"ICD\":{\"library_path\":\"vk.dll\"}}");
+            string stampUpdatedIcd = RuntimeFingerprintProvider.FormatDisplayAdapterStamp(
+                "0012",
+                "32.0.15.6094",
+                "8-14-2025",
+                [icdPath]);
+            Assert.NotEqual(stampA, stampUpdatedIcd);
         }
         finally
         {

@@ -126,15 +126,11 @@ public sealed class ComputeSelector
 
         if (storedResult == GpuProbeResult.Passed)
         {
-            string summary = string.IsNullOrWhiteSpace(record.Detail)
-                ? "Using Vulkan GPU (experimental)."
-                : $"Using Vulkan GPU (experimental): {record.Detail}";
-
             return new ComputeSelection(
                 RequestedMode: mode,
                 EffectiveBackend: ComputeBackend.Vulkan,
                 Reason: ComputeSelectionReason.GpuVerified,
-                UserReason: summary,
+                UserReason: FormatVulkanVerifiedMessage(record.Detail),
                 NeedsProbe: false,
                 RequiresProcessRestart: false,
                 WhisperRuntimeOrder: WhisperComputePolicy.VulkanRuntimeOrder,
@@ -184,15 +180,11 @@ public sealed class ComputeSelector
 
         if (outcome.Passed)
         {
-            string summary = string.IsNullOrWhiteSpace(outcome.Detail)
-                ? "Using Vulkan GPU (experimental)."
-                : $"Using Vulkan GPU (experimental): {outcome.Detail}";
-
             return new ComputeSelection(
                 RequestedMode: evaluated.RequestedMode,
                 EffectiveBackend: ComputeBackend.Vulkan,
                 Reason: ComputeSelectionReason.GpuVerified,
-                UserReason: summary,
+                UserReason: FormatVulkanVerifiedMessage(outcome.Detail),
                 NeedsProbe: false,
                 RequiresProcessRestart: false,
                 WhisperRuntimeOrder: WhisperComputePolicy.VulkanRuntimeOrder,
@@ -290,6 +282,65 @@ public sealed class ComputeSelector
 
         return new WhisperComputeBinding(restartFallback, fallbackOptions);
     }
+
+    /// <summary>
+    /// Reconciles a Vulkan <see cref="WhisperComputeBinding"/> against the library Whisper.net actually loaded
+    /// after the first factory load. If Vulkan silently fell back to CPU (or failed to load), returns a CPU binding
+    /// with the CPU thread budget and a <see cref="GpuProbeResult.Failed"/> record ready to persist.
+    /// </summary>
+    public WhisperComputeBinding ReconcileAfterLoad(
+        WhisperComputeBinding binding,
+        bool translatorActive = false,
+        int? processorCount = null)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        if (!binding.Selection.UseGpu || _runtimeControl.LoadedLibrary == RuntimeLibrary.Vulkan)
+        {
+            return binding;
+        }
+
+        const string FailureMessage = "Vulkan runtime failed to load; using CPU.";
+        string? fingerprint = !string.IsNullOrWhiteSpace(binding.Selection.RuntimeFingerprint)
+            ? binding.Selection.RuntimeFingerprint
+            : _fingerprintProvider.GetFingerprint();
+
+        GpuProbeRecord? failedRecord = !string.IsNullOrWhiteSpace(fingerprint)
+            ? new GpuProbeRecord
+            {
+                Result = GpuProbeResult.Failed,
+                RuntimeFingerprint = fingerprint,
+                ProbedAt = _timeProvider.GetUtcNow(),
+                Detail = FailureMessage,
+            }
+            : null;
+
+        ComputeSelection reconciledSelection = CpuSelection(
+            binding.Selection.RequestedMode,
+            ComputeSelectionReason.ProbeFailed,
+            FailureMessage,
+            needsProbe: false,
+            fingerprint: fingerprint,
+            updatedProbeRecord: failedRecord);
+
+        ComputeThreadAllocation cpuBudget = ComputeThreadBudget.Calculate(
+            processorCount ?? Environment.ProcessorCount,
+            translatorActive,
+            asrUsesGpu: false);
+
+        WhisperTranscriberOptions reconciledOptions = binding.Options with
+        {
+            UseGpu = false,
+            RuntimeLibraryOrder = WhisperComputePolicy.CpuRuntimeOrder,
+            Threads = cpuBudget.AsrThreads,
+        };
+
+        return new WhisperComputeBinding(reconciledSelection, reconciledOptions);
+    }
+
+    private static string FormatVulkanVerifiedMessage(string? detail)
+        => string.IsNullOrWhiteSpace(detail)
+            ? "Using Vulkan GPU (experimental)."
+            : $"Using Vulkan GPU (experimental): {detail}";
 
     private static ComputeSelection CpuSelection(
         ComputeMode mode,

@@ -38,6 +38,9 @@ public static class VulkanRuntimeLocator
     private static readonly string[] RequiredWindowsFiles =
     [
         "whisper.dll",
+        "ggml-whisper.dll",
+        "ggml-base-whisper.dll",
+        "ggml-cpu-whisper.dll",
         "ggml-vulkan-whisper.dll",
     ];
 

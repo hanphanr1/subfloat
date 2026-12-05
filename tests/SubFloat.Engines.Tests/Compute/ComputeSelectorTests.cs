@@ -515,6 +515,71 @@ public sealed class ComputeSelectorTests
     }
 
     [Theory]
+    [InlineData(RuntimeLibrary.Cpu)]
+    [InlineData(RuntimeLibrary.CpuNoAvx)]
+    [InlineData(null)]
+    public void ReconcileAfterLoad_demotes_to_cpu_and_records_failed_when_vulkan_did_not_load(RuntimeLibrary? actualLoaded)
+    {
+        var time = new FakeTimeProvider();
+        var runtimeControl = new FakeWhisperRuntimeControl { LoadedLibrary = null };
+        var selector = CreateSelector(new FakeGpuProbe(_ => throw new InvalidOperationException()), FingerprintA, runtimeControl: runtimeControl, timeProvider: time);
+        var settings = new ComputeSettings
+        {
+            Mode = ComputeMode.Auto,
+            GpuProbe = new GpuProbeRecord { Result = GpuProbeResult.Passed, RuntimeFingerprint = FingerprintA },
+        };
+
+        ComputeSelection selection = selector.Evaluate(settings);
+        WhisperComputeBinding binding = selector.BindWhisperOptions(
+            selection,
+            new WhisperTranscriberOptions { Threads = 1, ModelPath = "tiny.bin" });
+
+        // Simulate Whisper.net silently falling back to CPU (or failing to load Vulkan) during first factory init.
+        runtimeControl.LoadedLibrary = actualLoaded;
+
+        WhisperComputeBinding reconciled = selector.ReconcileAfterLoad(binding, translatorActive: false, processorCount: 8);
+
+        Assert.False(reconciled.Selection.UseGpu);
+        Assert.Equal(ComputeBackend.Cpu, reconciled.Selection.EffectiveBackend);
+        Assert.Equal(ComputeSelectionReason.ProbeFailed, reconciled.Selection.Reason);
+        Assert.Contains("Vulkan runtime failed to load; using CPU", reconciled.Selection.UserReason, StringComparison.Ordinal);
+        Assert.False(reconciled.Options.UseGpu);
+        Assert.Equal(WhisperComputePolicy.CpuRuntimeOrder, reconciled.Options.RuntimeLibraryOrder);
+        Assert.Equal(ComputeThreadBudget.Calculate(8, translatorActive: false, asrUsesGpu: false).AsrThreads, reconciled.Options.Threads);
+        Assert.NotNull(reconciled.Selection.UpdatedProbeRecord);
+        Assert.Equal(GpuProbeResult.Failed, reconciled.Selection.UpdatedProbeRecord.Result);
+        Assert.Equal(FingerprintA, reconciled.Selection.UpdatedProbeRecord.RuntimeFingerprint);
+        Assert.Equal(time.GetUtcNow(), reconciled.Selection.UpdatedProbeRecord.ProbedAt);
+
+        reconciled.Selection.ApplyProbeRecord(settings);
+        Assert.False(selector.Evaluate(settings).UseGpu);
+    }
+
+    [Fact]
+    public void ReconcileAfterLoad_keeps_vulkan_binding_when_vulkan_actually_loaded()
+    {
+        var runtimeControl = new FakeWhisperRuntimeControl { LoadedLibrary = null };
+        var selector = CreateSelector(new FakeGpuProbe(_ => throw new InvalidOperationException()), FingerprintA, runtimeControl: runtimeControl);
+        var settings = new ComputeSettings
+        {
+            Mode = ComputeMode.Auto,
+            GpuProbe = new GpuProbeRecord { Result = GpuProbeResult.Passed, RuntimeFingerprint = FingerprintA },
+        };
+
+        WhisperComputeBinding binding = selector.BindWhisperOptions(
+            selector.Evaluate(settings),
+            new WhisperTranscriberOptions { Threads = 1 });
+
+        runtimeControl.LoadedLibrary = RuntimeLibrary.Vulkan;
+
+        WhisperComputeBinding reconciled = selector.ReconcileAfterLoad(binding, translatorActive: false, processorCount: 8);
+
+        Assert.Same(binding, reconciled);
+        Assert.True(reconciled.Selection.UseGpu);
+        Assert.Equal(1, reconciled.Options.Threads);
+    }
+
+    [Theory]
     [InlineData(1, false, false, 1, 1)]
     [InlineData(2, false, false, 1, 2)]
     [InlineData(4, false, false, 2, 2)]

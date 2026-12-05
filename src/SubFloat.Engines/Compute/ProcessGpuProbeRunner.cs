@@ -13,6 +13,14 @@ public sealed class ProcessGpuProbeRunner : IGpuProbeProcessRunner
     private const int MaxCapturedChars = 2048;
     private const int DrainChunkChars = 512;
     private static readonly TimeSpan KillCleanupWait = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan DrainCleanupWait = TimeSpan.FromMilliseconds(250);
+
+    private readonly TimeProvider _timeProvider;
+
+    public ProcessGpuProbeRunner(TimeProvider? timeProvider = null)
+    {
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
 
     public async Task<GpuProbeProcessResult> RunAsync(
         GpuProbeProcessStartInfo startInfo,
@@ -61,6 +69,7 @@ public sealed class ProcessGpuProbeRunner : IGpuProbeProcessRunner
         try
         {
             await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            await Task.WhenAll(stdoutTask, stderrTask).WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -129,11 +138,11 @@ public sealed class ProcessGpuProbeRunner : IGpuProbeProcessRunner
         }
     }
 
-    private static async Task WaitBrieflyAfterKillAsync(Process process, Task stdoutTask, Task stderrTask)
+    private async Task WaitBrieflyAfterKillAsync(Process process, Task stdoutTask, Task stderrTask)
     {
         try
         {
-            using var cleanupCts = new CancellationTokenSource(KillCleanupWait);
+            using var cleanupCts = new CancellationTokenSource(KillCleanupWait, _timeProvider);
             await process.WaitForExitAsync(cleanupCts.Token).ConfigureAwait(false);
         }
         catch (Exception)
@@ -142,11 +151,8 @@ public sealed class ProcessGpuProbeRunner : IGpuProbeProcessRunner
 
         try
         {
-            using var drainCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+            using var drainCts = new CancellationTokenSource(DrainCleanupWait, _timeProvider);
             await Task.WhenAll(stdoutTask, stderrTask).WaitAsync(drainCts.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
         }
         catch (Exception)
         {

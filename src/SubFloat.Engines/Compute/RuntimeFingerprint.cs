@@ -89,6 +89,55 @@ public sealed class RuntimeFingerprintProvider : IRuntimeFingerprintProvider
         return ComputeRuntimeFingerprint.Compute(inputs);
     }
 
+    internal static string FormatDisplayAdapterStamp(
+        string slotName,
+        string? driverVersion,
+        string? driverDate,
+        IReadOnlyList<string>? vulkanDriverPaths)
+    {
+        var parts = new List<string>(4)
+        {
+            string.Create(CultureInfo.InvariantCulture, $"gpu{slotName}:{driverVersion ?? string.Empty}:{driverDate ?? string.Empty}"),
+        };
+
+        if (vulkanDriverPaths is { Count: > 0 })
+        {
+            var sorted = new List<string>(vulkanDriverPaths.Count);
+            for (int i = 0; i < vulkanDriverPaths.Count; i++)
+            {
+                string candidate = vulkanDriverPaths[i]?.Trim() ?? string.Empty;
+                if (candidate.Length > 0)
+                {
+                    sorted.Add(candidate);
+                }
+            }
+
+            sorted.Sort(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < sorted.Count; i++)
+            {
+                string icdPath = sorted[i];
+                long size = 0;
+                long writeTicks = 0;
+                try
+                {
+                    if (File.Exists(icdPath))
+                    {
+                        var info = new FileInfo(icdPath);
+                        size = info.Length;
+                        writeTicks = info.LastWriteTimeUtc.Ticks;
+                    }
+                }
+                catch (Exception)
+                {
+                }
+
+                parts.Add(string.Create(CultureInfo.InvariantCulture, $"vk:{icdPath}:{size}:{writeTicks}"));
+            }
+        }
+
+        return string.Join(';', parts);
+    }
+
     private static string GetAssemblyVersion(Assembly assembly)
     {
         string? informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
@@ -157,7 +206,7 @@ public sealed class RuntimeFingerprintProvider : IRuntimeFingerprintProvider
         private const uint KeyRead = 0x20019;
         private const int ErrorSuccess = 0;
         private const int ErrorNoMoreItems = 259;
-        private const int MaxAdapterSlots = 8;
+        private const int MaxAdapterSubkeys = 32;
         private const int MaxIcdValues = 32;
 
         public static void AppendDriverEntries(List<string> destination)
@@ -238,9 +287,44 @@ public sealed class RuntimeFingerprintProvider : IRuntimeFingerprintProvider
         private static void AppendDisplayAdapterDrivers(List<string> destination)
         {
             const string DisplayClassBase = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
-            for (int slot = 0; slot < MaxAdapterSlots; slot++)
+            if (RegOpenKeyExW(HkeyLocalMachine, DisplayClassBase, 0, KeyRead, out nint classKey) != ErrorSuccess)
             {
-                string subKey = string.Create(CultureInfo.InvariantCulture, $"{DisplayClassBase}\\{slot:D4}");
+                return;
+            }
+
+            List<string> subKeys = [];
+            try
+            {
+                char[] nameBuffer = new char[64];
+                for (uint index = 0; index < MaxAdapterSubkeys; index++)
+                {
+                    uint nameLen = (uint)nameBuffer.Length;
+                    int status = RegEnumKeyExW(classKey, index, nameBuffer, ref nameLen, 0, 0, 0, 0);
+                    if (status == ErrorNoMoreItems)
+                    {
+                        break;
+                    }
+
+                    if (status == ErrorSuccess && nameLen > 0)
+                    {
+                        string name = new(nameBuffer, 0, (int)nameLen);
+                        if (IsNumericAdapterSlot(name))
+                        {
+                            subKeys.Add(name);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                _ = RegCloseKey(classKey);
+            }
+
+            subKeys.Sort(StringComparer.Ordinal);
+            for (int i = 0; i < subKeys.Count; i++)
+            {
+                string slot = subKeys[i];
+                string subKey = string.Create(CultureInfo.InvariantCulture, $"{DisplayClassBase}\\{slot}");
                 if (RegOpenKeyExW(HkeyLocalMachine, subKey, 0, KeyRead, out nint key) != ErrorSuccess)
                 {
                     continue;
@@ -250,9 +334,10 @@ public sealed class RuntimeFingerprintProvider : IRuntimeFingerprintProvider
                 {
                     string? driverVersion = ReadRegistryString(key, "DriverVersion");
                     string? driverDate = ReadRegistryString(key, "DriverDate");
-                    if (!string.IsNullOrEmpty(driverVersion) || !string.IsNullOrEmpty(driverDate))
+                    IReadOnlyList<string> vulkanDrivers = ReadRegistryStringList(key, "VulkanDriverName");
+                    if (!string.IsNullOrEmpty(driverVersion) || !string.IsNullOrEmpty(driverDate) || vulkanDrivers.Count > 0)
                     {
-                        destination.Add(string.Create(CultureInfo.InvariantCulture, $"gpu{slot}:{driverVersion ?? string.Empty}:{driverDate ?? string.Empty}"));
+                        destination.Add(FormatDisplayAdapterStamp(slot, driverVersion, driverDate, vulkanDrivers));
                     }
                 }
                 finally
@@ -260,6 +345,24 @@ public sealed class RuntimeFingerprintProvider : IRuntimeFingerprintProvider
                     _ = RegCloseKey(key);
                 }
             }
+        }
+
+        private static bool IsNumericAdapterSlot(string name)
+        {
+            if (name.Length != 4)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < name.Length; i++)
+            {
+                if (!char.IsAsciiDigit(name[i]))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private static string? ReadRegistryString(nint key, string valueName)
@@ -279,6 +382,59 @@ public sealed class RuntimeFingerprintProvider : IRuntimeFingerprintProvider
             return nul >= 0 ? decoded[..nul] : decoded;
         }
 
+        private static IReadOnlyList<string> ReadRegistryStringList(nint key, string valueName)
+        {
+            uint dataBytes = 2048;
+            byte[] buffer = new byte[dataBytes];
+            int status = RegQueryValueExW(key, valueName, 0, out uint valueType, buffer, ref dataBytes);
+            // REG_SZ (1), REG_EXPAND_SZ (2), or REG_MULTI_SZ (7)
+            if (status != ErrorSuccess || (valueType != 1 && valueType != 2 && valueType != 7) || dataBytes < 2)
+            {
+                return [];
+            }
+
+            int byteCount = (int)Math.Min(dataBytes, (uint)buffer.Length);
+            string decoded = Encoding.Unicode.GetString(buffer, 0, byteCount);
+            if (valueType != 7)
+            {
+                int nul = decoded.IndexOf('\0');
+                string single = (nul >= 0 ? decoded[..nul] : decoded).Trim();
+                return single.Length > 0 ? [single] : [];
+            }
+
+            var results = new List<string>();
+            int start = 0;
+            while (start < decoded.Length)
+            {
+                int nul = decoded.IndexOf('\0', start);
+                if (nul < 0)
+                {
+                    string tail = decoded[start..].Trim();
+                    if (tail.Length > 0)
+                    {
+                        results.Add(tail);
+                    }
+
+                    break;
+                }
+
+                if (nul == start)
+                {
+                    break;
+                }
+
+                string item = decoded[start..nul].Trim();
+                if (item.Length > 0)
+                {
+                    results.Add(item);
+                }
+
+                start = nul + 1;
+            }
+
+            return results;
+        }
+
         [DllImport("advapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern int RegOpenKeyExW(
@@ -287,6 +443,18 @@ public sealed class RuntimeFingerprintProvider : IRuntimeFingerprintProvider
             uint ulOptions,
             uint samDesired,
             out nint phkResult);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern int RegEnumKeyExW(
+            nint hKey,
+            uint dwIndex,
+            [Out] char[] lpName,
+            ref uint lpcchName,
+            nint lpReserved,
+            nint lpClass,
+            nint lpcchClass,
+            nint lpftLastWriteTime);
 
         [DllImport("advapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
