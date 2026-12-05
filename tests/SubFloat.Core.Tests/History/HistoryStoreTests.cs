@@ -409,4 +409,21 @@ public sealed class HistoryStoreTests
         Assert.NotEqual(first.Session.Id, second.Session.Id);
         Assert.Equal(2, store.ListSessions().Count);
     }
+
+    [Fact]
+    public void PurgeExpiredSessions_DoesNotDeleteActiveOpenSession()
+    {
+        using var dir = new TempDirectory();
+        var clock = new ManualTimeProvider();
+        var store = new HistoryStore(dir.Path, clock);
+
+        using HistorySessionWriter active = store.StartSession(title: "Long active");
+        active.Append(TimeSpan.FromSeconds(0), TimeSpan.FromSeconds(2), "Still recording");
+
+        clock.Advance(TimeSpan.FromDays(40));
+        int removed = store.PurgeExpiredSessions(retentionDays: 30);
+
+        Assert.Equal(0, removed);
+        Assert.True(File.Exists(dir.Combine(active.Session.Id + ".jsonl")));
+    }
 }

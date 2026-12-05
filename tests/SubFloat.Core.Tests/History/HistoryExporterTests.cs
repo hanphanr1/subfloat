@@ -59,7 +59,7 @@ public sealed class HistoryExporterTests
         byte[] expectedBytes = File.ReadAllBytes(GetGoldenPath(goldenFileName));
 
         using var memory = new MemoryStream();
-        HistoryExporter.Export(CreateGoldenEntries(), memory, format, content);
+        HistoryExporter.Export(CreateGoldenEntries(), memory, format, content, TestContext.Current.CancellationToken);
         byte[] actualBytes = memory.ToArray();
 
         // Explicit UTF-8 no BOM & LF-only contract checks.
@@ -272,7 +272,7 @@ public sealed class HistoryExporterTests
             }
         }
 
-        HistoryExporter.Export(LazyEntries(), writer, format, HistoryExportContent.Bilingual);
+        HistoryExporter.Export(LazyEntries(), writer, format, HistoryExportContent.Bilingual, TestContext.Current.CancellationToken);
 
         Assert.True(sawOutputBeforeSequenceCompleted, $"Exporter for {format} buffered the entire sequence instead of streaming.");
     }
@@ -283,7 +283,7 @@ public sealed class HistoryExporterTests
         using var dir = new TempDirectory();
         string targetPath = dir.Combine("exported", "lesson.vtt");
 
-        HistoryExporter.ExportToFile(CreateGoldenEntries(), targetPath, HistoryExportFormat.Vtt, HistoryExportContent.Bilingual);
+        HistoryExporter.ExportToFile(CreateGoldenEntries(), targetPath, HistoryExportFormat.Vtt, HistoryExportContent.Bilingual, TestContext.Current.CancellationToken);
 
         Assert.True(File.Exists(targetPath));
         Assert.Equal(File.ReadAllBytes(GetGoldenPath("export-bilingual.vtt")), File.ReadAllBytes(targetPath));
@@ -317,13 +317,27 @@ public sealed class HistoryExporterTests
         Assert.Empty(Directory.GetFiles(dir.Path));
     }
 
+    [Theory]
+    [InlineData(HistoryExportFormat.Srt)]
+    [InlineData(HistoryExportFormat.Vtt)]
+    [InlineData(HistoryExportFormat.Txt)]
+    public void Export_ToTextWriterWithCrLfNewLine_AlwaysEmitsLfLineEndings(HistoryExportFormat format)
+    {
+        using var writer = new StringWriter { NewLine = "\r\n" };
+        HistoryExporter.Export(CreateGoldenEntries(), writer, format, HistoryExportContent.Bilingual, TestContext.Current.CancellationToken);
+
+        string output = writer.ToString();
+        Assert.DoesNotContain("\r", output, StringComparison.Ordinal);
+        Assert.EndsWith("\n", output, StringComparison.Ordinal);
+    }
+
     private static string ExportToString(
         IEnumerable<HistoryEntry> entries,
         HistoryExportFormat format,
         HistoryExportContent content)
     {
         using var writer = new StringWriter();
-        HistoryExporter.Export(entries, writer, format, content);
+        HistoryExporter.Export(entries, writer, format, content, TestContext.Current.CancellationToken);
         return writer.ToString();
     }
 
