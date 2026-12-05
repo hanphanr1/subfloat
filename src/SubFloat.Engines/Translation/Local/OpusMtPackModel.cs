@@ -78,13 +78,16 @@ internal sealed class OpusMtPackModel : IDisposable
         }
 
         byte[] input = OpusMtText.PackUtf8(lines, out int inputLength);
-        IntPtr cancelFlag = Marshal.AllocHGlobal(sizeof(int));
+
+        // Pinned so the native side can poll it by address; written with a volatile store that the shim reads atomically.
+        int[] cancelState = GC.AllocateArray<int>(1, pinned: true);
+        IntPtr cancelFlag = Marshal.UnsafeAddrOfPinnedArrayElement(cancelState, 0);
         try
         {
-            Marshal.WriteInt32(cancelFlag, 0);
+            // Dispose waits for a running callback, so no write can land after this call returns.
             using CancellationTokenRegistration registration = cancellationToken.Register(
-                static state => Marshal.WriteInt32((IntPtr)state!, 1),
-                cancelFlag);
+                static state => Volatile.Write(ref ((int[])state!)[0], 1),
+                cancelState);
 
             byte[] error = new byte[ErrorCapacity];
             int capacity = lines.Count * ((options.MaxDecodingLength * OutputBytesPerToken) + 1);
@@ -116,14 +119,15 @@ internal sealed class OpusMtPackModel : IDisposable
                 }
                 finally
                 {
-                    ArrayPool<byte>.Shared.Return(output);
+                    // Cleared: pooled buffers must not keep transcript bytes around.
+                    ArrayPool<byte>.Shared.Return(output, clearArray: true);
                 }
             }
         }
         finally
         {
-            Marshal.FreeHGlobal(cancelFlag);
-            ArrayPool<byte>.Shared.Return(input);
+            GC.KeepAlive(cancelState);
+            ArrayPool<byte>.Shared.Return(input, clearArray: true);
         }
     }
 

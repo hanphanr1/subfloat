@@ -18,6 +18,9 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
     private readonly OpusMtTranslatorOptions _options;
     private readonly Func<IOpusMtNative> _nativeFactory;
     private readonly SemaphoreSlim _gate = new(1, 1);
+
+    // _disposeCts and the _sessionCts instances are never disposed on purpose: they own no timer or wait handle, and
+    // disposing them could race CreateLinkedTokenSource in a concurrent call into an ObjectDisposedException.
     private readonly CancellationTokenSource _disposeCts = new();
 
     // Guarded by _gate.
@@ -124,6 +127,8 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
             return;
         }
 
+        // An already-cancelled call must not abort the running translation without unloading anything.
+        cancellationToken.ThrowIfCancellationRequested();
         CancellationTokenSource previous = Interlocked.Exchange(ref _sessionCts, new CancellationTokenSource());
         previous.Cancel();
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -215,9 +220,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
 
         try
         {
-            long started = Stopwatch.GetTimestamp();
             string raw = await Task.Run(() => RunRoute(route, text, linked.Token), linked.Token).ConfigureAwait(false);
-            RecordLatency(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             return _options.OutputSanitizer
                 .Sanitize(raw, request.SourceText, request.SourceLanguage, request.TargetLanguage)
                 .ToTranslationResult();
@@ -247,18 +250,22 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         }
     }
 
-    // Runs on a pool thread while holding _gate.
+    // Runs on a pool thread while holding _gate. Latency is measured after loading, so a cold load never counts
+    // against the partial-caption budget.
     private string RunRoute(OpusMtRoute route, string text, CancellationToken cancellationToken)
     {
         IReadOnlyList<OpusMtPackModel> models = EnsureLoaded(route, cancellationToken);
+        long started = Stopwatch.GetTimestamp();
         IReadOnlyList<string> segments = OpusMtText.Segment(text, OpusMtTranslatorOptions.DefaultMaxSegmentChars, OpusMtTranslatorOptions.MaxSegments);
         OpusMtNativeTranslateOptions options = CreateTranslateOptions();
-        foreach (OpusMtPackModel model in models)
+        for (int i = 0; i < models.Count; i++)
         {
-            segments = TranslateInBatches(model, segments, options, cancellationToken);
+            segments = TranslateInBatches(models[i], segments, options, cancellationToken);
         }
 
-        return OpusMtText.Join(segments, route.TargetLanguage);
+        string joined = OpusMtText.Join(segments, route.TargetLanguage);
+        RecordLatency(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        return joined;
     }
 
     private static string[] TranslateInBatches(
@@ -296,38 +303,141 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         MaxDecodingLength = OpusMtTranslatorOptions.MaxDecodingLength,
     };
 
-    // Caller holds _gate. Releases packs the route does not need before loading new ones, so at most two are resident.
+    // Caller holds _gate. Returns the route's packs in route order (the live _loaded list, which is then in that order).
+    // Every pack file is checked before anything is released; packs the route does not need are released before new
+    // ones load, so at most two are resident. A failed or cancelled load releases the legs it loaded itself, and
+    // LoadedPackIds always mirrors what is resident.
     private IReadOnlyList<OpusMtPackModel> EnsureLoaded(OpusMtRoute route, CancellationToken cancellationToken)
     {
+        if (IsLoadedInRouteOrder(route))
+        {
+            return _loaded;
+        }
+
         IOpusMtNative native = GetNative();
-        for (int i = _loaded.Count - 1; i >= 0; i--)
+        foreach (string packId in route.PackIds)
         {
-            if (!route.PackIds.Contains(_loaded[i].PackId))
+            if (FindLoaded(packId) is null)
             {
-                string packId = _loaded[i].PackId;
-                _loaded[i].Dispose();
-                _loaded.RemoveAt(i);
-                EmitLog(OpusMtLogLevel.Information, "unload", $"Released pack {packId}.");
+                ThrowIfPackMissing(packId);
             }
         }
 
-        var models = new OpusMtPackModel[route.PackIds.Count];
-        for (int i = 0; i < models.Length; i++)
+        cancellationToken.ThrowIfCancellationRequested();
+        ResetLatency();
+        var added = new List<OpusMtPackModel>(route.PackIds.Count);
+        try
         {
-            string packId = route.PackIds[i];
-            OpusMtPackModel? model = _loaded.Find(m => m.PackId == packId);
-            if (model is null)
+            for (int i = _loaded.Count - 1; i >= 0; i--)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                model = LoadPack(native, packId);
-                _loaded.Add(model);
+                if (!route.PackIds.Contains(_loaded[i].PackId))
+                {
+                    string packId = _loaded[i].PackId;
+                    _loaded[i].Dispose();
+                    _loaded.RemoveAt(i);
+                    EmitLog(OpusMtLogLevel.Information, "unload", $"Released pack {packId}.");
+                }
             }
 
-            models[i] = model;
+            var models = new OpusMtPackModel[route.PackIds.Count];
+            for (int i = 0; i < models.Length; i++)
+            {
+                string packId = route.PackIds[i];
+                OpusMtPackModel? model = FindLoaded(packId);
+                if (model is null)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    model = LoadPack(native, packId);
+                    _loaded.Add(model);
+                    added.Add(model);
+                }
+
+                models[i] = model;
+            }
+
+            _loaded.Clear();
+            _loaded.AddRange(models);
+            return _loaded;
+        }
+        catch
+        {
+            foreach (OpusMtPackModel model in added)
+            {
+                _loaded.Remove(model);
+                model.Dispose();
+                EmitLog(OpusMtLogLevel.Information, "unload", $"Released pack {model.PackId} after the route failed to load.");
+            }
+
+            throw;
+        }
+        finally
+        {
+            SyncLoadedPackIds();
+        }
+    }
+
+    // Caller holds _gate.
+    private bool IsLoadedInRouteOrder(OpusMtRoute route)
+    {
+        if (_loaded.Count != route.PackIds.Count)
+        {
+            return false;
         }
 
-        _loadedPackIds = Array.ConvertAll(models, m => m.PackId);
-        return models;
+        for (int i = 0; i < _loaded.Count; i++)
+        {
+            if (!string.Equals(_loaded[i].PackId, route.PackIds[i], StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // Caller holds _gate.
+    private OpusMtPackModel? FindLoaded(string packId)
+    {
+        foreach (OpusMtPackModel model in _loaded)
+        {
+            if (string.Equals(model.PackId, packId, StringComparison.Ordinal))
+            {
+                return model;
+            }
+        }
+
+        return null;
+    }
+
+    // Caller holds _gate.
+    private void SyncLoadedPackIds()
+    {
+        if (_loaded.Count == 0)
+        {
+            _loadedPackIds = [];
+            return;
+        }
+
+        string[] ids = new string[_loaded.Count];
+        for (int i = 0; i < ids.Length; i++)
+        {
+            ids[i] = _loaded[i].PackId;
+        }
+
+        _loadedPackIds = ids;
+    }
+
+    private void ThrowIfPackMissing(string packId)
+    {
+        string directory = Path.Combine(_options.PackRootDirectory, packId);
+        foreach (string file in RequiredPackFiles)
+        {
+            if (!File.Exists(Path.Combine(directory, file)))
+            {
+                EmitLog(OpusMtLogLevel.Warning, "load.failed", string.Create(CultureInfo.InvariantCulture, $"{OpusMtErrorKind.PackMissing}: pack {packId}."));
+                throw new OpusMtException(OpusMtErrorKind.PackMissing, $"Translation pack '{packId}' is not installed.");
+            }
+        }
     }
 
     private OpusMtPackModel LoadPack(IOpusMtNative native, string packId)
@@ -335,14 +445,6 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         string directory = Path.Combine(_options.PackRootDirectory, packId);
         try
         {
-            foreach (string file in RequiredPackFiles)
-            {
-                if (!File.Exists(Path.Combine(directory, file)))
-                {
-                    throw new OpusMtException(OpusMtErrorKind.PackMissing, $"Translation pack '{packId}' is not installed.");
-                }
-            }
-
             long started = Stopwatch.GetTimestamp();
             OpusMtPackModel model = OpusMtPackModel.Load(native, packId, directory, _options.IntraThreads);
             EmitLog(
@@ -399,6 +501,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
     // Caller holds _gate.
     private void UnloadAll()
     {
+        ResetLatency();
         if (_loaded.Count == 0)
         {
             return;
@@ -413,6 +516,16 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         _loaded.Clear();
         _loadedPackIds = [];
         EmitLog(OpusMtLogLevel.Information, "unload", string.Create(CultureInfo.InvariantCulture, $"Released {count} pack(s)."));
+    }
+
+    // Caller holds _gate. A new route or a reload starts a fresh average, so partial captions are allowed again.
+    private void ResetLatency()
+    {
+        _averageCallMs = 0;
+        if (!_capabilities.CanAffordPartials)
+        {
+            _capabilities = new TranslatorCapabilities(TranslatorKind.Local, canAffordPartials: true, maxConcurrency: 1);
+        }
     }
 
     // Caller holds _gate.

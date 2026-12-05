@@ -134,10 +134,25 @@ internal sealed class OpusMtNative : IOpusMtNative
                 "The local translation engine supports Windows x64 and Linux x64 only.");
         }
 
-        foreach (string candidate in Candidates(explicitPath))
+        bool foundUnloadable = false;
+        foreach ((string candidate, bool isExplicit) in Candidates(explicitPath))
         {
-            if (!File.Exists(candidate) || !NativeLibrary.TryLoad(candidate, out IntPtr library))
+            if (!File.Exists(candidate))
             {
+                continue;
+            }
+
+            if (!NativeLibrary.TryLoad(candidate, out IntPtr library))
+            {
+                // A configured path that exists but does not load is a broken install, not a missing one.
+                if (isExplicit)
+                {
+                    throw new OpusMtException(
+                        OpusMtErrorKind.NativeLibraryUnavailable,
+                        $"The local translation engine ({LibraryFileName}) at the configured path could not be loaded.");
+                }
+
+                foundUnloadable = true;
                 continue;
             }
 
@@ -147,6 +162,7 @@ internal sealed class OpusMtNative : IOpusMtNative
             }
             catch (EntryPointNotFoundException)
             {
+                NativeLibrary.Free(library);
                 throw new OpusMtException(
                     OpusMtErrorKind.IncompatibleNativeLibrary,
                     "The local translation engine library is missing required exports.");
@@ -155,7 +171,9 @@ internal sealed class OpusMtNative : IOpusMtNative
 
         throw new OpusMtException(
             OpusMtErrorKind.NativeLibraryUnavailable,
-            $"The local translation engine ({LibraryFileName}) is not installed.");
+            foundUnloadable
+                ? $"The local translation engine ({LibraryFileName}) was found but could not be loaded."
+                : $"The local translation engine ({LibraryFileName}) is not installed.");
     }
 
     public int AbiVersion() => _abiVersion();
@@ -179,22 +197,22 @@ internal sealed class OpusMtNative : IOpusMtNative
 
     public void Unload(IntPtr model) => _unload(model);
 
-    private static IEnumerable<string> Candidates(string? explicitPath)
+    private static IEnumerable<(string Path, bool IsExplicit)> Candidates(string? explicitPath)
     {
         if (!string.IsNullOrWhiteSpace(explicitPath))
         {
-            yield return Path.GetFullPath(explicitPath);
+            yield return (Path.GetFullPath(explicitPath), true);
         }
 
         string? fromEnvironment = Environment.GetEnvironmentVariable(LibraryPathEnvironmentVariable);
         if (!string.IsNullOrWhiteSpace(fromEnvironment))
         {
-            yield return Path.GetFullPath(fromEnvironment);
+            yield return (Path.GetFullPath(fromEnvironment), false);
         }
 
         string rid = OperatingSystem.IsWindows() ? "win-x64" : "linux-x64";
-        yield return Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native", LibraryFileName);
-        yield return Path.Combine(AppContext.BaseDirectory, LibraryFileName);
+        yield return (Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native", LibraryFileName), false);
+        yield return (Path.Combine(AppContext.BaseDirectory, LibraryFileName), false);
     }
 
     private static T Export<T>(IntPtr library, string name)
