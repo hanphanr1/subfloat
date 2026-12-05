@@ -48,7 +48,12 @@ public sealed class LicenceAcceptanceStore : ILicenceAcceptanceStore
         List<LicenceAcceptance> acceptances = Current();
         for (int i = acceptances.Count - 1; i >= 0; i--)
         {
-            LicenceAcceptance record = acceptances[i];
+            LicenceAcceptance? record = acceptances[i];
+            if (record is null)
+            {
+                continue;
+            }
+
             if (string.Equals(record.ModelId, entry.Id, StringComparison.OrdinalIgnoreCase))
             {
                 return string.Equals(record.Licence, entry.Licence, StringComparison.Ordinal)
@@ -76,9 +81,9 @@ public sealed class LicenceAcceptanceStore : ILicenceAcceptanceStore
         {
             List<LicenceAcceptance> current = _settings.LicenceAcceptances ?? [];
             var next = new List<LicenceAcceptance>(current.Count + 1);
-            foreach (LicenceAcceptance existing in current)
+            foreach (LicenceAcceptance? existing in current)
             {
-                if (!string.Equals(existing.ModelId, entry.Id, StringComparison.OrdinalIgnoreCase))
+                if (existing is not null && !string.Equals(existing.ModelId, entry.Id, StringComparison.OrdinalIgnoreCase))
                 {
                     next.Add(existing);
                 }
@@ -96,17 +101,22 @@ public sealed class LicenceAcceptanceStore : ILicenceAcceptanceStore
     public IReadOnlyList<LicenceAcceptance> GetAcceptances()
     {
         List<LicenceAcceptance> acceptances = Current();
-        var copy = new LicenceAcceptance[acceptances.Count];
+        var copy = new List<LicenceAcceptance>(acceptances.Count);
         for (int i = 0; i < acceptances.Count; i++)
         {
-            LicenceAcceptance item = acceptances[i];
-            copy[i] = new LicenceAcceptance
+            LicenceAcceptance? item = acceptances[i];
+            if (item is null)
+            {
+                continue;
+            }
+
+            copy.Add(new LicenceAcceptance
             {
                 ModelId = item.ModelId,
                 Licence = item.Licence,
                 LicenceUrl = item.LicenceUrl,
                 AcceptedAt = item.AcceptedAt,
-            };
+            });
         }
 
         return copy;

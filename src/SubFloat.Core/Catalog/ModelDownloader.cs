@@ -135,14 +135,16 @@ public sealed class ModelDownloader : IDisposable
         while (true)
         {
             InFlightDownload? flight = null;
+            ModelDownloadProgress? completedProgress = null;
             Task? previous = null;
             lock (_inFlightGate)
             {
+                ObjectDisposedException.ThrowIf(_disposed, this);
                 if (_inFlight.TryGetValue(entry.Id, out InFlightDownload? existing))
                 {
                     if (!existing.IsAbandoned && existing.Entry == entry)
                     {
-                        existing.AddWaiter(progress);
+                        existing.AddWaiter(progress, out completedProgress);
                         flight = existing;
                     }
                     else
@@ -153,8 +155,8 @@ public sealed class ModelDownloader : IDisposable
                 }
                 else
                 {
-                    flight = new InFlightDownload(entry);
-                    flight.AddWaiter(progress);
+                    flight = new InFlightDownload(entry, _inFlightGate);
+                    flight.AddWaiter(progress, out completedProgress);
                     _inFlight.Add(entry.Id, flight);
                     flight.Completion = Task.Run(() => RunFlightAsync(flight));
                 }
@@ -162,7 +164,7 @@ public sealed class ModelDownloader : IDisposable
 
             if (flight is not null)
             {
-                return await AwaitFlightAsync(flight, progress, cancellationToken).ConfigureAwait(false);
+                return await AwaitFlightAsync(flight, progress, completedProgress, cancellationToken).ConfigureAwait(false);
             }
 
             await previous!.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
@@ -184,12 +186,28 @@ public sealed class ModelDownloader : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        InFlightDownload[] active;
+        lock (_inFlightGate)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            active = [.. _inFlight.Values];
+            for (int i = 0; i < active.Length; i++)
+            {
+                active[i].IsAbandoned = true;
+            }
         }
 
-        _disposed = true;
+        // Cancel active flights outside the gate so cancellation callbacks never run under _inFlightGate.
+        for (int i = 0; i < active.Length; i++)
+        {
+            active[i].Cancellation.Cancel();
+        }
+
         if (_ownsHttpClient)
         {
             _httpClient.Dispose();
@@ -243,11 +261,18 @@ public sealed class ModelDownloader : IDisposable
     private async Task<string> AwaitFlightAsync(
         InFlightDownload flight,
         IProgress<ModelDownloadProgress>? progress,
+        ModelDownloadProgress? completedProgress,
         CancellationToken cancellationToken)
     {
         try
         {
-            return await flight.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
+            string result = await flight.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (completedProgress.HasValue && progress is not null)
+            {
+                progress.Report(completedProgress.Value);
+            }
+
+            return result;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -483,6 +508,12 @@ public sealed class ModelDownloader : IDisposable
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 // Preserve resumable .part file and propagate user cancellation immediately.
+                throw;
+            }
+            catch (ObjectDisposedException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Dispose() raced with an in-flight HTTP call; surface cancellation rather than an unwrapped ObjectDisposedException.
+                cancellationToken.ThrowIfCancellationRequested();
                 throw;
             }
             catch (ModelDownloadException ex) when (ex.Kind == ModelDownloadErrorKind.FileSystemError)
@@ -920,9 +951,18 @@ public sealed class ModelDownloader : IDisposable
         byte[] buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSizeBytes);
         using IncrementalHash? inlineHasher = freshStart ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
         using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        using ITimer? readTimeoutTimer = _options.ReadTimeout != Timeout.InfiniteTimeSpan
+        await using ITimer? readTimeoutTimer = _options.ReadTimeout != Timeout.InfiniteTimeSpan
             ? _timeProvider.CreateTimer(
-                static state => ((CancellationTokenSource)state!).Cancel(),
+                static state =>
+                {
+                    try
+                    {
+                        ((CancellationTokenSource)state!).Cancel();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                },
                 readCts,
                 Timeout.InfiniteTimeSpan,
                 Timeout.InfiniteTimeSpan)
@@ -1135,15 +1175,18 @@ public sealed class ModelDownloader : IDisposable
     /// One shared transfer plus its waiters. Waiter bookkeeping happens under <see cref="_inFlightGate"/>; progress
     /// sinks are a copy-on-write array, so <see cref="Report"/> reads it without locking or allocating.
     /// </summary>
-    private sealed class InFlightDownload(ModelCatalogEntry entry) : IProgress<ModelDownloadProgress>
+    private sealed class InFlightDownload(ModelCatalogEntry entry, Lock gate) : IProgress<ModelDownloadProgress>
     {
+        private readonly Lock _gate = gate;
         private IProgress<ModelDownloadProgress>[] _sinks = [];
+        private ModelDownloadProgress? _completedProgress;
 
         public ModelCatalogEntry Entry { get; } = entry;
 
         /// <summary>
-        /// Cancelled only when the last waiter leaves. It has no timer or parent token, so it holds nothing that needs
-        /// disposing, and leaving it to the GC means a late cancel can never hit a disposed source.
+        /// Cancelled only when the last waiter leaves or <see cref="ModelDownloader.Dispose"/> runs. It has no timer or
+        /// parent token, so it holds nothing that needs disposing, and leaving it to the GC means a late cancel can never
+        /// hit a disposed source.
         /// </summary>
         public CancellationTokenSource Cancellation { get; } = new();
 
@@ -1155,10 +1198,11 @@ public sealed class ModelDownloader : IDisposable
 
         public bool IsFinished { get; set; }
 
-        public void AddWaiter(IProgress<ModelDownloadProgress>? sink)
+        public void AddWaiter(IProgress<ModelDownloadProgress>? sink, out ModelDownloadProgress? completedProgress)
         {
             Waiters++;
-            if (sink is not null)
+            completedProgress = _completedProgress;
+            if (sink is not null && !completedProgress.HasValue)
             {
                 Volatile.Write(ref _sinks, [.. _sinks, sink]);
             }
@@ -1182,7 +1226,20 @@ public sealed class ModelDownloader : IDisposable
 
         public void Report(ModelDownloadProgress value)
         {
-            IProgress<ModelDownloadProgress>[] sinks = Volatile.Read(ref _sinks);
+            IProgress<ModelDownloadProgress>[] sinks;
+            if (value.Phase == ModelDownloadPhase.Completed)
+            {
+                lock (_gate)
+                {
+                    _completedProgress = value;
+                    sinks = _sinks;
+                }
+            }
+            else
+            {
+                sinks = Volatile.Read(ref _sinks);
+            }
+
             for (int i = 0; i < sinks.Length; i++)
             {
                 sinks[i].Report(value);
