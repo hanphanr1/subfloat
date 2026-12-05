@@ -16,6 +16,7 @@ namespace SubFloat.Core.History;
 /// <list type="bullet">
 /// <item><description>Write line buffer is capped at <see cref="MaxLineBytes"/> (1 MiB) and trimmed back to 1 KiB whenever a single large entry expands it beyond 64 KiB.</description></item>
 /// <item><description>Streaming reads rent a 16 KiB chunk buffer from <see cref="ArrayPool{T}.Shared"/> and cap per-line accumulation at <see cref="MaxLineBytes"/> (1 MiB); longer lines are skipped without buffering past the limit.</description></item>
+/// <item><description>Readers hold at most <see cref="ReadWindowEntries"/> entries and <see cref="ReadWindowMaxChars"/> characters back to sort them by start offset.</description></item>
 /// <item><description>No background timers or polling threads are created.</description></item>
 /// </list>
 /// </remarks>
@@ -23,6 +24,15 @@ public sealed class HistoryStore
 {
     /// <summary>Maximum UTF-8 byte length of a single JSONL line (1 MiB) on both write and read.</summary>
     public const int MaxLineBytes = 1 << 20;
+
+    /// <summary>
+    /// Maximum number of entries a reader holds back to return them sorted by start offset (stable by append order).
+    /// Entries more than this many positions out of order are returned in file order, never dropped.
+    /// </summary>
+    public const int ReadWindowEntries = 256;
+
+    /// <summary>Maximum total transcript characters (about 2 MiB of UTF-16) held in the read window.</summary>
+    public const int ReadWindowMaxChars = 1 << 20;
 
     /// <summary>Fixed chunk size (16 KiB) rented per streaming reader.</summary>
     internal const int ReadChunkBytes = 16 * 1024;
@@ -220,6 +230,9 @@ public sealed class HistoryStore
 
     /// <summary>
     /// Lazily streams entries from a session file without loading the whole transcript into memory.
+    /// Entries are returned sorted by start offset (stable by append order) within a bounded window of
+    /// <see cref="ReadWindowEntries"/> entries / <see cref="ReadWindowMaxChars"/> characters, so entries appended
+    /// slightly out of order come back in time order; an entry further out of order is returned later, never dropped.
     /// Lines longer than <see cref="MaxLineBytes"/> (1 MiB) and truncated/malformed lines are skipped cleanly.
     /// Returns an empty sequence if the session file does not exist.
     /// </summary>
@@ -403,6 +416,7 @@ public sealed class HistoryStore
             yield break;
         }
 
+        var window = new ReadWindow();
         using (stream)
         using (var reader = new BoundedUtf8LineReader(stream, MaxLineBytes))
         {
@@ -425,9 +439,18 @@ public sealed class HistoryStore
 
                 if (HistoryJson.TryReadEntry(span, out HistoryEntry? entry) && entry is not null)
                 {
-                    yield return entry;
+                    window.Add(entry);
+                    while (window.IsOverBudget)
+                    {
+                        yield return window.RemoveFirst();
+                    }
                 }
             }
+        }
+
+        while (window.Count > 0)
+        {
+            yield return window.RemoveFirst();
         }
     }
 
@@ -553,6 +576,57 @@ public sealed class HistoryStore
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
         }
+    }
+
+    /// <summary>
+    /// Bounded reorder buffer: keeps entries sorted by start offset (stable by arrival) and reports when it holds more
+    /// than <see cref="ReadWindowEntries"/> entries or <see cref="ReadWindowMaxChars"/> characters.
+    /// </summary>
+    private sealed class ReadWindow
+    {
+        private readonly List<Slot> _slots = new(capacity: 16);
+        private long _nextSequence;
+        private long _chars;
+
+        public int Count => _slots.Count;
+
+        public bool IsOverBudget => _slots.Count > ReadWindowEntries || (_slots.Count > 0 && _chars > ReadWindowMaxChars);
+
+        public void Add(HistoryEntry entry)
+        {
+            // Upper bound: insert after every entry with the same or an earlier start (stable for ties).
+            int low = 0;
+            int high = _slots.Count;
+            while (low < high)
+            {
+                int middle = low + ((high - low) / 2);
+                if (_slots[middle].Entry.StartOffset <= entry.StartOffset)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle;
+                }
+            }
+
+            int chars = CharCount(entry);
+            _slots.Insert(low, new Slot(entry, _nextSequence++, chars));
+            _chars += chars;
+        }
+
+        public HistoryEntry RemoveFirst()
+        {
+            Slot first = _slots[0];
+            _slots.RemoveAt(0);
+            _chars -= first.Chars;
+            return first.Entry;
+        }
+
+        private static int CharCount(HistoryEntry entry) =>
+            entry.SourceText.Length + (entry.TranslationText?.Length ?? 0);
+
+        private readonly record struct Slot(HistoryEntry Entry, long Sequence, int Chars);
     }
 
     /// <summary>

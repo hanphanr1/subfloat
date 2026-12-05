@@ -15,11 +15,20 @@ namespace SubFloat.Core.History;
 /// <item><description>SRT: 1-based contiguous cue numbers, <c>HH:MM:SS,mmm --&gt; HH:MM:SS,mmm</c> timestamps.</description></item>
 /// <item><description>VTT: <c>WEBVTT</c> header, <c>HH:MM:SS.mmm --&gt; HH:MM:SS.mmm</c> timestamps, cue text escapes <c>&amp;</c>, <c>&lt;</c>, and <c>&gt;</c> (which also neutralises <c>--&gt;</c>).</description></item>
 /// <item><description>TXT: <c>[HH:MM:SS]</c> timestamp prefix; bilingual entries are separated by a blank line.</description></item>
+/// <item><description>Cue timing (SRT/VTT): every cue lasts at least <see cref="MinimumCueDuration"/>; a cue ends at the next cue's start when they overlap; a cue that would start before the previous cue's end (same start, out-of-order input) is delayed to that end, so no cue is ever zero-length, negative, overlapping, or hidden.</description></item>
+/// <item><description>Order: entries are exported in the order given. <see cref="HistoryStore.ReadEntries(string)"/> already returns entries sorted by start offset within a bounded window.</description></item>
 /// <item><description>Memory: O(1) streaming using a 1-cue lookahead buffer for overlap clamping; never materialises the full transcript in memory.</description></item>
 /// </list>
 /// </remarks>
 public static class HistoryExporter
 {
+    /// <summary>
+    /// Shortest SRT/VTT cue the exporters emit. A shorter, zero-length, or same-start cue is extended to this length;
+    /// if the next cue starts within it, the next cue is delayed rather than overlapping or hiding this one.
+    /// </summary>
+    public static readonly TimeSpan MinimumCueDuration = TimeSpan.FromMilliseconds(MinimumCueDurationMs);
+
+    private const long MinimumCueDurationMs = 500;
     private const int StreamWriterBufferBytes = 4096;
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -158,36 +167,38 @@ public static class HistoryExporter
             long startMs = ToNonNegativeMilliseconds(entry.StartOffset);
             long endMs = Math.Max(startMs, ToNonNegativeMilliseconds(entry.EndOffset));
 
-            if (!hasPending)
+            if (hasPending)
             {
-                pending = new PendingCue(startMs, endMs, primary, secondary);
-                hasPending = true;
-                continue;
-            }
+                long pendingEndMs = ResolveCueEnd(pending, nextStartMs: startMs);
+                cueNumber++;
+                WriteSubtitleCue(writer, isVtt, cueNumber, pending.StartMs, pendingEndMs, pending.Primary, pending.Secondary);
 
-            // Guarantee monotonic cue start times and clamp previous cue's end to next cue's start.
-            if (startMs < pending.StartMs)
-            {
-                startMs = pending.StartMs;
+                // A cue never starts before the previous cue ends: out-of-order or same-start entries are delayed,
+                // never hidden behind a zero-length cue.
+                startMs = Math.Max(startMs, pendingEndMs);
+                endMs = Math.Max(endMs, startMs);
             }
-
-            if (endMs < startMs)
-            {
-                endMs = startMs;
-            }
-
-            long clampedEndMs = Math.Min(pending.EndMs, startMs);
-            cueNumber++;
-            WriteSubtitleCue(writer, isVtt, cueNumber, pending.StartMs, clampedEndMs, pending.Primary, pending.Secondary);
 
             pending = new PendingCue(startMs, endMs, primary, secondary);
+            hasPending = true;
         }
 
         if (hasPending)
         {
             cueNumber++;
-            WriteSubtitleCue(writer, isVtt, cueNumber, pending.StartMs, pending.EndMs, pending.Primary, pending.Secondary);
+            WriteSubtitleCue(writer, isVtt, cueNumber, pending.StartMs, ResolveCueEnd(pending, nextStartMs: null), pending.Primary, pending.Secondary);
         }
+    }
+
+    /// <summary>
+    /// End of <paramref name="cue"/>: its own end clamped to the next cue's start (overlap policy), but never shorter
+    /// than <see cref="MinimumCueDuration"/>. When the next cue starts sooner than that, the next cue is delayed to
+    /// this end instead, so every cue stays visible and cues never overlap.
+    /// </summary>
+    private static long ResolveCueEnd(in PendingCue cue, long? nextStartMs)
+    {
+        long endMs = nextStartMs is long next ? Math.Min(cue.EndMs, next) : cue.EndMs;
+        return Math.Max(endMs, cue.StartMs + MinimumCueDurationMs);
     }
 
     private static void ExportText(
