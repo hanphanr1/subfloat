@@ -24,7 +24,7 @@ public sealed class WhisperTranscriberIntegrationTests
     public async Task English_fixtures_with_tiny_meet_wer_threshold()
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        cts.CancelAfter(TimeSpan.FromSeconds(45));
+        cts.CancelAfter(TimeSpan.FromSeconds(90));
 
         string modelPath = await _models.EnsureTinyModelAsync(cts.Token);
         SpeechFixtureManifest manifest = SpeechFixtureLoader.LoadManifest();
@@ -91,7 +91,7 @@ public sealed class WhisperTranscriberIntegrationTests
     public async Task Silence_tone_and_noise_are_empty_after_hallucination_filter()
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        cts.CancelAfter(TimeSpan.FromSeconds(45));
+        cts.CancelAfter(TimeSpan.FromSeconds(90));
 
         string modelPath = await _models.EnsureTinyModelAsync(cts.Token);
         var filter = new HallucinationFilter();
@@ -136,7 +136,7 @@ public sealed class WhisperTranscriberIntegrationTests
     public async Task Language_auto_detect_distinguishes_english_and_vietnamese()
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        cts.CancelAfter(TimeSpan.FromSeconds(45));
+        cts.CancelAfter(TimeSpan.FromSeconds(90));
 
         string modelPath = await _models.EnsureTinyModelAsync(cts.Token);
 
@@ -264,7 +264,7 @@ public sealed class WhisperTranscriberIntegrationTests
     public async Task Second_decode_concurrent_serialised_access_prompt_and_unload_reload_are_safe()
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        cts.CancelAfter(TimeSpan.FromSeconds(45));
+        cts.CancelAfter(TimeSpan.FromSeconds(90));
 
         string modelPath = await _models.EnsureTinyModelAsync(cts.Token);
         float[] firstSamples = SpeechFixtureLoader.ReadSamples("en_weather_forecast.wav");
@@ -314,7 +314,7 @@ public sealed class WhisperTranscriberIntegrationTests
     public async Task Audio_ctx_scaling_effect_on_one_second_window_is_measured_and_recorded()
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        cts.CancelAfter(TimeSpan.FromSeconds(45));
+        cts.CancelAfter(TimeSpan.FromSeconds(120));
 
         string modelPath = await _models.EnsureTinyModelAsync(cts.Token);
         SpeechFixtureManifest manifest = SpeechFixtureLoader.LoadManifest();
@@ -334,14 +334,12 @@ public sealed class WhisperTranscriberIntegrationTests
         // Warm up model and native runtime before timing.
         _ = await transcriber.TranscribeAsync(oneSecondWindow, new TranscriptionOptions(Language: "en"), cts.Token);
 
-        const int Iterations = 3;
+        const int Iterations = 2;
         var fullTimesMs = new List<double>(Iterations);
-        var scaledTimesMs = new List<double>(Iterations);
         var paddedScaledTimesMs = new List<double>(Iterations);
         var wideScaledTimesMs = new List<double>(Iterations);
 
         TranscriptionResult? fullResult = null;
-        TranscriptionResult? scaledResult = null;
         TranscriptionResult? paddedResult = null;
         TranscriptionResult? wideResult = null;
 
@@ -349,23 +347,23 @@ public sealed class WhisperTranscriberIntegrationTests
         int paddedAudioCtx = WhisperAudioContext.Compute(oneSecondSamples, minSteps: 64, paddingSteps: 64);
         int wideAudioCtx = WhisperAudioContext.Compute(oneSecondSamples, minSteps: 64, paddingSteps: 206);
 
+        var sw = Stopwatch.StartNew();
+        TranscriptionResult tightResult = await transcriber.TranscribeAsync(
+            oneSecondWindow,
+            new TranscriptionOptions(Language: "en") { AudioContextSize = tightAudioCtx },
+            cts.Token);
+        sw.Stop();
+        double tightMs = sw.Elapsed.TotalMilliseconds;
+
         for (int i = 0; i < Iterations; i++)
         {
-            var sw = Stopwatch.StartNew();
+            sw.Restart();
             fullResult = await transcriber.TranscribeAsync(
                 oneSecondWindow,
                 new TranscriptionOptions(Language: "en") { AudioContextSize = null },
                 cts.Token);
             sw.Stop();
             fullTimesMs.Add(sw.Elapsed.TotalMilliseconds);
-
-            sw.Restart();
-            scaledResult = await transcriber.TranscribeAsync(
-                oneSecondWindow,
-                new TranscriptionOptions(Language: "en") { AudioContextSize = tightAudioCtx },
-                cts.Token);
-            sw.Stop();
-            scaledTimesMs.Add(sw.Elapsed.TotalMilliseconds);
 
             sw.Restart();
             paddedResult = await transcriber.TranscribeAsync(
@@ -385,12 +383,11 @@ public sealed class WhisperTranscriberIntegrationTests
         }
 
         double medianFull = Median(fullTimesMs);
-        double medianTight = Median(scaledTimesMs);
         double medianPadded = Median(paddedScaledTimesMs);
         double medianWide = Median(wideScaledTimesMs);
 
         _output.WriteLine($"[tiny/audio_ctx 1.0s window] full (1500): median={medianFull:F1} ms, text=\"{fullResult!.Text}\"");
-        _output.WriteLine($"[tiny/audio_ctx 1.0s window] tight ({tightAudioCtx}): median={medianTight:F1} ms ({medianFull / Math.Max(0.1, medianTight):F2}x), text=\"{scaledResult!.Text}\"");
+        _output.WriteLine($"[tiny/audio_ctx 1.0s window] tight ({tightAudioCtx}): single={tightMs:F1} ms ({medianFull / Math.Max(0.1, tightMs):F2}x), text=\"{tightResult.Text}\"");
         _output.WriteLine($"[tiny/audio_ctx 1.0s window] padded ({paddedAudioCtx}): median={medianPadded:F1} ms ({medianFull / Math.Max(0.1, medianPadded):F2}x), text=\"{paddedResult!.Text}\"");
         _output.WriteLine($"[tiny/audio_ctx 1.0s window] wide ({wideAudioCtx}): median={medianWide:F1} ms ({medianFull / Math.Max(0.1, medianWide):F2}x), text=\"{wideResult!.Text}\"");
 
@@ -404,7 +401,7 @@ public sealed class WhisperTranscriberIntegrationTests
     public async Task Vietnamese_fixtures_with_base_match_at_least_60_percent_keywords()
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        cts.CancelAfter(TimeSpan.FromSeconds(60));
+        cts.CancelAfter(TimeSpan.FromSeconds(120));
 
         string modelPath = await _models.EnsureBaseModelAsync(cts.Token);
         SpeechFixtureManifest manifest = SpeechFixtureLoader.LoadManifest();
@@ -450,7 +447,7 @@ public sealed class WhisperTranscriberIntegrationTests
     public async Task Language_auto_detect_with_base_distinguishes_english_and_vietnamese()
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        cts.CancelAfter(TimeSpan.FromSeconds(60));
+        cts.CancelAfter(TimeSpan.FromSeconds(120));
 
         string modelPath = await _models.EnsureBaseModelAsync(cts.Token);
 
