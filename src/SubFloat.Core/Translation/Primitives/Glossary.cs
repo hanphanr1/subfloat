@@ -32,6 +32,7 @@ public sealed class Glossary
     public const int MaxTermLength = 256;
 
     private const int StackAllocLimit = 256;
+    private const int MaxTrackedDroppedKeys = MaxEntries * 16;
 
     public static Glossary Empty { get; } = new(Array.Empty<GlossaryTerm>(), ComputeHash(Array.Empty<IndexedTerm>()), null, null, 0);
 
@@ -57,10 +58,10 @@ public sealed class Glossary
     public int Count => _entries.Length;
     public bool IsEmpty => _entries.Length == 0;
 
-    /// <summary>Number of non-blank input entries dropped because the glossary exceeded <see cref="MaxEntries"/>.</summary>
+    /// <summary>Number of distinct valid entries dropped because the glossary exceeded <see cref="MaxEntries"/>.</summary>
     public int DroppedEntries { get; }
 
-    /// <summary>True when one or more non-blank input entries were dropped due to <see cref="MaxEntries"/>.</summary>
+    /// <summary>True when one or more distinct valid entries were dropped due to <see cref="MaxEntries"/>.</summary>
     public bool Truncated => DroppedEntries > 0;
 
     /// <summary>Deterministic 64-character lowercase SHA-256 hex digest over canonical entries.</summary>
@@ -111,9 +112,9 @@ public sealed class Glossary
                 continue;
             }
 
-            if (entries.Count >= MaxEntries)
+            if (rawSource.AsSpan().Trim().Length > MaxTermLength * 4
+                || rawTarget.AsSpan().Trim().Length > MaxTermLength * 4)
             {
-                droppedEntries++;
                 continue;
             }
 
@@ -125,6 +126,21 @@ public sealed class Glossary
             }
 
             string normalizedSource = ToInvariantLowerString(source);
+            if (entries.Count >= MaxEntries)
+            {
+                if (!seen.Contains(normalizedSource))
+                {
+                    if (seen.Count < MaxTrackedDroppedKeys)
+                    {
+                        seen.Add(normalizedSource);
+                    }
+
+                    droppedEntries++;
+                }
+
+                continue;
+            }
+
             if (!seen.Add(normalizedSource))
             {
                 continue;

@@ -89,7 +89,9 @@ public readonly record struct SanitizeResult(
 /// </summary>
 public sealed class OutputSanitizer
 {
-    private const int MaxLabelPrefixLength = 48;
+    private const int MaxLabelPrefixLength = 80;
+    private const int MaxSourceColonPrefixLength = 48;
+    private const int MaxHeaderLineLength = 120;
     private const int MaxHeaderLinesToSkip = 4;
     private const int MaxTagAttributeScan = 128;
     private const int ShortSourceCellThreshold = 6;
@@ -107,11 +109,36 @@ public sealed class OutputSanitizer
         "translated subtitle",
         "bản dịch",
         "dịch",
-        "here is the translation",
         "the translation is",
     ];
 
-    private static readonly Dictionary<string, HashSet<string>> TargetLanguageLabels = BuildTargetLanguageLabels();
+    private static readonly string[] PreambleStarters =
+    [
+        "here's the ",
+        "here is the ",
+        "here's your ",
+        "here is your ",
+        "here's a ",
+        "here is a ",
+    ];
+
+    private static readonly string[] LeadingChatterPrefixes =
+    [
+        "sure thing",
+        "of course",
+        "no problem",
+        "happy to help",
+        "here you go",
+        "all right",
+        "certainly",
+        "alright",
+        "okay",
+        "sure",
+        "ok",
+        "yes",
+    ];
+
+    private static readonly Dictionary<string, TargetLabelSet> TargetLanguageLabels = BuildTargetLanguageLabels();
 
     public static OutputSanitizer Default { get; } = new();
 
@@ -148,10 +175,13 @@ public sealed class OutputSanitizer
         }
 
         bool sourceHasColonPrefix = StartsWithColonPrefix(normalizedSource.AsSpan());
-        TargetLanguageLabels.TryGetValue(targetLanguage.Trim(), out HashSet<string>? targetLabels);
+        bool allowTargetLanguageNames = !sourceHasColonPrefix;
+        TargetLabelSet? targetLabels = TargetLanguageLabels.TryGetValue(targetLanguage.Trim(), out TargetLabelSet foundLabels)
+            ? foundLabels
+            : null;
 
         // 2. Extract first non-empty content line (skipping code fences and standalone label headers).
-        ReadOnlySpan<char> line = ExtractFirstContentLine(withoutReasoning.AsSpan(), sourceHasColonPrefix, targetLabels);
+        ReadOnlySpan<char> line = ExtractFirstContentLine(withoutReasoning.AsSpan(), allowTargetLanguageNames, targetLabels);
         if (line.IsEmpty)
         {
             return Fail(SanitizeFailureReason.EmptyOutput, 0);
@@ -163,11 +193,7 @@ public sealed class OutputSanitizer
         for (int pass = 0; pass < 4; pass++)
         {
             int beforeLen = line.Length;
-            if (!sourceHasColonPrefix)
-            {
-                line = StripLabelPrefix(line, targetLabels).Trim();
-            }
-
+            line = StripLabelPrefix(line, allowTargetLanguageNames, targetLabels).Trim();
             line = StripOuterQuotes(line).Trim();
             if (line.Length == beforeLen)
             {
@@ -188,9 +214,11 @@ public sealed class OutputSanitizer
             return Fail(SanitizeFailureReason.EmptyOutput, 0);
         }
 
-        // 5. Cell-width length ratio check (skip for short sources < 6 cells; allow <= 16-cell outputs on upper bound).
+        // 5. Cell-width length ratio check: always enforce upper bound max(16 cells, MaxLengthRatio * sourceCells);
+        //    skip only the lower bound for short sources (< 6 cells).
         double ratio = (double)outputCells / sourceCells;
-        if (lineHitCap || (sourceCells >= ShortSourceCellThreshold && outputCells > ShortOutputCellLimit && ratio > Options.MaxLengthRatio))
+        double maxAllowedCells = Math.Max(ShortOutputCellLimit, Options.MaxLengthRatio * sourceCells);
+        if (lineHitCap || outputCells > maxAllowedCells)
         {
             return Fail(SanitizeFailureReason.LengthRatioTooHigh, ratio);
         }
@@ -234,9 +262,13 @@ public sealed class OutputSanitizer
 
         while (i < span.Length)
         {
-            if (span[i] == '<' && TryMatchReasoningTag(span, i, out bool isClosing, out int tagEnd))
+            if (span[i] == '<' && TryMatchReasoningTag(span, i, out bool isClosing, out bool isSelfClosing, out int tagEnd))
             {
-                if (!isClosing)
+                if (isSelfClosing)
+                {
+                    // Self-closing reasoning tag (e.g. <think/> or <think />): drop without changing nesting depth.
+                }
+                else if (!isClosing)
                 {
                     depth++;
                 }
@@ -273,9 +305,15 @@ public sealed class OutputSanitizer
         return sb.ToString();
     }
 
-    private static bool TryMatchReasoningTag(ReadOnlySpan<char> span, int start, out bool isClosing, out int tagEnd)
+    private static bool TryMatchReasoningTag(
+        ReadOnlySpan<char> span,
+        int start,
+        out bool isClosing,
+        out bool isSelfClosing,
+        out int tagEnd)
     {
         isClosing = false;
+        isSelfClosing = false;
         tagEnd = start;
 
         int pos = start + 1;
@@ -302,6 +340,13 @@ public sealed class OutputSanitizer
             return true;
         }
 
+        if (!isClosing && span[pos] == '/' && pos + 1 < span.Length && span[pos + 1] == '>')
+        {
+            isSelfClosing = true;
+            tagEnd = pos + 2;
+            return true;
+        }
+
         // Next character after tag name must be whitespace (never match "<think1>" or "<think-x>").
         if (span[pos] is not (' ' or '\t' or '\r' or '\n'))
         {
@@ -314,6 +359,11 @@ public sealed class OutputSanitizer
             char c = span[pos++];
             if (c == '>')
             {
+                if (!isClosing && span[pos - 2] == '/')
+                {
+                    isSelfClosing = true;
+                }
+
                 tagEnd = pos;
                 return true;
             }
@@ -336,21 +386,15 @@ public sealed class OutputSanitizer
 
     private static ReadOnlySpan<char> ExtractFirstContentLine(
         ReadOnlySpan<char> text,
-        bool sourceHasColonPrefix,
-        HashSet<string>? targetLabels)
+        bool allowTargetLanguageNames,
+        TargetLabelSet? targetLabels)
     {
         int pos = 0;
         int skippedHeaders = 0;
 
         while (pos < text.Length)
         {
-            int rel = text.Slice(pos).IndexOfAny(LineBreakChars);
-            int lineEnd = rel < 0 ? text.Length : pos + rel;
-            ReadOnlySpan<char> line = text.Slice(pos, lineEnd - pos).Trim();
-            pos = lineEnd < text.Length
-                ? lineEnd + (text[lineEnd] == '\r' && lineEnd + 1 < text.Length && text[lineEnd + 1] == '\n' ? 2 : 1)
-                : text.Length;
-
+            ReadOnlySpan<char> line = NextTrimmedLine(text, ref pos);
             if (line.IsEmpty)
             {
                 continue;
@@ -366,7 +410,8 @@ public sealed class OutputSanitizer
                 return ReadOnlySpan<char>.Empty;
             }
 
-            if (!sourceHasColonPrefix && skippedHeaders < MaxHeaderLinesToSkip && IsStandaloneLabelHeader(line, targetLabels))
+            if (skippedHeaders < MaxHeaderLinesToSkip
+                && IsStandaloneLabelHeader(line, text.Slice(pos), allowTargetLanguageNames, targetLabels))
             {
                 skippedHeaders++;
                 continue;
@@ -378,35 +423,287 @@ public sealed class OutputSanitizer
         return ReadOnlySpan<char>.Empty;
     }
 
-    private static bool IsStandaloneLabelHeader(ReadOnlySpan<char> line, HashSet<string>? targetLabels) =>
-        line.Length <= MaxLabelPrefixLength
-        && line[^1] is ':' or '：'
-        && IsKnownLabelPrefix(line.Slice(0, line.Length - 1), targetLabels);
-
-    private static ReadOnlySpan<char> StripLabelPrefix(ReadOnlySpan<char> line, HashSet<string>? targetLabels)
+    private static ReadOnlySpan<char> NextTrimmedLine(ReadOnlySpan<char> text, scoped ref int pos)
     {
-        int colonIndex = line.Slice(0, Math.Min(line.Length, MaxLabelPrefixLength)).IndexOfAny(':', '：');
-        return colonIndex > 0 && IsKnownLabelPrefix(line.Slice(0, colonIndex), targetLabels)
-            ? line.Slice(colonIndex + 1).TrimStart()
-            : line;
+        int rel = text.Slice(pos).IndexOfAny(LineBreakChars);
+        int lineEnd = rel < 0 ? text.Length : pos + rel;
+        ReadOnlySpan<char> line = text.Slice(pos, lineEnd - pos).Trim();
+        pos = lineEnd < text.Length
+            ? lineEnd + (text[lineEnd] == '\r' && lineEnd + 1 < text.Length && text[lineEnd + 1] == '\n' ? 2 : 1)
+            : text.Length;
+        return line;
     }
 
-    private static bool IsKnownLabelPrefix(ReadOnlySpan<char> prefix, HashSet<string>? targetLabels)
+    private static bool IsStandaloneLabelHeader(
+        ReadOnlySpan<char> line,
+        ReadOnlySpan<char> remaining,
+        bool allowTargetLanguageNames,
+        TargetLabelSet? targetLabels)
     {
-        ReadOnlySpan<char> trimmed = prefix.Trim();
-        if (trimmed.IsEmpty || trimmed.Length > MaxLabelPrefixLength)
+        ReadOnlySpan<char> unwrapped = StripOuterMarkdown(line, out _, out _);
+        if (unwrapped.IsEmpty || unwrapped.Length > MaxHeaderLineLength || unwrapped[^1] is not (':' or '：'))
         {
             return false;
         }
 
-        string normalized = Glossary.ToInvariantLowerString(TranslationText.NormalizeInline(trimmed));
-        return TranslationLabelPrefixes.Contains(normalized)
-            || (targetLabels is not null && targetLabels.Contains(normalized));
+        ReadOnlySpan<char> candidate = StripChatterAndMarkdown(unwrapped.Slice(0, unwrapped.Length - 1), out _, out _);
+        if (candidate.IsEmpty)
+        {
+            return false;
+        }
+
+        string normalized = NormalizeLabelCandidate(candidate);
+        if (normalized.Length == 0)
+        {
+            return false;
+        }
+
+        if (candidate.Length <= MaxLabelPrefixLength
+            && IsKnownNormalizedLabel(normalized, allowTargetLanguageNames, targetLabels))
+        {
+            return true;
+        }
+
+        return HasFollowingContentLine(remaining) && ContainsTranslationFamilyWord(normalized);
+    }
+
+    private static bool HasFollowingContentLine(ReadOnlySpan<char> remaining)
+    {
+        int pos = 0;
+        while (pos < remaining.Length)
+        {
+            ReadOnlySpan<char> line = NextTrimmedLine(remaining, ref pos);
+            if (!line.IsEmpty && !line.StartsWith("```", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static ReadOnlySpan<char> StripLabelPrefix(
+        ReadOnlySpan<char> line,
+        bool allowTargetLanguageNames,
+        TargetLabelSet? targetLabels)
+    {
+        int colonIndex = line.Slice(0, Math.Min(line.Length, MaxLabelPrefixLength)).IndexOfAny(':', '：');
+        if (colonIndex <= 0)
+        {
+            return line;
+        }
+
+        ReadOnlySpan<char> candidate = StripChatterAndMarkdown(line.Slice(0, colonIndex), out char unclosedMarker, out int unclosedCount);
+        if (candidate.IsEmpty || candidate.Length > MaxLabelPrefixLength)
+        {
+            return line;
+        }
+
+        string normalized = NormalizeLabelCandidate(candidate);
+        if (normalized.Length == 0 || !IsKnownNormalizedLabel(normalized, allowTargetLanguageNames, targetLabels))
+        {
+            return line;
+        }
+
+        return ConsumeClosingMarkdown(line.Slice(colonIndex + 1), unclosedMarker, unclosedCount).TrimStart();
+    }
+
+    private static bool IsKnownNormalizedLabel(
+        string normalized,
+        bool allowTargetLanguageNames,
+        TargetLabelSet? targetLabels)
+    {
+        if (MatchesTranslationLabel(normalized, targetLabels))
+        {
+            return true;
+        }
+
+        for (int i = 0; i < PreambleStarters.Length; i++)
+        {
+            string starter = PreambleStarters[i];
+            if (normalized.StartsWith(starter, StringComparison.Ordinal)
+                && MatchesTranslationLabel(normalized.Substring(starter.Length), targetLabels))
+            {
+                return true;
+            }
+        }
+
+        return allowTargetLanguageNames
+            && targetLabels is { LanguageNames: var names }
+            && names.Contains(normalized);
+    }
+
+    private static bool MatchesTranslationLabel(string candidate, TargetLabelSet? targetLabels) =>
+        TranslationLabelPrefixes.Contains(candidate)
+        || (targetLabels is { TranslationLabels: var labels } && labels.Contains(candidate));
+
+    private static string NormalizeLabelCandidate(ReadOnlySpan<char> prefix)
+    {
+        string normalized = Glossary.ToInvariantLowerString(TranslationText.NormalizeInline(prefix));
+        return normalized.IndexOf('\u2019') >= 0 ? normalized.Replace('\u2019', '\'') : normalized;
+    }
+
+    private static ReadOnlySpan<char> StripChatterAndMarkdown(
+        ReadOnlySpan<char> rawPrefix,
+        out char unclosedMarker,
+        out int unclosedCount)
+    {
+        ReadOnlySpan<char> current = StripOuterMarkdown(rawPrefix, out unclosedMarker, out unclosedCount);
+        ReadOnlySpan<char> afterChatter = StripLeadingChatter(current);
+        if (afterChatter.Length == current.Length)
+        {
+            return current;
+        }
+
+        ReadOnlySpan<char> unwrapped = StripOuterMarkdown(afterChatter, out char innerMarker, out int innerCount);
+        if (unclosedCount == 0 && innerCount > 0)
+        {
+            unclosedMarker = innerMarker;
+            unclosedCount = innerCount;
+        }
+
+        return unwrapped;
+    }
+
+    private static ReadOnlySpan<char> StripOuterMarkdown(
+        ReadOnlySpan<char> text,
+        out char unclosedMarker,
+        out int unclosedCount)
+    {
+        unclosedMarker = '\0';
+        unclosedCount = 0;
+
+        text = text.Trim();
+        if (text.IsEmpty)
+        {
+            return text;
+        }
+
+        if (text[0] is '*' or '_')
+        {
+            char marker = text[0];
+            int lead = 0;
+            while (lead < text.Length && text[lead] == marker) { lead++; }
+
+            int trail = 0;
+            while (trail < text.Length - lead && text[text.Length - 1 - trail] == marker) { trail++; }
+
+            if (lead > trail)
+            {
+                unclosedMarker = marker;
+                unclosedCount = lead - trail;
+            }
+
+            return text.Slice(lead, text.Length - lead - trail).Trim();
+        }
+
+        if (text[^1] is '*' or '_')
+        {
+            char marker = text[^1];
+            int trail = 0;
+            while (trail < text.Length && text[text.Length - 1 - trail] == marker) { trail++; }
+
+            return text.Slice(0, text.Length - trail).Trim();
+        }
+
+        return text;
+    }
+
+    private static ReadOnlySpan<char> ConsumeClosingMarkdown(ReadOnlySpan<char> rest, char marker, int count)
+    {
+        if (count <= 0 || rest.Length < count)
+        {
+            return rest;
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            if (rest[i] != marker)
+            {
+                return rest;
+            }
+        }
+
+        return rest.Slice(count);
+    }
+
+    private static ReadOnlySpan<char> StripLeadingChatter(ReadOnlySpan<char> text)
+    {
+        for (int pass = 0; pass < 2; pass++)
+        {
+            bool stripped = false;
+            for (int i = 0; i < LeadingChatterPrefixes.Length; i++)
+            {
+                string chatter = LeadingChatterPrefixes[i];
+                if (!text.StartsWith(chatter, StringComparison.OrdinalIgnoreCase)
+                    || text.Length <= chatter.Length
+                    || text[chatter.Length] is not (' ' or '!' or ',' or '.' or ';' or '-' or '–' or '—'))
+                {
+                    continue;
+                }
+
+                ReadOnlySpan<char> rest = text.Slice(chatter.Length);
+                while (!rest.IsEmpty && rest[0] is ' ' or '!' or ',' or '.' or ';' or '-' or '–' or '—')
+                {
+                    rest = rest.Slice(1);
+                }
+
+                if (!rest.IsEmpty)
+                {
+                    text = rest;
+                    stripped = true;
+                    break;
+                }
+            }
+
+            if (!stripped)
+            {
+                break;
+            }
+        }
+
+        return text;
+    }
+
+    private static bool ContainsTranslationFamilyWord(string normalized) =>
+        ContainsWholeWordOrPhrase(normalized, "translation")
+        || ContainsWholeWordOrPhrase(normalized, "translated")
+        || ContainsWholeWordOrPhrase(normalized, "translate")
+        || ContainsWholeWordOrPhrase(normalized, "bản dịch")
+        || ContainsWholeWordOrPhrase(normalized, "dịch sang")
+        || ContainsWholeWordOrPhrase(normalized, "dịch ra")
+        || normalized.Contains("翻訳", StringComparison.Ordinal)
+        || normalized.Contains("번역", StringComparison.Ordinal)
+        || normalized.Contains("翻译", StringComparison.Ordinal)
+        || normalized.Contains("翻譯", StringComparison.Ordinal);
+
+    private static bool ContainsWholeWordOrPhrase(string text, string phrase)
+    {
+        int start = 0;
+        while (start <= text.Length - phrase.Length)
+        {
+            int idx = text.IndexOf(phrase, start, StringComparison.Ordinal);
+            if (idx < 0)
+            {
+                return false;
+            }
+
+            int end = idx + phrase.Length;
+            if ((idx == 0 || !char.IsLetterOrDigit(text[idx - 1]))
+                && (end == text.Length || !char.IsLetterOrDigit(text[end])))
+            {
+                return true;
+            }
+
+            start = idx + 1;
+        }
+
+        return false;
     }
 
     private static bool StartsWithColonPrefix(ReadOnlySpan<char> source)
     {
-        int limit = Math.Min(source.Length, MaxLabelPrefixLength);
+        int limit = Math.Min(source.Length, MaxSourceColonPrefixLength);
         bool sawLetter = false;
         for (int i = 0; i < limit; i++)
         {
@@ -578,27 +875,47 @@ public sealed class OutputSanitizer
         return sb.ToString();
     }
 
-    private static Dictionary<string, HashSet<string>> BuildTargetLanguageLabels()
+    private static Dictionary<string, TargetLabelSet> BuildTargetLanguageLabels()
     {
         IReadOnlyList<LanguageInfo> targets = LanguageCatalog.TargetLanguages;
-        var map = new Dictionary<string, HashSet<string>>(targets.Count, StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, TargetLabelSet>(targets.Count, StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < targets.Count; i++)
         {
             LanguageInfo lang = targets[i];
             string en = Glossary.ToInvariantLowerString(TextUnits.NormalizeNfc(lang.EnglishName));
             string vi = Glossary.ToInvariantLowerString(TextUnits.NormalizeNfc(lang.VietnameseName));
             string native = Glossary.ToInvariantLowerString(TextUnits.NormalizeNfc(lang.NativeName));
-            map[lang.Code] = new HashSet<string>(StringComparer.Ordinal)
+
+            var languageNames = new HashSet<string>(StringComparer.Ordinal)
             {
                 en,
-                $"{en} translation",
-                $"translation ({en})",
-                $"translated to {en}",
                 vi,
                 native,
             };
+
+            var translationLabels = new HashSet<string>(StringComparer.Ordinal)
+            {
+                $"{en} translation",
+                $"translation ({en})",
+                $"translated to {en}",
+                $"translated into {en}",
+                $"translation to {en}",
+                $"translation into {en}",
+                $"translation in {en}",
+                $"bản dịch {vi}",
+                $"bản dịch ({vi})",
+                $"bản dịch sang {vi}",
+                $"dịch sang {vi}",
+                $"dịch {vi}",
+            };
+
+            map[lang.Code] = new TargetLabelSet(languageNames, translationLabels);
         }
 
         return map;
     }
+
+    private readonly record struct TargetLabelSet(
+        HashSet<string> LanguageNames,
+        HashSet<string> TranslationLabels);
 }
