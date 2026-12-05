@@ -9,19 +9,38 @@ internal sealed class EngineTimeProvider : TimeProvider
     private readonly ManualTimeProvider clock = new();
     private readonly Channel<TimeSpan> armedTimers = Channel.CreateUnbounded<TimeSpan>();
     private readonly long origin;
+    private long timestampOffset;
+    private Exception? timestampFailure;
+    private Exception? timerFailure;
 
     public EngineTimeProvider() => origin = clock.GetUtcNow().Ticks;
 
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-    public override long GetTimestamp() => clock.GetUtcNow().Ticks - origin;
+    public override long GetTimestamp() =>
+        Interlocked.Exchange(ref timestampFailure, null) is { } failure
+            ? throw failure
+            : clock.GetUtcNow().Ticks - origin + Interlocked.Read(ref timestampOffset);
+
+    public Action? LastTimerCallback { get; private set; }
+    public bool HasTimerArm => armedTimers.Reader.TryPeek(out _);
+
+    public void SetTimestampOffset(TimeSpan offset) => Interlocked.Exchange(ref timestampOffset, offset.Ticks);
+    public void FailNextTimestamp(Exception failure) => Interlocked.Exchange(ref timestampFailure, failure);
+    public void FailNextTimer(Exception failure) => Interlocked.Exchange(ref timerFailure, failure);
 
     public void Advance(int milliseconds) => clock.Advance(TimeSpan.FromMilliseconds(milliseconds));
 
-    public async Task AssertTimerAsync(int milliseconds) =>
+    public async Task AssertTimerAsync(long milliseconds) =>
         Assert.Equal(TimeSpan.FromMilliseconds(milliseconds), await ReadAsync(armedTimers.Reader));
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
+        if (Interlocked.Exchange(ref timerFailure, null) is { } failure)
+        {
+            throw failure;
+        }
+
+        LastTimerCallback = () => callback(state);
         var timer = new ObservedTimer(clock.CreateTimer(callback, state, dueTime, period), armedTimers.Writer);
         timer.Observe(dueTime);
         return timer;

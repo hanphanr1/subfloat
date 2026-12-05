@@ -7,7 +7,8 @@ using Xunit;
 
 namespace SubFloat.Core.Tests.Captions.Engine;
 
-public sealed class CaptionEngineTests
+[Collection(nameof(CaptionEngineResourceCollection))]
+public sealed class CaptionEngineTests(ITestOutputHelper output)
 {
     private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(10);
 
@@ -389,6 +390,289 @@ public sealed class CaptionEngineTests
         Assert.Equal(1, decoder.CallCount);
     }
 
+    [Theory]
+    [InlineData(48_000, 8)]
+    [InlineData(240_000, 4)]
+    public async Task Stalled_decoder_retains_only_the_newest_finals_within_both_limits(
+        int samplesPerSegment, int survivors)
+    {
+        using var decoder = new GatedTranscriber();
+        await using var fixture = new Fixture(decoder);
+        fixture.Start(1);
+        fixture.Chunk(1, 0, 9_600);
+        (await decoder.NextAsync()).Complete("first partial");
+        await fixture.NextPartialAsync();
+        fixture.End(1, 0, 9_600);
+        var held = await decoder.NextAsync();
+
+        var samples = new float[samplesPerSegment];
+        FeedFinals(2, 22);
+        long warmHeap = GC.GetTotalMemory(forceFullCollection: true);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        FeedFinals(22, 102);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        long growth = GC.GetTotalMemory(forceFullCollection: true) - warmHeap;
+        output.WriteLine($"{samplesPerSegment} samples per segment, live heap growth after warm-up: {growth:N0} bytes");
+        output.WriteLine($"80 overflow feeds allocated {allocated:N0} bytes");
+        Assert.Equal(2, decoder.CallCount);
+
+        held.Complete("first final");
+        Assert.Equal(1, (await fixture.NextFinalAsync()).SegmentId);
+        for (int id = 102 - survivors; id < 102; id++)
+        {
+            var request = await decoder.NextAsync();
+            Assert.Equal(samples.Length, request.Samples.Length);
+            Assert.Equal(id, request.Samples.Span[0]);
+            request.Complete("survived");
+            Assert.Equal(id, (await fixture.NextFinalAsync()).SegmentId);
+        }
+
+        fixture.Start(102);
+        fixture.Chunk(102, 0, 9_600);
+        (await decoder.NextAsync()).Complete("last partial");
+        Assert.Equal(102, (await fixture.NextPartialAsync()).Event.SegmentId);
+        fixture.End(102, 0, 9_600);
+        (await decoder.NextAsync()).Complete("last final");
+        Assert.Equal(102, (await fixture.NextFinalAsync()).SegmentId);
+        Assert.Equal([(1, "partial"), (1, "final"),
+            .. Enumerable.Range(102 - survivors, survivors).Select(id => (id, "final")),
+            (102, "partial"), (102, "final")], fixture.CaptionOrder.ToArray());
+        Assert.False(decoder.Overlapped);
+        Assert.True(growth < 2 * 1024 * 1024, $"Stalled queue retained {growth:N0} additional managed bytes.");
+        // The feed would allocate tens of MiB here if evictions did not return their arrays for reuse.
+        Assert.True(allocated < 2 * 1024 * 1024, $"Overflow feeds allocated {allocated:N0} bytes.");
+
+        void FeedFinals(int start, int end)
+        {
+            for (int id = start; id < end; id++)
+            {
+                samples[0] = id;
+                fixture.Start(id);
+                fixture.Engine.Feed(new SpeechChunkEvent(id, 0, TimeSpan.Zero, samples));
+                fixture.End(id, 0, samples.Length);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task State_backlog_coalesces_lifecycle_changes_and_keeps_the_latest_error()
+    {
+        using var decoder = new GatedTranscriber();
+        await using var fixture = new Fixture(decoder);
+        Assert.Equal(CaptionEngineState.Listening, (await fixture.NextStateAsync()).State);
+        fixture.Start(1);
+        fixture.Chunk(1, 0, 320);
+        fixture.End(1, 0, 320);
+        var held = await decoder.NextAsync();
+        for (int id = 2; id <= 101; id++)
+        {
+            _ = fixture.Engine.StopAsync();
+            fixture.Engine.Start();
+            fixture.Start(id);
+            fixture.End(id, 0, 1);
+        }
+
+        fixture.Start(102);
+        fixture.Chunk(102, 0, 320);
+        fixture.End(102, 0, 320);
+        held.AcknowledgeCancellation();
+        (await decoder.NextAsync()).Complete("recovered");
+        Assert.Equal(102, (await fixture.NextFinalAsync()).SegmentId);
+        Assert.Equal(CaptionEngineState.Stopped, (await fixture.NextStateAsync()).State);
+        var error = await fixture.NextStateAsync();
+        Assert.Equal(CaptionEngineState.Error, error.State);
+        Assert.Equal(101, error.SegmentId);
+        Assert.Equal(CaptionEngineState.Listening, (await fixture.NextStateAsync()).State);
+        Assert.False(fixture.HasPendingState);
+    }
+
+    [Fact]
+    public async Task Inflight_snapshot_survives_growth_overflow_and_stop_until_decoder_releases_it()
+    {
+        using var decoder = new GatedTranscriber();
+        await using var fixture = new Fixture(decoder);
+        fixture.Start(1);
+        fixture.Chunk(1, 0, 9_600, 0.25f);
+        var held = await decoder.NextAsync();
+
+        fixture.Chunk(1, 9_600, 38_400, 0.5f);
+        fixture.End(1, 0, 48_000);
+        for (int id = 2; id <= 12; id++)
+        {
+            fixture.Start(id);
+            fixture.Chunk(id, 0, 9_600, id);
+            fixture.End(id, 0, 9_600);
+        }
+
+        var drain = fixture.Engine.StopAsync();
+        fixture.Engine.Start();
+        fixture.Start(13);
+        fixture.Chunk(13, 0, 9_600, 13);
+        Assert.False(drain.IsCompleted);
+        foreach (float sample in held.Samples.Span)
+        {
+            Assert.Equal(0.25f, sample);
+        }
+
+        held.AcknowledgeCancellation();
+        await drain.WaitAsync(TestTimeout, TestContext.Current.CancellationToken);
+        var restarted = await decoder.NextAsync();
+        Assert.Equal(13f, restarted.Samples.Span[0]);
+        restarted.Complete("restarted");
+        Assert.Equal(13, (await fixture.NextPartialAsync()).Event.SegmentId);
+        Assert.False(decoder.Overlapped);
+    }
+
+    [Fact]
+    public async Task Warm_segment_feeds_allocate_less_than_16_KiB_per_segment()
+    {
+        const int segmentCount = 200;
+        // ArrayPool buckets are shared across feed and worker threads. Allow a few cold rents
+        // while staying well below even one audio-array allocation per segment.
+        const int allocationBudget = segmentCount * 16 * 1024;
+        const int frames = 6 * 50;
+        var clock = new EngineTimeProvider();
+        var frame = new float[320];
+        var decoder = new ImmediateTranscriber();
+        await using var fixture = new Fixture(decoder, clock);
+        long allocated = 0;
+        int gen2Collections = 0;
+
+        await RunOnThread(() =>
+        {
+            for (int id = 0; id < 64; id++)
+            {
+                FeedAndDrain(id);
+            }
+
+            int gen2Before = GC.CollectionCount(2);
+            for (int id = 1; id <= segmentCount; id++)
+            {
+                allocated += FeedAndDrain(id);
+            }
+
+            gen2Collections = GC.CollectionCount(2) - gen2Before;
+        }).WaitAsync(TestTimeout, TestContext.Current.CancellationToken);
+
+        output.WriteLine($"{segmentCount} six-second segments, feed allocation: {allocated:N0} bytes, Gen2: {gen2Collections}");
+        Assert.True(allocated < allocationBudget, $"Expected less than 16 KiB per segment, got {allocated:N0} bytes total.");
+
+        long FeedAndDrain(int id)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            fixture.Start(id);
+            for (int index = 0; index < frames; index++)
+            {
+                int start = index * frame.Length;
+                fixture.Engine.Feed(new SpeechChunkEvent(id, start, SampleTime(start), frame));
+            }
+
+            fixture.End(id, 0, frames * frame.Length);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(id, fixture.NextFinalAsync().GetAwaiter().GetResult().SegmentId);
+            return bytes;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stale_timer_callback_cannot_rearm_the_next_segments_timer(bool stopFirst)
+    {
+        using var decoder = new GatedTranscriber();
+        var clock = new EngineTimeProvider();
+        await using var fixture = new Fixture(decoder, clock);
+        await ArmPartialTimerAsync(1);
+        var staleCallback = Assert.IsType<Action>(clock.LastTimerCallback);
+        if (stopFirst)
+        {
+            await fixture.Engine.StopAsync();
+            fixture.Engine.Start();
+        }
+
+        await ArmPartialTimerAsync(2);
+        staleCallback();
+        Assert.False(clock.HasTimerArm);
+        clock.Advance(500);
+        (await decoder.NextAsync()).Complete("on time");
+        Assert.Equal(2, (await fixture.NextPartialAsync()).Event.SegmentId);
+
+        async Task ArmPartialTimerAsync(int id)
+        {
+            fixture.Start(id);
+            fixture.Chunk(id, 0, 9_600);
+            var first = await decoder.NextAsync();
+            fixture.Chunk(id, 9_600, 320);
+            first.Complete("first");
+            Assert.Equal(id, (await fixture.NextPartialAsync()).Event.SegmentId);
+            await clock.AssertTimerAsync(500);
+        }
+    }
+
+    [Fact]
+    public async Task Very_long_decode_clamps_the_partial_step_and_can_drain()
+    {
+        using var decoder = new GatedTranscriber();
+        var clock = new EngineTimeProvider();
+        await using var fixture = new Fixture(decoder, clock);
+        fixture.Start(1);
+        fixture.Chunk(1, 0, 9_600);
+        var request = await decoder.NextAsync();
+
+        clock.SetTimestampOffset(TimeSpan.FromTicks(9_000_000_000_000_000_000));
+        fixture.Chunk(1, 9_600, 320);
+        request.Complete("slow");
+        Assert.Equal(1, (await fixture.NextPartialAsync()).Event.SegmentId);
+        await clock.AssertTimerAsync(4_294_967_294);
+        await fixture.Engine.StopAsync().WaitAsync(TestTimeout, TestContext.Current.CancellationToken);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Clock_failure_releases_the_worker_for_the_next_segment(bool failTimer)
+    {
+        using var decoder = new GatedTranscriber();
+        var clock = new EngineTimeProvider();
+        await using var fixture = new Fixture(decoder, clock);
+        await fixture.NextStateAsync();
+        fixture.Start(1);
+        var failure = new InvalidOperationException("clock failed");
+        if (!failTimer)
+        {
+            clock.FailNextTimestamp(failure);
+        }
+
+        fixture.Chunk(1, 0, 9_600);
+        if (failTimer)
+        {
+            var request = await decoder.NextAsync();
+            fixture.Chunk(1, 9_600, 320);
+            clock.FailNextTimer(failure);
+            request.Complete("before timer failure");
+        }
+
+        var error = await fixture.NextStateAsync();
+        Assert.Equal(CaptionEngineState.Error, error.State);
+        Assert.Equal(1, error.SegmentId);
+        Assert.Same(failure, error.Error);
+        await fixture.Engine.StopAsync().WaitAsync(TestTimeout, TestContext.Current.CancellationToken);
+        fixture.Engine.Start();
+        fixture.Start(2);
+        fixture.Chunk(2, 0, 320);
+        fixture.End(2, 0, 320);
+        (await decoder.NextAsync()).Complete("recovered");
+        Assert.Equal(2, (await fixture.NextFinalAsync()).SegmentId);
+    }
+
+    private sealed class ImmediateTranscriber : ITranscriber
+    {
+        private static readonly Task<TranscriptionResult> Result = Task.FromResult(new TranscriptionResult("text", "vi"));
+
+        public Task<TranscriptionResult> TranscribeAsync(
+            ReadOnlyMemory<float> samples, TranscriptionOptions options, CancellationToken cancellationToken) => Result;
+    }
+
     private static void StopFromHandler(CaptionEngine engine, TaskCompletionSource observed)
     {
         try
@@ -461,6 +745,7 @@ public sealed class CaptionEngineTests
             Engine.Start();
         }
 
+        public bool HasPendingState => states.Reader.TryPeek(out _);
         public CaptionEngine Engine { get; }
         public EngineTimeProvider Clock { get; }
         public Channel<(PartialUpdatedEvent Event, long Timestamp)> Partials { get; } =
@@ -486,3 +771,7 @@ public sealed class CaptionEngineTests
         }
     }
 }
+
+// Keep process-wide heap and Gen2 measurements isolated from unrelated test classes.
+[CollectionDefinition(nameof(CaptionEngineResourceCollection), DisableParallelization = true)]
+public sealed class CaptionEngineResourceCollection;
