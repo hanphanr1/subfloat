@@ -63,7 +63,7 @@ jobs:
         # A short work directory keeps the deep CMake object paths under the Windows path limit.
         run: native/subfloat-ct2/build.sh --work-dir "$RUNNER_TEMP/ct2" --jobs 4
 
-      - name: Check exports
+      - name: Check exports (Linux)
         if: ${{ runner.os == 'Linux' }}
         run: |
           lib=native/subfloat-ct2/out/${{ matrix.rid }}/${{ matrix.lib }}
@@ -72,6 +72,24 @@ jobs:
             echo "unexpected exported symbols" >&2
             exit 1
           fi
+
+      - name: Check exports (Windows)
+        if: ${{ runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $dumpbin = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (-not $dumpbin) { throw 'dumpbin.exe not found' }
+          $lines = & $dumpbin /nologo /exports 'native/subfloat-ct2/out/${{ matrix.rid }}/${{ matrix.lib }}'
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin failed with exit code $LASTEXITCODE" }
+          $lines
+          # Export table rows: ordinal, hint, RVA, name.
+          $names = @($lines | ForEach-Object { if ($_ -match '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]{8}\s+(\S+)') { $Matches[1] } })
+          if ($names.Count -eq 0) { throw 'no exported symbols found' }
+          $expected = @('sf_ct2_abi_version', 'sf_ct2_load', 'sf_ct2_translate_batch', 'sf_ct2_unload')
+          $diff = Compare-Object ($names | Sort-Object) $expected
+          if ($diff) { $diff | Format-Table | Out-String | Write-Host; throw 'unexpected exported symbols' }
 
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
