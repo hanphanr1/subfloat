@@ -19,14 +19,20 @@ public static class TrayIconCatalog
 {
     public static readonly TrayIconKind[] All = Enum.GetValues<TrayIconKind>();
 
-    public static string GetResourceKey(TrayIconKind kind) => kind switch
+    public static string GetResourceKey(TrayIconKind kind, bool lightTaskbar = false) => (kind, lightTaskbar) switch
     {
-        TrayIconKind.Idle => DesignTokenKeys.Icons.TrayIdle,
-        TrayIconKind.Listening => DesignTokenKeys.Icons.TrayListening,
-        TrayIconKind.Paused => DesignTokenKeys.Icons.TrayPaused,
-        TrayIconKind.Loading => DesignTokenKeys.Icons.TrayLoading,
-        TrayIconKind.Warning => DesignTokenKeys.Icons.TrayWarning,
-        TrayIconKind.Error => DesignTokenKeys.Icons.TrayError,
+        (TrayIconKind.Idle, false) => DesignTokenKeys.Icons.TrayIdle,
+        (TrayIconKind.Listening, false) => DesignTokenKeys.Icons.TrayListening,
+        (TrayIconKind.Paused, false) => DesignTokenKeys.Icons.TrayPaused,
+        (TrayIconKind.Loading, false) => DesignTokenKeys.Icons.TrayLoading,
+        (TrayIconKind.Warning, false) => DesignTokenKeys.Icons.TrayWarning,
+        (TrayIconKind.Error, false) => DesignTokenKeys.Icons.TrayError,
+        (TrayIconKind.Idle, true) => DesignTokenKeys.Icons.TrayLightIdle,
+        (TrayIconKind.Listening, true) => DesignTokenKeys.Icons.TrayLightListening,
+        (TrayIconKind.Paused, true) => DesignTokenKeys.Icons.TrayLightPaused,
+        (TrayIconKind.Loading, true) => DesignTokenKeys.Icons.TrayLightLoading,
+        (TrayIconKind.Warning, true) => DesignTokenKeys.Icons.TrayLightWarning,
+        (TrayIconKind.Error, true) => DesignTokenKeys.Icons.TrayLightError,
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown tray icon kind."),
     };
 

@@ -61,6 +61,7 @@
   <Thickness x:Key="Padding.OverlayPlate">16,12</Thickness>
 
   <Thickness x:Key="Margin.None">0</Thickness>
+  <Thickness x:Key="Margin.FocusOuter">-4</Thickness>
   <Thickness x:Key="Margin.Bottom.4">0,0,0,4</Thickness>
   <Thickness x:Key="Margin.Bottom.8">0,0,0,8</Thickness>
   <Thickness x:Key="Margin.Bottom.12">0,0,0,12</Thickness>

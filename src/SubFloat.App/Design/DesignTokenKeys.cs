@@ -17,6 +17,8 @@ public static class DesignTokenKeys
         public const string Border = "Color.Border";
         public const string Input = "Color.Input";
         public const string Accent = "Color.Accent";
+        public const string AccentHover = "Color.Accent.Hover";
+        public const string AccentPressed = "Color.Accent.Pressed";
         public const string AccentForeground = "Color.AccentForeground";
         public const string Success = "Color.Success";
         public const string Warning = "Color.Warning";
@@ -112,5 +114,12 @@ public static class DesignTokenKeys
         public const string TrayLoading = "Icon.Tray.Loading";
         public const string TrayWarning = "Icon.Tray.Warning";
         public const string TrayError = "Icon.Tray.Error";
+
+        public const string TrayLightIdle = "Icon.Tray.Light.Idle";
+        public const string TrayLightListening = "Icon.Tray.Light.Listening";
+        public const string TrayLightPaused = "Icon.Tray.Light.Paused";
+        public const string TrayLightLoading = "Icon.Tray.Light.Loading";
+        public const string TrayLightWarning = "Icon.Tray.Light.Warning";
+        public const string TrayLightError = "Icon.Tray.Light.Error";
     }
 }

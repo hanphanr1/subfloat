@@ -38,27 +38,34 @@ public static class ThemeManager
         };
 
         Uri targetUri = GetPackUri(ThemeResolver.GetDictionaryPath(theme));
-        int existingIndex = -1;
+        int themesIndex = -1;
+        int tokenIndex = -1;
 
         for (int i = 0; i < rootResources.MergedDictionaries.Count; i++)
         {
             ResourceDictionary dict = rootResources.MergedDictionaries[i];
-            if (dict is ThemesDictionary themesDict)
+            if (dict is ThemesDictionary)
             {
-                themesDict.Theme = wpfUiTheme;
+                themesIndex = i;
                 continue;
             }
 
             if (ThemeResolver.IsTokenDictionaryPath(dict.Source?.OriginalString))
             {
-                existingIndex = i;
+                tokenIndex = i;
             }
         }
 
-        var replacement = new ResourceDictionary { Source = targetUri };
-        if (existingIndex >= 0)
+        if (themesIndex >= 0)
         {
-            rootResources.MergedDictionaries[existingIndex] = replacement;
+            // Replace by index instead of mutating .Theme in place so WPF-UI does not keep stale state.
+            rootResources.MergedDictionaries[themesIndex] = new ThemesDictionary { Theme = wpfUiTheme };
+        }
+
+        var replacement = new ResourceDictionary { Source = targetUri };
+        if (tokenIndex >= 0)
+        {
+            rootResources.MergedDictionaries[tokenIndex] = replacement;
         }
         else
         {

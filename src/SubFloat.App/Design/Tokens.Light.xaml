@@ -14,6 +14,8 @@
   <Color x:Key="Color.Border">#E4E4E7</Color>
   <Color x:Key="Color.Input">#D4D4D8</Color>
   <Color x:Key="Color.Accent">#8A5A00</Color>
+  <Color x:Key="Color.Accent.Hover">#784E00</Color>
+  <Color x:Key="Color.Accent.Pressed">#664200</Color>
   <Color x:Key="Color.AccentForeground">#FFFFFF</Color>
   <Color x:Key="Color.Success">#0F7B53</Color>
   <Color x:Key="Color.Warning">#B4530F</Color>
@@ -36,8 +38,8 @@
   <SolidColorBrush x:Key="Brush.Border" Color="{StaticResource Color.Border}" po:Freeze="True" />
   <SolidColorBrush x:Key="Brush.Input" Color="{StaticResource Color.Input}" po:Freeze="True" />
   <SolidColorBrush x:Key="Brush.Accent" Color="{StaticResource Color.Accent}" po:Freeze="True" />
-  <SolidColorBrush x:Key="Brush.Accent.Hover" Color="{StaticResource Color.Accent}" Opacity="0.90" po:Freeze="True" />
-  <SolidColorBrush x:Key="Brush.Accent.Pressed" Color="{StaticResource Color.Accent}" Opacity="0.80" po:Freeze="True" />
+  <SolidColorBrush x:Key="Brush.Accent.Hover" Color="{StaticResource Color.Accent.Hover}" po:Freeze="True" />
+  <SolidColorBrush x:Key="Brush.Accent.Pressed" Color="{StaticResource Color.Accent.Pressed}" po:Freeze="True" />
   <SolidColorBrush x:Key="Brush.AccentForeground" Color="{StaticResource Color.AccentForeground}" po:Freeze="True" />
   <SolidColorBrush x:Key="Brush.Success" Color="{StaticResource Color.Success}" po:Freeze="True" />
   <SolidColorBrush x:Key="Brush.Warning" Color="{StaticResource Color.Warning}" po:Freeze="True" />
@@ -67,8 +69,8 @@
   <SolidColorBrush x:Key="ControlStrokeColorSecondaryBrush" Color="{StaticResource Color.Input}" po:Freeze="True" />
   <SolidColorBrush x:Key="SystemAccentColorPrimaryBrush" Color="{StaticResource Color.Accent}" po:Freeze="True" />
   <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="{StaticResource Color.Accent}" po:Freeze="True" />
-  <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="{StaticResource Color.Accent}" Opacity="0.90" po:Freeze="True" />
-  <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="{StaticResource Color.Accent}" Opacity="0.80" po:Freeze="True" />
+  <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="{StaticResource Color.Accent.Hover}" po:Freeze="True" />
+  <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="{StaticResource Color.Accent.Pressed}" po:Freeze="True" />
   <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="{StaticResource Color.Accent}" po:Freeze="True" />
   <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="{StaticResource Color.AccentForeground}" po:Freeze="True" />
   <SolidColorBrush x:Key="FocusStrokeColorOuterBrush" Color="{StaticResource Color.Accent}" po:Freeze="True" />

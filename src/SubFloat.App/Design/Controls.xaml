@@ -1,5 +1,9 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <ResourceDictionary.MergedDictionaries>
+    <ResourceDictionary Source="Typography.xaml" />
+    <ResourceDictionary Source="Layout.xaml" />
+  </ResourceDictionary.MergedDictionaries>
 
   <!--
     SubFloat Operate-mode control styles over WPF-UI (SPEC §5.1, §5.4).
@@ -8,14 +12,15 @@
     Zero layout-property animations and zero polling timers.
   -->
 
-  <!-- Visible 2 px focus ring in accent (SPEC §5.4 gate item 9). -->
+  <!-- Visible 2 px focus ring drawn outside control bounds so primary accent buttons stay high-contrast (SPEC §5.4 gate item 9). -->
   <Style x:Key="FocusVisual.Accent">
     <Setter Property="Control.Template">
       <Setter.Value>
         <ControlTemplate>
-          <Border BorderBrush="{DynamicResource Brush.Accent}"
+          <Border Margin="{StaticResource Margin.FocusOuter}"
+                  BorderBrush="{DynamicResource Brush.Accent}"
                   BorderThickness="{StaticResource Border.Thickness.Focus}"
-                  CornerRadius="{StaticResource Radius.Control}"
+                  CornerRadius="{StaticResource Radius.Card}"
                   SnapsToDevicePixels="True" />
         </ControlTemplate>
       </Setter.Value>
@@ -190,21 +195,29 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="TextBox">
-          <Border x:Name="FieldBorder"
-                  Background="{TemplateBinding Background}"
-                  BorderBrush="{TemplateBinding BorderBrush}"
-                  BorderThickness="{TemplateBinding BorderThickness}"
-                  CornerRadius="{StaticResource Radius.Control}"
-                  SnapsToDevicePixels="True">
-            <ScrollViewer x:Name="PART_ContentHost"
-                          Margin="{TemplateBinding Padding}"
-                          VerticalAlignment="Center"
-                          Focusable="False" />
-          </Border>
+          <Grid SnapsToDevicePixels="True">
+            <Border x:Name="FieldBorder"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="{StaticResource Radius.Control}"
+                    SnapsToDevicePixels="True">
+              <ScrollViewer x:Name="PART_ContentHost"
+                            Margin="{TemplateBinding Padding}"
+                            VerticalAlignment="Center"
+                            Focusable="False" />
+            </Border>
+            <Border x:Name="FocusOverlay"
+                    BorderBrush="{DynamicResource Brush.Accent}"
+                    BorderThickness="{StaticResource Border.Thickness.Focus}"
+                    CornerRadius="{StaticResource Radius.Control}"
+                    IsHitTestVisible="False"
+                    Visibility="Collapsed"
+                    SnapsToDevicePixels="True" />
+          </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsKeyboardFocused" Value="True">
-              <Setter TargetName="FieldBorder" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-              <Setter TargetName="FieldBorder" Property="BorderThickness" Value="{StaticResource Border.Thickness.Focus}" />
+              <Setter TargetName="FocusOverlay" Property="Visibility" Value="Visible" />
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
               <Setter TargetName="FieldBorder" Property="Opacity" Value="0.45" />

@@ -10,12 +10,12 @@
     All geometries and DrawingImages are frozen for minimal RAM and zero per-frame allocations.
   -->
 
-  <!-- Frozen vector geometries reusable in UI chrome with dynamic theme brushes. -->
+  <!-- Frozen vector geometries reusable in UI chrome with dynamic theme brushes (matching tray silhouettes). -->
   <StreamGeometry x:Key="Geometry.State.Idle" po:Freeze="True">M6,5 H18 A3,3 0 0 1 21,8 V16 A3,3 0 0 1 18,19 H6 A3,3 0 0 1 3,16 V8 A3,3 0 0 1 6,5 Z M7,10.5 H13.5 M7,14.5 H17</StreamGeometry>
   <StreamGeometry x:Key="Geometry.State.Listening" po:Freeze="True">M12.5,5 H6 A3,3 0 0 0 3,8 V16 A3,3 0 0 0 6,19 H18 A3,3 0 0 0 21,16 V11.5 M18.5,2 A3.5,3.5 0 1 1 18.49,2 Z M6.5,10.5 H13 M6.5,14.75 H17.5</StreamGeometry>
-  <StreamGeometry x:Key="Geometry.State.Paused" po:Freeze="True">M5.5,4.5 H10.5 V19.5 H5.5 Z M13.5,4.5 H18.5 V19.5 H13.5 Z</StreamGeometry>
+  <StreamGeometry x:Key="Geometry.State.Paused" po:Freeze="True">M7,4.5 H9 A1.5,1.5 0 0 1 10.5,6 V18 A1.5,1.5 0 0 1 9,19.5 H7 A1.5,1.5 0 0 1 5.5,18 V6 A1.5,1.5 0 0 1 7,4.5 Z M15,4.5 H17 A1.5,1.5 0 0 1 18.5,6 V18 A1.5,1.5 0 0 1 17,19.5 H15 A1.5,1.5 0 0 1 13.5,18 V6 A1.5,1.5 0 0 1 15,4.5 Z</StreamGeometry>
   <StreamGeometry x:Key="Geometry.State.Loading" po:Freeze="True">M12,3 A9,9 0 1 1 4.21,16.5 M12,7.5 V15.5 M8.75,12.25 L12,15.5 L15.25,12.25</StreamGeometry>
-  <StreamGeometry x:Key="Geometry.State.Warning" po:Freeze="True">M12,3.5 L21.2,19.5 H2.8 Z M12,9.2 V14 M12,16.6 V17.8</StreamGeometry>
+  <StreamGeometry x:Key="Geometry.State.Warning" po:Freeze="True">M10.7,4.2 L2.6,18.2 C2.0,19.2 2.7,20.5 3.9,20.5 H20.1 C21.3,20.5 22.0,19.2 21.4,18.2 L13.3,4.2 C12.7,3.2 11.3,3.2 10.7,4.2 Z M12,9.2 V14.0 M12,16.0 A1.2,1.2 0 1 1 11.99,16.0 Z</StreamGeometry>
   <StreamGeometry x:Key="Geometry.State.Error" po:Freeze="True">M8,3 H16 L21,8 V16 L16,21 H8 L3,16 V8 Z M9,9 L15,15 M15,9 L9,15</StreamGeometry>
   <StreamGeometry x:Key="Geometry.Action.Lock" po:Freeze="True">M7,11 V8 A5,5 0 0 1 17,8 V11 M5,11 H19 A2,2 0 0 1 21,13 V19 A2,2 0 0 1 19,21 H5 A2,2 0 0 1 3,19 V13 A2,2 0 0 1 5,11 Z</StreamGeometry>
   <StreamGeometry x:Key="Geometry.Action.Unlock" po:Freeze="True">M7,11 V8 A5,5 0 0 1 16.4,5.7 M5,11 H19 A2,2 0 0 1 21,13 V19 A2,2 0 0 1 19,21 H5 A2,2 0 0 1 3,19 V13 A2,2 0 0 1 5,11 Z</StreamGeometry>
@@ -177,6 +177,132 @@
         <GeometryDrawing Geometry="M9,9 L15,15 M15,9 L9,15" po:Freeze="True">
           <GeometryDrawing.Pen>
             <Pen Brush="#EF8A80" Thickness="2" StartLineCap="Round" EndLineCap="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+      </DrawingGroup>
+    </DrawingImage.Drawing>
+  </DrawingImage>
+
+  <!-- Light-taskbar tray variants (identical silhouettes with Light-theme SPEC §5.1 high-contrast colours). -->
+  <DrawingImage x:Key="Icon.Tray.Light.Idle" po:Freeze="True">
+    <DrawingImage.Drawing>
+      <DrawingGroup po:Freeze="True">
+        <GeometryDrawing po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#18181B" Thickness="2" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+          <GeometryDrawing.Geometry>
+            <RectangleGeometry Rect="3,5,18,14" RadiusX="3" RadiusY="3" po:Freeze="True" />
+          </GeometryDrawing.Geometry>
+        </GeometryDrawing>
+        <GeometryDrawing Geometry="M7,10.5 H13.5" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#5B5B64" Thickness="2" StartLineCap="Round" EndLineCap="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <GeometryDrawing Geometry="M7,14.5 H17" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#18181B" Thickness="2" StartLineCap="Round" EndLineCap="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+      </DrawingGroup>
+    </DrawingImage.Drawing>
+  </DrawingImage>
+
+  <DrawingImage x:Key="Icon.Tray.Light.Listening" po:Freeze="True">
+    <DrawingImage.Drawing>
+      <DrawingGroup po:Freeze="True">
+        <GeometryDrawing Geometry="M12.5,5 H6 A3,3 0 0 0 3,8 V16 A3,3 0 0 0 6,19 H18 A3,3 0 0 0 21,16 V11.5" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#18181B" Thickness="2" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <GeometryDrawing Brush="#8A5A00" po:Freeze="True">
+          <GeometryDrawing.Geometry>
+            <EllipseGeometry Center="18.5,5.5" RadiusX="3.5" RadiusY="3.5" po:Freeze="True" />
+          </GeometryDrawing.Geometry>
+        </GeometryDrawing>
+        <GeometryDrawing Brush="#5B5B64" po:Freeze="True">
+          <GeometryDrawing.Geometry>
+            <RectangleGeometry Rect="6.5,9.5,6.5,2" RadiusX="1" RadiusY="1" po:Freeze="True" />
+          </GeometryDrawing.Geometry>
+        </GeometryDrawing>
+        <GeometryDrawing Brush="#8A5A00" po:Freeze="True">
+          <GeometryDrawing.Geometry>
+            <RectangleGeometry Rect="6.5,13.5,11,2.5" RadiusX="1.25" RadiusY="1.25" po:Freeze="True" />
+          </GeometryDrawing.Geometry>
+        </GeometryDrawing>
+      </DrawingGroup>
+    </DrawingImage.Drawing>
+  </DrawingImage>
+
+  <DrawingImage x:Key="Icon.Tray.Light.Paused" po:Freeze="True">
+    <DrawingImage.Drawing>
+      <DrawingGroup po:Freeze="True">
+        <GeometryDrawing Brush="#18181B" po:Freeze="True">
+          <GeometryDrawing.Geometry>
+            <RectangleGeometry Rect="5.5,4.5,5,15" RadiusX="1.5" RadiusY="1.5" po:Freeze="True" />
+          </GeometryDrawing.Geometry>
+        </GeometryDrawing>
+        <GeometryDrawing Brush="#18181B" po:Freeze="True">
+          <GeometryDrawing.Geometry>
+            <RectangleGeometry Rect="13.5,4.5,5,15" RadiusX="1.5" RadiusY="1.5" po:Freeze="True" />
+          </GeometryDrawing.Geometry>
+        </GeometryDrawing>
+      </DrawingGroup>
+    </DrawingImage.Drawing>
+  </DrawingImage>
+
+  <DrawingImage x:Key="Icon.Tray.Light.Loading" po:Freeze="True">
+    <DrawingImage.Drawing>
+      <DrawingGroup po:Freeze="True">
+        <GeometryDrawing Geometry="M12,3 A9,9 0 1 1 4.21,16.5" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#8A5A00" Thickness="2.2" StartLineCap="Round" EndLineCap="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <GeometryDrawing Geometry="M12,7.5 V15.5 M8.75,12.25 L12,15.5 L15.25,12.25" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#18181B" Thickness="2" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+      </DrawingGroup>
+    </DrawingImage.Drawing>
+  </DrawingImage>
+
+  <DrawingImage x:Key="Icon.Tray.Light.Warning" po:Freeze="True">
+    <DrawingImage.Drawing>
+      <DrawingGroup po:Freeze="True">
+        <GeometryDrawing Geometry="M10.7,4.2 L2.6,18.2 C2.0,19.2 2.7,20.5 3.9,20.5 H20.1 C21.3,20.5 22.0,19.2 21.4,18.2 L13.3,4.2 C12.7,3.2 11.3,3.2 10.7,4.2 Z" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#B4530F" Thickness="2" LineJoin="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <GeometryDrawing Geometry="M12,9.2 V14.0" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#B4530F" Thickness="2" StartLineCap="Round" EndLineCap="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <GeometryDrawing Brush="#B4530F" po:Freeze="True">
+          <GeometryDrawing.Geometry>
+            <EllipseGeometry Center="12,17.2" RadiusX="1.2" RadiusY="1.2" po:Freeze="True" />
+          </GeometryDrawing.Geometry>
+        </GeometryDrawing>
+      </DrawingGroup>
+    </DrawingImage.Drawing>
+  </DrawingImage>
+
+  <DrawingImage x:Key="Icon.Tray.Light.Error" po:Freeze="True">
+    <DrawingImage.Drawing>
+      <DrawingGroup po:Freeze="True">
+        <GeometryDrawing Geometry="M8,3 H16 L21,8 V16 L16,21 H8 L3,16 V8 Z" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#C0362C" Thickness="2" LineJoin="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <GeometryDrawing Geometry="M9,9 L15,15 M15,9 L9,15" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#C0362C" Thickness="2" StartLineCap="Round" EndLineCap="Round" po:Freeze="True" />
           </GeometryDrawing.Pen>
         </GeometryDrawing>
       </DrawingGroup>
