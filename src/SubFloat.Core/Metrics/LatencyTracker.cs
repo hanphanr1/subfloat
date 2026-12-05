@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace SubFloat.Core.Metrics;
 
 /// <summary>
@@ -7,27 +9,28 @@ namespace SubFloat.Core.Metrics;
 /// <remarks>
 /// <para>
 /// Memory bounds (allocated once in the constructor; zero growth over unbounded runs):
-/// four fixed-size ring buffers of <see cref="WindowSize"/> <see cref="long"/> ticks (default 256, max 4,096),
-/// one reusable <see cref="long"/> scratch buffer of length <see cref="WindowSize"/> shared across stages during
-/// snapshot computation, and one fixed-size segment tracking ring of <see cref="MaxTrackedSegments"/> entries
-/// (default 64, max 1,024). At default sizes total resident storage is ~13 KB.
+/// four fixed-size ring buffers of <see cref="WindowSize"/> <see cref="long"/> ticks (default 256, max 4,096)
+/// and one fixed-size segment tracking ring of <see cref="MaxTrackedSegments"/> entries (default 64, max 1,024).
+/// At default sizes total resident storage is ~11 KB.
 /// </para>
 /// <para>
 /// Complexity and allocations: recording methods (<see cref="RecordOnset(long, TimeSpan)"/>,
 /// <see cref="RecordFirstPartial(long, TimeSpan)"/>, <see cref="RecordFinal(long, TimeSpan)"/>,
 /// <see cref="RecordTranslation(long, TimeSpan)"/>) allocate zero bytes and run in O(1) for ring insertion plus
 /// a backward scan over at most <see cref="MaxTrackedSegments"/> entries (1-3 steps for active segments).
-/// <see cref="GetSnapshot"/> computes exact R-7 linear-interpolated percentiles
-/// (<c>pos = p * (n - 1)</c>) by copying each active window into the reusable scratch buffer and sorting in-place
-/// via <see cref="MemoryExtensions.Sort{T}(Span{T})"/> in O(W log W) time and O(1) extra space with no LINQ or
-/// intermediate allocations; repeated calls with no intervening state change return the cached immutable snapshot
-/// with zero allocations.
+/// <see cref="GetSnapshot"/> copies the active windows under the lock into pooled <see cref="ArrayPool{T}"/>
+/// buffers (max 32 KB each, never LOH), then sorts and computes exact R-7 linear-interpolated percentiles
+/// (<c>pos = p * (n - 1)</c>) outside the lock via <see cref="MemoryExtensions.Sort{T}(Span{T})"/> in O(W log W)
+/// time with no LINQ or per-call scratch allocations; repeated calls with no intervening state change return the
+/// cached immutable snapshot with zero allocations.
 /// </para>
 /// <para>
 /// Ordering and clock policy: enforces per-segment monotonic timestamps
 /// (<c>onset &lt;= firstPartial &lt;= final &lt;= translation</c>); short segments may omit <c>firstPartial</c>.
-/// Unknown, evicted, duplicate, late (e.g. partial after final), backwards, or overflowing events are ignored
-/// (returning <see langword="false"/> and incrementing <see cref="LatencySnapshot.IgnoredEventCount"/>).
+/// A duplicate onset with a timestamp at or after the stored onset replaces an unfinalized entry so reused segment
+/// IDs (for example after <c>SpeechSegmenter.Reset()</c>) stay accurate; earlier duplicate onsets, duplicate onsets
+/// for finalized segments, unknown, evicted, late (e.g. partial after final), backwards, or overflowing events are
+/// ignored (returning <see langword="false"/> and incrementing <see cref="LatencySnapshot.IgnoredEventCount"/>).
 /// No wall-clock or real-clock reads are performed directly; parameterless overloads read monotonic timestamps
 /// exclusively from the injected <see cref="TimeProvider"/>. Thread-safe via an internal <see cref="Lock"/> with
 /// no timers or callbacks.
@@ -53,13 +56,13 @@ public sealed class LatencyTracker
     private readonly SampleRingBuffer _onsetToFinal;
     private readonly SampleRingBuffer _finalToTranslation;
     private readonly SampleRingBuffer _onsetToTranslation;
-    private readonly long[] _scratch;
 
     private readonly SegmentEntry[] _segments;
     private int _segmentCount;
     private int _segmentWriteIndex;
     private long _evictedSegmentCount;
     private long _ignoredEventCount;
+    private long _version;
 
     private LatencySnapshot? _cachedSnapshot;
 
@@ -94,7 +97,6 @@ public sealed class LatencyTracker
         _onsetToFinal = new SampleRingBuffer(windowSize);
         _finalToTranslation = new SampleRingBuffer(windowSize);
         _onsetToTranslation = new SampleRingBuffer(windowSize);
-        _scratch = new long[windowSize];
         _segments = new SegmentEntry[maxTrackedSegments];
     }
 
@@ -112,10 +114,24 @@ public sealed class LatencyTracker
     {
         lock (_gate)
         {
-            if (FindSegmentIndexLocked(segmentId) >= 0)
+            int existingIndex = FindSegmentIndexLocked(segmentId);
+            if (existingIndex >= 0)
             {
+                ref SegmentEntry existing = ref _segments[existingIndex];
+                if ((existing.Flags & FlagHasFinal) == 0 && timestamp >= existing.Onset)
+                {
+                    existing = new SegmentEntry
+                    {
+                        SegmentId = segmentId,
+                        Onset = timestamp,
+                        Flags = FlagOccupied,
+                    };
+                    InvalidateCacheLocked();
+                    return true;
+                }
+
                 _ignoredEventCount++;
-                _cachedSnapshot = null;
+                InvalidateCacheLocked();
                 return false;
             }
 
@@ -138,7 +154,7 @@ public sealed class LatencyTracker
 
             slot++;
             _segmentWriteIndex = slot == _segments.Length ? 0 : slot;
-            _cachedSnapshot = null;
+            InvalidateCacheLocked();
             return true;
         }
     }
@@ -155,7 +171,7 @@ public sealed class LatencyTracker
             if (index < 0)
             {
                 _ignoredEventCount++;
-                _cachedSnapshot = null;
+                InvalidateCacheLocked();
                 return false;
             }
 
@@ -164,14 +180,14 @@ public sealed class LatencyTracker
                 || !TryComputeNonNegativeElapsed(entry.Onset, timestamp, out long elapsedTicks))
             {
                 _ignoredEventCount++;
-                _cachedSnapshot = null;
+                InvalidateCacheLocked();
                 return false;
             }
 
             entry.FirstPartial = timestamp;
             entry.Flags |= FlagHasFirstPartial;
             _onsetToFirstPartial.Add(elapsedTicks);
-            _cachedSnapshot = null;
+            InvalidateCacheLocked();
             return true;
         }
     }
@@ -188,7 +204,7 @@ public sealed class LatencyTracker
             if (index < 0)
             {
                 _ignoredEventCount++;
-                _cachedSnapshot = null;
+                InvalidateCacheLocked();
                 return false;
             }
 
@@ -196,28 +212,28 @@ public sealed class LatencyTracker
             if ((entry.Flags & (FlagHasFinal | FlagHasTranslation)) != 0)
             {
                 _ignoredEventCount++;
-                _cachedSnapshot = null;
+                InvalidateCacheLocked();
                 return false;
             }
 
             if ((entry.Flags & FlagHasFirstPartial) != 0 && timestamp < entry.FirstPartial)
             {
                 _ignoredEventCount++;
-                _cachedSnapshot = null;
+                InvalidateCacheLocked();
                 return false;
             }
 
             if (!TryComputeNonNegativeElapsed(entry.Onset, timestamp, out long onsetToFinalTicks))
             {
                 _ignoredEventCount++;
-                _cachedSnapshot = null;
+                InvalidateCacheLocked();
                 return false;
             }
 
             entry.Final = timestamp;
             entry.Flags |= FlagHasFinal;
             _onsetToFinal.Add(onsetToFinalTicks);
-            _cachedSnapshot = null;
+            InvalidateCacheLocked();
             return true;
         }
     }
@@ -234,7 +250,7 @@ public sealed class LatencyTracker
             if (index < 0)
             {
                 _ignoredEventCount++;
-                _cachedSnapshot = null;
+                InvalidateCacheLocked();
                 return false;
             }
 
@@ -245,14 +261,14 @@ public sealed class LatencyTracker
                 || !TryComputeNonNegativeElapsed(entry.Onset, timestamp, out long onsetToTranslationTicks))
             {
                 _ignoredEventCount++;
-                _cachedSnapshot = null;
+                InvalidateCacheLocked();
                 return false;
             }
 
             entry.Flags |= FlagHasTranslation;
             _finalToTranslation.Add(finalToTranslationTicks);
             _onsetToTranslation.Add(onsetToTranslationTicks);
-            _cachedSnapshot = null;
+            InvalidateCacheLocked();
             return true;
         }
     }
@@ -267,19 +283,103 @@ public sealed class LatencyTracker
                 return _cachedSnapshot;
             }
 
-            Span<long> scratch = _scratch;
+            if (_onsetToFirstPartial.Count == 0
+                && _onsetToFinal.Count == 0
+                && _finalToTranslation.Count == 0
+                && _onsetToTranslation.Count == 0)
+            {
+                var empty = new LatencySnapshot(
+                    WindowSize,
+                    LatencyStageSnapshot.Empty,
+                    LatencyStageSnapshot.Empty,
+                    LatencyStageSnapshot.Empty,
+                    LatencyStageSnapshot.Empty,
+                    _segmentCount,
+                    _evictedSegmentCount,
+                    _ignoredEventCount);
+                _cachedSnapshot = empty;
+                return empty;
+            }
+        }
+
+        long[]? firstPartialBuf = null;
+        long[]? finalBuf = null;
+        long[]? finalToTranslationBuf = null;
+        long[]? onsetToTranslationBuf = null;
+        try
+        {
+            firstPartialBuf = ArrayPool<long>.Shared.Rent(WindowSize);
+            finalBuf = ArrayPool<long>.Shared.Rent(WindowSize);
+            finalToTranslationBuf = ArrayPool<long>.Shared.Rent(WindowSize);
+            onsetToTranslationBuf = ArrayPool<long>.Shared.Rent(WindowSize);
+
+            StageCopy firstPartialCopy;
+            StageCopy finalCopy;
+            StageCopy finalToTranslationCopy;
+            StageCopy onsetToTranslationCopy;
+            int segmentCount;
+            long evictedCount;
+            long ignoredCount;
+            long version;
+
+            lock (_gate)
+            {
+                if (_cachedSnapshot is not null)
+                {
+                    return _cachedSnapshot;
+                }
+
+                firstPartialCopy = _onsetToFirstPartial.CopyTo(firstPartialBuf);
+                finalCopy = _onsetToFinal.CopyTo(finalBuf);
+                finalToTranslationCopy = _finalToTranslation.CopyTo(finalToTranslationBuf);
+                onsetToTranslationCopy = _onsetToTranslation.CopyTo(onsetToTranslationBuf);
+                segmentCount = _segmentCount;
+                evictedCount = _evictedSegmentCount;
+                ignoredCount = _ignoredEventCount;
+                version = _version;
+            }
+
             var snapshot = new LatencySnapshot(
                 WindowSize,
-                _onsetToFirstPartial.BuildSnapshot(scratch),
-                _onsetToFinal.BuildSnapshot(scratch),
-                _finalToTranslation.BuildSnapshot(scratch),
-                _onsetToTranslation.BuildSnapshot(scratch),
-                _segmentCount,
-                _evictedSegmentCount,
-                _ignoredEventCount);
+                SampleRingBuffer.BuildStageSnapshot(firstPartialBuf, firstPartialCopy),
+                SampleRingBuffer.BuildStageSnapshot(finalBuf, finalCopy),
+                SampleRingBuffer.BuildStageSnapshot(finalToTranslationBuf, finalToTranslationCopy),
+                SampleRingBuffer.BuildStageSnapshot(onsetToTranslationBuf, onsetToTranslationCopy),
+                segmentCount,
+                evictedCount,
+                ignoredCount);
 
-            _cachedSnapshot = snapshot;
+            lock (_gate)
+            {
+                if (_version == version && _cachedSnapshot is null)
+                {
+                    _cachedSnapshot = snapshot;
+                }
+            }
+
             return snapshot;
+        }
+        finally
+        {
+            if (firstPartialBuf is not null)
+            {
+                ArrayPool<long>.Shared.Return(firstPartialBuf);
+            }
+
+            if (finalBuf is not null)
+            {
+                ArrayPool<long>.Shared.Return(finalBuf);
+            }
+
+            if (finalToTranslationBuf is not null)
+            {
+                ArrayPool<long>.Shared.Return(finalToTranslationBuf);
+            }
+
+            if (onsetToTranslationBuf is not null)
+            {
+                ArrayPool<long>.Shared.Return(onsetToTranslationBuf);
+            }
         }
     }
 
@@ -297,8 +397,14 @@ public sealed class LatencyTracker
             _segmentWriteIndex = 0;
             _evictedSegmentCount = 0;
             _ignoredEventCount = 0;
-            _cachedSnapshot = null;
+            InvalidateCacheLocked();
         }
+    }
+
+    private void InvalidateCacheLocked()
+    {
+        _version++;
+        _cachedSnapshot = null;
     }
 
     private TimeSpan GetCurrentTimestamp() => _timeProvider.GetElapsedTime(_originTimestamp);
@@ -355,6 +461,8 @@ public sealed class LatencyTracker
         public byte Flags;
     }
 
+    private readonly record struct StageCopy(int Count, long TotalCount, long LastTicks);
+
     private sealed class SampleRingBuffer
     {
         private readonly long[] _samples;
@@ -367,6 +475,8 @@ public sealed class LatencyTracker
         {
             _samples = new long[capacity];
         }
+
+        public int Count => _count;
 
         public void Add(long ticks)
         {
@@ -386,26 +496,36 @@ public sealed class LatencyTracker
             _lastTicks = ticks;
         }
 
-        public LatencyStageSnapshot BuildSnapshot(Span<long> scratch)
+        public StageCopy CopyTo(Span<long> destination)
         {
             int count = _count;
+            if (count > 0)
+            {
+                _samples.AsSpan(0, count).CopyTo(destination);
+            }
+
+            return new StageCopy(count, _totalCount, _lastTicks);
+        }
+
+        public static LatencyStageSnapshot BuildStageSnapshot(Span<long> buffer, StageCopy copy)
+        {
+            int count = copy.Count;
             if (count == 0)
             {
                 return LatencyStageSnapshot.Empty;
             }
 
-            Span<long> slice = scratch[..count];
-            _samples.AsSpan(0, count).CopyTo(slice);
+            Span<long> slice = buffer[..count];
             slice.Sort();
 
             return new LatencyStageSnapshot(
                 SampleCount: count,
-                TotalSampleCount: _totalCount,
+                TotalSampleCount: copy.TotalCount,
                 P50: ComputePercentile(slice, 0.50),
                 P95: ComputePercentile(slice, 0.95),
                 Min: TimeSpan.FromTicks(slice[0]),
                 Max: TimeSpan.FromTicks(slice[count - 1]),
-                Last: TimeSpan.FromTicks(_lastTicks));
+                Last: TimeSpan.FromTicks(copy.LastTicks));
         }
 
         public void Clear()
