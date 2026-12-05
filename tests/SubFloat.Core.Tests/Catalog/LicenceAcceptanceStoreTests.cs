@@ -11,7 +11,7 @@ public sealed class LicenceAcceptanceStoreTests
     {
         var clock = new CatalogTimeProvider();
         var settings = new AppSettings();
-        var store = new LicenceAcceptanceStore(settings.LicenceAcceptances, clock);
+        var store = new LicenceAcceptanceStore(settings, clock);
         ModelCatalogEntry entry = ModelCatalog.LoadDefault().GetRequired("whisper-tiny");
 
         Assert.False(store.HasAccepted(entry));
@@ -44,7 +44,7 @@ public sealed class LicenceAcceptanceStoreTests
     public void HasAccepted_returns_false_if_licence_or_url_changes()
     {
         var clock = new CatalogTimeProvider();
-        var store = new LicenceAcceptanceStore([], clock);
+        var store = new LicenceAcceptanceStore(new AppSettings(), clock);
         ModelCatalogEntry entry = ModelCatalog.LoadDefault().GetRequired("whisper-tiny");
 
         store.RecordAcceptance(entry);
@@ -55,5 +55,62 @@ public sealed class LicenceAcceptanceStoreTests
 
         Assert.False(store.HasAccepted(changedLicence));
         Assert.False(store.HasAccepted(changedUrl));
+    }
+
+    [Fact]
+    public void RecordAcceptance_publishes_a_new_list_and_never_mutates_one_a_serializer_may_be_reading()
+    {
+        var settings = new AppSettings();
+        var store = new LicenceAcceptanceStore(settings, new CatalogTimeProvider());
+        ModelCatalog catalog = ModelCatalog.LoadDefault();
+
+        store.RecordAcceptance(catalog.GetRequired("whisper-tiny"));
+        List<LicenceAcceptance> published = settings.LicenceAcceptances;
+        LicenceAcceptance[] before = [.. published];
+
+        store.RecordAcceptance(catalog.GetRequired("whisper-base"));
+        store.RecordAcceptance(catalog.GetRequired("whisper-tiny"));
+
+        Assert.Equal(before, published);
+        Assert.NotSame(published, settings.LicenceAcceptances);
+        Assert.Equal(["whisper-base", "whisper-tiny"], settings.LicenceAcceptances.Select(a => a.ModelId).ToArray());
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task Concurrent_acceptances_while_settings_are_serialized_never_observe_a_modified_collection()
+    {
+        var settings = new AppSettings();
+        var store = new LicenceAcceptanceStore(settings, new CatalogTimeProvider());
+        ModelCatalogEntry[] entries = [.. ModelCatalog.LoadDefault().Entries.Take(4)];
+        using var writersDone = new CancellationTokenSource();
+
+        Task reader = Task.Run(() =>
+        {
+            while (!writersDone.IsCancellationRequested)
+            {
+                _ = SettingsJson.Serialize(settings);
+            }
+        }, TestContext.Current.CancellationToken);
+
+        Task[] writers = [.. Enumerable.Range(0, 4).Select(w => Task.Run(() =>
+        {
+            for (int i = 0; i < 300; i++)
+            {
+                store.RecordAcceptance(entries[(w + i) % entries.Length]);
+            }
+        }, TestContext.Current.CancellationToken))];
+
+        try
+        {
+            await Task.WhenAll(writers).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            await writersDone.CancelAsync();
+        }
+
+        await reader.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.Equal(entries.Length, settings.LicenceAcceptances.Count);
+        Assert.All(entries, e => Assert.True(store.HasAccepted(e)));
     }
 }

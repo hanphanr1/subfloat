@@ -12,6 +12,7 @@ internal sealed class CatalogTimeProvider : TimeProvider
     private readonly Lock _gate = new();
     private readonly List<CatalogTimer> _timers = [];
     private DateTimeOffset _now = new(2026, 12, 5, 12, 0, 0, TimeSpan.Zero);
+    private TimeSpan _wallClockOffset;
     private long _timestampTicks;
     private TaskCompletionSource? _timerRegistered;
 
@@ -47,7 +48,19 @@ internal sealed class CatalogTimeProvider : TimeProvider
     {
         lock (_gate)
         {
-            return _now;
+            return _now + _wallClockOffset;
+        }
+    }
+
+    /// <summary>
+    /// Steps only the reported wall clock (e.g. an NTP or manual clock change); timers and
+    /// <see cref="GetTimestamp"/> keep running monotonically.
+    /// </summary>
+    public void ShiftWallClock(TimeSpan offset)
+    {
+        lock (_gate)
+        {
+            _wallClockOffset += offset;
         }
     }
 

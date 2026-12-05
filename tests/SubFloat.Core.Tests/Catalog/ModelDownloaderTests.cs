@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
 using SubFloat.Core.Catalog;
+using SubFloat.Core.Settings;
 using SubFloat.Core.Tests.Settings;
 using Xunit;
 
@@ -495,7 +496,7 @@ public sealed class ModelDownloaderTests
         using var dir = new TempDirectory();
         var store = new ModelStore(dir.Path);
         var clock = new CatalogTimeProvider();
-        var licenceStore = new LicenceAcceptanceStore([], clock);
+        var licenceStore = new LicenceAcceptanceStore(new AppSettings(), clock);
 
         using var downloader = new ModelDownloader(
             store,
@@ -560,6 +561,49 @@ public sealed class ModelDownloaderTests
             Assert.True(e.EstimatedRemaining >= TimeSpan.Zero);
         });
         Assert.Equal(0, clock.ActiveTimerCount);
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task Progress_throttle_uses_monotonic_time_when_wall_clock_steps_backwards()
+    {
+        byte[] payload = CreatePayload(400_000);
+        var clock = new CatalogTimeProvider();
+        const int ChunkSize = 10_000;
+        const int ShiftAfterChunk = 10;
+        using var handler = new SteppedStreamHandler(
+            payload,
+            chunkSize: ChunkSize,
+            stepDuration: TimeSpan.FromMilliseconds(25),
+            clock,
+            onChunk: index =>
+            {
+                if (index == ShiftAfterChunk)
+                {
+                    clock.ShiftWallClock(TimeSpan.FromHours(-1));
+                }
+            });
+
+        using var dir = new TempDirectory();
+        var store = new ModelStore(dir.Path);
+        using var downloader = new ModelDownloader(
+            store,
+            handler,
+            disposeHandler: false,
+            options: new ModelDownloaderOptions { ProgressReportInterval = TimeSpan.FromMilliseconds(100), DiskSpaceMarginBytes = 0 },
+            timeProvider: clock,
+            diskSpaceProvider: new FixedDiskSpaceProvider(payload.Length));
+
+        ModelCatalogEntry entry = CreateEntry("clock-step", "clockstep.bin", "https://example.com/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/clockstep.bin", payload);
+        var events = new List<ModelDownloadProgress>();
+
+        await downloader.DownloadAsync(entry, new SyncProgress(events), TestContext.Current.CancellationToken);
+
+        // 30 chunks x 25 ms after the step => ~7 reports at a 100 ms throttle; a wall-clock throttle freezes for an hour.
+        List<ModelDownloadProgress> afterStep = events
+            .Where(e => e.Phase == ModelDownloadPhase.Downloading && e.BytesDownloaded > (ShiftAfterChunk + 1) * ChunkSize)
+            .ToList();
+        Assert.InRange(afterStep.Count, 5, 10);
+        Assert.All(afterStep, e => Assert.True(e.BytesPerSecond > 0));
     }
 
     [Fact(Timeout = 15_000)]
@@ -897,12 +941,17 @@ public sealed class ModelDownloaderTests
         }
     }
 
-    private sealed class SteppedStreamHandler(byte[] payload, int chunkSize, TimeSpan stepDuration, CatalogTimeProvider clock)
+    private sealed class SteppedStreamHandler(
+        byte[] payload,
+        int chunkSize,
+        TimeSpan stepDuration,
+        CatalogTimeProvider clock,
+        Action<int>? onChunk = null)
         : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            var content = new StreamContent(new SteppedMemoryStream(payload, chunkSize, stepDuration, clock));
+            var content = new StreamContent(new SteppedMemoryStream(payload, chunkSize, stepDuration, clock, onChunk));
             content.Headers.ContentLength = payload.Length;
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -912,9 +961,15 @@ public sealed class ModelDownloaderTests
             return Task.FromResult(response);
         }
 
-        private sealed class SteppedMemoryStream(byte[] payload, int chunkSize, TimeSpan stepDuration, CatalogTimeProvider clock) : Stream
+        private sealed class SteppedMemoryStream(
+            byte[] payload,
+            int chunkSize,
+            TimeSpan stepDuration,
+            CatalogTimeProvider clock,
+            Action<int>? onChunk) : Stream
         {
             private int _position;
+            private int _chunkIndex;
 
             public override bool CanRead => true;
             public override bool CanSeek => false;
@@ -931,6 +986,7 @@ public sealed class ModelDownloaderTests
                 }
 
                 clock.Advance(stepDuration);
+                onChunk?.Invoke(_chunkIndex++);
                 int toCopy = Math.Min(Math.Min(buffer.Length, chunkSize), remaining);
                 payload.AsSpan(_position, toCopy).CopyTo(buffer.Span);
                 _position += toCopy;
