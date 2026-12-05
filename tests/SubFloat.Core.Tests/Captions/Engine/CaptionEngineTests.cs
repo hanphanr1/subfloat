@@ -415,6 +415,7 @@ public sealed class CaptionEngineTests(ITestOutputHelper output)
         output.WriteLine($"{samplesPerSegment} samples per segment, live heap growth after warm-up: {growth:N0} bytes");
         output.WriteLine($"80 overflow feeds allocated {allocated:N0} bytes");
         Assert.Equal(2, decoder.CallCount);
+        Assert.Equal(100 - survivors, fixture.Engine.DroppedFinalCount);
 
         held.Complete("first final");
         Assert.Equal(1, (await fixture.NextFinalAsync()).SegmentId);
@@ -451,6 +452,48 @@ public sealed class CaptionEngineTests(ITestOutputHelper output)
                 fixture.Engine.Feed(new SpeechChunkEvent(id, 0, TimeSpan.Zero, samples));
                 fixture.End(id, 0, samples.Length);
             }
+        }
+    }
+
+    [Fact]
+    public async Task Custom_sample_budget_keeps_the_newest_finals_that_fit()
+    {
+        using var decoder = new GatedTranscriber();
+        var options = new TranscriptionOptions { MaxQueuedFinalSegments = 3, MaxQueuedFinalSamples = 800 };
+        await using var fixture = new Fixture(decoder, options: options);
+        FeedFinal(1, 320);
+        var held = await decoder.NextAsync();
+
+        FeedFinal(2, 400);
+        FeedFinal(3, 320);
+        FeedFinal(4, 480);
+        FeedFinal(5, 801);
+        Assert.Equal(2, fixture.Engine.DroppedFinalCount);
+
+        held.Complete("in flight");
+        Assert.Equal(1, (await fixture.NextFinalAsync()).SegmentId);
+        foreach (int id in new[] { 3, 4 })
+        {
+            var request = await decoder.NextAsync();
+            Assert.Equal(id, request.Samples.Span[0]);
+            request.Complete("queued");
+            Assert.Equal(id, (await fixture.NextFinalAsync()).SegmentId);
+        }
+
+        await fixture.Engine.StopAsync();
+        fixture.Engine.Start();
+        FeedFinal(6, 320);
+        var restarted = await decoder.NextAsync();
+        Assert.Equal(6f, restarted.Samples.Span[0]);
+        restarted.Complete("restarted");
+        Assert.Equal(6, (await fixture.NextFinalAsync()).SegmentId);
+        Assert.Equal(2, fixture.Engine.DroppedFinalCount);
+
+        void FeedFinal(int id, int count)
+        {
+            fixture.Start(id);
+            fixture.Chunk(id, 0, count, id);
+            fixture.End(id, 0, count);
         }
     }
 
