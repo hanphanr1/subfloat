@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -25,11 +26,43 @@ internal static class HistoryJson
 
     private static readonly HistoryJsonContext Context = new(SerializerOptions);
 
+    /// <summary>Generous allowance for one record's property names, quotes, offsets, and timestamps.</summary>
+    public const int RecordOverheadBytes = 256;
+
+    // Characters the JSON writer always escapes, to at most 6 bytes each (\uXXXX).
+    private static readonly SearchValues<char> AlwaysEscapedChars = SearchValues.Create(
+        "\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000B\f\r\u000E\u000F" +
+        "\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001A\u001B\u001C\u001D\u001E\u001F\"\\");
+
     public static JsonWriterOptions WriterOptions { get; } = new()
     {
         Indented = false,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
+
+    /// <summary>
+    /// Allocation-free estimate of the UTF-8 bytes <paramref name="value"/> takes inside a JSON string: its UTF-8 length
+    /// plus 5 extra bytes for each control character, quote, or backslash (escaped as up to 6 bytes). Used to reject
+    /// oversized records before serialisation; the post-serialisation size check stays authoritative.
+    /// </summary>
+    public static long EstimateStringBytes(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return 0;
+        }
+
+        long bytes = Encoding.UTF8.GetByteCount(value);
+        ReadOnlySpan<char> remaining = value;
+        int index;
+        while ((index = remaining.IndexOfAny(AlwaysEscapedChars)) >= 0)
+        {
+            bytes += 5;
+            remaining = remaining[(index + 1)..];
+        }
+
+        return bytes;
+    }
 
     public static void WriteSessionHeader(Utf8JsonWriter writer, HistorySession session)
     {

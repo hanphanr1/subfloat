@@ -14,7 +14,7 @@ namespace SubFloat.Core.History;
 /// <remarks>
 /// Memory bounds:
 /// <list type="bullet">
-/// <item><description>Write line buffer is capped at <see cref="MaxLineBytes"/> (1 MiB) and trimmed back to 1 KiB whenever a single large entry expands it beyond 64 KiB.</description></item>
+/// <item><description>Write line buffer is capped at <see cref="MaxLineBytes"/> (1 MiB) and trimmed back to 1 KiB whenever a single large entry expands it beyond 64 KiB. Records whose estimated UTF-8/JSON-escaped size exceeds the limit are rejected before serialisation, without allocating.</description></item>
 /// <item><description>Streaming reads rent a 16 KiB chunk buffer from <see cref="ArrayPool{T}.Shared"/> and cap per-line accumulation at <see cref="MaxLineBytes"/> (1 MiB); longer lines are skipped without buffering past the limit.</description></item>
 /// <item><description>Readers hold at most <see cref="ReadWindowEntries"/> entries and <see cref="ReadWindowMaxChars"/> characters back to sort them by start offset.</description></item>
 /// <item><description>No background timers or polling threads are created.</description></item>
@@ -111,7 +111,10 @@ public sealed class HistoryStore
         string normalizedTitle = string.IsNullOrWhiteSpace(title) ? string.Empty : title.Trim();
         string? optionalTitle = normalizedTitle.Length == 0 ? null : normalizedTitle;
 
-        if (optionalTitle is not null && optionalTitle.Length > MaxLineBytes)
+        if (HistoryJson.RecordOverheadBytes
+            + HistoryJson.EstimateStringBytes(optionalTitle)
+            + HistoryJson.EstimateStringBytes(sourceLanguage)
+            + HistoryJson.EstimateStringBytes(targetLanguage) > MaxLineBytes)
         {
             throw new InvalidOperationException($"History line exceeds the {MaxLineBytes}-byte limit.");
         }
@@ -1013,11 +1016,12 @@ public sealed class HistorySessionWriter : IDisposable
         ArgumentNullException.ThrowIfNull(entry.SourceText);
         ValidateOffsets(entry.StartOffset, entry.EndOffset);
         ValidateSegmentId(entry.SegmentId, required: false);
-
-        if ((long)entry.SourceText.Length + (entry.TranslationText?.Length ?? 0) > HistoryStore.MaxLineBytes)
-        {
-            throw new InvalidOperationException($"History line exceeds the {HistoryStore.MaxLineBytes}-byte limit.");
-        }
+        ThrowIfOverLineBudget(
+            HistoryJson.EstimateStringBytes(entry.SourceText)
+            + HistoryJson.EstimateStringBytes(entry.TranslationText)
+            + HistoryJson.EstimateStringBytes(entry.SourceLanguage)
+            + HistoryJson.EstimateStringBytes(entry.TargetLanguage)
+            + HistoryJson.EstimateStringBytes(entry.SegmentId));
 
         lock (_writeGate)
         {
@@ -1043,11 +1047,10 @@ public sealed class HistorySessionWriter : IDisposable
     {
         ValidateSegmentId(segmentId, required: true);
         ArgumentNullException.ThrowIfNull(translationText);
-
-        if ((long)translationText.Length + segmentId.Length > HistoryStore.MaxLineBytes)
-        {
-            throw new InvalidOperationException($"History line exceeds the {HistoryStore.MaxLineBytes}-byte limit.");
-        }
+        ThrowIfOverLineBudget(
+            HistoryJson.EstimateStringBytes(translationText)
+            + HistoryJson.EstimateStringBytes(segmentId)
+            + HistoryJson.EstimateStringBytes(targetLanguage));
 
         lock (_writeGate)
         {
@@ -1284,6 +1287,18 @@ public sealed class HistorySessionWriter : IDisposable
         }
 
         _buffer = null;
+    }
+
+    /// <summary>
+    /// Rejects a record whose estimated encoded size exceeds <see cref="HistoryStore.MaxLineBytes"/> before anything is
+    /// serialised, so oversized input never allocates a large write buffer.
+    /// </summary>
+    private static void ThrowIfOverLineBudget(long estimatedPayloadBytes)
+    {
+        if (HistoryJson.RecordOverheadBytes + estimatedPayloadBytes > HistoryStore.MaxLineBytes)
+        {
+            throw new InvalidOperationException($"History line exceeds the {HistoryStore.MaxLineBytes}-byte limit.");
+        }
     }
 
     private static void ValidateSegmentId(string? segmentId, bool required)

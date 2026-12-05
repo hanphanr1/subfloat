@@ -12,9 +12,10 @@ namespace SubFloat.Core.History;
 /// <list type="bullet">
 /// <item><description>Encoding: UTF-8 without BOM.</description></item>
 /// <item><description>Line endings: LF (<c>\n</c>) across all platforms.</description></item>
-/// <item><description>SRT: 1-based contiguous cue numbers, <c>HH:MM:SS,mmm --&gt; HH:MM:SS,mmm</c> timestamps.</description></item>
+/// <item><description>SRT: 1-based contiguous cue numbers, <c>HH:MM:SS,mmm --&gt; HH:MM:SS,mmm</c> timestamps. SRT has no escape syntax and players render <c>&lt;i&gt;</c>/<c>&lt;font&gt;</c>-style tags, so cue text <c>&lt;</c> and <c>&gt;</c> are replaced with the look-alike fullwidth <c>U+FF1C</c>/<c>U+FF1E</c>; this also neutralises <c>--&gt;</c> inside text.</description></item>
 /// <item><description>VTT: <c>WEBVTT</c> header, <c>HH:MM:SS.mmm --&gt; HH:MM:SS.mmm</c> timestamps, cue text escapes <c>&amp;</c>, <c>&lt;</c>, and <c>&gt;</c> (which also neutralises <c>--&gt;</c>).</description></item>
-/// <item><description>TXT: <c>[HH:MM:SS]</c> timestamp prefix; bilingual entries are separated by a blank line.</description></item>
+/// <item><description>TXT: <c>[HH:MM:SS]</c> timestamp prefix; bilingual entries are separated by a blank line; text is written verbatim.</description></item>
+/// <item><description>Invalid UTF-16 (lone surrogates) in entry text is replaced with <c>U+FFFD</c> in every format, never thrown.</description></item>
 /// <item><description>Cue timing (SRT/VTT): every cue lasts at least <see cref="MinimumCueDuration"/>; a cue ends at the next cue's start when they overlap; a cue that would start before the previous cue's end (same start, out-of-order input) is delayed to that end, so no cue is ever zero-length, negative, overlapping, or hidden.</description></item>
 /// <item><description>Order: entries are exported in the order given. <see cref="HistoryStore.ReadEntries(string)"/> already returns entries sorted by start offset within a bounded window.</description></item>
 /// <item><description>Memory: O(1) streaming using a 1-cue lookahead buffer for overlap clamping; never materialises the full transcript in memory.</description></item>
@@ -30,7 +31,10 @@ public static class HistoryExporter
 
     private const long MinimumCueDurationMs = 500;
     private const int StreamWriterBufferBytes = 4096;
-    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private const string ReplacementChar = "\uFFFD";
+
+    // Text is sanitised before encoding, so the replacement fallback is only a second line of defence.
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
 
     /// <summary>Streams formatted transcript entries directly to <paramref name="writer"/>.</summary>
     public static void Export(
@@ -232,12 +236,12 @@ public static class HistoryExporter
             int stampLen = FormatTxtStamp(startMs, stampBuffer);
             writer.Write(stampBuffer[..stampLen]);
             writer.Write(' ');
-            WriteNormalizedText(writer, primary, escapeVtt: false);
+            WriteNormalizedText(writer, primary, TextEscaping.None);
             writer.Write('\n');
 
             if (secondary is not null)
             {
-                WriteNormalizedText(writer, secondary, escapeVtt: false);
+                WriteNormalizedText(writer, secondary, TextEscaping.None);
                 writer.Write('\n');
             }
 
@@ -276,12 +280,13 @@ public static class HistoryExporter
         writer.Write(buffer[..endLen]);
         writer.Write('\n');
 
-        WriteNormalizedText(writer, primary, escapeVtt: isVtt);
+        TextEscaping escaping = isVtt ? TextEscaping.Vtt : TextEscaping.Srt;
+        WriteNormalizedText(writer, primary, escaping);
         writer.Write('\n');
 
         if (secondary is not null)
         {
-            WriteNormalizedText(writer, secondary, escapeVtt: isVtt);
+            WriteNormalizedText(writer, secondary, escaping);
             writer.Write('\n');
         }
     }
@@ -344,9 +349,9 @@ public static class HistoryExporter
 
     /// <summary>
     /// Writes text with CRLF/CR normalised to LF, blank lines collapsed so subtitle cues never split prematurely,
-    /// and optional WebVTT entity escaping (<c>&amp;</c>, <c>&lt;</c>, <c>&gt;</c>).
+    /// lone surrogates replaced with <c>U+FFFD</c>, and the format's markup escaping.
     /// </summary>
-    private static void WriteNormalizedText(TextWriter writer, string text, bool escapeVtt)
+    private static void WriteNormalizedText(TextWriter writer, string text, TextEscaping escaping)
     {
         ReadOnlySpan<char> remaining = text.AsSpan();
         bool wroteLine = false;
@@ -383,31 +388,43 @@ public static class HistoryExporter
                 writer.Write('\n');
             }
 
-            if (escapeVtt)
-            {
-                WriteVttEscaped(writer, line);
-            }
-            else
-            {
-                writer.Write(line);
-            }
-
+            WriteEscaped(writer, line, escaping);
             wroteLine = true;
         }
     }
 
-    private static void WriteVttEscaped(TextWriter writer, ReadOnlySpan<char> span)
+    /// <summary>
+    /// Writes one line, replacing lone surrogates with <c>U+FFFD</c> and applying the format's escaping: WebVTT entity
+    /// escaping (<c>&amp;</c>, <c>&lt;</c>, <c>&gt;</c>) or SRT fullwidth look-alikes for <c>&lt;</c>/<c>&gt;</c>.
+    /// </summary>
+    private static void WriteEscaped(TextWriter writer, ReadOnlySpan<char> span, TextEscaping escaping)
     {
         int segmentStart = 0;
         for (int i = 0; i < span.Length; i++)
         {
-            string? replacement = span[i] switch
+            char c = span[i];
+            string? replacement;
+            if (char.IsHighSurrogate(c) && i + 1 < span.Length && char.IsLowSurrogate(span[i + 1]))
             {
-                '&' => "&amp;",
-                '<' => "&lt;",
-                '>' => "&gt;",
-                _ => null,
-            };
+                i++; // Valid pair: keep both halves.
+                continue;
+            }
+            else if (char.IsSurrogate(c))
+            {
+                replacement = ReplacementChar;
+            }
+            else
+            {
+                replacement = (escaping, c) switch
+                {
+                    (TextEscaping.Vtt, '&') => "&amp;",
+                    (TextEscaping.Vtt, '<') => "&lt;",
+                    (TextEscaping.Vtt, '>') => "&gt;",
+                    (TextEscaping.Srt, '<') => "\uFF1C",
+                    (TextEscaping.Srt, '>') => "\uFF1E",
+                    _ => null,
+                };
+            }
 
             if (replacement is null)
             {
@@ -506,4 +523,11 @@ public static class HistoryExporter
     }
 
     private readonly record struct PendingCue(long StartMs, long EndMs, string Primary, string? Secondary);
+
+    private enum TextEscaping
+    {
+        None,
+        Srt,
+        Vtt,
+    }
 }
