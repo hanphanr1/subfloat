@@ -282,7 +282,12 @@ public sealed class ModelDownloader : IDisposable
                 }
                 else
                 {
-                    RangeDecision decision = EvaluateResponseHeaders(entry, response, resumeOffset, rangeFallbackCount);
+                    RangeDecision decision = EvaluateResponseHeaders(
+                        entry,
+                        response,
+                        resumeOffset,
+                        rangeFallbackCount,
+                        out long responseEnd);
                     if (decision == RangeDecision.RestartFromZero)
                     {
                         ModelStore.TryDeleteFile(partPath);
@@ -327,6 +332,23 @@ public sealed class ModelDownloader : IDisposable
 
                     // Stream ended before reaching entry.Bytes.
                     resumeOffset = currentOffset;
+
+                    if (currentOffset == responseEnd)
+                    {
+                        // A complete but short 206: keep the .part and request the remainder without a backoff.
+                        if (totalAttempts >= _options.MaxTotalAttempts)
+                        {
+                            throw new ModelDownloadException(
+                                ModelDownloadErrorKind.NetworkError,
+                                entry.Id,
+                                $"Server kept returning partial ranges; stopped at {currentOffset}/{entry.Bytes} bytes for model '{entry.Id}'. The partial download is kept.",
+                                expectedBytes: entry.Bytes,
+                                actualBytes: currentOffset);
+                        }
+
+                        consecutiveFailures = 0;
+                        continue;
+                    }
 
                     if (!hasContentLength && (currentOffset == attemptStartOffset || sawShortCleanEofWithoutContentLength))
                     {
@@ -682,9 +704,11 @@ public sealed class ModelDownloader : IDisposable
         ModelCatalogEntry entry,
         HttpResponseMessage response,
         long resumeOffset,
-        int rangeFallbackCount)
+        int rangeFallbackCount,
+        out long responseEnd)
     {
         long? contentLength = response.Content.Headers.ContentLength;
+        responseEnd = entry.Bytes;
 
         if (response.StatusCode == HttpStatusCode.OK)
         {
@@ -708,7 +732,10 @@ public sealed class ModelDownloader : IDisposable
         ContentRangeHeaderValue? contentRange = response.Content.Headers.ContentRange;
         if (contentRange is null
             || !string.Equals(contentRange.Unit, "bytes", StringComparison.OrdinalIgnoreCase)
-            || !contentRange.HasRange)
+            || contentRange.From is not long rangeFrom
+            || contentRange.To is not long rangeTo
+            || rangeTo < rangeFrom
+            || rangeTo >= entry.Bytes)
         {
             if (resumeOffset > 0 && rangeFallbackCount == 0)
             {
@@ -734,7 +761,7 @@ public sealed class ModelDownloader : IDisposable
                 actualBytes: contentRange.Length.Value);
         }
 
-        if (contentRange.From != resumeOffset)
+        if (rangeFrom != resumeOffset)
         {
             if (resumeOffset > 0 && rangeFallbackCount == 0)
             {
@@ -745,21 +772,30 @@ public sealed class ModelDownloader : IDisposable
             throw new ModelDownloadException(
                 ModelDownloadErrorKind.SizeMismatch,
                 entry.Id,
-                $"Server Content-Range start {contentRange.From} does not match requested offset {resumeOffset} for model '{entry.Id}'.",
+                $"Server Content-Range start {rangeFrom} does not match requested offset {resumeOffset} for model '{entry.Id}'.",
                 expectedBytes: entry.Bytes);
         }
 
-        if (contentLength.HasValue && resumeOffset + contentLength.Value != entry.Bytes)
+        // Content-Range describes the bytes actually enclosed (RFC 9110 §14.4), which may legally end before the
+        // file does; the caller streams them and asks for the rest.
+        long rangeLength = rangeTo - rangeFrom + 1;
+        if (contentLength.HasValue && contentLength.Value != rangeLength)
         {
+            if (resumeOffset > 0 && rangeFallbackCount == 0)
+            {
+                return RangeDecision.RestartFromZero;
+            }
+
             ModelStore.TryDeleteFile(_store.GetPartialPath(entry));
             throw new ModelDownloadException(
                 ModelDownloadErrorKind.SizeMismatch,
                 entry.Id,
-                $"Server partial Content-Length {contentLength.Value} at offset {resumeOffset} does not match expected {entry.Bytes} bytes for model '{entry.Id}'.",
+                $"Server partial Content-Length {contentLength.Value} does not match its Content-Range length {rangeLength} for model '{entry.Id}'.",
                 expectedBytes: entry.Bytes,
                 actualBytes: resumeOffset + contentLength.Value);
         }
 
+        responseEnd = rangeTo + 1;
         return RangeDecision.StreamAsRequested;
     }
 
