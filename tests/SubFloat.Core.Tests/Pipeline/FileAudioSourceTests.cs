@@ -165,11 +165,36 @@ public sealed class FileAudioSourceTests
     [Theory]
     [InlineData(1e-20)]
     [InlineData(1e-9)]
+    [InlineData(3e-8)]
     public void A_speed_too_slow_for_the_pacing_timer_is_rejected_by_the_constructor(double speed)
     {
         var clock = new PipelineClock();
         var error = Assert.Throws<ArgumentOutOfRangeException>(() => new FileAudioSource("a.wav", clock, speed));
         Assert.Equal("speed", error.ParamName);
+    }
+
+    [Fact]
+    public async Task A_one_hertz_file_rejects_a_speed_that_overflows_the_pacing_timer_without_leaking_the_file()
+    {
+        using var folder = new TempDirectory();
+        string path = folder.Combine("one-hz.wav");
+        await File.WriteAllBytesAsync(path, WavBytes.Pcm16(1, 1, 4), TestContext.Current.CancellationToken);
+        var clock = new PipelineClock();
+
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() => new FileAudioSource(path, clock, 3e-8));
+        Assert.Equal("speed", error.ParamName);
+        AssertReleased(path);
+
+        // Just above the 1 Hz pacing limit opens, delivers a frame, and releases cleanly.
+        await using (var valid = new FileAudioSource(path, clock, 3e-7))
+        {
+            var token = TestContext.Current.CancellationToken;
+            await using var frames = valid.ReadFramesAsync(token).GetAsyncEnumerator(token);
+            Assert.True(await frames.MoveNextAsync());
+            Assert.Equal(1, frames.Current.FrameCount);
+        }
+
+        AssertReleased(path);
     }
 
     [Theory]
@@ -249,19 +274,22 @@ public sealed class FileAudioSourceTests
     public async Task A_read_failure_closes_the_file_and_later_reads_fail_the_same_way()
     {
         using var folder = new TempDirectory();
-        string path = Write(folder, AudioFormat.Caption, Speech.Tone(1_000));
-        await using var source = new FileAudioSource(path, new PipelineClock(), double.PositiveInfinity);
+        string path = folder.Combine("truncated.wav");
+        // Valid PCM16 header declaring 1,000 ms (32,000 bytes) while the physical file is truncated after 8,000 bytes.
+        byte[] full = WavBytes.Pcm16(AudioFormat.CaptionSampleRate, 1, AudioFormat.CaptionSampleRate * 2);
+        await File.WriteAllBytesAsync(path, full.AsMemory(0, 44 + 8_000), TestContext.Current.CancellationToken);
+        await using var source = new FileAudioSource(path, new PipelineClock(), double.PositiveInfinity)
+        {
+            // Non-seekable wrapper lets WavReader accept the header and hit physical EOF mid-chunk while FileAudioSource
+            // still holds a real FileShare.Read FileStream on disk (compatible with Windows mandatory file sharing).
+            StreamWrapper = static inner => new NonSeekableStream(inner),
+        };
         var token = TestContext.Current.CancellationToken;
 
         await using (var frames = source.ReadFramesAsync(token).GetAsyncEnumerator(token))
         {
             Assert.True(await frames.MoveNextAsync());
-
-            // Another writer truncates the file while it plays.
-            using (var writer = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
-            {
-                writer.SetLength(44 + 8_000);
-            }
+            Assert.Equal(1_600, frames.Current.FrameCount);
 
             await Assert.ThrowsAsync<WavFormatException>(async () =>
             {
@@ -272,12 +300,13 @@ public sealed class FileAudioSourceTests
         }
 
         AssertReleased(path);
-        await Assert.ThrowsAsync<WavFormatException>(async () =>
+        var later = await Assert.ThrowsAsync<WavFormatException>(async () =>
         {
             await foreach (var _ in source.ReadFramesAsync(token))
             {
             }
         });
+        Assert.IsType<WavFormatException>(later.InnerException);
     }
 
     /// <summary>One capped block buffer plus the 16 KiB file buffer and small objects.</summary>
@@ -295,5 +324,31 @@ public sealed class FileAudioSourceTests
         using var stream = File.Create(path);
         WavWriter.Write(stream, format, WavEncoding.Float32, samples);
         return path;
+    }
+
+    /// <summary>Forwards reads and disposal to an underlying file stream while reporting <see cref="CanSeek"/> as false.</summary>
+    private sealed class NonSeekableStream(Stream inner) : Stream
+    {
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => inner.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override int Read(Span<byte> buffer) => inner.Read(buffer);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                inner.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
     }
 }

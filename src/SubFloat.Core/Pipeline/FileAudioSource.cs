@@ -26,13 +26,13 @@ public sealed class FileAudioSource : IAudioSource
     private const int BlockMilliseconds = 100;
     private const int MaxBlockSamples = 16 * 1024;
 
-    // PeriodicTimer rejects periods above uint.MaxValue - 1 milliseconds.
-    private const double MaxPeriodMilliseconds = uint.MaxValue - 1.0;
+    // PeriodicTimer rejects periods above uint.MaxValue - 1 milliseconds; a 1 Hz file has 1-second (1,000 ms) blocks.
+    private const long MaxPeriodTicks = (uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond;
 
     private readonly string path;
     private readonly TimeProvider timeProvider;
     private readonly double speed;
-    private FileStream? stream;
+    private Stream? stream;
     private WavReader? reader;
     private float[]? block;
     private TimeSpan? period;
@@ -45,16 +45,18 @@ public sealed class FileAudioSource : IAudioSource
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(timeProvider);
-        if (double.IsNaN(speed) || speed <= 0 || BlockMilliseconds / speed > MaxPeriodMilliseconds)
+        if (double.IsNaN(speed) || speed <= 0 || (double)TimeSpan.TicksPerSecond / speed > MaxPeriodTicks)
         {
             throw new ArgumentOutOfRangeException(nameof(speed), speed,
-                "Speed must be positive and fast enough for the pacing timer (a 100 ms block within 49 days).");
+                "Speed must be positive and fast enough for the pacing timer (a 1,000 ms block within 49 days).");
         }
 
         this.path = path;
         this.timeProvider = timeProvider;
         this.speed = speed;
     }
+
+    internal Func<Stream, Stream>? StreamWrapper { get; set; }
 
     public async IAsyncEnumerable<AudioFrame> ReadFramesAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
@@ -119,9 +121,15 @@ public sealed class FileAudioSource : IAudioSource
         }
 
         var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 16 * 1024);
+        Stream source = file;
         try
         {
-            var wav = new WavReader(file);
+            if (StreamWrapper is { } wrap)
+            {
+                source = wrap(file);
+            }
+
+            var wav = new WavReader(source);
             var format = wav.Format;
             if (format.SampleRate > MaxSampleRate)
             {
@@ -131,17 +139,40 @@ public sealed class FileAudioSource : IAudioSource
             long frames = Math.Max(1, (long)format.SampleRate * BlockMilliseconds / 1000);
             frames = Math.Min(frames, MaxBlockSamples / format.Channels);
             long blockTicks = frames * TimeSpan.TicksPerSecond / format.SampleRate;
+            TimeSpan? nextPeriod = null;
+            if (!double.IsPositiveInfinity(speed))
+            {
+                double scaledTicks = blockTicks / speed;
+                if (scaledTicks > MaxPeriodTicks)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(speed), speed,
+                        "Speed is too slow for the pacing timer at this sample rate.");
+                }
+
+                long ticks = Math.Max(TimeSpan.TicksPerMillisecond, (long)scaledTicks);
+                nextPeriod = TimeSpan.FromTicks(ticks);
+            }
+
             block = new float[frames * format.Channels];
-            period = double.IsPositiveInfinity(speed)
-                ? null
-                : TimeSpan.FromTicks(Math.Max(TimeSpan.TicksPerMillisecond, (long)(blockTicks / speed)));
-            stream = file;
+            period = nextPeriod;
+            stream = source;
             reader = wav;
             return wav;
         }
         catch
         {
-            file.Dispose();
+            try
+            {
+                source.Dispose();
+            }
+            finally
+            {
+                if (!ReferenceEquals(source, file))
+                {
+                    file.Dispose();
+                }
+            }
+
             throw;
         }
     }

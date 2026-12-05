@@ -4,6 +4,7 @@ using SubFloat.Core.History;
 using SubFloat.Core.Pipeline;
 using SubFloat.Core.Settings;
 using SubFloat.Core.Tests.Settings;
+using SubFloat.Core.Transcription;
 using SubFloat.Core.Translation.Primitives;
 using Xunit;
 
@@ -241,6 +242,79 @@ public sealed class CaptionPipelineResilienceTests
     }
 
     [Fact]
+    public async Task A_dropped_speech_end_overrides_a_stale_speech_start_already_dequeued()
+    {
+        var clock = new PipelineClock();
+        var source = new FakeAudioSource();
+        var transcriber = new UniqueTranscriber();
+        await using var pipeline = new CaptionPipeline(transcriber, clock,
+            options: new CaptionPipelineOptions { VadEndSilenceMs = 300 });
+        var token = TestContext.Current.CancellationToken;
+
+        await pipeline.StartAsync(source);
+        await pipeline.WhenNoticesAppliedAsync().WaitAsync(PipelineProbe.Timeout, token);
+
+        var speechStartedDequeued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseWorker = new ManualResetEventSlim();
+        int paused = 0;
+        pipeline.BeforeApplyNotice = () =>
+        {
+            if (Interlocked.Exchange(ref paused, 1) == 0)
+            {
+                speechStartedDequeued.TrySetResult();
+                releaseWorker.Wait(PipelineProbe.Timeout);
+            }
+        };
+
+        // 80 ms tone + 320 ms silence (20 frames) stays under the 600 ms first-partial threshold (200 ms pre-roll +
+        // 80 ms speech + 300 ms endpoint = 580 ms), so each utterance emits one Final decode and zero partials.
+        float[] tone = Speech.Tone(80);
+        float[] silence = Speech.Silence(320);
+        const int framesPerUtterance = 20;
+
+        try
+        {
+            // First SpeechStarted is dequeued by the notification worker and held right before Apply(in Notice).
+            source.Push(tone);
+            await speechStartedDequeued.Task.WaitAsync(PipelineProbe.Timeout, token);
+            source.Push(silence);
+            Wait.Until(() => pipeline.GetMetrics().ProcessedAudioFrames >= framesPerUtterance, "First utterance is segmented.");
+
+            // Saturate all 256 capped slots with Kept (Final) notices so every Disposable notice is shed.
+            // Because SerialTranscriber runs sequentially, starting call i proves call i - 1 returned and posted its Final.
+            const int utterances = 261;
+            for (int i = 2; i <= utterances; i++)
+            {
+                source.Push(tone);
+                source.Push(silence);
+                long expectedFrames = (long)i * framesPerUtterance;
+                Wait.Until(
+                    () => pipeline.GetMetrics().ProcessedAudioFrames >= expectedFrames && transcriber.Calls >= i,
+                    "Utterance is segmented and prior Final notices have been posted.");
+            }
+
+            // One more utterance after all 256 slots hold Kept notices so its SpeechEnded is dropped (SpeechStale = true,
+            // Speaking = false) and no SpeechEnded remains queued behind the held SpeechStarted.
+            long droppedBeforeFinal = pipeline.GetMetrics().DroppedNotices;
+            source.Push(tone);
+            source.Push(silence);
+            Wait.Until(
+                () => pipeline.GetMetrics().ProcessedAudioFrames >= (long)(utterances + 1) * framesPerUtterance
+                    && pipeline.GetMetrics().DroppedNotices > droppedBeforeFinal,
+                "Final speech end is dropped against a queue full of kept notices.");
+            Assert.Equal(0, pipeline.GetMetrics().DroppedFinalSegments);
+        }
+        finally
+        {
+            releaseWorker.Set();
+        }
+
+        await pipeline.WhenNoticesAppliedAsync().WaitAsync(PipelineProbe.Timeout, token);
+
+        Assert.Equal(CaptionPipelineStatus.Silence, pipeline.State.Status);
+    }
+
+    [Fact]
     public async Task The_provider_drain_never_faults_even_when_a_tracked_drain_does()
     {
         await using var pipeline = new CaptionPipeline(new ScriptedTranscriber(), new PipelineClock());
@@ -301,6 +375,21 @@ public sealed class CaptionPipelineResilienceTests
         }
 
         return count;
+    }
+
+    private sealed class UniqueTranscriber : ITranscriber
+    {
+        private int calls;
+
+        public int Calls => Volatile.Read(ref calls);
+
+        public Task<TranscriptionResult> TranscribeAsync(
+            ReadOnlyMemory<float> samples, TranscriptionOptions options, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int n = Interlocked.Increment(ref calls);
+            return Task.FromResult(new TranscriptionResult($"utterance {n} ready", "en"));
+        }
     }
 
     private sealed class FaultSwitch

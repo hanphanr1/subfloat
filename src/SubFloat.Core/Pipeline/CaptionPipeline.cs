@@ -148,6 +148,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
 
     internal int AudioBuffersCreated => frames.Created;
 
+    internal Action? BeforeApplyNotice { get; set; }
+
     /// <summary>Starts a session on <paramref name="source"/>; <paramref name="title"/> labels its history.</summary>
     public Task StartAsync(IAudioSource source, string? title = null)
     {
@@ -646,7 +648,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
     {
         if (discarded.Kind is NoticeKind.SpeechStarted or NoticeKind.SpeechEnded)
         {
-            discarded.Run!.SpeechStale = true;
+            discarded.Run!.MarkSpeechStale();
         }
     }
 
@@ -674,6 +676,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
                 }
                 else if (ReferenceEquals(notice.Run, activeRun))
                 {
+                    BeforeApplyNotice?.Invoke();
                     Apply(notice);
                 }
             }
@@ -747,12 +750,6 @@ public sealed class CaptionPipeline : IAsyncDisposable
     private void Apply(in Notice notice)
     {
         var current = notice.Run!;
-        if (current.SpeechStale)
-        {
-            current.SpeechStale = false;
-            speech = current.Speaking;
-        }
-
         switch (notice.Kind)
         {
             case NoticeKind.SpeechStarted:
@@ -783,6 +780,11 @@ public sealed class CaptionPipeline : IAsyncDisposable
             case NoticeKind.TranslationUnavailable:
                 translationIssue = (TranslationUnavailableReason)notice.Code;
                 break;
+        }
+
+        if (current.TakeSpeechStale())
+        {
+            speech = current.Speaking;
         }
 
         PublishState();
@@ -1074,7 +1076,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
         private int nextTracked;
         private int terminalClaimed;
         private volatile bool speaking;
-        private volatile bool speechStale;
+        private int speechStale;
 
         public IAudioSource Source { get; } = source;
         public CaptionPipelineOptions Options { get; } = options;
@@ -1106,12 +1108,11 @@ public sealed class CaptionPipeline : IAsyncDisposable
             set => speaking = value;
         }
 
-        /// <summary>Set when a speech edge of this run was discarded under overload.</summary>
-        public bool SpeechStale
-        {
-            get => speechStale;
-            set => speechStale = value;
-        }
+        /// <summary>Marks speech state stale when a speech edge of this run is discarded under overload.</summary>
+        public void MarkSpeechStale() => Interlocked.Exchange(ref speechStale, 1);
+
+        /// <summary>Atomically consumes the stale marker so the worker can resync from <see cref="Speaking"/>.</summary>
+        public bool TakeSpeechStale() => Interlocked.Exchange(ref speechStale, 0) != 0;
 
         /// <summary>True for the first terminal source notice of the run only.</summary>
         public bool ClaimTerminal() => Interlocked.Exchange(ref terminalClaimed, 1) == 0;
