@@ -1,0 +1,13 @@
+1
+00:00:01,000 --> 00:00:03,500
+Hello world.
+Xin chào thế giới.
+
+2
+00:00:04,250 --> 00:00:06,750
+Check a < b & c --> d.
+
+3
+00:00:08,000 --> 00:00:11,125
+Good evening, everyone!
+Chào buổi tối mọi người!

@@ -1,0 +1,7 @@
+[00:00:01] Hello world.
+Xin chào thế giới.
+
+[00:00:04] Check a < b & c --> d.
+
+[00:00:08] Good evening, everyone!
+Chào buổi tối mọi người!
