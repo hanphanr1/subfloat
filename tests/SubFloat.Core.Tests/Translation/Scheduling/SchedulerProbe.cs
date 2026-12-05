@@ -36,7 +36,7 @@ internal sealed class SchedulerProbe : IAsyncDisposable
     public void Final(int id, string text, string? language = "en") =>
         Scheduler.OnFinal(id, text, TimeSpan.Zero, TimeSpan.FromSeconds(1), language);
 
-    public void Partial(int id, string text) => Scheduler.OnPartial(id, text, "en");
+    public void Partial(int id, string text, string? language = "en") => Scheduler.OnPartial(id, text, language);
 
     public Task<TranslationRequest> Started() => Within(_starts.Reader.ReadAsync().AsTask());
 

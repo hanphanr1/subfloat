@@ -47,6 +47,97 @@ public sealed class TranslationSchedulerTests
     }
 
     [Fact]
+    public async Task Remote_partial_starts_only_after_the_earlier_final_is_published()
+    {
+        var releaseFinal = SchedulerProbe.Gate();
+        var finalPublished = SchedulerProbe.Gate();
+        var partialStartedAfterFinal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var probe = new SchedulerProbe(TranslatorKind.Remote, gate: (request, token) =>
+        {
+            if (!request.IsPartial)
+            {
+                return releaseFinal.Task.WaitAsync(token);
+            }
+
+            partialStartedAfterFinal.SetResult(finalPublished.Task.IsCompleted);
+            return Task.CompletedTask;
+        });
+        probe.Scheduler.TranslationUpdated += update =>
+        {
+            if (update.IsFinal)
+            {
+                finalPublished.SetResult();
+            }
+        };
+
+        probe.Final(1, "first final");
+        Assert.False((await probe.Started()).IsPartial);
+        probe.Partial(2, "one two three");
+        probe.Clock.Advance(700);
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+        Assert.Equal(1, probe.Translator.CallCount);
+        Assert.False(probe.HasNotice);
+        releaseFinal.SetResult();
+
+        Assert.True(await SchedulerProbe.Within(partialStartedAfterFinal.Task));
+        var final = await probe.Next();
+        Assert.Equal(1, final.Id);
+        Assert.True(final.IsFinal);
+        var partial = await probe.Next();
+        Assert.Equal(2, partial.Id);
+        Assert.False(partial.IsFinal);
+    }
+
+    [Fact]
+    public async Task Remote_cached_partial_and_remaining_debounce_wait_for_in_flight_final()
+    {
+        var releaseSecondFinal = SchedulerProbe.Gate();
+        var releaseEarlyFinal = SchedulerProbe.Gate();
+        await using var probe = new SchedulerProbe(TranslatorKind.Remote, gate: (request, token) => request.SourceText switch
+        {
+            "held final" => releaseSecondFinal.Task.WaitAsync(token),
+            "early final" => releaseEarlyFinal.Task.WaitAsync(token),
+            _ => Task.CompletedTask,
+        });
+
+        probe.Final(1, "cached three words");
+        Assert.Equal("cached three words", (await probe.Started()).SourceText);
+        Assert.Equal(1, (await probe.Next()).Id);
+
+        probe.Final(2, "held final");
+        Assert.Equal("held final", (await probe.Started()).SourceText);
+        probe.Partial(3, "cached three words");
+        probe.Clock.Advance(700);
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+        Assert.False(probe.HasNotice);
+        releaseSecondFinal.SetResult();
+
+        var secondFinal = await probe.Next();
+        Assert.Equal(2, secondFinal.Id);
+        Assert.True(secondFinal.IsFinal);
+        var cachedPartial = await probe.Next();
+        Assert.Equal(3, cachedPartial.Id);
+        Assert.False(cachedPartial.IsFinal);
+        Assert.Equal(2, probe.Translator.CallCount);
+
+        probe.Final(4, "early final");
+        Assert.Equal("early final", (await probe.Started()).SourceText);
+        probe.Partial(5, "one two three");
+        probe.Clock.Advance(300);
+        releaseEarlyFinal.SetResult();
+
+        Assert.Equal(4, (await probe.Next()).Id);
+        await SchedulerProbe.Within(probe.Clock.TimerArmed);
+        probe.Clock.Advance(399);
+        Assert.Equal(3, probe.Translator.CallCount);
+        probe.Clock.Advance(1);
+        Assert.Equal("one two three", (await probe.Started()).SourceText);
+        var delayedPartial = await probe.Next();
+        Assert.Equal(5, delayedPartial.Id);
+        Assert.False(delayedPartial.IsFinal);
+    }
+
+    [Fact]
     public async Task Debounce_waits_700_ms_from_latest_revision_and_requires_three_additional_words()
     {
         await using var probe = new SchedulerProbe();
@@ -75,6 +166,34 @@ public sealed class TranslationSchedulerTests
         Assert.False((await probe.Next()).IsFinal);
     }
 
+    [Theory]
+    [InlineData("ja", "今日", "今日は", "今日は晴れ", "今日は晴れだ")]
+    [InlineData("zh", "你好", "你好吗", "你好吗朋友", "你好吗朋友们")]
+    public async Task Ideographic_partials_require_three_new_characters(
+        string language, string two, string three, string five, string six)
+    {
+        await using var probe = new SchedulerProbe();
+        probe.Partial(1, two, language);
+        probe.Clock.Advance(700);
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+        Assert.Equal(0, probe.Translator.CallCount);
+
+        probe.Partial(1, three, language);
+        probe.Clock.Advance(700);
+        Assert.Equal(three, (await probe.Started()).SourceText);
+        Assert.False((await probe.Next()).IsFinal);
+
+        probe.Partial(1, five, language);
+        probe.Clock.Advance(700);
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+        Assert.Equal(1, probe.Translator.CallCount);
+
+        probe.Partial(1, six, language);
+        probe.Clock.Advance(700);
+        Assert.Equal(six, (await probe.Started()).SourceText);
+        Assert.False((await probe.Next()).IsFinal);
+    }
+
     [Fact]
     public async Task New_partial_cancels_the_running_partial_and_final_cancels_the_replacement()
     {
@@ -94,6 +213,35 @@ public sealed class TranslationSchedulerTests
         Assert.Equal("final text", (await probe.Started()).SourceText);
         Assert.True((await probe.Next()).IsFinal);
         Assert.Equal(2, probe.Translator.Calls.Count(call => call.WasCancelled));
+        Assert.False(probe.HasNotice);
+    }
+
+    [Fact]
+    public async Task New_segment_cancels_an_older_partial_even_before_three_words_are_committed()
+    {
+        CancellationToken partialToken = default;
+        await using var probe = new SchedulerProbe(gate: (request, token) =>
+        {
+            if (!request.IsPartial)
+            {
+                return Task.CompletedTask;
+            }
+
+            partialToken = token;
+            return Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, token);
+        });
+        probe.Partial(1, "one two three");
+        probe.Clock.Advance(700);
+        Assert.True((await probe.Started()).IsPartial);
+
+        probe.Partial(2, "hello");
+        Assert.True(partialToken.IsCancellationRequested);
+
+        probe.Final(2, "next final");
+        var notice = await probe.Next();
+        Assert.Equal(2, notice.Id);
+        Assert.True(notice.IsFinal);
+        Assert.True(probe.Translator.Calls[0].WasCancelled);
         Assert.False(probe.HasNotice);
     }
 
@@ -160,6 +308,63 @@ public sealed class TranslationSchedulerTests
         probe.Final(4, "same words");
         Assert.Equal(first.Text, (await probe.Next()).Text);
         Assert.Equal(2, probe.Translator.CallCount);
+    }
+
+    [Fact]
+    public async Task Remote_final_can_start_on_a_free_slot_while_its_cancelled_partial_unwinds()
+    {
+        var releasePartial = SchedulerProbe.Gate();
+        await using var probe = new SchedulerProbe(TranslatorKind.Remote, gate: (request, _) =>
+            request.IsPartial ? releasePartial.Task : Task.CompletedTask);
+        try
+        {
+            probe.Partial(1, "one two three");
+            probe.Clock.Advance(700);
+            Assert.True((await probe.Started()).IsPartial);
+
+            probe.Final(1, "one two three");
+            Assert.False((await probe.Started()).IsPartial);
+            Assert.True((await probe.Next()).IsFinal);
+        }
+        finally
+        {
+            releasePartial.SetResult();
+        }
+
+        await SchedulerProbe.Within(probe.Scheduler.StopAsync());
+        Assert.Contains(probe.Translator.Calls, call => call.Request.IsPartial && call.WasCancelled);
+        Assert.False(probe.HasNotice);
+    }
+
+    [Fact]
+    public async Task Remote_finals_use_the_free_slot_past_newer_queued_duplicates()
+    {
+        var releaseDuplicate = SchedulerProbe.Gate();
+        var releaseOther = SchedulerProbe.Gate();
+        await using var probe = new SchedulerProbe(TranslatorKind.Remote, gate: (request, token) => request.SourceText switch
+        {
+            "slow duplicate" => releaseDuplicate.Task.WaitAsync(token),
+            "other active final" => releaseOther.Task.WaitAsync(token),
+            _ => Task.CompletedTask,
+        });
+        probe.Final(1, "slow duplicate");
+        Assert.Equal("slow duplicate", (await probe.Started()).SourceText);
+        probe.Final(2, "other active final");
+        Assert.Equal("other active final", (await probe.Started()).SourceText);
+        probe.Final(3, "independent final");
+        probe.Final(4, "slow duplicate");
+        probe.Final(5, "slow duplicate");
+        releaseOther.SetResult();
+
+        Assert.Equal(2, (await probe.Next()).Id);
+        Assert.Equal("independent final", (await probe.Started()).SourceText);
+        Assert.Equal(3, (await probe.Next()).Id);
+        releaseDuplicate.SetResult();
+
+        Assert.Equal(1, (await probe.Next()).Id);
+        Assert.Equal(5, (await probe.Next()).Id);
+        Assert.Equal(4, (await probe.Next()).Id);
+        Assert.Equal(3, probe.Translator.CallCount);
     }
 
     [Fact]
@@ -231,6 +436,27 @@ public sealed class TranslationSchedulerTests
         var request = probe.Translator.Calls[1].Request;
         Assert.Equal("auto", request.SourceLanguage);
         Assert.Equal(new[] { "bad output", "same language" }, request.ContextFinals);
+    }
+
+    [Fact]
+    public async Task Whitespace_only_success_is_invalid_output_and_allows_an_immediate_retry()
+    {
+        await using var probe = new SchedulerProbe();
+        probe.Translator.EnqueueResult(new TranslationResult(TranslationStatus.Success, " \t "));
+        probe.Final(1, "translate me");
+        Assert.Equal(new SchedulerProbe.Notice(1, null, false, TranslationUnavailableReason.InvalidOutput),
+            await probe.Next());
+
+        probe.Final(2, "translate me");
+        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] translate me", true, null), await probe.Next());
+        Assert.Equal(2, probe.Translator.CallCount);
+    }
+
+    [Fact]
+    public void Automatic_target_language_is_rejected()
+    {
+        var exception = Assert.Throws<ArgumentException>(() => new TranslationScheduler(new FakeTranslator(), " AuTo "));
+        Assert.Equal("targetLanguage", exception.ParamName);
     }
 
     [Theory]

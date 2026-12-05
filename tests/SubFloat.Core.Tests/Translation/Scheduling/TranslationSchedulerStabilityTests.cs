@@ -1,3 +1,5 @@
+using System.Threading.Channels;
+using SubFloat.Core.Tests.Settings;
 using SubFloat.Core.Translation.Primitives;
 using Xunit;
 
@@ -20,6 +22,7 @@ public sealed class TranslationSchedulerStabilityTests
         int publishing = 0;
         int eventOverlaps = 0;
         var ingress = SchedulerProbe.Gate();
+        var providerClock = new FakeProviderClock();
 
         await using var probe = new SchedulerProbe(TranslatorKind.Remote, partials: false, gate: async (request, token) =>
         {
@@ -32,7 +35,7 @@ public sealed class TranslationSchedulerStabilityTests
             {
                 if (scripts.TryGetValue(request.SourceText, out var job))
                 {
-                    await Task.Delay(job.Delay, token);
+                    await Task.Delay(TimeSpan.FromMilliseconds(job.Delay), providerClock, token);
                     if (job.Fail)
                     {
                         throw new InvalidOperationException("scripted provider failure");
@@ -72,9 +75,36 @@ public sealed class TranslationSchedulerStabilityTests
         ingress.SetResult();
         var finished = new HashSet<int>();
         var failures = new HashSet<int>();
+        Task<SchedulerProbe.Notice>? nextNotice = null;
+        Task<bool>? timerSignal = null;
         while (finished.Count < count)
         {
-            var notice = await probe.Next();
+            nextNotice ??= probe.Next();
+            if (!nextNotice.IsCompleted)
+            {
+                if (providerClock.ActiveTimers > 0)
+                {
+                    await Task.Yield();
+                    providerClock.Advance(1);
+                    continue;
+                }
+
+                timerSignal ??= providerClock.WaitForTimerAsync();
+                await SchedulerProbe.Within(Task.WhenAny(nextNotice, timerSignal));
+                if (timerSignal.IsCompleted)
+                {
+                    providerClock.DrainSignal();
+                    timerSignal = null;
+                }
+
+                if (!nextNotice.IsCompleted)
+                {
+                    continue;
+                }
+            }
+
+            var notice = await nextNotice;
+            nextNotice = null;
             if (notice.IsFinal || notice.Reason is not null)
             {
                 Assert.True(finished.Add(notice.Id), $"Duplicate final outcome for segment {notice.Id}");
@@ -99,6 +129,7 @@ public sealed class TranslationSchedulerStabilityTests
         Assert.Equal(0, Volatile.Read(ref providerOverlaps));
         Assert.Equal(0, Volatile.Read(ref eventOverlaps));
         Assert.Equal(0, probe.Clock.ActiveTimers);
+        Assert.Equal(0, providerClock.ActiveTimers);
         Assert.False(probe.HasNotice);
     }
 
@@ -155,5 +186,55 @@ public sealed class TranslationSchedulerStabilityTests
     private readonly record struct Job(int Id, int Delay, bool Fail)
     {
         public string Source => $"final {Id}";
+    }
+
+    private sealed class FakeProviderClock : TimeProvider
+    {
+        private readonly ManualTimeProvider _clock = new();
+        private readonly Channel<byte> _signals = Channel.CreateBounded<byte>(
+            new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
+
+        public int ActiveTimers => _clock.ActiveTimers;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override DateTimeOffset GetUtcNow() => _clock.GetUtcNow();
+
+        public override long GetTimestamp() => GetUtcNow().UtcTicks;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            ITimer timer = new SignallingTimer(_clock.CreateTimer(callback, state, dueTime, period), _signals.Writer);
+            if (dueTime != Timeout.InfiniteTimeSpan)
+            {
+                _signals.Writer.TryWrite(0);
+            }
+
+            return timer;
+        }
+
+        public void Advance(int milliseconds) => _clock.Advance(TimeSpan.FromMilliseconds(milliseconds));
+
+        public Task<bool> WaitForTimerAsync() => _signals.Reader.WaitToReadAsync().AsTask();
+
+        public void DrainSignal() => _signals.Reader.TryRead(out _);
+
+        private sealed class SignallingTimer(ITimer timer, ChannelWriter<byte> signals) : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                bool changed = timer.Change(dueTime, period);
+                if (changed && dueTime != Timeout.InfiniteTimeSpan)
+                {
+                    signals.TryWrite(0);
+                }
+
+                return changed;
+            }
+
+            public void Dispose() => timer.Dispose();
+
+            public ValueTask DisposeAsync() => timer.DisposeAsync();
+        }
     }
 }
