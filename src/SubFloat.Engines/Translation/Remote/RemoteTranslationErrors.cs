@@ -18,6 +18,9 @@ public enum RemoteTranslationErrorKind
     MalformedResponse,
     ResponseTooLarge,
     NetworkError,
+
+    /// <summary>HTTP 403: the key or account is not allowed to use this endpoint or model (not retried).</summary>
+    AccessDenied,
 }
 
 /// <summary>

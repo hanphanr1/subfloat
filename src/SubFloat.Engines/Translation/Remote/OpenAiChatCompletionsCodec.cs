@@ -1,5 +1,7 @@
 using System.Buffers;
+using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Unicode;
 
 namespace SubFloat.Engines.Translation.Remote;
 
@@ -22,13 +24,20 @@ internal static class OpenAiChatCompletionsCodec
         MaxDepth = MaxJsonDepth,
     };
 
+    // Emit non-ASCII text as raw UTF-8 instead of \uXXXX escapes (about half the upload size for Vietnamese or CJK).
+    // HTML-sensitive characters are still escaped; the payload is a JSON request body, never embedded in HTML.
+    private static readonly JsonWriterOptions WriterOptions = new()
+    {
+        Encoder = JavaScriptEncoder.Create(UnicodeRanges.All),
+    };
+
     public static byte[] SerializeChatCompletionRequest(
         string model,
         string systemMessage,
         string userMessage)
     {
         using var buffer = new PooledByteBuffer();
-        using (var writer = new Utf8JsonWriter(buffer))
+        using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
         {
             writer.WriteStartObject();
             writer.WriteString("model", model);
@@ -200,8 +209,11 @@ internal static class OpenAiChatCompletionsCodec
         {
             throw;
         }
-        catch (JsonException)
+        catch (Exception)
         {
+            // Parsing an in-memory buffer can only fail because of the server's bytes: invalid JSON (JsonException),
+            // lone surrogate escapes or invalid UTF-8 in strings (InvalidOperationException), and similar. All of it
+            // is a malformed response, never an untyped exception for the caller.
             throw Malformed();
         }
     }

@@ -37,9 +37,10 @@ public sealed class SystemEndpointAddressResolver : IEndpointAddressResolver
 /// </summary>
 /// <remarks>
 /// Evaluating policy on resolved addresses alone has a DNS-rebinding TOCTOU window if the HTTP stack performs a second
-/// lookup at connect time. Callers should construct their <see cref="HttpClient"/> with
-/// <see cref="OpenAiCompatibleTranslator.CreateHttpHandler"/>, which resolves and re-validates addresses inside
-/// <see cref="SocketsHttpHandler.ConnectCallback"/> and connects directly to the validated <see cref="IPAddress"/>.
+/// lookup at connect time. <see cref="OpenAiCompatibleTranslator"/> therefore owns its transport and applies this policy
+/// inside <see cref="SocketsHttpHandler.ConnectCallback"/>, connecting directly to the validated
+/// <see cref="IPAddress"/>. <see cref="ValidateEndpointAsync"/> is an advisory check (for example for settings UI); it
+/// does not by itself protect a separate HTTP stack.
 /// </remarks>
 public static class EndpointAddressPolicy
 {

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Runtime.ExceptionServices;
 using SubFloat.Core.Settings;
 using SubFloat.Core.Translation.Primitives;
 
@@ -14,6 +15,19 @@ namespace SubFloat.Engines.Translation.Remote;
 /// enforces an 8-second per-attempt timeout via <see cref="TimeProvider"/>, and performs up to 2 jittered retries
 /// on HTTP 429/5xx (honouring capped <c>Retry-After</c>).
 /// </summary>
+/// <remarks>
+/// <para>
+/// The translator always builds and owns its transport (<see cref="CreateHttpHandler"/>); callers cannot supply an
+/// <see cref="HttpClient"/> or handler. This is deliberate: a caller transport that follows redirects would re-send the
+/// transcript to another host (307/308 re-POST the body) before the redirect could be refused, and a transport that
+/// resolves DNS itself would reopen the rebinding window between the address check and the connect.
+/// </para>
+/// <para>
+/// Timeouts are per attempt. Worst case for <see cref="TranslateAsync"/> with defaults is 3 attempts x 8 s plus
+/// at most 2 backoffs (each capped at 5 s), about 34 s; an overall per-request deadline is a candidate follow-up.
+/// <see cref="TestConnectionAsync"/> makes a single attempt (at most 8 s).
+/// </para>
+/// </remarks>
 public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
 {
     private const string ProbeSystemMessage = "Reply with OK.";
@@ -25,24 +39,29 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
     private readonly OpenAiCompatibleTranslatorOptions _options;
     private readonly ISecretStore? _secretStore;
     private readonly TimeProvider _timeProvider;
-    private readonly bool _disposeHttpClient;
     private int _disposed;
 
+    /// <summary>
+    /// Creates a translator with its own hardened transport (see <see cref="CreateHttpHandler"/>). Dispose the
+    /// translator to release pooled connections.
+    /// </summary>
     public OpenAiCompatibleTranslator(
-        HttpClient httpClient,
         OpenAiCompatibleTranslatorOptions options,
         ISecretStore? secretStore = null,
-        TimeProvider? timeProvider = null,
-        bool disposeHttpClient = false)
+        TimeProvider? timeProvider = null)
     {
-        ArgumentNullException.ThrowIfNull(httpClient);
         ArgumentNullException.ThrowIfNull(options);
 
-        _httpClient = httpClient;
         _options = options;
         _secretStore = secretStore;
         _timeProvider = timeProvider ?? TimeProvider.System;
-        _disposeHttpClient = disposeHttpClient;
+
+        // HttpClient.Timeout stays infinite: the per-attempt timeout runs on the injected TimeProvider instead,
+        // which keeps tests on fake time and avoids a second real-clock timer per request.
+        _httpClient = new HttpClient(CreateHttpHandler(options), disposeHandler: true)
+        {
+            Timeout = Timeout.InfiniteTimeSpan,
+        };
         Capabilities = new TranslatorCapabilities(
             TranslatorKind.Remote,
             canAffordPartials: true,
@@ -52,30 +71,34 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
     public TranslatorCapabilities Capabilities { get; }
 
     /// <summary>
-    /// Creates a hardened <see cref="SocketsHttpHandler"/> for <see cref="OpenAiCompatibleTranslator"/>:
-    /// disables automatic redirects, cookies, and automatic decompression, recycles pooled connections every 2 minutes,
-    /// and validates resolved IP addresses directly inside <see cref="SocketsHttpHandler.ConnectCallback"/> so plaintext
-    /// HTTP connections cannot be redirected to public addresses via DNS rebinding.
+    /// Creates the hardened <see cref="SocketsHttpHandler"/> the translator owns: no automatic redirects, no cookies,
+    /// no automatic decompression, pooled connections recycled every 2 minutes, connect attempts bounded by the request
+    /// timeout, and no proxy for plaintext endpoints (so the policy is judged on the endpoint itself and the key never
+    /// crosses a proxy in plaintext). Every new connection resolves the host exactly once inside
+    /// <see cref="SocketsHttpHandler.ConnectCallback"/>, validates the addresses against the policy, and connects to
+    /// the checked <see cref="IPAddress"/>, so DNS rebinding cannot redirect a plaintext connection to a public address.
+    /// Internal on purpose: production code cannot pair the translator with any other transport.
     /// </summary>
-    public static SocketsHttpHandler CreateHttpHandler(IEndpointAddressResolver? addressResolver = null)
+    internal static SocketsHttpHandler CreateHttpHandler(OpenAiCompatibleTranslatorOptions options)
     {
-        IEndpointAddressResolver resolver = addressResolver ?? SystemEndpointAddressResolver.Instance;
+        ArgumentNullException.ThrowIfNull(options);
+        IEndpointAddressResolver resolver = options.AddressResolver;
+        bool isHttpsEndpoint = string.Equals(options.EndpointUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+
         return new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
             UseCookies = false,
+            UseProxy = isHttpsEndpoint,
             AutomaticDecompression = DecompressionMethods.None,
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            ConnectTimeout = options.RequestTimeout,
             ConnectCallback = async (context, cancellationToken) =>
             {
-                Uri? requestUri = context.InitialRequestMessage?.RequestUri;
-                bool isHttps = requestUri is not null
-                    && string.Equals(requestUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
-
                 IPAddress[] addresses = await EndpointAddressPolicy
                     .ResolveAndValidateAddressesAsync(
                         context.DnsEndPoint.Host,
-                        requirePrivateOrLoopback: !isHttps,
+                        requirePrivateOrLoopback: !isHttpsEndpoint,
                         resolver,
                         cancellationToken)
                     .ConfigureAwait(false);
@@ -150,7 +173,8 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
         long started = _timeProvider.GetTimestamp();
         try
         {
-            await SendChatCompletionsAsync(ProbeSystemMessage, ProbeUserMessage, isProbe: true, cancellationToken)
+            // A UI probe makes exactly one attempt: retries would stretch a failing probe to ~34 s.
+            await SendChatCompletionsAsync(ProbeSystemMessage, ProbeUserMessage, isProbe: true, maxRetries: 0, cancellationToken)
                 .ConfigureAwait(false);
             TimeSpan elapsed = _timeProvider.GetElapsedTime(started);
             EmitLog(
@@ -181,10 +205,8 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
             return;
         }
 
-        if (_disposeHttpClient)
-        {
-            _httpClient.Dispose();
-        }
+        // Cancels in-flight requests; they surface as ObjectDisposedException (see ThrowIfDisposed).
+        _httpClient.Dispose();
     }
 
     public override string ToString() =>
@@ -201,6 +223,7 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
             prompt.SystemMessage,
             prompt.UserMessage,
             isProbe: false,
+            _options.MaxRetries,
             cancellationToken).ConfigureAwait(false);
 
         SanitizeResult sanitized = _options.OutputSanitizer.Sanitize(
@@ -216,6 +239,7 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
         string systemMessage,
         string userMessage,
         bool isProbe,
+        int maxRetries,
         CancellationToken cancellationToken)
     {
         AuthenticationHeaderValue? authorization = TryResolveAuthorizationHeader();
@@ -224,18 +248,16 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
             systemMessage,
             userMessage);
 
-        for (int attempt = 0; attempt <= _options.MaxRetries; attempt++)
+        // The endpoint policy is enforced at connect time (ConnectCallback), on the same resolution the socket uses and
+        // inside the per-attempt timeout; there is no separate pre-check lookup that could hang or disagree.
+        for (int attempt = 0; attempt <= maxRetries; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-
-            await EndpointAddressPolicy
-                .ValidateEndpointAsync(_options.EndpointUri, _options.AddressResolver, cancellationToken)
-                .ConfigureAwait(false);
 
             EmitLog(
                 RemoteTranslatorLogLevel.Debug,
                 isProbe ? "connection.test.attempt" : "translate.attempt",
-                string.Create(CultureInfo.InvariantCulture, $"Sending attempt {attempt + 1}/{_options.MaxRetries + 1} (payloadBytes={payloadBytes.Length}, hasAuth={authorization is not null})."));
+                string.Create(CultureInfo.InvariantCulture, $"Sending attempt {attempt + 1}/{maxRetries + 1} (payloadBytes={payloadBytes.Length}, hasAuth={authorization is not null})."));
 
             TimeSpan? retryDelay = null;
             using (var timeoutCts = new CancellationTokenSource(_options.RequestTimeout, _timeProvider))
@@ -260,6 +282,7 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
                 }
                 catch (OperationCanceledException)
                 {
+                    ThrowIfDisposed();
                     EmitLog(
                         RemoteTranslatorLogLevel.Warning,
                         "translate.timeout",
@@ -273,8 +296,10 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
                     if (FindRemoteTranslationException(ex) is { } policyEx)
                     {
                         EmitLog(RemoteTranslatorLogLevel.Warning, "translate.policy_error", $"Request refused ({policyEx.ErrorKind}).");
-                        throw policyEx;
+                        ExceptionDispatchInfo.Throw(policyEx);
                     }
+
+                    ThrowIfDisposed();
 
                     EmitLog(RemoteTranslatorLogLevel.Warning, "translate.network_error", "Network error while contacting translation endpoint.");
                     throw new RemoteTranslationException(
@@ -308,9 +333,18 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
                             statusCode);
                     }
 
+                    if (statusCode == HttpStatusCode.Forbidden)
+                    {
+                        EmitLog(RemoteTranslatorLogLevel.Warning, "translate.access_denied", "Endpoint denied access (HTTP 403).");
+                        throw new RemoteTranslationException(
+                            RemoteTranslationErrorKind.AccessDenied,
+                            "The translation endpoint denied access for this API key or account.",
+                            statusCode);
+                    }
+
                     if (numericStatus == 429 || numericStatus is >= 500 and <= 599)
                     {
-                        if (attempt < _options.MaxRetries)
+                        if (attempt < maxRetries)
                         {
                             retryDelay = ComputeRetryDelay(attempt, response.Headers.RetryAfter);
                             EmitLog(
@@ -363,6 +397,7 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
                         }
                         catch (OperationCanceledException)
                         {
+                            ThrowIfDisposed();
                             EmitLog(
                                 RemoteTranslatorLogLevel.Warning,
                                 "translate.timeout",
@@ -376,8 +411,9 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
                             EmitLog(RemoteTranslatorLogLevel.Warning, "translate.response_invalid", $"Response rejected ({ex.ErrorKind}).");
                             throw;
                         }
-                        catch (IOException)
+                        catch (Exception ex) when (ex is IOException or HttpRequestException)
                         {
+                            ThrowIfDisposed();
                             EmitLog(RemoteTranslatorLogLevel.Warning, "translate.network_error", "Connection closed while reading translation response.");
                             throw new RemoteTranslationException(
                                 RemoteTranslationErrorKind.NetworkError,
@@ -417,12 +453,30 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
 
     private AuthenticationHeaderValue? TryResolveAuthorizationHeader()
     {
-        if (_secretStore is null || !_secretStore.TryGet(_options.SecretName, out Secret? secret))
+        if (_secretStore is null)
         {
             return null;
         }
 
-        string token = secret.Reveal();
+        string token;
+        try
+        {
+            if (!_secretStore.TryGet(_options.SecretName, out Secret? secret))
+            {
+                return null;
+            }
+
+            token = secret.Reveal();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The store's own message is not forwarded: it is outside this class's no-secret guarantee.
+            EmitLog(RemoteTranslatorLogLevel.Error, "translate.secret_unavailable", "Stored API key could not be read.");
+            throw new RemoteTranslationException(
+                RemoteTranslationErrorKind.InvalidConfiguration,
+                "The stored API key could not be read.");
+        }
+
         if (string.IsNullOrWhiteSpace(token))
         {
             return null;
@@ -496,6 +550,9 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
             UriFormat.Unescaped,
             StringComparison.OrdinalIgnoreCase) != 0;
     }
+
+    private void ThrowIfDisposed() =>
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
     private void EmitLog(RemoteTranslatorLogLevel level, string eventName, string message)
     {
