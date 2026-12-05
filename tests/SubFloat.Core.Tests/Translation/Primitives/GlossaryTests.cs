@@ -200,4 +200,43 @@ public sealed class GlossaryTests
         Assert.Equal(1_100 - Glossary.MaxEntries, truncated.DroppedEntries);
         Assert.False(truncated.Apply("t1050").HasMatches);
     }
+
+    [Fact]
+    public void Create_DroppedEntriesCountsOnlyDistinctValidEntriesAfterCap()
+    {
+        var duplicatesAndOverlong = new List<GlossaryTerm>(Glossary.MaxEntries + 30);
+        for (int i = 0; i < Glossary.MaxEntries; i++)
+        {
+            duplicatesAndOverlong.Add(new GlossaryTerm($"t{i:D4}", $"d{i:D4}"));
+        }
+
+        // Duplicates of retained entries and over-long terms must not increment DroppedEntries
+        for (int i = 0; i < 20; i++)
+        {
+            duplicatesAndOverlong.Add(new GlossaryTerm($"T{i:D4}", "dup"));
+        }
+
+        string overlong = new string('x', Glossary.MaxTermLength + 10);
+        for (int i = 0; i < 10; i++)
+        {
+            duplicatesAndOverlong.Add(new GlossaryTerm(overlong + i, "val"));
+            duplicatesAndOverlong.Add(new GlossaryTerm($"longVal{i}", overlong));
+        }
+
+        Glossary noDistinctDrops = Glossary.Create(duplicatesAndOverlong);
+        Assert.Equal(Glossary.MaxEntries, noDistinctDrops.Count);
+        Assert.False(noDistinctDrops.Truncated);
+        Assert.Equal(0, noDistinctDrops.DroppedEntries);
+
+        // Distinct dropped entries are counted once each regardless of case duplicates
+        duplicatesAndOverlong.Add(new GlossaryTerm("OverflowOne", "a"));
+        duplicatesAndOverlong.Add(new GlossaryTerm("overflowone", "b"));
+        duplicatesAndOverlong.Add(new GlossaryTerm("OVERFLOWONE", "c"));
+        duplicatesAndOverlong.Add(new GlossaryTerm("OverflowTwo", "d"));
+
+        Glossary withDistinctDrops = Glossary.Create(duplicatesAndOverlong);
+        Assert.Equal(Glossary.MaxEntries, withDistinctDrops.Count);
+        Assert.True(withDistinctDrops.Truncated);
+        Assert.Equal(2, withDistinctDrops.DroppedEntries);
+    }
 }

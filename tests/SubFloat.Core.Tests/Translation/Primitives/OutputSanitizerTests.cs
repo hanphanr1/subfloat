@@ -14,6 +14,9 @@ public sealed class OutputSanitizerTests
     [InlineData("Okay, the user wants Vietnamese. Let me think.\n</think>\n\nXin chào thế giới.", "Xin chào thế giới.")]
     [InlineData("Reasoning about it</think>Xin chào thế giới.", "Xin chào thế giới.")]
     [InlineData("<think type=\"x\">plan</think>Xin chào thế giới.", "Xin chào thế giới.")]
+    [InlineData("<think/>Xin chào thế giới.", "Xin chào thế giới.")]
+    [InlineData("<think />Xin chào thế giới.", "Xin chào thế giới.")]
+    [InlineData("<think>a <think/> b</think>Xin chào thế giới.", "Xin chào thế giới.")]
     public void Sanitize_StripsReasoningBlocksIncludingNestedAndStrayTags(string rawOutput, string expected)
     {
         SanitizeResult result = OutputSanitizer.Default.Sanitize(rawOutput, "Hello world.", "en", "vi");
@@ -55,6 +58,99 @@ public sealed class OutputSanitizerTests
 
         Assert.True(result.IsValid);
         Assert.Equal(expected, result.Text);
+    }
+
+    [Theory]
+    [InlineData("Here's the translation:\nXin chào thế giới.", "Xin chào thế giới.")]
+    [InlineData("Sure! Here's the translation: Xin chào thế giới.", "Xin chào thế giới.")]
+    [InlineData("Okay, here's the translation: Xin chào thế giới.", "Xin chào thế giới.")]
+    [InlineData("Certainly! Here is the translation: Xin chào thế giới.", "Xin chào thế giới.")]
+    [InlineData("Of course! Here's the translation: Xin chào thế giới.", "Xin chào thế giới.")]
+    [InlineData("**Translation:** Xin chào thế giới.", "Xin chào thế giới.")]
+    [InlineData("**Translation**: Xin chào thế giới.", "Xin chào thế giới.")]
+    [InlineData("_Translation:_ Xin chào thế giới.", "Xin chào thế giới.")]
+    [InlineData("Translation to Vietnamese: Xin chào thế giới.", "Xin chào thế giới.")]
+    [InlineData("Bản dịch tiếng Việt: Xin chào thế giới.", "Xin chào thế giới.")]
+    [InlineData("Here is the natural Vietnamese translation for this line:\nXin chào thế giới.", "Xin chào thế giới.")]
+    [InlineData("**Here's the translation:**\nXin chào thế giới.", "Xin chào thế giới.")]
+    public void Sanitize_StripsChattyPreamblesMarkdownLabelsAndTranslationHeaders(string rawOutput, string expected)
+    {
+        SanitizeResult result = OutputSanitizer.Default.Sanitize(rawOutput, "Hello world.", "en", "vi");
+
+        Assert.True(result.IsValid);
+        Assert.Equal(expected, result.Text);
+    }
+
+    [Fact]
+    public void Sanitize_PreservesRealContentLinesWithColonsOrChatter()
+    {
+        SanitizeResult singleLineColon = OutputSanitizer.Default.Sanitize(
+            "About this translation:",
+            "Về bản dịch này:",
+            "vi",
+            "en");
+        Assert.True(singleLineColon.IsValid);
+        Assert.Equal("About this translation:", singleLineColon.Text);
+
+        SanitizeResult nonTranslationHeader = OutputSanitizer.Default.Sanitize(
+            "Warning:\nStay back.",
+            "Cảnh báo: đứng lại.",
+            "vi",
+            "en");
+        Assert.True(nonTranslationHeader.IsValid);
+        Assert.Equal("Warning:", nonTranslationHeader.Text);
+
+        SanitizeResult chatterContent = OutputSanitizer.Default.Sanitize(
+            "Sure! Let's go now.",
+            "Chắc chắn rồi! Đi ngay thôi.",
+            "vi",
+            "en");
+        Assert.True(chatterContent.IsValid);
+        Assert.Equal("Sure! Let's go now.", chatterContent.Text);
+
+        SanitizeResult italicContent = OutputSanitizer.Default.Sanitize(
+            "Translation: *Xin chào thế giới.*",
+            "Hello world.",
+            "en",
+            "vi");
+        Assert.True(italicContent.IsValid);
+        Assert.Equal("*Xin chào thế giới.*", italicContent.Text);
+    }
+
+    [Fact]
+    public void Sanitize_SourceWithColonPrefix_StillStripsTranslationFamilyLabelsButKeepsTargetLanguageLabels()
+    {
+        SanitizeResult inlineLabel = OutputSanitizer.Default.Sanitize(
+            "Translation: Ghi chú: cuộc họp lúc năm giờ.",
+            "Note: the meeting is at five.",
+            "en",
+            "vi");
+        Assert.True(inlineLabel.IsValid);
+        Assert.Equal("Ghi chú: cuộc họp lúc năm giờ.", inlineLabel.Text);
+
+        SanitizeResult headerLabel = OutputSanitizer.Default.Sanitize(
+            "Translation:\nGhi chú: cuộc họp lúc năm giờ.",
+            "Note: the meeting is at five.",
+            "en",
+            "vi");
+        Assert.True(headerLabel.IsValid);
+        Assert.Equal("Ghi chú: cuộc họp lúc năm giờ.", headerLabel.Text);
+
+        SanitizeResult viLabel = OutputSanitizer.Default.Sanitize(
+            "Bản dịch tiếng Việt: Ghi chú: cuộc họp lúc năm giờ.",
+            "Note: the meeting is at five.",
+            "en",
+            "vi");
+        Assert.True(viLabel.IsValid);
+        Assert.Equal("Ghi chú: cuộc họp lúc năm giờ.", viLabel.Text);
+
+        SanitizeResult bothLabels = OutputSanitizer.Default.Sanitize(
+            "Translation: English: a hard language.",
+            "Tiếng Anh: một ngôn ngữ khó.",
+            "vi",
+            "en");
+        Assert.True(bothLabels.IsValid);
+        Assert.Equal("English: a hard language.", bothLabels.Text);
     }
 
     [Fact]
@@ -219,12 +315,55 @@ public sealed class OutputSanitizerTests
     [InlineData("Hi", "Xin chào các bạn", "en", "vi")]
     [InlineData("Ok", "Được rồi nhé", "en", "vi")]
     [InlineData("嗯", "Uh-huh, I see.", "zh", "en")]
+    [InlineData("Hello", "12345678901234567890", "en", "vi")]
     public void Sanitize_ShortLinesSkipLengthRatioCheck(string source, string output, string sourceLang, string targetLang)
     {
         SanitizeResult result = OutputSanitizer.Default.Sanitize(output, source, sourceLang, targetLang);
 
         Assert.True(result.IsValid);
         Assert.Equal(output, result.Text);
+    }
+
+    [Fact]
+    public void Sanitize_ShortSourceRunawayAndChatReply_RejectedAsLengthRatioTooHigh()
+    {
+        string runaway4k = new string('x', 4_049);
+
+        foreach ((string source, string srcLang, string tgtLang) in new[]
+        {
+            ("Hi", "en", "vi"),
+            ("Ok", "en", "vi"),
+            ("嗯", "zh", "en"),
+            ("Hello", "en", "vi"),
+        })
+        {
+            SanitizeResult runawayResult = OutputSanitizer.Default.Sanitize(runaway4k, source, srcLang, tgtLang);
+            Assert.False(runawayResult.IsValid);
+            Assert.Equal(SanitizeFailureReason.LengthRatioTooHigh, runawayResult.FailureReason);
+        }
+
+        SanitizeResult chatReply = OutputSanitizer.Default.Sanitize(
+            "Xin chào! Tôi có thể giúp gì cho bạn hôm nay? Hãy cho tôi biết nhé.",
+            "Hi",
+            "en",
+            "vi");
+        Assert.False(chatReply.IsValid);
+        Assert.Equal(SanitizeFailureReason.LengthRatioTooHigh, chatReply.FailureReason);
+
+        // Exact cell boundaries: "Hi" caps at 16 cells, "Hello" (5 cells) caps at 20 cells
+        SanitizeResult hiOverCap = OutputSanitizer.Default.Sanitize("12345678901234567", "Hi", "en", "vi");
+        Assert.False(hiOverCap.IsValid);
+        Assert.Equal(SanitizeFailureReason.LengthRatioTooHigh, hiOverCap.FailureReason);
+
+        SanitizeResult helloOverCap = OutputSanitizer.Default.Sanitize("123456789012345678901", "Hello", "en", "vi");
+        Assert.False(helloOverCap.IsValid);
+        Assert.Equal(SanitizeFailureReason.LengthRatioTooHigh, helloOverCap.FailureReason);
+
+        // Lower bound remains skipped for short sources (< 6 cells)
+        var strictLower = new OutputSanitizer(new OutputSanitizerOptions(minLengthRatio: 0.5));
+        SanitizeResult shortLower = strictLower.Sanitize("Ừ", "Hello", "en", "vi");
+        Assert.True(shortLower.IsValid);
+        Assert.Equal("Ừ", shortLower.Text);
     }
 
     [Fact]
