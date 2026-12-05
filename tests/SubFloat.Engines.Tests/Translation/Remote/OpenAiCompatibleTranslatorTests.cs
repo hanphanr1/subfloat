@@ -545,7 +545,7 @@ public sealed class OpenAiCompatibleTranslatorTests
     [InlineData("http://127.0.0.1:11434/v1", false)]
     [InlineData("http://192.168.1.10:1234/v1", false)]
     [InlineData("https://api.example.com/v1", true)]
-    public void Owned_transport_never_follows_redirects_and_bypasses_proxies_for_plaintext_endpoints(
+    public void Owned_transport_never_follows_redirects_and_skips_proxies_for_plaintext_endpoints(
         string baseUrl,
         bool expectProxy)
     {
@@ -1069,7 +1069,7 @@ public sealed class OpenAiCompatibleTranslatorTests
     private sealed class ThrowingSecretStore : ISecretStore
     {
         public bool TryGet(string name, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Secret? secret) =>
-            throw new CryptographicException($"Protected blob for {SecretCanary} could not be decrypted.");
+            throw new CryptographicException($"Encrypted blob for {SecretCanary} could not be decrypted.");
 
         public void Set(string name, Secret secret) => throw new NotSupportedException();
 
