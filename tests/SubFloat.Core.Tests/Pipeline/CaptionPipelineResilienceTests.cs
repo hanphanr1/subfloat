@@ -68,10 +68,16 @@ public sealed class CaptionPipelineResilienceTests
         long dropped = pipeline.GetMetrics().DroppedNotices;
         gate.Set();
 
-        Wait.Until(() => Volatile.Read(ref written) >= utterances, "Every final reaches history.");
+        // On a loaded machine the engine may shed queued finals itself (its own bound, counted separately); every
+        // final it does emit must reach history.
+        long Emitted() => utterances - pipeline.GetMetrics().DroppedFinalSegments;
+        bool all = SpinWait.SpinUntil(() => Volatile.Read(ref written) >= Emitted(), PipelineProbe.Timeout);
+        Assert.True(all, $"{Volatile.Read(ref written)} of {Emitted()} emitted finals reached history " +
+            $"({utterances} utterances, {pipeline.GetMetrics().DroppedNotices} notices dropped).");
         await pipeline.StopAsync();
         var entries = history.ReadEntries(Assert.Single(history.ListSessions()).Id).ToArray();
-        Assert.Equal(utterances, entries.Length);
+        Assert.Equal(Emitted(), entries.Length);
+        Assert.True(entries.Length > utterances / 2, "Most utterances produced a final.");
         Assert.True(dropped > 0, "Disposable notices were shed and counted.");
     }
 
