@@ -883,40 +883,42 @@ public sealed class LoopbackAudioSourceTests
         var stallMove = enumerator.MoveNextAsync().AsTask();
         clock.AdvanceMs(150);
 
-        // Drain whatever silence the timer emitted during the stall (at 250 ms with 120 ms grace: <= 30 ms).
-        if (stallMove.IsCompleted)
-        {
-            Assert.True(await stallMove.WaitAsync(TestTimeout, token));
-            allSamples.AddRange(enumerator.Current.Samples.ToArray());
-        }
+        // At t = 250 ms (> 100 ms + 120 ms grace), the silence timer deterministically drains tone1's tail frame.
+        Assert.True(await stallMove.WaitAsync(TestTimeout, token));
+        allSamples.AddRange(enumerator.Current.Samples.ToArray());
 
         client.Push(burst50, AudioPacketFlags.DataDiscontinuity, qpcBase + TimeSpan.FromMilliseconds(150).Ticks);
         client.Push(burst50, AudioPacketFlags.None, qpcBase + TimeSpan.FromMilliseconds(200).Ticks);
 
-        // Advance past silence threshold so burst 2's 3 ms resampler tail drains cleanly.
+        // Advance 140 ms (t = 390 ms; target = 390 - 120 = 270 ms = 4,320 samples -> 13 full frames = 4,160 samples)
+        // so burst 2's 3 ms resampler tail drains cleanly into the 13th frame without adding phantom inflation.
         clock.AdvanceMs(140);
 
-        if (!stallMove.IsCompleted)
-        {
-            Assert.True(await stallMove.WaitAsync(TestTimeout, token));
-            allSamples.AddRange(enumerator.Current.Samples.ToArray());
-        }
-
-        // Total real timeline up to end of burst 2 is 250 ms = 4,000 samples (12.5 frames -> 13 frames).
-        while (allSamples.Count < 4_480)
+        // Total real timeline up to end of burst 2 is 250 ms = 4,000 samples (13 frames = 4,160 samples).
+        while (allSamples.Count < 4_160)
         {
             Assert.True(await enumerator.MoveNextAsync().AsTask().WaitAsync(TestTimeout, token));
             allSamples.AddRange(enumerator.Current.Samples.ToArray());
         }
 
-        float[] timeline = allSamples.ToArray();
-        // Real loss is 50 ms (800 samples). Without capture-time alignment this inflated by +70 ms (>= 6 silence frames).
-        // With capture-time alignment, total silence before burst 2 must be <= 4 frames (80 ms, matching the 50 ms loss + drain).
-        Assert.InRange(source.SynthesizedSilenceFrames, 1, 4);
+        // Verify no +70 ms inflation: a 14th frame (which would cover [260..280 ms)) must not be queued yet.
+        var extraMove = enumerator.MoveNextAsync().AsTask();
+        try
+        {
+            Assert.False(extraMove.IsCompleted);
 
-        // Burst audio [170..230 ms] = samples [2,720..3,680) must be loud (not pushed past 250 ms by double-counted silence!).
-        Assert.True(SyntheticAudioPackets.Rms(timeline.AsSpan(2_720, 960)) > 0.30f);
-        runCts.Cancel();
+            float[] timeline = allSamples.ToArray();
+            // Real loss is 50 ms (800 samples). Without capture-time alignment this inflated by +70 ms (>= 6 silence frames).
+            Assert.InRange(source.SynthesizedSilenceFrames, 1, 3);
+
+            // Burst audio [170..230 ms] = samples [2,720..3,680) must be loud (aligned at real capture time, not shifted past 250 ms).
+            Assert.True(SyntheticAudioPackets.Rms(timeline.AsSpan(2_720, 960)) > 0.30f);
+        }
+        finally
+        {
+            runCts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => extraMove.WaitAsync(TestTimeout, token));
+        }
     }
 
     [Fact]
