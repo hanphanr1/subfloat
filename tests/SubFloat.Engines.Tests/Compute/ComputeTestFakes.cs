@@ -95,14 +95,20 @@ internal sealed class FakeVulkanProbeBackend : IWhisperVulkanProbeBackend
 
     public Func<VulkanDeviceCheckResult>? CheckVulkanDeviceHandler { get; set; }
 
+    public Func<VulkanBackendInitResult>? InitializeVulkanBackendHandler { get; set; }
+
+    public List<string> CallLog { get; } = [];
+
     public bool ConfigureBeforeFirstLoad(IReadOnlyList<RuntimeLibrary> order)
     {
+        CallLog.Add(nameof(ConfigureBeforeFirstLoad));
         ConfiguredOrder = [.. order];
         return ConfigureResult;
     }
 
     public string LoadAndGetRuntimeInfo()
     {
+        CallLog.Add(nameof(LoadAndGetRuntimeInfo));
         if (LoadRuntimeInfoHandler is not null)
         {
             return LoadRuntimeInfoHandler();
@@ -114,11 +120,23 @@ internal sealed class FakeVulkanProbeBackend : IWhisperVulkanProbeBackend
 
     public VulkanDeviceCheckResult CheckVulkanDevice()
     {
+        CallLog.Add(nameof(CheckVulkanDevice));
         if (CheckVulkanDeviceHandler is not null)
         {
             return CheckVulkanDeviceHandler();
         }
 
         return new VulkanDeviceCheckResult(HasHardwareGpu: true, DeviceName: "Synthetic Vulkan Adapter");
+    }
+
+    public VulkanBackendInitResult InitializeVulkanBackend()
+    {
+        CallLog.Add(nameof(InitializeVulkanBackend));
+        if (InitializeVulkanBackendHandler is not null)
+        {
+            return InitializeVulkanBackendHandler();
+        }
+
+        return new VulkanBackendInitResult(DeviceCount: 1, Initialized: true, DeviceDescription: "Synthetic GGML Vulkan Device");
     }
 }

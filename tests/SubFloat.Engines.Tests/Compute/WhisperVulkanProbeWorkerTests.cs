@@ -95,6 +95,76 @@ public sealed class WhisperVulkanProbeWorkerTests
     }
 
     [Fact]
+    public void Null_output_writer_throws_argument_null()
+    {
+        var backend = new FakeVulkanProbeBackend();
+
+        Assert.Throws<ArgumentNullException>(() => WhisperVulkanProbeWorker.Run(backend, null!));
+    }
+
+    [Fact]
+    public void Missing_vulkan_driver_dll_checked_before_whisper_load_returns_driver_missing()
+    {
+        var backend = new FakeVulkanProbeBackend
+        {
+            CheckVulkanDeviceHandler = () => throw new DllNotFoundException("vulkan-1.dll"),
+            LoadRuntimeInfoHandler = () => throw new InvalidOperationException("Whisper load must not run when vulkan-1.dll is missing."),
+        };
+        using var output = new StringWriter();
+
+        int exitCode = WhisperVulkanProbeWorker.Run(backend, output);
+
+        Assert.Equal(GpuProbeExitCodes.VulkanDriverMissing, exitCode);
+        Assert.Equal([nameof(IWhisperVulkanProbeBackend.CheckVulkanDevice)], backend.CallLog);
+        Assert.Contains("No Vulkan graphics driver is installed", GpuProbeExitCodes.Describe(exitCode), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Zero_ggml_vulkan_devices_returns_no_gpu_device()
+    {
+        var backend = new FakeVulkanProbeBackend
+        {
+            InitializeVulkanBackendHandler = () => new VulkanBackendInitResult(DeviceCount: 0, Initialized: false, DeviceDescription: null),
+        };
+        using var output = new StringWriter();
+
+        int exitCode = WhisperVulkanProbeWorker.Run(backend, output);
+
+        Assert.Equal(GpuProbeExitCodes.NoGpuDevice, exitCode);
+        Assert.Equal(string.Empty, output.ToString());
+    }
+
+    [Fact]
+    public void Null_ggml_vulkan_init_returns_library_load_failed()
+    {
+        var backend = new FakeVulkanProbeBackend
+        {
+            InitializeVulkanBackendHandler = () => new VulkanBackendInitResult(DeviceCount: 1, Initialized: false, DeviceDescription: null),
+        };
+        using var output = new StringWriter();
+
+        int exitCode = WhisperVulkanProbeWorker.Run(backend, output);
+
+        Assert.Equal(GpuProbeExitCodes.LibraryLoadFailed, exitCode);
+        Assert.Equal(string.Empty, output.ToString());
+    }
+
+    [Fact]
+    public void Throwing_ggml_vulkan_init_returns_probe_error()
+    {
+        var backend = new FakeVulkanProbeBackend
+        {
+            InitializeVulkanBackendHandler = () => throw new InvalidOperationException("pipeline compile failed"),
+        };
+        using var output = new StringWriter();
+
+        int exitCode = WhisperVulkanProbeWorker.Run(backend, output);
+
+        Assert.Equal(GpuProbeExitCodes.ProbeError, exitCode);
+        Assert.Equal(string.Empty, output.ToString());
+    }
+
+    [Fact]
     public void Clean_vulkan_probe_returns_zero_configures_vulkan_only_and_emits_summary()
     {
         var backend = new FakeVulkanProbeBackend();
@@ -104,6 +174,14 @@ public sealed class WhisperVulkanProbeWorkerTests
 
         Assert.Equal(GpuProbeExitCodes.Success, exitCode);
         Assert.Equal([RuntimeLibrary.Vulkan], backend.ConfiguredOrder);
-        Assert.Contains($"{GpuProbeOptions.SuccessLinePrefix}Vulkan (Synthetic Vulkan Adapter)", output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(
+            [
+                nameof(IWhisperVulkanProbeBackend.CheckVulkanDevice),
+                nameof(IWhisperVulkanProbeBackend.ConfigureBeforeFirstLoad),
+                nameof(IWhisperVulkanProbeBackend.LoadAndGetRuntimeInfo),
+                nameof(IWhisperVulkanProbeBackend.InitializeVulkanBackend),
+            ],
+            backend.CallLog);
+        Assert.Contains($"{GpuProbeOptions.SuccessLinePrefix}Vulkan (Synthetic GGML Vulkan Device)", output.ToString(), StringComparison.Ordinal);
     }
 }

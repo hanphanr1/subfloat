@@ -16,6 +16,7 @@ public static class GpuProbeExitCodes
     public const int NoGpuDevice = 13;
     public const int NativeRuntimeConflict = 14;
     public const int ProbeError = 15;
+    public const int VulkanDriverMissing = 16;
 
     public static bool IsKnownFailureCode(int exitCode)
         => exitCode is UnsupportedPlatform
@@ -23,7 +24,8 @@ public static class GpuProbeExitCodes
             or LibraryLoadFailed
             or NoGpuDevice
             or NativeRuntimeConflict
-            or ProbeError;
+            or ProbeError
+            or VulkanDriverMissing;
 
     public static string Describe(int exitCode) => exitCode switch
     {
@@ -34,6 +36,7 @@ public static class GpuProbeExitCodes
         NoGpuDevice => "No compatible Vulkan GPU device was found.",
         NativeRuntimeConflict => "Another Whisper native runtime was already loaded during probe.",
         ProbeError => "The GPU probe encountered an unexpected error.",
+        VulkanDriverMissing => "No Vulkan graphics driver is installed.",
         _ => FormatCrashDetail(exitCode),
     };
 

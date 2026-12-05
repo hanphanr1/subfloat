@@ -9,6 +9,9 @@ namespace SubFloat.Engines.Compute;
 /// <summary>Result of checking whether the host Vulkan loader exposes at least one non-CPU GPU adapter.</summary>
 public readonly record struct VulkanDeviceCheckResult(bool HasHardwareGpu, string? DeviceName);
 
+/// <summary>Result of initializing and releasing the native ggml Vulkan backend inside the isolated probe child.</summary>
+public readonly record struct VulkanBackendInitResult(int DeviceCount, bool Initialized, string? DeviceDescription);
+
 /// <summary>Testable seam for the in-process logic executed inside <c>SubFloat.exe --probe-gpu</c>.</summary>
 public interface IWhisperVulkanProbeBackend
 {
@@ -23,22 +26,26 @@ public interface IWhisperVulkanProbeBackend
     string LoadAndGetRuntimeInfo();
 
     VulkanDeviceCheckResult CheckVulkanDevice();
+
+    VulkanBackendInitResult InitializeVulkanBackend();
 }
 
 /// <summary>
 /// Entry point invoked by <c>SubFloat.exe --probe-gpu</c> inside an isolated child process.
-/// Loads the Whisper Vulkan native runtime exclusively (no silent CPU fallback) and verifies that a real
-/// non-CPU Vulkan adapter is present. If a broken driver crashes natively, the OS terminates this child
-/// process and the parent falls back to CPU safely.
+/// Verifies host Vulkan driver/device availability, loads the Whisper Vulkan native runtime exclusively
+/// (no silent CPU fallback), and exercises full ggml Vulkan backend initialization (<c>ggml_backend_vk_init</c>)
+/// before freeing it. If a broken driver crashes natively during device or shader-pipeline initialization,
+/// the OS terminates this child process and the parent falls back to CPU safely.
 /// </summary>
 public static class WhisperVulkanProbeWorker
 {
-    public static int Run(TextWriter? output = null)
+    public static int Run(TextWriter output)
         => Run(new DefaultWhisperVulkanProbeBackend(), output);
 
-    public static int Run(IWhisperVulkanProbeBackend backend, TextWriter? output = null)
+    public static int Run(IWhisperVulkanProbeBackend backend, TextWriter output)
     {
         ArgumentNullException.ThrowIfNull(backend);
+        ArgumentNullException.ThrowIfNull(output);
 
         if (!backend.IsPlatformSupported)
         {
@@ -53,6 +60,27 @@ public static class WhisperVulkanProbeWorker
         if (backend.LoadedLibrary is { } alreadyLoaded && alreadyLoaded != RuntimeLibrary.Vulkan)
         {
             return GpuProbeExitCodes.NativeRuntimeConflict;
+        }
+
+        // Check host vulkan-1.dll and physical adapters before invoking Whisper.net's native loader
+        // so a missing Vulkan graphics driver yields a clear message instead of a generic loader error.
+        VulkanDeviceCheckResult deviceCheck;
+        try
+        {
+            deviceCheck = backend.CheckVulkanDevice();
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
+        {
+            return GpuProbeExitCodes.VulkanDriverMissing;
+        }
+        catch (Exception)
+        {
+            return GpuProbeExitCodes.ProbeError;
+        }
+
+        if (!deviceCheck.HasHardwareGpu)
+        {
+            return GpuProbeExitCodes.NoGpuDevice;
         }
 
         if (backend.LoadedLibrary is null && !backend.ConfigureBeforeFirstLoad(WhisperComputePolicy.VulkanProbeOnlyOrder))
@@ -78,10 +106,11 @@ public static class WhisperVulkanProbeWorker
             return GpuProbeExitCodes.LibraryLoadFailed;
         }
 
-        VulkanDeviceCheckResult deviceCheck;
+        // Exercise real ggml Vulkan device creation and compute shader pipeline loading inside this isolated child.
+        VulkanBackendInitResult backendInit;
         try
         {
-            deviceCheck = backend.CheckVulkanDevice();
+            backendInit = backend.InitializeVulkanBackend();
         }
         catch (Exception ex) when (ex is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
         {
@@ -92,27 +121,42 @@ public static class WhisperVulkanProbeWorker
             return GpuProbeExitCodes.ProbeError;
         }
 
-        if (!deviceCheck.HasHardwareGpu)
+        if (backendInit.DeviceCount <= 0)
         {
             return GpuProbeExitCodes.NoGpuDevice;
         }
 
-        if (output is not null)
+        if (!backendInit.Initialized)
         {
-            string deviceSummary = GpuProbe.SanitizeText(deviceCheck.DeviceName, 80);
-            string payload = deviceSummary.Length > 0
-                ? $"Vulkan ({deviceSummary})"
-                : GpuProbeExitCodes.Describe(GpuProbeExitCodes.Success);
-
-            output.WriteLine($"{GpuProbeOptions.SuccessLinePrefix}{payload}");
+            return GpuProbeExitCodes.LibraryLoadFailed;
         }
 
+        string deviceSummary = GpuProbe.SanitizeText(
+            !string.IsNullOrWhiteSpace(backendInit.DeviceDescription)
+                ? backendInit.DeviceDescription
+                : deviceCheck.DeviceName,
+            80);
+
+        string payload = deviceSummary.Length > 0
+            ? $"Vulkan ({deviceSummary})"
+            : GpuProbeExitCodes.Describe(GpuProbeExitCodes.Success);
+
+        output.WriteLine($"{GpuProbeOptions.SuccessLinePrefix}{payload}");
         return GpuProbeExitCodes.Success;
     }
 
     private sealed class DefaultWhisperVulkanProbeBackend : IWhisperVulkanProbeBackend
     {
-        private readonly DefaultGpuEnvironment _environment = new();
+        private readonly string _baseDirectory;
+        private readonly DefaultGpuEnvironment _environment;
+
+        public DefaultWhisperVulkanProbeBackend(string? baseDirectory = null)
+        {
+            _baseDirectory = string.IsNullOrWhiteSpace(baseDirectory)
+                ? AppContext.BaseDirectory
+                : baseDirectory;
+            _environment = new DefaultGpuEnvironment(_baseDirectory);
+        }
 
         public bool IsPlatformSupported => _environment.IsPlatformSupported;
 
@@ -128,6 +172,122 @@ public static class WhisperVulkanProbeWorker
 
         public VulkanDeviceCheckResult CheckVulkanDevice()
             => WindowsVulkanDeviceProbe.ProbeHardwareDevice();
+
+        public VulkanBackendInitResult InitializeVulkanBackend()
+            => WindowsGgmlVulkanBackendProbe.InitializeAndFree(_baseDirectory);
+    }
+
+    /// <summary>
+    /// Initializes and immediately frees ggml's Vulkan backend (<c>ggml_backend_vk_init(0)</c>) inside the
+    /// isolated probe child process so Vulkan device creation, queue setup, and shader pipeline compilation
+    /// (<c>ggml_vk_load_shaders</c>) are proven crash-free before the main process ever enables GPU.
+    /// </summary>
+    private static class WindowsGgmlVulkanBackendProbe
+    {
+        private const int DescriptionBufferBytes = 256;
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int GgmlBackendVkGetDeviceCountDelegate();
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate nint GgmlBackendVkInitDelegate(nuint devNum);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void GgmlBackendVkGetDeviceDescriptionDelegate(int device, nint description, nuint descriptionSize);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void GgmlBackendFreeDelegate(nint backend);
+
+        public static VulkanBackendInitResult InitializeAndFree(string baseDirectory)
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return new VulkanBackendInitResult(DeviceCount: 0, Initialized: false, DeviceDescription: null);
+            }
+
+            string vulkanDir = VulkanRuntimeLocator.GetWindowsVulkanDirectory(baseDirectory);
+            string ggmlVulkanPath = Path.Combine(vulkanDir, "ggml-vulkan-whisper.dll");
+            string ggmlBasePath = Path.Combine(vulkanDir, "ggml-base-whisper.dll");
+
+            if (!NativeLibrary.TryLoad(ggmlBasePath, out nint baseHandle))
+            {
+                throw new DllNotFoundException("ggml-base-whisper.dll could not be loaded.");
+            }
+
+            try
+            {
+                if (!NativeLibrary.TryLoad(ggmlVulkanPath, out nint vulkanBackendHandle))
+                {
+                    throw new DllNotFoundException("ggml-vulkan-whisper.dll could not be loaded.");
+                }
+
+                try
+                {
+                    if (!NativeLibrary.TryGetExport(vulkanBackendHandle, "ggml_backend_vk_get_device_count", out nint getCountPtr)
+                        || !NativeLibrary.TryGetExport(vulkanBackendHandle, "ggml_backend_vk_init", out nint initPtr)
+                        || !NativeLibrary.TryGetExport(baseHandle, "ggml_backend_free", out nint freePtr))
+                    {
+                        throw new EntryPointNotFoundException("Required ggml Vulkan backend exports were not found.");
+                    }
+
+                    bool hasDescription = NativeLibrary.TryGetExport(
+                        vulkanBackendHandle,
+                        "ggml_backend_vk_get_device_description",
+                        out nint getDescPtr);
+
+                    var getDeviceCount = Marshal.GetDelegateForFunctionPointer<GgmlBackendVkGetDeviceCountDelegate>(getCountPtr);
+                    var vkInit = Marshal.GetDelegateForFunctionPointer<GgmlBackendVkInitDelegate>(initPtr);
+                    var backendFree = Marshal.GetDelegateForFunctionPointer<GgmlBackendFreeDelegate>(freePtr);
+
+                    int deviceCount = getDeviceCount();
+                    if (deviceCount <= 0)
+                    {
+                        return new VulkanBackendInitResult(DeviceCount: 0, Initialized: false, DeviceDescription: null);
+                    }
+
+                    nint backend = vkInit(0);
+                    if (backend == 0)
+                    {
+                        return new VulkanBackendInitResult(DeviceCount: deviceCount, Initialized: false, DeviceDescription: null);
+                    }
+
+                    try
+                    {
+                        string? description = null;
+                        if (hasDescription)
+                        {
+                            var getDescription = Marshal.GetDelegateForFunctionPointer<GgmlBackendVkGetDeviceDescriptionDelegate>(getDescPtr);
+                            byte[] buffer = new byte[DescriptionBufferBytes];
+                            GCHandle pin = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+                            try
+                            {
+                                getDescription(0, pin.AddrOfPinnedObject(), (nuint)buffer.Length);
+                            }
+                            finally
+                            {
+                                pin.Free();
+                            }
+
+                            description = ReadUtf8Z(buffer);
+                        }
+
+                        return new VulkanBackendInitResult(DeviceCount: deviceCount, Initialized: true, DeviceDescription: description);
+                    }
+                    finally
+                    {
+                        backendFree(backend);
+                    }
+                }
+                finally
+                {
+                    NativeLibrary.Free(vulkanBackendHandle);
+                }
+            }
+            finally
+            {
+                NativeLibrary.Free(baseHandle);
+            }
+        }
     }
 
     /// <summary>
@@ -270,13 +430,6 @@ public static class WhisperVulkanProbeWorker
             }
         }
 
-        private static string ReadUtf8Z(ReadOnlySpan<byte> bytes)
-        {
-            int nul = bytes.IndexOf((byte)0);
-            ReadOnlySpan<byte> slice = nul >= 0 ? bytes[..nul] : bytes;
-            return slice.IsEmpty ? string.Empty : Encoding.UTF8.GetString(slice);
-        }
-
         [StructLayout(LayoutKind.Sequential)]
         private struct VkInstanceCreateInfo
         {
@@ -289,5 +442,12 @@ public static class WhisperVulkanProbeWorker
             public uint EnabledExtensionCount;
             public nint EnabledExtensionNames;
         }
+    }
+
+    private static string ReadUtf8Z(ReadOnlySpan<byte> bytes)
+    {
+        int nul = bytes.IndexOf((byte)0);
+        ReadOnlySpan<byte> slice = nul >= 0 ? bytes[..nul] : bytes;
+        return slice.IsEmpty ? string.Empty : Encoding.UTF8.GetString(slice);
     }
 }

@@ -60,12 +60,44 @@ public sealed class GpuProbeTests
     }
 
     [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   \r\n  ")]
+    [InlineData("{\"result\":\"Unknown\",\"detail\":\"no GPU runtime in this build\"}")]
+    [InlineData("SUBFLOAT_GPU_PROBE_OK:   ")]
+    [InlineData("SUBFLOAT_GPU_PROBE_OK:\x07\t")]
+    public async Task Exit_zero_without_valid_success_marker_returns_failed_and_never_passes(string? stdout)
+    {
+        var time = new FakeTimeProvider();
+        var runner = new FakeGpuProbeProcessRunner((_, _) =>
+            Task.FromResult(new GpuProbeProcessResult(
+                GpuProbeExitCodes.Success,
+                StandardOutput: stdout)));
+
+        var probe = new GpuProbe(
+            runner,
+            new GpuProbeOptions { ExecutablePath = "SubFloat.exe" },
+            time);
+
+        GpuProbeOutcome outcome = await probe.RunAsync(TestContext.Current.CancellationToken);
+
+        Assert.False(outcome.Passed);
+        Assert.Equal(GpuProbeOutcomeKind.Failed, outcome.Kind);
+        Assert.Equal(GpuProbeExitCodes.Success, outcome.ExitCode);
+        Assert.Contains("did not confirm", outcome.Detail, StringComparison.OrdinalIgnoreCase);
+
+        GpuProbeRecord record = outcome.ToRecord("v1:fp");
+        Assert.Equal(GpuProbeResult.Failed, record.Result);
+    }
+
+    [Theory]
     [InlineData(GpuProbeExitCodes.UnsupportedPlatform)]
     [InlineData(GpuProbeExitCodes.RuntimeMissing)]
     [InlineData(GpuProbeExitCodes.LibraryLoadFailed)]
     [InlineData(GpuProbeExitCodes.NoGpuDevice)]
     [InlineData(GpuProbeExitCodes.NativeRuntimeConflict)]
     [InlineData(GpuProbeExitCodes.ProbeError)]
+    [InlineData(GpuProbeExitCodes.VulkanDriverMissing)]
     public async Task Known_non_zero_exit_codes_return_failed_without_leaking_stderr(int exitCode)
     {
         var time = new FakeTimeProvider();
@@ -231,5 +263,34 @@ public sealed class GpuProbeTests
         GpuProbeOutcome timedOut = await realProbe.RunAsync(testCts.Token);
         Assert.Equal(GpuProbeOutcomeKind.TimedOut, timedOut.Kind);
         Assert.False(timedOut.Passed);
+    }
+
+    [Fact]
+    public async Task Real_process_runner_bounds_post_exit_pipe_reads_when_grandchild_holds_pipes_open()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var testCts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        testCts.CancelAfter(TimeSpan.FromSeconds(15));
+
+        var runner = new ProcessGpuProbeRunner();
+        var probe = new GpuProbe(
+            runner,
+            new GpuProbeOptions
+            {
+                ExecutablePath = "/bin/sh",
+                Arguments = ["-c", "sleep 30 & exit 0"],
+                Timeout = TimeSpan.FromMilliseconds(200),
+            },
+            TimeProvider.System);
+
+        GpuProbeOutcome outcome = await probe.RunAsync(testCts.Token);
+
+        Assert.Equal(GpuProbeOutcomeKind.TimedOut, outcome.Kind);
+        Assert.False(outcome.Passed);
+        Assert.Equal(GpuProbeResult.Failed, outcome.ToRecord("v1:fp").Result);
     }
 }

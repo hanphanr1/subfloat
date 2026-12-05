@@ -91,11 +91,20 @@ public sealed class GpuProbe : IGpuProbe
 
         if (result.ExitCode == GpuProbeExitCodes.Success)
         {
-            string summary = ExtractSuccessDetail(result.StandardOutput, _options.MaxDetailLength);
+            if (TryExtractSuccessDetail(result.StandardOutput, _options.MaxDetailLength, out string summary))
+            {
+                return new GpuProbeOutcome(
+                    GpuProbeOutcomeKind.Passed,
+                    ExitCode: GpuProbeExitCodes.Success,
+                    Detail: summary,
+                    ProbedAt: probedAt,
+                    Duration: duration);
+            }
+
             return new GpuProbeOutcome(
-                GpuProbeOutcomeKind.Passed,
+                GpuProbeOutcomeKind.Failed,
                 ExitCode: GpuProbeExitCodes.Success,
-                Detail: summary,
+                Detail: "GPU probe did not confirm a Vulkan device.",
                 ProbedAt: probedAt,
                 Duration: duration);
         }
@@ -164,7 +173,7 @@ public sealed class GpuProbe : IGpuProbe
         return sb.ToString();
     }
 
-    private static string ExtractSuccessDetail(string? stdout, int maxLength)
+    private static bool TryExtractSuccessDetail(string? stdout, int maxLength, out string detail)
     {
         if (!string.IsNullOrWhiteSpace(stdout))
         {
@@ -182,13 +191,15 @@ public sealed class GpuProbe : IGpuProbe
                     string sanitized = SanitizeText(rawPayload, maxLength);
                     if (sanitized.Length > 0)
                     {
-                        return sanitized;
+                        detail = sanitized;
+                        return true;
                     }
                 }
             }
         }
 
-        return GpuProbeExitCodes.Describe(GpuProbeExitCodes.Success);
+        detail = string.Empty;
+        return false;
     }
 
     private static string FormatTimeoutDetail(TimeSpan timeout)
