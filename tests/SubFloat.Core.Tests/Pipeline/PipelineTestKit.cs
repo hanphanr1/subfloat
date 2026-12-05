@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
@@ -181,6 +182,39 @@ internal static class Speech
     {
         source.Push(Tone(1_000, amplitude));
         source.Push(Silence(600));
+    }
+}
+
+/// <summary>Bounded waits for conditions that no event announces.</summary>
+internal static class Wait
+{
+    public static void Until(Func<bool> condition, string because) =>
+        Assert.True(SpinWait.SpinUntil(condition, PipelineProbe.Timeout), because);
+}
+
+/// <summary>Hand-built WAVE files, including headers no writer would produce.</summary>
+internal static class WavBytes
+{
+    /// <summary>A canonical 44-byte PCM16 header followed by <paramref name="dataBytes"/> zero bytes.</summary>
+    public static byte[] Pcm16(int sampleRate, int channels, int dataBytes = 0)
+    {
+        int blockSize = channels * 2;
+        byte[] bytes = new byte[44 + dataBytes];
+        var span = bytes.AsSpan();
+        "RIFF"u8.CopyTo(span);
+        BinaryPrimitives.WriteUInt32LittleEndian(span[4..], (uint)(36 + dataBytes));
+        "WAVE"u8.CopyTo(span[8..]);
+        "fmt "u8.CopyTo(span[12..]);
+        BinaryPrimitives.WriteUInt32LittleEndian(span[16..], 16);
+        BinaryPrimitives.WriteUInt16LittleEndian(span[20..], 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(span[22..], (ushort)channels);
+        BinaryPrimitives.WriteUInt32LittleEndian(span[24..], (uint)sampleRate);
+        BinaryPrimitives.WriteUInt32LittleEndian(span[28..], (uint)((long)sampleRate * blockSize));
+        BinaryPrimitives.WriteUInt16LittleEndian(span[32..], (ushort)blockSize);
+        BinaryPrimitives.WriteUInt16LittleEndian(span[34..], 16);
+        "data"u8.CopyTo(span[36..]);
+        BinaryPrimitives.WriteUInt32LittleEndian(span[40..], (uint)dataBytes);
+        return bytes;
     }
 }
 

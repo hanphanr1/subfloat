@@ -483,7 +483,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
         }
     }
 
-    private void Track(Task drain)
+    internal void Track(Task drain)
     {
         lock (drainGate)
         {

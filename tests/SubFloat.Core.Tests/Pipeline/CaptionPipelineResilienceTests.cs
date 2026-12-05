@@ -1,0 +1,310 @@
+using System.Text;
+using SubFloat.Core.Captions.Presentation;
+using SubFloat.Core.History;
+using SubFloat.Core.Pipeline;
+using SubFloat.Core.Settings;
+using SubFloat.Core.Tests.Settings;
+using SubFloat.Core.Translation.Primitives;
+using Xunit;
+
+namespace SubFloat.Core.Tests.Pipeline;
+
+/// <summary>Overload, hostile input and disposal races.</summary>
+public sealed class CaptionPipelineResilienceTests
+{
+    private const int UtteranceFrames = 80;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_terminal_source_notice_survives_a_full_notification_queue(bool fail)
+    {
+        var clock = new PipelineClock();
+        var source = new FakeAudioSource();
+        await using var pipeline = new CaptionPipeline(new ScriptedTranscriber(), clock);
+        using var gate = new ManualResetEventSlim();
+        BlockFirstListening(pipeline, gate);
+
+        await pipeline.StartAsync(source);
+        OverflowNotices(pipeline, source, extra: 4);
+        if (fail)
+        {
+            source.Fail(new IOException("device removed"));
+        }
+        else
+        {
+            source.End();
+        }
+
+        Wait.Until(() => pipeline.RunningLoops == 0, "Both loops exit once the source fails or ends.");
+        gate.Set();
+        await pipeline.WhenNoticesAppliedAsync().WaitAsync(PipelineProbe.Timeout, TestContext.Current.CancellationToken);
+
+        var expected = fail
+            ? new CaptionPipelineState(CaptionPipelineStatus.Error, CaptionPipelineError.SourceFailed)
+            : new CaptionPipelineState(CaptionPipelineStatus.SourceEnded);
+        Assert.Equal(expected, pipeline.State);
+        Assert.True(pipeline.GetMetrics().DroppedNotices > 0);
+    }
+
+    [Fact]
+    public async Task Under_notice_pressure_disposable_notices_are_shed_before_finals()
+    {
+        using var folder = new TempDirectory();
+        var clock = new PipelineClock();
+        int written = 0;
+        var history = new HistoryStore(folder.Path, clock)
+        {
+            WriterStreamWrapper = inner => new HookStream(inner, bytes =>
+                Interlocked.Add(ref written, Occurrences(Encoding.UTF8.GetString(bytes), ScriptedTranscriber.QuietText))),
+        };
+        var source = new FakeAudioSource();
+        await using var pipeline = new CaptionPipeline(new ScriptedTranscriber(), clock, history: history);
+        using var gate = new ManualResetEventSlim();
+        BlockFirstListening(pipeline, gate);
+
+        await pipeline.StartAsync(source);
+        int utterances = OverflowNotices(pipeline, source, extra: 8);
+        long dropped = pipeline.GetMetrics().DroppedNotices;
+        gate.Set();
+
+        Wait.Until(() => Volatile.Read(ref written) >= utterances, "Every final reaches history.");
+        await pipeline.StopAsync();
+        var entries = history.ReadEntries(Assert.Single(history.ListSessions()).Id).ToArray();
+        Assert.Equal(utterances, entries.Length);
+        Assert.True(dropped > 0, "Disposable notices were shed and counted.");
+    }
+
+    [Theory]
+    [InlineData(500_000)]
+    [InlineData(30_000_000)]
+    public async Task A_wav_rate_the_pipeline_cannot_resample_maps_to_source_unreadable(int sampleRate)
+    {
+        using var folder = new TempDirectory();
+        string path = folder.Combine("rate.wav");
+        await File.WriteAllBytesAsync(path, WavBytes.Pcm16(sampleRate, 1, 4_000), TestContext.Current.CancellationToken);
+        var clock = new PipelineClock();
+        await using var source = new FileAudioSource(path, clock, double.PositiveInfinity);
+        await using var pipeline = new CaptionPipeline(new ScriptedTranscriber(), clock);
+        using var probe = new PipelineProbe(pipeline);
+
+        await pipeline.StartAsync(source);
+        var error = await probe.StatusAsync(CaptionPipelineStatus.Error);
+        Assert.Equal(CaptionPipelineError.SourceUnreadable, error.Error);
+    }
+
+    [Fact]
+    public async Task A_second_dispose_waits_for_a_disposal_started_inside_a_state_callback()
+    {
+        var clock = new PipelineClock();
+        var source = new FakeAudioSource();
+        var pipeline = new CaptionPipeline(new ScriptedTranscriber(), clock);
+        var token = TestContext.Current.CancellationToken;
+        using var gate = new ManualResetEventSlim();
+        var disposing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        pipeline.StateChanged += state =>
+        {
+            if (state.Status == CaptionPipelineStatus.Listening && !disposing.Task.IsCompleted)
+            {
+                pipeline.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                disposing.TrySetResult();
+                gate.Wait(PipelineProbe.Timeout);
+            }
+        };
+
+        await pipeline.StartAsync(source);
+        source.Push(Speech.Tone(500));
+        await disposing.Task.WaitAsync(PipelineProbe.Timeout, token);
+
+        var second = Task.Run(async () =>
+        {
+            await pipeline.DisposeAsync();
+            return pipeline.State.Status;
+        }, token);
+
+        // The handler still holds the worker, so disposal cannot have finished yet.
+        bool returnedEarly = await Task.WhenAny(second, Task.Delay(100, token)) == second;
+        gate.Set();
+        var statusAtReturn = await second.WaitAsync(PipelineProbe.Timeout, token);
+
+        Assert.False(returnedEarly, "A second DisposeAsync returned while the first disposal was still running.");
+        Assert.Equal(CaptionPipelineStatus.Stopped, statusAtReturn);
+        Assert.Throws<ObjectDisposedException>(() => pipeline.Presenter.SetMode(CaptionMode.Source));
+    }
+
+    [Fact]
+    public async Task Concurrent_disposals_all_return_after_disposal_completes()
+    {
+        var clock = new PipelineClock();
+        var source = new FakeAudioSource();
+        var pipeline = new CaptionPipeline(new ScriptedTranscriber(), clock);
+        await pipeline.StartAsync(source);
+        var token = TestContext.Current.CancellationToken;
+
+        var disposals = Enumerable.Range(0, 4).Select(_ => Task.Run(async () =>
+        {
+            await pipeline.DisposeAsync();
+            return pipeline.State.Status;
+        }, token)).ToArray();
+
+        var statuses = await Task.WhenAll(disposals).WaitAsync(PipelineProbe.Timeout, token);
+        Assert.All(statuses, status => Assert.Equal(CaptionPipelineStatus.Stopped, status));
+        Assert.Throws<ObjectDisposedException>(() => pipeline.Presenter.SetMode(CaptionMode.Source));
+    }
+
+    [Fact]
+    public async Task A_failed_history_start_stays_reported_until_a_later_run_starts_history()
+    {
+        using var folder = new TempDirectory();
+        var clock = new PipelineClock();
+        var faults = new FaultSwitch { Failing = true };
+        var history = new HistoryStore(folder.Path, clock)
+        {
+            WriterStreamWrapper = inner => faults.Failing ? throw new IOException("disk full") : inner,
+        };
+        var source = new FakeAudioSource();
+        await using var pipeline = new CaptionPipeline(new ScriptedTranscriber(), clock, history: history);
+        using var probe = new PipelineProbe(pipeline);
+
+        await pipeline.StartAsync(source);
+        var failed = new CaptionPipelineState(CaptionPipelineStatus.Error, CaptionPipelineError.HistoryFailed);
+        Assert.Equal(failed, pipeline.State);
+
+        // A swap while the disk still fails keeps reporting it instead of silently dropping history.
+        await pipeline.SwapSourceAsync(new FakeAudioSource());
+        Assert.Equal(failed, pipeline.State);
+
+        faults.Failing = false;
+        await pipeline.PauseAsync();
+        var resumed = new FakeAudioSource();
+        await pipeline.SwapSourceAsync(resumed);
+        await pipeline.ResumeAsync();
+        Assert.Equal(new CaptionPipelineState(CaptionPipelineStatus.Silence), pipeline.State);
+
+        Speech.Utterance(resumed);
+        await probe.SnapshotAsync(PipelineProbe.IsFinal(ScriptedTranscriber.QuietText));
+        await pipeline.StopAsync();
+        Assert.Contains(history.ListSessions().SelectMany(session => history.ReadEntries(session.Id)),
+            entry => entry.SourceText == ScriptedTranscriber.QuietText);
+    }
+
+    [Fact]
+    public void Options_from_settings_trim_the_target_and_map_only_known_providers()
+    {
+        var settings = new AppSettings();
+        settings.Languages.Target = " en ";
+        Assert.Equal("en", CaptionPipelineOptions.FromSettings(settings).TargetLanguage);
+
+        settings.Translation.Provider = (TranslationProvider)42;
+        settings.Translation.ConsentGiven = true;
+        settings.Translation.Endpoint.BaseUrl = "http://127.0.0.1:11434";
+        Assert.Null(CaptionPipelineOptions.FromSettings(settings).Translator);
+
+        settings.Translation.Provider = TranslationProvider.OpenAiCompatible;
+        Assert.Equal(TranslatorKind.Remote, CaptionPipelineOptions.FromSettings(settings).Translator);
+    }
+
+    [Fact]
+    public async Task Later_partials_of_a_segment_are_not_counted_as_ignored_latency_events()
+    {
+        var clock = new PipelineClock();
+        var source = new FakeAudioSource();
+        await using var pipeline = new CaptionPipeline(new ScriptedTranscriber(), clock,
+            localTranslator: new FakeTranslator(timeProvider: clock));
+        using var probe = new PipelineProbe(pipeline);
+
+        await pipeline.StartAsync(source);
+        source.Push(Speech.Tone(1_000));
+        await probe.SourceAsync(ScriptedTranscriber.QuietText);
+        int mark = probe.SnapshotCount;
+        source.Push(Speech.Tone(500));
+        clock.AdvanceMs(500); // A second partial decode commits the words.
+        await probe.SnapshotAsync(snapshot => snapshot.SourceLines.Any(line =>
+            line.CommittedText.SequenceEqual(ScriptedTranscriber.QuietText)), mark);
+        source.Push(Speech.Silence(600));
+
+        // Only the final is translated, so its translation means every earlier notice was applied.
+        await probe.TranslationAsync("[vi] " + ScriptedTranscriber.QuietText);
+        await pipeline.WhenNoticesAppliedAsync();
+
+        var latency = pipeline.GetMetrics().Latency;
+        Assert.Equal(1, latency.OnsetToFirstPartial.TotalSampleCount);
+        Assert.Equal(1, latency.OnsetToFinal.TotalSampleCount);
+        Assert.Equal(1, latency.OnsetToTranslation.TotalSampleCount);
+        Assert.Equal(0, latency.IgnoredEventCount);
+    }
+
+    [Fact]
+    public async Task The_provider_drain_never_faults_even_when_a_tracked_drain_does()
+    {
+        await using var pipeline = new CaptionPipeline(new ScriptedTranscriber(), new PipelineClock());
+        var drain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        pipeline.Track(drain.Task);
+
+        var drained = pipeline.WhenProviderCallsDrained();
+        drain.SetException(new InvalidOperationException("engine disposal failed"));
+        await drained.WaitAsync(PipelineProbe.Timeout, TestContext.Current.CancellationToken);
+        Assert.True(drained.IsCompletedSuccessfully);
+    }
+
+    /// <summary>Blocks the notification worker inside the first Listening state callback until the gate opens.</summary>
+    private static void BlockFirstListening(CaptionPipeline pipeline, ManualResetEventSlim gate)
+    {
+        int blocked = 0;
+        pipeline.StateChanged += state =>
+        {
+            if (state.Status == CaptionPipelineStatus.Listening && Interlocked.Exchange(ref blocked, 1) == 0)
+            {
+                gate.Wait(PipelineProbe.Timeout);
+            }
+        };
+    }
+
+    /// <summary>
+    /// Feeds whole utterances, each fully segmented before the next so no audio is dropped, until the blocked worker's
+    /// queue overflows, then <paramref name="extra"/> more. Returns the number of utterances.
+    /// </summary>
+    private static int OverflowNotices(CaptionPipeline pipeline, FakeAudioSource source, int extra)
+    {
+        int utterances = 0;
+        int remaining = extra;
+        while (remaining > 0)
+        {
+            Assert.True(utterances < 400, "The notification queue never overflowed.");
+            Speech.Utterance(source);
+            utterances++;
+            long expected = (long)utterances * UtteranceFrames;
+            Wait.Until(() => pipeline.GetMetrics().ProcessedAudioFrames >= expected, "The utterance is segmented.");
+            if (pipeline.GetMetrics().DroppedNotices > 0)
+            {
+                remaining--;
+            }
+        }
+
+        Assert.Equal(0, pipeline.GetMetrics().DroppedAudioFrames);
+        return utterances;
+    }
+
+    private static int Occurrences(string text, string value)
+    {
+        int count = 0;
+        for (int index = text.IndexOf(value, StringComparison.Ordinal); index >= 0;
+             index = text.IndexOf(value, index + value.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
+    }
+
+    private sealed class FaultSwitch
+    {
+        private volatile bool failing;
+
+        public bool Failing
+        {
+            get => failing;
+            set => failing = value;
+        }
+    }
+}

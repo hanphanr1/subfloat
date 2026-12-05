@@ -162,6 +162,133 @@ public sealed class FileAudioSourceTests
         Assert.Throws<ArgumentNullException>(() => new FileAudioSource("a.wav", null!));
     }
 
+    [Theory]
+    [InlineData(1e-20)]
+    [InlineData(1e-9)]
+    public void A_speed_too_slow_for_the_pacing_timer_is_rejected_by_the_constructor(double speed)
+    {
+        var clock = new PipelineClock();
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() => new FileAudioSource("a.wav", clock, speed));
+        Assert.Equal("speed", error.ParamName);
+    }
+
+    [Theory]
+    [InlineData(30_000_000, 1)]
+    [InlineData(21_474_836, 8)]
+    [InlineData(500_000, 1)]
+    public async Task A_rate_the_resampler_cannot_take_fails_as_malformed_and_releases_the_file(int sampleRate, int channels)
+    {
+        using var folder = new TempDirectory();
+        string path = folder.Combine("hostile.wav");
+        await File.WriteAllBytesAsync(path, WavBytes.Pcm16(sampleRate, channels), TestContext.Current.CancellationToken);
+        await using var source = new FileAudioSource(path, new PipelineClock(), double.PositiveInfinity);
+        var token = TestContext.Current.CancellationToken;
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var frames = source.ReadFramesAsync(token).GetAsyncEnumerator(token);
+        var first = frames.MoveNextAsync();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        await Assert.ThrowsAsync<WavFormatException>(async () => await first);
+        await frames.DisposeAsync();
+        Assert.True(allocated < MaxOpenBytes, $"Opening a 44-byte file allocated {allocated} bytes.");
+        AssertReleased(path);
+    }
+
+    [Fact]
+    public async Task The_largest_supported_format_opens_within_a_small_memory_bound()
+    {
+        using var folder = new TempDirectory();
+        string path = folder.Combine("wide.wav");
+        await File.WriteAllBytesAsync(path, WavBytes.Pcm16(384_000, 8, 384_000 * 8 * 2 / 5), TestContext.Current.CancellationToken);
+        var clock = new PipelineClock();
+        await using var source = new FileAudioSource(path, clock);
+        var token = TestContext.Current.CancellationToken;
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        await using var frames = source.ReadFramesAsync(token).GetAsyncEnumerator(token);
+        var first = frames.MoveNextAsync();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.True(await first);
+        Assert.True(allocated < MaxOpenBytes, $"Opening a 384 kHz 8-channel file allocated {allocated} bytes.");
+        Assert.InRange(frames.Current.Samples.Length, 8, MaxOpenBytes / sizeof(float));
+
+        // A shorter block is paced by its own duration, so playback stays real time.
+        int blockFrames = frames.Current.FrameCount;
+        Assert.True(blockFrames < 38_400, "The block is capped below 100 ms of this format.");
+        var period = TimeSpan.FromTicks(blockFrames * TimeSpan.TicksPerSecond / 384_000);
+        var next = frames.MoveNextAsync();
+        clock.Advance(period - TimeSpan.FromTicks(1));
+        Assert.False(next.IsCompleted);
+        clock.Advance(TimeSpan.FromTicks(1));
+        Assert.True(await next.AsTask().WaitAsync(PipelineProbe.Timeout, token));
+        Assert.Equal(blockFrames, frames.Current.StartSample);
+    }
+
+    [Fact]
+    public async Task A_very_low_rate_file_still_yields_all_of_its_frames()
+    {
+        using var folder = new TempDirectory();
+        var format = new AudioFormat(8, 1);
+        float[] samples = [0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.75f];
+        string path = Write(folder, format, samples);
+        await using var source = new FileAudioSource(path, new PipelineClock(), double.PositiveInfinity);
+
+        var read = new List<float>();
+        await foreach (var frame in source.ReadFramesAsync(TestContext.Current.CancellationToken))
+        {
+            Assert.InRange(frame.FrameCount, 1, 8);
+            read.AddRange(frame.Samples.ToArray());
+        }
+
+        Assert.Equal(samples, read);
+    }
+
+    [Fact]
+    public async Task A_read_failure_closes_the_file_and_later_reads_fail_the_same_way()
+    {
+        using var folder = new TempDirectory();
+        string path = Write(folder, AudioFormat.Caption, Speech.Tone(1_000));
+        await using var source = new FileAudioSource(path, new PipelineClock(), double.PositiveInfinity);
+        var token = TestContext.Current.CancellationToken;
+
+        await using (var frames = source.ReadFramesAsync(token).GetAsyncEnumerator(token))
+        {
+            Assert.True(await frames.MoveNextAsync());
+
+            // Another writer truncates the file while it plays.
+            using (var writer = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+            {
+                writer.SetLength(44 + 8_000);
+            }
+
+            await Assert.ThrowsAsync<WavFormatException>(async () =>
+            {
+                while (await frames.MoveNextAsync())
+                {
+                }
+            });
+        }
+
+        AssertReleased(path);
+        await Assert.ThrowsAsync<WavFormatException>(async () =>
+        {
+            await foreach (var _ in source.ReadFramesAsync(token))
+            {
+            }
+        });
+    }
+
+    /// <summary>One capped block buffer plus the 16 KiB file buffer and small objects.</summary>
+    private const int MaxOpenBytes = 256 * 1024;
+
+    private static void AssertReleased(string path)
+    {
+        // The source opens with FileShare.Read; exclusive access proves its handle is closed.
+        using var exclusive = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    }
+
     private static string Write(TempDirectory folder, AudioFormat format, float[] samples)
     {
         string path = folder.Combine("input.wav");
