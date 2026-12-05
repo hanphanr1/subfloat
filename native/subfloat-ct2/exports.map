@@ -1,0 +1,6 @@
+{
+  global:
+    sf_ct2_*;
+  local:
+    *;
+};
