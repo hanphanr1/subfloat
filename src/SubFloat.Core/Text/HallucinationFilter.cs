@@ -242,10 +242,19 @@ public sealed class HallucinationFilter
                 return true;
             }
 
-            if (runLength >= partialSingleThreshold && coverage < coverageThreshold && partialCandidate is null)
+            if (runLength >= partialSingleThreshold && partialCandidate is null)
             {
+                int keepEnd = units[index].RawIndex;
+                // A repeated grapheme attached to the end of speech may be only part of a word.
+                // Preserve a standalone occurrence set off by a space or punctuation.
+                if (isCharLang && runEnd == units.Count && index > 0
+                    && units[index].Unit.StartIndex == units[index - 1].Unit.StartIndex + units[index - 1].Unit.Length)
+                {
+                    keepEnd = units[index - 1].RawIndex;
+                }
+
                 partialCandidate = new LoopSpan(
-                    units[index].RawIndex,
+                    keepEnd,
                     units[runEnd - 1].RawIndex,
                     DropWholeSegment: false);
             }
@@ -268,6 +277,10 @@ public sealed class HallucinationFilter
                 wholeMinRepeats = isCharLang && n == 2
                     ? Math.Max(baseLowWholeMinRepeats, options.MinCharacterShortNgramRepeats)
                     : baseLowWholeMinRepeats;
+            }
+            else if (n >= 4)
+            {
+                wholeMinRepeats = baseLowWholeMinRepeats;
             }
             else
             {
@@ -303,7 +316,7 @@ public sealed class HallucinationFilter
                     cursor += n;
                 }
 
-                if (repeats >= minNeeded)
+                if (repeats >= minNeeded && !HasShorterPeriod(units, start, n))
                 {
                     int spanLength = repeats * n;
                     double coverage = (double)spanLength / units.Count;
@@ -313,7 +326,7 @@ public sealed class HallucinationFilter
                         return true;
                     }
 
-                    if (repeats >= partialMinRepeats && coverage < coverageThreshold && partialCandidate is null)
+                    if (repeats >= partialMinRepeats && partialCandidate is null)
                     {
                         partialCandidate = new LoopSpan(
                             units[start + n - 1].RawIndex,
@@ -411,6 +424,21 @@ public sealed class HallucinationFilter
         }
 
         return true;
+    }
+
+    // Apply thresholds to the shortest repeating phrase. For example, six copies of
+    // "thank you" should use the two-word threshold even though they contain three four-word blocks.
+    private static bool HasShorterPeriod(List<IndexedUnit> units, int start, int length)
+    {
+        for (int period = 2; period <= length / 2; period++)
+        {
+            if (length % period == 0 && RangesEquivalent(units, start, start + period, length - period))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool RangesEquivalent(List<IndexedUnit> units, int leftStart, int rightStart, int length)

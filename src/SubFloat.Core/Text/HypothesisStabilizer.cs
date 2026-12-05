@@ -14,14 +14,17 @@ public sealed record StabilizationResult(
 /// <remarks>
 /// This class is mutable and <b>not thread-safe</b>. Callers must serialise access to each instance
 /// and should not mutate <see cref="Language"/> concurrently or mid-segment.
+/// A revision inside the committed prefix pauses agreement until two consecutive hypotheses
+/// start with that prefix again or the segment is finalised. The streaming engine's 12-second
+/// soft commit bounds this pause within a segment.
 /// </remarks>
 public sealed class HypothesisStabilizer
 {
+    private const int MaxAlignmentCells = 1_000_000;
+
     private readonly bool ignoreDiacritics;
     private readonly List<TextUnit> committedUnits = new();
-    private IReadOnlyList<TextUnit>? previousUnits;
-    private int previousAnchorEnd = -1;
-    private int expectedAnchorEnd;
+    private IReadOnlyList<TextUnit> previousUnits = Array.Empty<TextUnit>();
 
     public HypothesisStabilizer(string? language = null, bool ignoreDiacritics = false)
     {
@@ -34,137 +37,64 @@ public sealed class HypothesisStabilizer
 
     public string CommittedText { get; private set; } = string.Empty;
 
+    /// <summary>
+    /// Committed tokens. Use <see cref="CommittedText"/> for display because these tokens can
+    /// come from hypotheses with different source offsets.
+    /// </summary>
     public IReadOnlyList<TextUnit> CommittedUnits => committedUnits;
 
     /// <summary>Incorporates a new partial ASR hypothesis using LocalAgreement-2.</summary>
     public StabilizationResult Update(string? hypothesis, string? language = null)
     {
         string? effectiveLanguage = language ?? Language;
-        bool isCharLang = TextUnits.IsCharacterLanguage(effectiveLanguage);
-        string cleaned = TextNormalizer.Normalize(hypothesis);
-        IReadOnlyList<TextUnit> currentUnits = TextUnits.Tokenize(cleaned, effectiveLanguage);
-
-        if (previousUnits is null)
+        IReadOnlyList<TextUnit> current = TextUnits.Tokenize(TextNormalizer.Normalize(hypothesis), effectiveLanguage);
+        int matchedPrefix = CommonPrefixLength(committedUnits, current);
+        int tailStart;
+        if (matchedPrefix == committedUnits.Count)
         {
-            previousUnits = currentUnits;
-            previousAnchorEnd = 0;
-            expectedAnchorEnd = 0;
-            string initialTail = TextUnits.JoinUnits(currentUnits, effectiveLanguage);
-            return new StabilizationResult(
-                CommittedText,
-                initialTail,
-                committedUnits.ToArray(),
-                currentUnits,
-                IsFinal: false);
-        }
-
-        int curAnchorEnd;
-        bool currentAnchored;
-        if (committedUnits.Count == 0)
-        {
-            curAnchorEnd = 0;
-            currentAnchored = true;
-        }
-        else
-        {
-            currentAnchored = TryFindCommittedAnchorEnd(
-                committedUnits,
-                currentUnits,
-                expectedAnchorEnd,
-                isCharLang,
-                out curAnchorEnd);
-        }
-
-        IReadOnlyList<TextUnit> tailUnits;
-        if (currentAnchored)
-        {
-            int agreedAfterCommitted = previousAnchorEnd >= 0
-                ? LongestCommonPrefixLength(
-                    previousUnits,
-                    previousAnchorEnd,
-                    currentUnits,
-                    curAnchorEnd,
-                    ignoreDiacritics)
-                : 0;
-
-            if (agreedAfterCommitted > 0)
+            int agreement = CommonPrefixLength(previousUnits, current);
+            if (agreement > committedUnits.Count)
             {
-                bool needsLeadingSpace = CommittedText.Length > 0 && (
-                    !isCharLang
-                    || (curAnchorEnd > 0
-                        && currentUnits[curAnchorEnd].StartIndex
-                            > currentUnits[curAnchorEnd - 1].StartIndex + currentUnits[curAnchorEnd - 1].Length));
-
-                var newlyCommitted = new List<TextUnit>(agreedAfterCommitted);
-                for (int i = curAnchorEnd; i < curAnchorEnd + agreedAfterCommitted; i++)
-                {
-                    TextUnit unit = currentUnits[i];
-                    committedUnits.Add(unit);
-                    newlyCommitted.Add(unit);
-                }
-
-                string addition = TextUnits.JoinUnits(newlyCommitted, effectiveLanguage);
-                if (addition.Length > 0)
-                {
-                    CommittedText = needsLeadingSpace
-                        ? string.Concat(CommittedText, " ", addition)
-                        : string.Concat(CommittedText, addition);
-                }
+                AppendCommitted(current, committedUnits.Count, agreement, effectiveLanguage);
             }
 
-            int newAnchorEnd = curAnchorEnd + agreedAfterCommitted;
-            tailUnits = newAnchorEnd < currentUnits.Count
-                ? SliceUnits(currentUnits, newAnchorEnd)
-                : Array.Empty<TextUnit>();
-
-            previousAnchorEnd = newAnchorEnd;
-            expectedAnchorEnd = newAnchorEnd;
+            tailStart = committedUnits.Count;
         }
         else
         {
-            // No anchor for the end of the committed prefix: hold off committing until an anchor
-            // reappears or Finalize is called, and compute a best-effort non-duplicating tail.
-            int tailStart = ComputeUnanchoredTailStart(committedUnits, currentUnits, expectedAnchorEnd, isCharLang);
-            tailUnits = tailStart < currentUnits.Count
-                ? SliceUnits(currentUnits, tailStart)
-                : Array.Empty<TextUnit>();
-
-            previousAnchorEnd = -1;
+            tailStart = FindRevisedTailStart(current, matchedPrefix);
         }
 
-        previousUnits = currentUnits;
-        string tailText = TextUnits.JoinUnits(tailUnits, effectiveLanguage);
-
-        return new StabilizationResult(
-            CommittedText,
-            tailText,
-            committedUnits.ToArray(),
-            tailUnits,
-            IsFinal: false);
+        previousUnits = current;
+        var tail = SliceUnits(current, tailStart, current.Count);
+        return new StabilizationResult(CommittedText, TextUnits.JoinUnits(tail, effectiveLanguage), committedUnits.ToArray(), tail);
     }
 
-    /// <summary>Produces a final segment result (allowing whole-segment revision) and resets state for the next segment.</summary>
+    /// <summary>Produces a final segment result and resets state for the next segment.</summary>
+    /// <remarks>
+    /// A final that starts with the committed prefix under normalised comparison uses the final
+    /// hypothesis's spelling and spacing. For a contradictory final, preserve the committed text
+    /// and append only a sound suffix identified by the same alignment as for a partial.
+    /// </remarks>
     public StabilizationResult Finalize(string? finalHypothesis = null, string? language = null)
     {
         string? effectiveLanguage = language ?? Language;
-        IReadOnlyList<TextUnit> finalUnits;
-        string finalText;
+        IReadOnlyList<TextUnit> finalUnits = finalHypothesis is null
+            ? previousUnits
+            : TextUnits.Tokenize(TextNormalizer.Normalize(finalHypothesis), effectiveLanguage);
 
-        if (finalHypothesis is not null)
+        int matchedPrefix = CommonPrefixLength(committedUnits, finalUnits);
+        string finalText;
+        if (matchedPrefix == committedUnits.Count)
         {
-            string cleaned = TextNormalizer.Normalize(finalHypothesis);
-            finalUnits = TextUnits.Tokenize(cleaned, effectiveLanguage);
-            finalText = TextUnits.JoinUnits(finalUnits, effectiveLanguage);
-        }
-        else if (previousUnits is not null)
-        {
-            finalUnits = previousUnits.ToArray();
             finalText = TextUnits.JoinUnits(finalUnits, effectiveLanguage);
         }
         else
         {
-            finalUnits = committedUnits.ToArray();
+            int tailStart = FindRevisedTailStart(finalUnits, matchedPrefix);
+            AppendCommitted(finalUnits, tailStart, finalUnits.Count, effectiveLanguage);
             finalText = CommittedText;
+            finalUnits = committedUnits.ToArray();
         }
 
         Reset();
@@ -176,190 +106,155 @@ public sealed class HypothesisStabilizer
     {
         committedUnits.Clear();
         CommittedText = string.Empty;
-        previousUnits = null;
-        previousAnchorEnd = -1;
-        expectedAnchorEnd = 0;
+        previousUnits = Array.Empty<TextUnit>();
     }
 
-    private static bool TryFindCommittedAnchorEnd(
-        IReadOnlyList<TextUnit> committed,
-        IReadOnlyList<TextUnit> units,
-        int expectedEnd,
-        bool isCharLang,
-        out int anchorEnd)
+    private int CommonPrefixLength(IReadOnlyList<TextUnit> left, IReadOnlyList<TextUnit> right)
     {
-        int committedCount = committed.Count;
-        if (committedCount == 0)
+        int limit = Math.Min(left.Count, right.Count);
+        int length = 0;
+        while (length < limit && Same(left[length], right[length]))
         {
-            anchorEnd = 0;
-            return true;
+            length++;
         }
 
-        if (units.Count == 0)
+        return length;
+    }
+
+    private int FindRevisedTailStart(IReadOnlyList<TextUnit> current, int matchedPrefix)
+    {
+        if (matchedPrefix == current.Count)
         {
-            anchorEnd = -1;
-            return false;
+            return current.Count;
         }
 
-        int center = expectedEnd > 0 ? expectedEnd : committedCount;
-        int maxAnchorLen = Math.Min(3, committedCount);
-        int multiUnitWindow = isCharLang ? 6 : 4;
-        int singleUnitWindow = isCharLang ? 4 : 3;
-
-        for (int anchorLen = maxAnchorLen; anchorLen >= 1; anchorLen--)
+        var (length, end) = FindLongestCommonSubsequenceEnd(current, matchedPrefix);
+        // A partial match can locate the boundary when one token was substituted or reordered
+        // within a region of the same length. The last committed token must still be present.
+        // A looser alignment can join two versions of a phrase, such as "half past five thirty".
+        bool sameSizeRevision = length == committedUnits.Count - 1
+            && end == committedUnits.Count
+            && current.Take(end).Any(unit => Same(unit, committedUnits[^1]));
+        if (end == current.Count || (length != committedUnits.Count && !sameSizeRevision))
         {
-            int window = anchorLen == 1 ? singleUnitWindow : multiUnitWindow;
-            int minEnd = Math.Max(anchorLen, Math.Min(center, committedCount) - window);
-            int maxEnd = Math.Min(units.Count, Math.Max(center, committedCount) + window);
+            return current.Count;
+        }
 
-            int bestEnd = -1;
-            int bestCenterDist = int.MaxValue;
-            int bestCommittedDist = int.MaxValue;
-
-            for (int end = minEnd; end <= maxEnd; end++)
+        var committedKeys = new HashSet<string>(committedUnits.Select(ComparisonKey), StringComparer.Ordinal);
+        for (int i = end; i < current.Count; i++)
+        {
+            if (committedKeys.Contains(ComparisonKey(current[i])))
             {
-                if (anchorLen == 1 && end * 2 < center)
-                {
-                    continue;
-                }
-
-                if (!AnchorMatchesAt(committed, committedCount - anchorLen, units, end - anchorLen, anchorLen))
-                {
-                    continue;
-                }
-
-                int centerDist = Math.Abs(end - center);
-                int committedDist = Math.Abs(end - committedCount);
-                if (centerDist < bestCenterDist
-                    || (centerDist == bestCenterDist && committedDist < bestCommittedDist))
-                {
-                    bestEnd = end;
-                    bestCenterDist = centerDist;
-                    bestCommittedDist = committedDist;
-                }
-            }
-
-            if (bestEnd >= 0)
-            {
-                anchorEnd = bestEnd;
-                return true;
+                return current.Count;
             }
         }
 
-        anchorEnd = -1;
-        return false;
+        return end;
     }
 
-    private static int ComputeUnanchoredTailStart(
-        IReadOnlyList<TextUnit> committed,
-        IReadOnlyList<TextUnit> units,
-        int expectedEnd,
-        bool isCharLang)
+    // Get the rightmost endpoint among maximum-length alignments that extend the common prefix.
+    // Only the endpoint is needed, so the exact LCS calculation uses one row.
+    private (int Length, int End) FindLongestCommonSubsequenceEnd(IReadOnlyList<TextUnit> current, int matchedPrefix)
     {
-        if (units.Count == 0 || committed.Count == 0)
+        // A full subsequence already has the maximum possible length. This path also covers
+        // long hypotheses with insertions anywhere in the committed region.
+        int committedIndex = matchedPrefix;
+        int currentIndex = matchedPrefix;
+        while (committedIndex < committedUnits.Count && currentIndex < current.Count)
         {
-            return 0;
+            if (Same(committedUnits[committedIndex], current[currentIndex]))
+            {
+                committedIndex++;
+            }
+
+            currentIndex++;
         }
 
-        int window = isCharLang ? 6 : 4;
-        int drift = expectedEnd > 0 ? expectedEnd - committed.Count : 0;
-        int tailStart = 0;
-
-        // Locate the latest committed unit that still appears near its expected position in units
-        // so the best-effort tail skips already-committed material without duplicating words.
-        for (int j = committed.Count - 1; j >= 0; j--)
+        if (committedIndex == committedUnits.Count)
         {
-            int expectedPos = Math.Clamp(j + drift, 0, units.Count - 1);
-            int minPos = Math.Max(0, Math.Min(j, expectedPos) - window);
-            int maxPos = Math.Min(units.Count - 1, Math.Max(j, expectedPos) + window);
-
-            int bestPos = -1;
-            int bestDist = int.MaxValue;
-            for (int pos = minPos; pos <= maxPos; pos++)
+            int end = currentIndex;
+            for (int i = end; i < current.Count; i++)
             {
-                if (!TextUnits.AreEquivalent(committed[j], units[pos], ignoreDiacritics: true))
+                if (Same(committedUnits[^1], current[i]))
                 {
-                    continue;
-                }
-
-                int dist = Math.Abs(pos - expectedPos);
-                if (dist < bestDist)
-                {
-                    bestPos = pos;
-                    bestDist = dist;
+                    end = i + 1;
                 }
             }
 
-            if (bestPos >= 0)
+            return (committedIndex, end);
+        }
+
+        // A common prefix can be included in an optimal alignment. Bound work on the remaining
+        // rectangle and omit the tail if exact alignment would exceed the budget.
+        int columns = current.Count - matchedPrefix;
+        if ((long)(committedUnits.Count - matchedPrefix) * columns > MaxAlignmentCells)
+        {
+            return (0, 0);
+        }
+
+        var row = new int[columns + 1];
+        int bestLength = 0;
+        int bestEnd = matchedPrefix;
+        for (int i = matchedPrefix; i < committedUnits.Count; i++)
+        {
+            int diagonal = 0;
+            for (int j = 1; j <= columns; j++)
             {
-                tailStart = bestPos + 1;
-                break;
+                int above = row[j];
+                int end = matchedPrefix + j;
+                if (Same(committedUnits[i], current[end - 1]))
+                {
+                    int length = diagonal + 1;
+                    row[j] = length;
+                    if (length > bestLength || (length == bestLength && end > bestEnd))
+                    {
+                        bestLength = length;
+                        bestEnd = end;
+                    }
+                }
+                else
+                {
+                    row[j] = Math.Max(above, row[j - 1]);
+                }
+
+                diagonal = above;
             }
         }
 
-        // Guard against any residual suffix/prefix overlap between committed and units[tailStart..].
-        int remaining = units.Count - tailStart;
-        int maxOverlap = Math.Min(committed.Count, remaining);
-        for (int len = maxOverlap; len >= 1; len--)
-        {
-            if (AnchorMatchesAt(committed, committed.Count - len, units, tailStart, len))
-            {
-                tailStart += len;
-                break;
-            }
-        }
-
-        return tailStart;
+        return bestLength == 0 ? (0, 0) : (matchedPrefix + bestLength, bestEnd);
     }
 
-    private static bool AnchorMatchesAt(
-        IReadOnlyList<TextUnit> committed,
-        int committedStart,
-        IReadOnlyList<TextUnit> units,
-        int unitsStart,
-        int length)
+    private bool Same(TextUnit left, TextUnit right) => TextUnits.AreEquivalent(left, right, ignoreDiacritics);
+
+    private string ComparisonKey(TextUnit unit) => ignoreDiacritics ? unit.DiacriticFoldedKey : unit.NormalizedKey;
+
+    private void AppendCommitted(IReadOnlyList<TextUnit> source, int start, int end, string? language)
     {
-        for (int i = 0; i < length; i++)
+        if (start == end)
         {
-            if (!TextUnits.AreEquivalent(committed[committedStart + i], units[unitsStart + i], ignoreDiacritics: true))
-            {
-                return false;
-            }
+            return;
         }
 
-        return true;
+        TextUnit[] addition = SliceUnits(source, start, end);
+        bool separatedInSource = start > 0
+            && source[start].StartIndex > source[start - 1].StartIndex + source[start - 1].Length;
+        bool needsSpace = committedUnits.Count > 0 && (!TextUnits.IsCharacterLanguage(language) || separatedInSource);
+
+        CommittedText = string.Concat(CommittedText, needsSpace ? " " : "", TextUnits.JoinUnits(addition, language));
+        committedUnits.AddRange(addition);
     }
 
-    private static int LongestCommonPrefixLength(
-        IReadOnlyList<TextUnit> left,
-        int leftStart,
-        IReadOnlyList<TextUnit> right,
-        int rightStart,
-        bool ignoreDiacritics)
+    private static TextUnit[] SliceUnits(IReadOnlyList<TextUnit> source, int start, int end)
     {
-        int limit = Math.Min(left.Count - leftStart, right.Count - rightStart);
-        int matched = 0;
-        while (matched < limit
-            && TextUnits.AreEquivalent(left[leftStart + matched], right[rightStart + matched], ignoreDiacritics))
-        {
-            matched++;
-        }
-
-        return matched;
-    }
-
-    private static IReadOnlyList<TextUnit> SliceUnits(IReadOnlyList<TextUnit> source, int startIndex)
-    {
-        int count = source.Count - startIndex;
-        if (count <= 0)
+        if (start == end)
         {
             return Array.Empty<TextUnit>();
         }
 
-        var result = new TextUnit[count];
-        for (int i = 0; i < count; i++)
+        var result = new TextUnit[end - start];
+        for (int i = 0; i < result.Length; i++)
         {
-            result[i] = source[startIndex + i];
+            result[i] = source[start + i];
         }
 
         return result;
