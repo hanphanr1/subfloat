@@ -155,6 +155,14 @@ public sealed class WpfDesignRuntimeWindowsTests
             Border focusRing = Assert.IsType<Border>(focusTemplate.LoadContent());
             Assert.True(focusRing.Margin.Left < 0 && focusRing.Margin.Top < 0 && focusRing.Margin.Right < 0 && focusRing.Margin.Bottom < 0);
             Assert.Equal(new Thickness(2), focusRing.BorderThickness);
+
+            // Verify FocusVisual.Accent.Inset renders an inset 2 px ring for full-width list/nav rows (MINOR-2).
+            Style insetFocusStyle = Assert.IsType<Style>(root["FocusVisual.Accent.Inset"]);
+            Setter insetTemplateSetter = Assert.Single(insetFocusStyle.Setters.OfType<Setter>(), s => s.Property == Control.TemplateProperty);
+            ControlTemplate insetTemplate = Assert.IsType<ControlTemplate>(insetTemplateSetter.Value);
+            Border insetRing = Assert.IsType<Border>(insetTemplate.LoadContent());
+            Assert.Equal(new Thickness(0), insetRing.Margin);
+            Assert.Equal(new Thickness(2), insetRing.BorderThickness);
         });
     }
 

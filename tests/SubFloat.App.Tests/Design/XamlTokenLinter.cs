@@ -9,13 +9,20 @@ namespace SubFloat.App.Tests.Design;
 /// <summary>
 /// Automated XAML linter enforcing SPEC §5.4 ship gate items 2, 3, 4 and 10:
 /// no raw colours, font sizes, radii, durations, thicknesses or raw resource literals outside <c>Design/</c>;
-/// radii strictly in {6, 8, 10, 16}; spacing on the 4 px scale; zero emoji (including character references);
-/// zero animations over 300 ms, zero <c>From</c> values, and zero animated layout properties.
+/// no raw animation/keyframe colour/thickness/point values or unbounded timeline timing (<c>RepeatBehavior</c>,
+/// <c>SpeedRatio</c>, <c>AutoReverse</c>, <c>BeginTime</c>); radii strictly in {6, 8, 10, 16}; spacing on the
+/// 4 px scale; zero emoji (including character references); zero animations over 300 ms, zero <c>From</c>
+/// values, and zero animated layout properties.
 /// </summary>
 public static partial class XamlTokenLinter
 {
     public static readonly double[] AllowedRadii = [6.0, 8.0, 10.0, 16.0];
     public static readonly TimeSpan MaxAnimationDuration = TimeSpan.FromMilliseconds(300);
+
+    private static readonly HashSet<string> ForeverRepeatAllowlistKeys = new(StringComparer.Ordinal)
+    {
+        // Reserved for an explicitly documented spinner storyboard stopped when hidden.
+    };
 
     private static readonly HashSet<string> RawResourceElements = new(StringComparer.Ordinal)
     {
@@ -72,8 +79,10 @@ public static partial class XamlTokenLinter
         "Padding",
         "Left",
         "Top",
-        "Canvas.Left",
-        "Canvas.Top",
+        "FontSize",
+        "BorderThickness",
+        "LayoutTransform",
+        "StrokeThickness",
     };
 
     private static readonly HashSet<string> NonLayoutThicknessAllowlistKeys = new(StringComparer.Ordinal)
@@ -132,10 +141,14 @@ public static partial class XamlTokenLinter
                 violations.Add($"{relativePath}: raw <{localName}> resource literal outside Design/.");
             }
 
-            // Gate item 10: animations everywhere (both inside and outside Design/).
+            // Gate items 2 & 10: animations and keyframes everywhere.
             if (IsAnimationElement(localName))
             {
                 CheckAnimationElement(element, relativePath, isDesignFile, violations);
+            }
+            else if (IsKeyFrameElement(localName))
+            {
+                CheckAnimationValueAttributes(element, relativePath, isDesignFile, violations);
             }
 
             if (localName == "Duration" && TryParseDuration(element.Value.Trim(), out TimeSpan durVal))
@@ -175,14 +188,20 @@ public static partial class XamlTokenLinter
                 }
             }
 
-            // Check property-element text values, e.g. <Border.Background>#FF0000</Border.Background>
+            // Check property-element text values, e.g. <Border.Background>#FF0000</Border.Background>,
+            // <Storyboard.TargetProperty>Width</Storyboard.TargetProperty>,
             // and <Setter Property="Background"><Setter.Value>#FF0000</Setter.Value></Setter>.
             if (localName.Contains('.', StringComparison.Ordinal) && !element.HasElements)
             {
                 string directText = element.Value.Trim();
                 if (!string.IsNullOrEmpty(directText))
                 {
-                    if (string.Equals(localName, "Setter.Value", StringComparison.Ordinal))
+                    string trailing = TrailingPropertyName(localName);
+                    if (string.Equals(trailing, "TargetProperty", StringComparison.Ordinal))
+                    {
+                        CheckAnimatedTargetProperty(directText, relativePath, violations);
+                    }
+                    else if (string.Equals(localName, "Setter.Value", StringComparison.Ordinal))
                     {
                         string? setterProp = element.Parent?.Attribute("Property")?.Value;
                         if (setterProp is not null)
@@ -190,8 +209,15 @@ public static partial class XamlTokenLinter
                             CheckAttributeOrSetter(setterProp, directText, element.Parent!.Name.LocalName, relativePath, isDesignFile, violations);
                         }
                     }
+                    else if (trailing is "To" or "By" or "Value"
+                             && element.Parent is not null
+                             && (IsAnimationElement(element.Parent.Name.LocalName) || IsKeyFrameElement(element.Parent.Name.LocalName)))
+                    {
+                        CheckAnimationValue(element.Parent.Name.LocalName, trailing, directText, relativePath, isDesignFile, violations);
+                    }
                     else
                     {
+                        CheckTimelineTimingProperty(element, localName, directText, relativePath, isDesignFile, violations);
                         CheckAttributeOrSetter(localName, directText, localName, relativePath, isDesignFile, violations);
                     }
                 }
@@ -224,11 +250,83 @@ public static partial class XamlTokenLinter
                     CheckAnimatedTargetProperty(attrValue, relativePath, violations);
                 }
 
+                CheckTimelineTimingProperty(element, attrName, attrValue, relativePath, isDesignFile, violations);
                 CheckAttributeOrSetter(attrName, attrValue, localName, relativePath, isDesignFile, violations);
             }
         }
 
         return violations;
+    }
+
+    private static void CheckTimelineTimingProperty(
+        XElement element,
+        string rawName,
+        string value,
+        string relativePath,
+        bool isDesignFile,
+        List<string> violations)
+    {
+        string name = TrailingPropertyName(rawName);
+        string trimmed = value.Trim();
+
+        if (name == "RepeatBehavior")
+        {
+            if (!isDesignFile)
+            {
+                if (!string.Equals(trimmed, "1x", StringComparison.OrdinalIgnoreCase))
+                {
+                    violations.Add($"{relativePath}: RepeatBehavior='{trimmed}' is forbidden outside Design/ (SPEC §5.4 gate item 10 / idle CPU).");
+                }
+            }
+            else if (string.Equals(trimmed, "Forever", StringComparison.OrdinalIgnoreCase))
+            {
+                string? enclosingKey = FindEnclosingResourceKey(element);
+                if (enclosingKey is null || !ForeverRepeatAllowlistKeys.Contains(enclosingKey))
+                {
+                    violations.Add($"{relativePath}: RepeatBehavior='Forever' on '{enclosingKey ?? element.Name.LocalName}' is not allowlisted.");
+                }
+            }
+
+            return;
+        }
+
+        if (name == "SpeedRatio")
+        {
+            if (!isDesignFile)
+            {
+                violations.Add($"{relativePath}: SpeedRatio='{trimmed}' is forbidden outside Design/ (can defeat the 300 ms duration cap).");
+            }
+
+            return;
+        }
+
+        if (name == "AutoReverse")
+        {
+            if (!isDesignFile && string.Equals(trimmed, "True", StringComparison.OrdinalIgnoreCase))
+            {
+                violations.Add($"{relativePath}: AutoReverse='True' is forbidden outside Design/ (doubles effective duration).");
+            }
+
+            return;
+        }
+
+        if (name == "BeginTime")
+        {
+            if (IsMarkupExtension(trimmed))
+            {
+                return;
+            }
+
+            if (!isDesignFile)
+            {
+                violations.Add($"{relativePath}: raw BeginTime='{trimmed}' outside Design/.");
+            }
+
+            if (TryParseDuration(trimmed, out TimeSpan begin) && begin > MaxAnimationDuration)
+            {
+                violations.Add($"{relativePath}: BeginTime='{trimmed}' exceeds 300 ms.");
+            }
+        }
     }
 
     private static void CheckAttributeOrSetter(
@@ -252,6 +350,29 @@ public static partial class XamlTokenLinter
             if (!isDesignFile)
             {
                 violations.Add($"{relativePath}: raw CornerRadius='{trimmed}' on '{rawName}' outside Design/.");
+            }
+
+            CheckCornerRadiusValue(trimmed, relativePath, rawName, violations);
+            return;
+        }
+
+        if (name is "RadiusX" or "RadiusY")
+        {
+            // Circle/ellipse geometry radii are shape dimensions; icon artwork under Design/Icons.xaml is exempt.
+            if (string.Equals(ownerElementLocalName, "EllipseGeometry", StringComparison.Ordinal)
+                || (isDesignFile && !string.Equals(ownerElementLocalName, "Rectangle", StringComparison.Ordinal)))
+            {
+                return;
+            }
+
+            if (IsMarkupExtension(trimmed))
+            {
+                return;
+            }
+
+            if (!isDesignFile)
+            {
+                violations.Add($"{relativePath}: raw {rawName}='{trimmed}' outside Design/.");
             }
 
             CheckCornerRadiusValue(trimmed, relativePath, rawName, violations);
@@ -318,6 +439,12 @@ public static partial class XamlTokenLinter
 
         if (ColorAttributes.Contains(name))
         {
+            if (!isDesignFile && IsRawStaticColorExtension(trimmed))
+            {
+                violations.Add($"{relativePath}: raw static colour {rawName}='{trimmed}' outside Design/.");
+                return;
+            }
+
             if (IsMarkupExtension(trimmed))
             {
                 return;
@@ -341,6 +468,8 @@ public static partial class XamlTokenLinter
         {
             violations.Add($"{relativePath}: {localName} specifies 'From' (breaks interruptibility; SPEC §5.1).");
         }
+
+        CheckAnimationValueAttributes(element, relativePath, isDesignFile, violations);
 
         XAttribute? durationAttr = element.Attribute("Duration");
         if (durationAttr is not null && !IsMarkupExtension(durationAttr.Value.Trim()))
@@ -377,15 +506,74 @@ public static partial class XamlTokenLinter
         }
     }
 
+    private static void CheckAnimationValueAttributes(
+        XElement element,
+        string relativePath,
+        bool isDesignFile,
+        List<string> violations)
+    {
+        string localName = element.Name.LocalName;
+        foreach (string attrName in new[] { "To", "By", "Value" })
+        {
+            XAttribute? attr = element.Attribute(attrName);
+            if (attr is not null)
+            {
+                CheckAnimationValue(localName, attrName, attr.Value, relativePath, isDesignFile, violations);
+            }
+        }
+    }
+
+    private static void CheckAnimationValue(
+        string elementLocalName,
+        string propertyName,
+        string rawValue,
+        string relativePath,
+        bool isDesignFile,
+        List<string> violations)
+    {
+        if (isDesignFile)
+        {
+            return;
+        }
+
+        string trimmed = rawValue.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return;
+        }
+
+        if (IsRawStaticColorExtension(trimmed))
+        {
+            violations.Add($"{relativePath}: {elementLocalName}.{propertyName} uses raw static colour '{trimmed}' outside Design/.");
+            return;
+        }
+
+        if (IsMarkupExtension(trimmed))
+        {
+            return;
+        }
+
+        if (LooksLikeRawColor(trimmed))
+        {
+            violations.Add($"{relativePath}: {elementLocalName}.{propertyName} uses raw colour literal '{trimmed}' outside Design/.");
+            return;
+        }
+
+        if (IsNonNumericAnimationOrKeyFrame(elementLocalName))
+        {
+            violations.Add($"{relativePath}: {elementLocalName}.{propertyName} uses raw literal '{trimmed}' outside Design/.");
+        }
+    }
+
     private static void CheckAnimatedTargetProperty(string targetProperty, string relativePath, List<string> violations)
     {
-        string cleaned = targetProperty.Trim().Trim('(', ')');
-        foreach (string layoutProp in LayoutProperties)
+        string[] segments = targetProperty.Split(['.', '(', ')', '[', ']', ' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        foreach (string segment in segments)
         {
-            if (string.Equals(cleaned, layoutProp, StringComparison.Ordinal)
-                || cleaned.EndsWith("." + layoutProp, StringComparison.Ordinal))
+            if (LayoutProperties.Contains(segment))
             {
                 violations.Add($"{relativePath}: animation targets layout property '{targetProperty}' (SPEC §5.4 gate item 10).");
+                return;
             }
         }
     }
@@ -490,14 +678,38 @@ public static partial class XamlTokenLinter
         return false;
     }
 
-    public static bool IsEmojiCodePoint(int cp) =>
-        cp is (>= 0x1F000 and <= 0x1FAFF)
-        or (>= 0x2300 and <= 0x23FF)
-        or (>= 0x2600 and <= 0x27BF)
-        or (>= 0x2B00 and <= 0x2BFF)
-        or 0x20E3
-        or 0xFE0F
-        or 0x200D;
+    public static bool IsEmojiCodePoint(int cp)
+    {
+        // Allow plain text checkmarks (U+2713, U+2714) without false positives.
+        if (cp is 0x2713 or 0x2714)
+        {
+            return false;
+        }
+
+        return cp is (>= 0x1F000 and <= 0x1FAFF)
+            or (>= 0x2300 and <= 0x23FF)
+            or 0x25FD
+            or 0x25FE
+            or (>= 0x2600 and <= 0x27BF)
+            or (>= 0x2B00 and <= 0x2BFF)
+            or 0x20E3
+            or 0xFE0F
+            or 0x200D;
+    }
+
+    private static string? FindEnclosingResourceKey(XElement element)
+    {
+        for (XElement? cur = element; cur is not null; cur = cur.Parent)
+        {
+            string? key = cur.Attributes().FirstOrDefault(a => a.Name.LocalName == "Key")?.Value;
+            if (!string.IsNullOrWhiteSpace(key))
+            {
+                return key;
+            }
+        }
+
+        return null;
+    }
 
     private static string TrailingPropertyName(string name)
     {
@@ -510,13 +722,24 @@ public static partial class XamlTokenLinter
     private static bool IsMarkupExtension(string value) =>
         value.StartsWith('{') && value.EndsWith('}');
 
+    private static bool IsRawStaticColorExtension(string value) =>
+        IsMarkupExtension(value) && RawStaticColorRegex().IsMatch(value);
+
     private static bool IsAnimationElement(string localName) =>
         localName.EndsWith("Animation", StringComparison.Ordinal)
         || localName.EndsWith("AnimationUsingKeyFrames", StringComparison.Ordinal);
 
+    private static bool IsKeyFrameElement(string localName) =>
+        localName.EndsWith("KeyFrame", StringComparison.Ordinal);
+
+    private static bool IsNonNumericAnimationOrKeyFrame(string localName) =>
+        localName.Contains("Color", StringComparison.Ordinal)
+        || localName.Contains("Thickness", StringComparison.Ordinal)
+        || localName.Contains("Point", StringComparison.Ordinal);
+
     private static bool LooksLikeRawColor(string value)
     {
-        if (value.StartsWith('#'))
+        if (value.StartsWith('#') || value.StartsWith("sc#", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -539,4 +762,7 @@ public static partial class XamlTokenLinter
 
     [GeneratedRegex("^[A-Za-z]{3,25}$", RegexOptions.CultureInvariant)]
     private static partial Regex NamedColorRegex();
+
+    [GeneratedRegex(@"x:Static\s+(Brushes|Colors)\.", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex RawStaticColorRegex();
 }

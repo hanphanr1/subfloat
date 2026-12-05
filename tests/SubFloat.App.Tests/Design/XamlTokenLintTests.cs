@@ -88,6 +88,20 @@ public sealed class XamlTokenLintTests
     [InlineData("P13", "<DoubleAnimationUsingKeyFrames xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Storyboard.TargetProperty='Opacity'><LinearDoubleKeyFrame KeyTime='0:0:0.2' Value='1' /></DoubleAnimationUsingKeyFrames>")]
     [InlineData("P14", "<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Border'><Setter Property='Background'><Setter.Value>#FF0000</Setter.Value></Setter></Style>")]
     [InlineData("P15", "<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><Grid.Resources><Thickness>5</Thickness></Grid.Resources></Grid>")]
+    // All 13 r2 negative probes (N01-N13): animation values, timeline timing, x:Static Brushes/Colors, scRGB, RadiusX/Y, property-element TargetProperty, BMP emoji.
+    [InlineData("N01", "<Storyboard xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><ColorAnimation Storyboard.TargetProperty='(Border.Background).(SolidColorBrush.Color)' Duration='{StaticResource Motion.Duration.Press}' To='#FF0000' /></Storyboard>")]
+    [InlineData("N02", "<ColorAnimationUsingKeyFrames xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Storyboard.TargetProperty='(Border.Background).(SolidColorBrush.Color)'><LinearColorKeyFrame KeyTime='{StaticResource Motion.Duration.Press}' Value='#FF0000' /></ColorAnimationUsingKeyFrames>")]
+    [InlineData("N03", "<Storyboard xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><ThicknessAnimation Storyboard.TargetProperty='BorderThickness' Duration='{StaticResource Motion.Duration.Press}' To='3' /></Storyboard>")]
+    [InlineData("N04", "<Storyboard xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><DoubleAnimation Storyboard.TargetProperty='FontSize' Duration='{StaticResource Motion.Duration.Press}' To='30' /></Storyboard>")]
+    [InlineData("N05", "<Storyboard xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><DoubleAnimation Storyboard.TargetProperty='(FrameworkElement.LayoutTransform).(ScaleTransform.ScaleX)' Duration='{StaticResource Motion.Duration.Press}' To='1.1' /></Storyboard>")]
+    [InlineData("N06", "<Storyboard xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><DoubleAnimation Storyboard.TargetProperty='Opacity' Duration='{StaticResource Motion.Duration.Press}' To='0.5' RepeatBehavior='Forever' AutoReverse='True' /></Storyboard>")]
+    [InlineData("N07", "<Storyboard xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' SpeedRatio='0.05'><DoubleAnimation Storyboard.TargetProperty='Opacity' Duration='{StaticResource Motion.Duration.Press}' To='1' /></Storyboard>")]
+    [InlineData("N08", "<Storyboard xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><DoubleAnimation Storyboard.TargetProperty='Opacity' Duration='{StaticResource Motion.Duration.Press}' BeginTime='0:0:2' To='1' /></Storyboard>")]
+    [InlineData("N09", "<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Background='{x:Static Brushes.Red}' />")]
+    [InlineData("N10", "<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Background='sc#1,1,0,0' />")]
+    [InlineData("N11", "<Rectangle xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' RadiusX='12' RadiusY='12' />")]
+    [InlineData("N12", "<DoubleAnimation xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Duration='{StaticResource Motion.Duration.Press}' To='100'><Storyboard.TargetProperty>Width</Storyboard.TargetProperty></DoubleAnimation>")]
+    [InlineData("N13", "<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Text='Box \u25FD' />")]
     public void Feature_xaml_negative_probes_are_all_rejected(string probeId, string sampleXaml)
     {
         IReadOnlyList<string> violations = XamlTokenLinter.LintXaml(sampleXaml, $"Features/Probe_{probeId}.xaml", isDesignFile: false);
@@ -95,5 +109,43 @@ public sealed class XamlTokenLintTests
         Assert.True(
             violations.Count > 0,
             $"Negative probe {probeId} unexpectedly passed XamlTokenLinter with 0 violations.");
+    }
+
+    [Fact]
+    public void Design_xaml_rejects_unlisted_forever_repeat_behavior()
+    {
+        const string sample = """
+            <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+              <Storyboard x:Key="Motion.Pulse">
+                <DoubleAnimation Storyboard.TargetProperty="Opacity" Duration="0:0:0.15" To="0.5" RepeatBehavior="Forever" />
+              </Storyboard>
+            </ResourceDictionary>
+            """;
+
+        IReadOnlyList<string> violations = XamlTokenLinter.LintXaml(sample, "Design/Motion.xaml", isDesignFile: true);
+
+        Assert.Contains(violations, v => v.Contains("RepeatBehavior", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Theory]
+    [InlineData("Checkmark", "<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Text='\u2713 Hoàn tất' />")]
+    [InlineData("NestedStyleTemplateStoryboard", "<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='Button'><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Button'><Border x:Name='B' Background='{DynamicResource Brush.Surface}' CornerRadius='{StaticResource Radius.Control}'><ContentPresenter /></Border><ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName='B' Storyboard.TargetProperty='Opacity' Duration='{StaticResource Motion.Duration.Press}' To='0.9' /></Storyboard></BeginStoryboard></Trigger.EnterActions></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>")]
+    [InlineData("KeyBinding", "<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><Grid.InputBindings><KeyBinding Key='C' Modifiers='Control+Alt' Command='{Binding ToggleCommand}' /></Grid.InputBindings></Grid>")]
+    [InlineData("NullFocusVisual", "<TextBox xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' FocusVisualStyle='{x:Null}' />")]
+    [InlineData("EnumsAndVietnamese", "<TextBlock xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TextWrapping='Wrap' TextTrimming='CharacterEllipsis' Text='Đang lắng nghe phụ đề tiếng Việt' />")]
+    [InlineData("RenderTransformKeyFrame", "<DoubleAnimationUsingKeyFrames xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Storyboard.TargetProperty='(UIElement.RenderTransform).(TranslateTransform.Y)'><SplineDoubleKeyFrame KeyTime='{StaticResource Motion.Duration.CaptionEnter}' KeySpline='{StaticResource Motion.Spline.Enter}' Value='0' /></DoubleAnimationUsingKeyFrames>")]
+    [InlineData("StoryboardTargetName", "<Storyboard xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><DoubleAnimation Storyboard.TargetName='Line1' Storyboard.TargetProperty='Opacity' Duration='{StaticResource Motion.Duration.CaptionExit}' To='0' /></Storyboard>")]
+    [InlineData("DataTriggerTokenSetter", "<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Border'><Style.Triggers><DataTrigger Binding='{Binding IsLive}' Value='True'><Setter Property='BorderBrush' Value='{DynamicResource Brush.Accent}' /></DataTrigger></Style.Triggers></Style>")]
+    [InlineData("GridWidthHeight", "<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='240' Height='40' />")]
+    [InlineData("ButtonContentText", "<Button xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Style='{StaticResource SubFloat.Button.Primary}' Content='Tải mô hình' />")]
+    [InlineData("SystemColorsHighContrast", "<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Background='{DynamicResource {x:Static SystemColors.WindowBrushKey}}' />")]
+    public void Idiomatic_token_based_feature_xaml_produces_zero_false_positives(string caseName, string sampleXaml)
+    {
+        IReadOnlyList<string> violations = XamlTokenLinter.LintXaml(sampleXaml, $"Features/Valid_{caseName}.xaml", isDesignFile: false);
+
+        Assert.True(
+            violations.Count == 0,
+            $"Valid feature XAML '{caseName}' unexpectedly failed lint:\n" + string.Join('\n', violations));
     }
 }

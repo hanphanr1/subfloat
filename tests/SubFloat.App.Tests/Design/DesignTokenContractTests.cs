@@ -293,6 +293,23 @@ public sealed class DesignTokenContractTests
         Assert.Equal("{StaticResource Border.Thickness.Focus}", focusBorder.Attribute("BorderThickness")?.Value);
         Assert.Equal("{DynamicResource Brush.Accent}", focusBorder.Attribute("BorderBrush")?.Value);
 
+        // Full-width list/nav rows must use the inset focus visual so ScrollContentPresenter does not clip it (MINOR-2).
+        XElement? insetFocusStyle = controls.Root!.Elements(Wpf + "Style")
+            .FirstOrDefault(e => string.Equals(e.Attribute(Xaml + "Key")?.Value, "FocusVisual.Accent.Inset", StringComparison.Ordinal));
+        Assert.NotNull(insetFocusStyle);
+        XElement insetBorder = Assert.Single(insetFocusStyle!.Descendants(Wpf + "Border"));
+        Assert.Equal("{StaticResource Margin.None}", insetBorder.Attribute("Margin")?.Value);
+        Assert.Equal("{StaticResource Border.Thickness.Focus}", insetBorder.Attribute("BorderThickness")?.Value);
+        Assert.Equal("{DynamicResource Brush.Accent}", insetBorder.Attribute("BorderBrush")?.Value);
+
+        XElement? rowStyle = controls.Root!.Elements(Wpf + "Style")
+            .FirstOrDefault(e => string.Equals(e.Attribute(Xaml + "Key")?.Value, "SubFloat.ListBoxItem.Row", StringComparison.Ordinal));
+        Assert.NotNull(rowStyle);
+        Assert.Contains(
+            rowStyle!.Elements(Wpf + "Setter"),
+            s => s.Attribute("Property")?.Value == "FocusVisualStyle"
+                 && s.Attribute("Value")?.Value == "{StaticResource FocusVisual.Accent.Inset}");
+
         // TextBox focus must not mutate BorderThickness (which would shift text layout by 1 px).
         XElement? textBoxStyle = controls.Root!.Elements(Wpf + "Style")
             .FirstOrDefault(e => string.Equals(e.Attribute(Xaml + "Key")?.Value, "SubFloat.TextBox", StringComparison.Ordinal));
