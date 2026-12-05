@@ -1,0 +1,185 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+                    xmlns:po="http://schemas.microsoft.com/winfx/2006/xaml/presentation/options"
+                    mc:Ignorable="po">
+
+  <!--
+    Original SubFloat vector icons (SPEC §5.3, §5.4 gate item 4: zero emoji).
+    Every tray state icon has a distinct geometric silhouette so state is never conveyed by colour alone.
+    All geometries and DrawingImages are frozen for minimal RAM and zero per-frame allocations.
+  -->
+
+  <!-- Frozen vector geometries reusable in UI chrome with dynamic theme brushes. -->
+  <StreamGeometry x:Key="Geometry.State.Idle" po:Freeze="True">M6,5 H18 A3,3 0 0 1 21,8 V16 A3,3 0 0 1 18,19 H6 A3,3 0 0 1 3,16 V8 A3,3 0 0 1 6,5 Z M7,10.5 H13.5 M7,14.5 H17</StreamGeometry>
+  <StreamGeometry x:Key="Geometry.State.Listening" po:Freeze="True">M12.5,5 H6 A3,3 0 0 0 3,8 V16 A3,3 0 0 0 6,19 H18 A3,3 0 0 0 21,16 V11.5 M18.5,2 A3.5,3.5 0 1 1 18.49,2 Z M6.5,10.5 H13 M6.5,14.75 H17.5</StreamGeometry>
+  <StreamGeometry x:Key="Geometry.State.Paused" po:Freeze="True">M5.5,4.5 H10.5 V19.5 H5.5 Z M13.5,4.5 H18.5 V19.5 H13.5 Z</StreamGeometry>
+  <StreamGeometry x:Key="Geometry.State.Loading" po:Freeze="True">M12,3 A9,9 0 1 1 4.21,16.5 M12,7.5 V15.5 M8.75,12.25 L12,15.5 L15.25,12.25</StreamGeometry>
+  <StreamGeometry x:Key="Geometry.State.Warning" po:Freeze="True">M12,3.5 L21.2,19.5 H2.8 Z M12,9.2 V14 M12,16.6 V17.8</StreamGeometry>
+  <StreamGeometry x:Key="Geometry.State.Error" po:Freeze="True">M8,3 H16 L21,8 V16 L16,21 H8 L3,16 V8 Z M9,9 L15,15 M15,9 L9,15</StreamGeometry>
+  <StreamGeometry x:Key="Geometry.Action.Lock" po:Freeze="True">M7,11 V8 A5,5 0 0 1 17,8 V11 M5,11 H19 A2,2 0 0 1 21,13 V19 A2,2 0 0 1 19,21 H5 A2,2 0 0 1 3,19 V13 A2,2 0 0 1 5,11 Z</StreamGeometry>
+  <StreamGeometry x:Key="Geometry.Action.Unlock" po:Freeze="True">M7,11 V8 A5,5 0 0 1 16.4,5.7 M5,11 H19 A2,2 0 0 1 21,13 V19 A2,2 0 0 1 19,21 H5 A2,2 0 0 1 3,19 V13 A2,2 0 0 1 5,11 Z</StreamGeometry>
+  <StreamGeometry x:Key="Geometry.Notice.Remote" po:Freeze="True">M12,3 A9,9 0 1 0 12,21 A9,9 0 1 0 12,3 Z M3,12 H21 M12,3 A13,13 0 0 1 12,21 A13,13 0 0 1 12,3 Z</StreamGeometry>
+
+  <!-- App Icon: rounded dark plate with secondary muted caption line and primary amber subtitle bar. -->
+  <DrawingImage x:Key="Icon.App" po:Freeze="True">
+    <DrawingImage.Drawing>
+      <DrawingGroup po:Freeze="True">
+        <GeometryDrawing Brush="#18181B" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#27272A" Thickness="2" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+          <GeometryDrawing.Geometry>
+            <RectangleGeometry Rect="4,4,56,56" RadiusX="14" RadiusY="14" po:Freeze="True" />
+          </GeometryDrawing.Geometry>
+        </GeometryDrawing>
+        <GeometryDrawing Brush="#A1A1AA" po:Freeze="True">
+          <GeometryDrawing.Geometry>
+            <RectangleGeometry Rect="14,21,24,6" RadiusX="3" RadiusY="3" po:Freeze="True" />
+          </GeometryDrawing.Geometry>
+        </GeometryDrawing>
+        <GeometryDrawing Brush="#F2B84B" po:Freeze="True">
+          <GeometryDrawing.Geometry>
+            <RectangleGeometry Rect="14,33,36,8" RadiusX="4" RadiusY="4" po:Freeze="True" />
+          </GeometryDrawing.Geometry>
+        </GeometryDrawing>
+        <GeometryDrawing Brush="#27272A" po:Freeze="True">
+          <GeometryDrawing.Geometry>
+            <RectangleGeometry Rect="14,47,16,3" RadiusX="1.5" RadiusY="1.5" po:Freeze="True" />
+          </GeometryDrawing.Geometry>
+        </GeometryDrawing>
+      </DrawingGroup>
+    </DrawingImage.Drawing>
+  </DrawingImage>
+
+  <!-- Tray Idle / Silence: hollow caption frame with two quiet lines. -->
+  <DrawingImage x:Key="Icon.Tray.Idle" po:Freeze="True">
+    <DrawingImage.Drawing>
+      <DrawingGroup po:Freeze="True">
+        <GeometryDrawing po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#ECECEF" Thickness="2" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+          <GeometryDrawing.Geometry>
+            <RectangleGeometry Rect="3,5,18,14" RadiusX="3" RadiusY="3" po:Freeze="True" />
+          </GeometryDrawing.Geometry>
+        </GeometryDrawing>
+        <GeometryDrawing Geometry="M7,10.5 H13.5" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#A1A1AA" Thickness="2" StartLineCap="Round" EndLineCap="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <GeometryDrawing Geometry="M7,14.5 H17" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#ECECEF" Thickness="2" StartLineCap="Round" EndLineCap="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+      </DrawingGroup>
+    </DrawingImage.Drawing>
+  </DrawingImage>
+
+  <!-- Tray Listening: notched caption frame + prominent top-right live dot + active amber primary bar. -->
+  <DrawingImage x:Key="Icon.Tray.Listening" po:Freeze="True">
+    <DrawingImage.Drawing>
+      <DrawingGroup po:Freeze="True">
+        <GeometryDrawing Geometry="M12.5,5 H6 A3,3 0 0 0 3,8 V16 A3,3 0 0 0 6,19 H18 A3,3 0 0 0 21,16 V11.5" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#ECECEF" Thickness="2" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <GeometryDrawing Brush="#F2B84B" po:Freeze="True">
+          <GeometryDrawing.Geometry>
+            <EllipseGeometry Center="18.5,5.5" RadiusX="3.5" RadiusY="3.5" po:Freeze="True" />
+          </GeometryDrawing.Geometry>
+        </GeometryDrawing>
+        <GeometryDrawing Brush="#A1A1AA" po:Freeze="True">
+          <GeometryDrawing.Geometry>
+            <RectangleGeometry Rect="6.5,9.5,6.5,2" RadiusX="1" RadiusY="1" po:Freeze="True" />
+          </GeometryDrawing.Geometry>
+        </GeometryDrawing>
+        <GeometryDrawing Brush="#F2B84B" po:Freeze="True">
+          <GeometryDrawing.Geometry>
+            <RectangleGeometry Rect="6.5,13.5,11,2.5" RadiusX="1.25" RadiusY="1.25" po:Freeze="True" />
+          </GeometryDrawing.Geometry>
+        </GeometryDrawing>
+      </DrawingGroup>
+    </DrawingImage.Drawing>
+  </DrawingImage>
+
+  <!-- Tray Paused: two bold vertical pause bars (SPEC §5.3). -->
+  <DrawingImage x:Key="Icon.Tray.Paused" po:Freeze="True">
+    <DrawingImage.Drawing>
+      <DrawingGroup po:Freeze="True">
+        <GeometryDrawing Brush="#ECECEF" po:Freeze="True">
+          <GeometryDrawing.Geometry>
+            <RectangleGeometry Rect="5.5,4.5,5,15" RadiusX="1.5" RadiusY="1.5" po:Freeze="True" />
+          </GeometryDrawing.Geometry>
+        </GeometryDrawing>
+        <GeometryDrawing Brush="#ECECEF" po:Freeze="True">
+          <GeometryDrawing.Geometry>
+            <RectangleGeometry Rect="13.5,4.5,5,15" RadiusX="1.5" RadiusY="1.5" po:Freeze="True" />
+          </GeometryDrawing.Geometry>
+        </GeometryDrawing>
+      </DrawingGroup>
+    </DrawingImage.Drawing>
+  </DrawingImage>
+
+  <!-- Tray Loading / Downloading: open circular progress arc with centered downward chevron. -->
+  <DrawingImage x:Key="Icon.Tray.Loading" po:Freeze="True">
+    <DrawingImage.Drawing>
+      <DrawingGroup po:Freeze="True">
+        <GeometryDrawing Geometry="M12,3 A9,9 0 1 1 4.21,16.5" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#F2B84B" Thickness="2.2" StartLineCap="Round" EndLineCap="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <GeometryDrawing Geometry="M12,7.5 V15.5 M8.75,12.25 L12,15.5 L15.25,12.25" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#ECECEF" Thickness="2" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+      </DrawingGroup>
+    </DrawingImage.Drawing>
+  </DrawingImage>
+
+  <!-- Tray Warning / Slow / Translation unavailable: equilateral triangle with exclamation mark. -->
+  <DrawingImage x:Key="Icon.Tray.Warning" po:Freeze="True">
+    <DrawingImage.Drawing>
+      <DrawingGroup po:Freeze="True">
+        <GeometryDrawing Geometry="M10.7,4.2 L2.6,18.2 C2.0,19.2 2.7,20.5 3.9,20.5 H20.1 C21.3,20.5 22.0,19.2 21.4,18.2 L13.3,4.2 C12.7,3.2 11.3,3.2 10.7,4.2 Z" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#E8956A" Thickness="2" LineJoin="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <GeometryDrawing Geometry="M12,9.2 V14.0" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#E8956A" Thickness="2" StartLineCap="Round" EndLineCap="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <GeometryDrawing Brush="#E8956A" po:Freeze="True">
+          <GeometryDrawing.Geometry>
+            <EllipseGeometry Center="12,17.2" RadiusX="1.2" RadiusY="1.2" po:Freeze="True" />
+          </GeometryDrawing.Geometry>
+        </GeometryDrawing>
+      </DrawingGroup>
+    </DrawingImage.Drawing>
+  </DrawingImage>
+
+  <!-- Tray Error: octagon frame with diagonal cross. -->
+  <DrawingImage x:Key="Icon.Tray.Error" po:Freeze="True">
+    <DrawingImage.Drawing>
+      <DrawingGroup po:Freeze="True">
+        <GeometryDrawing Geometry="M8,3 H16 L21,8 V16 L16,21 H8 L3,16 V8 Z" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#EF8A80" Thickness="2" LineJoin="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <GeometryDrawing Geometry="M9,9 L15,15 M15,9 L9,15" po:Freeze="True">
+          <GeometryDrawing.Pen>
+            <Pen Brush="#EF8A80" Thickness="2" StartLineCap="Round" EndLineCap="Round" po:Freeze="True" />
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+      </DrawingGroup>
+    </DrawingImage.Drawing>
+  </DrawingImage>
+</ResourceDictionary>
