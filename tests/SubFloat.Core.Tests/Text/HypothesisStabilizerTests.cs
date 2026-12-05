@@ -266,30 +266,50 @@ public sealed class HypothesisStabilizerTests
     }
 
     [Theory]
-    [InlineData("en", "the cat sat", "the very quiet black spotted house cat sat today", "the cat sat today")]
-    [InlineData("en", "I'm going to", "I'm gonna go to the shop", "I'm going to")]
-    [InlineData("en", "it costs twenty", "it costs $25 dollars now", "it costs twenty")]
-    [InlineData("en", "thank you thank you", "thank you thank", "thank you thank you")]
-    [InlineData("en", "hello", "unrelated sentence", "hello")]
-    [InlineData("ja", "今日は Windows", "今日の今日は Windows を使う", "今日は Windows を使う")]
-    public void Finalize_ContradictingHypothesisPreservesCommittedTextAndAppendsOnlySoundSuffix(
-        string language,
-        string original,
-        string revision,
-        string expected)
+    [InlineData("en", "the cat sat", "the very quiet black spotted house cat sat today")]
+    [InlineData("en", "I'm going to", "I'm gonna go to the shop")]
+    [InlineData("en", "it costs twenty", "it costs $25 dollars now")]
+    [InlineData("en", "thank you thank you", "thank you thank")]
+    [InlineData("en", "hello", "unrelated sentence")]
+    [InlineData("ja", "今日は Windows", "今日の今日は Windows を使う")]
+    [InlineData("en", "the cat sat", "the black cat sat on the mat")]
+    [InlineData("en", "So we went to the", "We went to the shop so we bought bread")]
+    [InlineData("en", "I have two", "I have 2 dogs and a cat")]
+    [InlineData("ja", "今日は Windows", "明日は Windows を使う！")]
+    public void Finalize_ContradictingHypothesisReturnsTheWholeFinal(string language, string original, string revision)
     {
         var stabilizer = new HypothesisStabilizer(language);
         stabilizer.Update(original);
-        stabilizer.Update(original);
+        Assert.Equal(original, stabilizer.Update(original).Committed);
 
         var result = stabilizer.Finalize(revision);
 
         Assert.True(result.IsFinal);
-        Assert.Equal(expected, result.Committed);
+        Assert.Equal(revision, result.Committed);
+        Assert.Empty(result.Tail);
         Assert.Empty(result.TailUnits);
-        Assert.Equal(expected, TextUnits.JoinUnits(result.CommittedUnits, language));
+        Assert.Equal(revision, TextUnits.JoinUnits(result.CommittedUnits, language));
         Assert.Empty(stabilizer.CommittedUnits);
         Assert.Empty(stabilizer.Update(original).Committed);
+    }
+
+    [Fact]
+    public void Finalize_NullReturnsTheWholeContradictingLatestHypothesis()
+    {
+        const string original = "So we went to the";
+        const string revision = "We went to the shop, so we bought bread.";
+        var stabilizer = new HypothesisStabilizer("en");
+        stabilizer.Update(original);
+        Assert.Equal(original, stabilizer.Update(original).Committed);
+        Assert.Equal(original, stabilizer.Update(revision).Committed);
+
+        var result = stabilizer.Finalize(null);
+
+        Assert.True(result.IsFinal);
+        Assert.Equal(revision, result.Committed);
+        Assert.Empty(result.Tail);
+        Assert.Empty(result.TailUnits);
+        Assert.Equal(revision, TextUnits.JoinUnits(result.CommittedUnits, "en"));
     }
 
     [Fact]
