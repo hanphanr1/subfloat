@@ -181,6 +181,47 @@ public sealed class SettingsStoreRecoveryTests : IDisposable
     }
 
     [Theory]
+    [InlineData("mismatched closer", false)]
+    [InlineData("mismatched closer", true)]
+    [InlineData("missing closer", false)]
+    [InlineData("missing closer", true)]
+    [InlineData("untracked depth", false)]
+    [InlineData("untracked depth", true)]
+    [InlineData("stray closer", false)]
+    [InlineData("stray closer", true)]
+    public void Broken_nesting_after_an_editable_version_remains_indeterminate(string damage, bool oversized) =>
+        AssertPreserved(BrokenNestingFile(damage, oversized), -1);
+
+    [Theory]
+    [InlineData("mismatched closer", false)]
+    [InlineData("mismatched closer", true)]
+    [InlineData("missing closer", false)]
+    [InlineData("missing closer", true)]
+    [InlineData("untracked depth", false)]
+    [InlineData("untracked depth", true)]
+    [InlineData("stray closer", false)]
+    [InlineData("stray closer", true)]
+    public void Save_without_load_refuses_a_file_with_broken_nesting_after_an_editable_version(string damage, bool oversized)
+    {
+        byte[] original = BrokenNestingFile(damage, oversized);
+        File.WriteAllBytes(SettingsPath, original);
+        using SettingsStore store = CreateStore();
+
+        Assert.Equal(-1, Assert.Throws<SettingsReadOnlyException>(() => store.Save(new AppSettings())).FileSchemaVersion);
+
+        Assert.Equal(original, File.ReadAllBytes(SettingsPath));
+        Assert.False(File.Exists(store.BackupPath));
+    }
+
+    [Fact]
+    public void A_newer_root_version_after_broken_nesting_is_still_identified_when_oversized()
+    {
+        string content = "{\"schemaVersion\": 1, \"pad\": \"" + new string('x', 2 * SettingsStore.MaxFileBytes)
+            + "\", \"extra\": ], \"SchemaVersion\": 9 }";
+        AssertPreserved(Encoding.UTF8.GetBytes(content), 9);
+    }
+
+    [Theory]
     [InlineData("00FF000102FE")]
     [InlineData("EFBB")]
     [InlineData("FFFE00")]
@@ -281,6 +322,20 @@ public sealed class SettingsStoreRecoveryTests : IDisposable
             "older" => Encoding.UTF8.GetBytes(prefix + "0,"),
             _ => throw new ArgumentOutOfRangeException(nameof(damage)),
         };
+    }
+
+    private static byte[] BrokenNestingFile(string damage, bool oversized)
+    {
+        string rest = damage switch
+        {
+            "mismatched closer" => "\"a\": [ { \"x\": 1 ], \"schemaVersion\": 9 }",
+            "missing closer" => "\"a\": [ \"schemaVersion\": 9 }",
+            "untracked depth" => "\"a\": " + new string('[', 1025) + new string(']', 1024) + ", \"schemaVersion\": 9 }",
+            "stray closer" => "\"a\": 1]",
+            _ => throw new ArgumentOutOfRangeException(nameof(damage)),
+        };
+        string pad = oversized ? "\"pad\": \"" + new string('x', 2 * SettingsStore.MaxFileBytes) + "\", " : "";
+        return Encoding.UTF8.GetBytes("{\"schemaVersion\": 1, " + pad + rest);
     }
 
     private static byte[] DamagedUtf16(Encoding encoding, byte[] unpairedSurrogate) =>

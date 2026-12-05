@@ -67,7 +67,8 @@ internal sealed class SchemaVersionScanner
 
     public int HighestVersion => _version;
 
-    public bool IsAmbiguous => _ambiguous || _member is Member.Colon or Member.Value or Member.Delimiter;
+    // Once nesting is unverified, a later root member may have been read as nested, so no version found can certify editability.
+    public bool IsAmbiguous => _ambiguous || _unverifiedNesting || _member is Member.Colon or Member.Value or Member.Delimiter;
 
     public bool IsWhitespaceOnly { get; private set; } = true;
 
