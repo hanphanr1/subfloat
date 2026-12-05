@@ -88,6 +88,11 @@ public static class TextUnits
     }
 
     /// <summary>Returns the display cell width (0, 1, or 2 with East Asian Wide/Fullwidth = 2) of a Unicode scalar value.</summary>
+    /// <remarks>
+    /// Limitation for LC-11 line wrapping: width is calculated per Unicode scalar value (<see cref="Rune"/>) rather than per
+    /// grapheme cluster, so ZWJ emoji sequences (e.g., family emoji) sum component rune widths and variation selectors such as
+    /// VS16 (U+FE0F) contribute width 0 (leaving text-default emoji like U+2764 + U+FE0F at width 1 instead of 2).
+    /// </remarks>
     public static int GetCellWidth(Rune rune)
     {
         if (Rune.IsControl(rune))
@@ -115,6 +120,11 @@ public static class TextUnits
     }
 
     /// <summary>Returns the display cell width of a string after NFC normalisation.</summary>
+    /// <remarks>
+    /// Limitation for LC-11 line wrapping: sums <see cref="GetCellWidth(Rune)"/> per Unicode scalar value rather than per
+    /// grapheme cluster; multi-codepoint ZWJ emoji sequences and VS16 emoji presentation selectors are not collapsed to a single
+    /// 2-cell width.
+    /// </remarks>
     public static int GetCellWidth(string? text)
     {
         string nfc = NormalizeNfc(text);
@@ -196,13 +206,24 @@ public static class TextUnits
             return string.Empty;
         }
 
-        string separator = IsCharacterLanguage(language) ? string.Empty : " ";
+        bool isCharLang = IsCharacterLanguage(language);
         var sb = new StringBuilder();
         for (int i = 0; i < units.Count; i++)
         {
-            if (i > 0 && separator.Length > 0)
+            if (i > 0)
             {
-                sb.Append(separator);
+                if (!isCharLang)
+                {
+                    sb.Append(' ');
+                }
+                else
+                {
+                    int prevEnd = units[i - 1].StartIndex + units[i - 1].Length;
+                    if (units[i].StartIndex > prevEnd)
+                    {
+                        sb.Append(' ');
+                    }
+                }
             }
 
             sb.Append(units[i].Text);

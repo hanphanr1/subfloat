@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace SubFloat.Core.Text;
 
 /// <summary>Removes suffix/prefix overlap across soft-commit boundaries while preserving genuine repeats.</summary>
@@ -35,12 +37,20 @@ public static class BoundaryDedup
             return nextNfc;
         }
 
-        const int minOverlap = 2;
+        bool isCharLang = TextUnits.IsCharacterLanguage(language);
+        int minOverlap = isCharLang ? 3 : 2;
         int maxPossible = Math.Min(maxOverlapUnits, Math.Min(prevUnits.Count, nextUnits.Count));
 
         int bestOverlap = 0;
         for (int k = maxPossible; k >= minOverlap; k--)
         {
+            // In Japanese, 3 pure-kana characters (e.g., "ですね") often correspond to a single
+            // short grammatical ending/filler; require >= 4 characters for pure-kana overlaps.
+            if (isCharLang && k == 3 && IsAllKanaUnits(nextUnits, k))
+            {
+                continue;
+            }
+
             if (!SuffixMatchesPrefix(prevUnits, nextUnits, k))
             {
                 continue;
@@ -116,5 +126,34 @@ public static class BoundaryDedup
         // or multi-unit uniform repeats (e.g., overlap of "no no").
         return overlapCount >= 2
             || (nextUnits.Count >= 2 && TextUnits.AreEquivalent(first, nextUnits[1], ignoreDiacritics: true));
+    }
+
+    private static bool IsAllKanaUnits(IReadOnlyList<TextUnit> units, int count)
+    {
+        bool hasKana = false;
+        for (int i = 0; i < count; i++)
+        {
+            foreach (Rune rune in units[i].Text.EnumerateRunes())
+            {
+                if (Rune.IsPunctuation(rune) || Rune.IsWhiteSpace(rune))
+                {
+                    continue;
+                }
+
+                int v = rune.Value;
+                bool isKana = v is (>= 0x3040 and <= 0x309F) // Hiragana
+                    or (>= 0x30A0 and <= 0x30FF)             // Katakana
+                    or (>= 0x31F0 and <= 0x31FF)             // Katakana Phonetic Extensions
+                    or (>= 0xFF66 and <= 0xFF9F);            // Halfwidth Katakana
+                if (!isKana)
+                {
+                    return false;
+                }
+
+                hasKana = true;
+            }
+        }
+
+        return hasKana;
     }
 }

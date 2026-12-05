@@ -21,11 +21,16 @@ public sealed record HallucinationFilterOptions
     public int MinMultiUnitNgramConsecutiveRepeats { get; init; } = 3;
     public int MaxNgramLength { get; init; } = 8;
     public double MinLoopCoverageToDrop { get; init; } = 0.80;
-    public int MinPartialSingleUnitRepeats { get; init; } = 6;
+    public int MinNormalEnergyWholeSingleUnitRepeats { get; init; } = 8;
+    public int MinNormalEnergyWholeCharacterSingleUnitRepeats { get; init; } = 10;
+    public int MinNormalEnergyWholeShortNgramRepeats { get; init; } = 8;
+    public int MinNormalEnergyWholeMultiUnitNgramRepeats { get; init; } = 5;
+    public int MinPartialSingleUnitRepeats { get; init; } = 8;
+    public int MinPartialShortNgramRepeats { get; init; } = 5;
     public int MinPartialMultiUnitNgramRepeats { get; init; } = 4;
     public int MinCharacterPartialSingleUnitRepeats { get; init; } = 8;
     public int MinCharacterShortNgramRepeats { get; init; } = 4;
-    public int MinCharacterPartialShortNgramRepeats { get; init; } = 5;
+    public int MinCharacterPartialShortNgramRepeats { get; init; } = 6;
     public float LowEnergyNoiseFloorMultiplier { get; init; } = 2.5f;
     public float MinLowEnergyRms { get; init; } = 0.005f;
 }
@@ -91,7 +96,7 @@ public sealed class HallucinationFilter
             return new HallucinationFilterResult(true, string.Empty, reason);
         }
 
-        if (!TryCleanOrDropNgramLoops(cleaned, language, out cleaned))
+        if (!TryCleanOrDropNgramLoops(cleaned, language, isLowEnergy, out cleaned))
         {
             return new HallucinationFilterResult(true, string.Empty, HallucinationDropReason.NgramLoop);
         }
@@ -119,9 +124,9 @@ public sealed class HallucinationFilter
 
     private readonly record struct IndexedUnit(TextUnit Unit, int RawIndex);
 
-    private readonly record struct LoopSpan(int RawStartIndex, int RawEndIndex, bool DropWholeSegment);
+    private readonly record struct LoopSpan(int KeepEndRawIndex, int RawEndIndex, bool DropWholeSegment);
 
-    private bool TryCleanOrDropNgramLoops(string input, string? language, out string cleanedText)
+    private bool TryCleanOrDropNgramLoops(string input, string? language, bool isLowEnergy, out string cleanedText)
     {
         const int maxCutPasses = 8;
         string current = input;
@@ -145,7 +150,7 @@ public sealed class HallucinationFilter
                 return false;
             }
 
-            if (!TryFindLoopSpan(units, isCharLang, out LoopSpan loop))
+            if (!TryFindLoopSpan(units, isCharLang, isLowEnergy, out LoopSpan loop))
             {
                 cleanedText = current;
                 return true;
@@ -157,14 +162,24 @@ public sealed class HallucinationFilter
                 return false;
             }
 
-            int cutStartChar = rawUnits[loop.RawStartIndex].StartIndex;
+            // Keep the first occurrence of the looping span and remove only the trailing repetitions.
+            TextUnit keepEndRawUnit = rawUnits[loop.KeepEndRawIndex];
+            int cutStartChar = keepEndRawUnit.StartIndex + keepEndRawUnit.Length;
             TextUnit endRawUnit = rawUnits[loop.RawEndIndex];
             int cutEndChar = endRawUnit.StartIndex + endRawUnit.Length;
 
-            string withoutLoop = string.Concat(current.AsSpan(0, cutStartChar), " ", current.AsSpan(cutEndChar));
-            string next = isCharLang
-                ? string.Concat(current.AsSpan(0, cutStartChar), current.AsSpan(cutEndChar)).Trim()
-                : TextNormalizer.NormalizeWhitespace(withoutLoop);
+            string next;
+            if (isCharLang)
+            {
+                next = string.Concat(current.AsSpan(0, cutStartChar), current.AsSpan(cutEndChar)).Trim();
+            }
+            else
+            {
+                string withoutLoop = string.Concat(current.AsSpan(0, cutStartChar), " ", current.AsSpan(cutEndChar));
+                next = TextNormalizer.NormalizeWhitespace(withoutLoop);
+            }
+
+            next = TrimLeadingOrphanPunctuation(next, current);
 
             if (next.Length == 0 || !ContainsLetterOrDigit(next))
             {
@@ -185,17 +200,24 @@ public sealed class HallucinationFilter
         return true;
     }
 
-    private bool TryFindLoopSpan(List<IndexedUnit> units, bool isCharLang, out LoopSpan loop)
+    private bool TryFindLoopSpan(List<IndexedUnit> units, bool isCharLang, bool isLowEnergy, out LoopSpan loop)
     {
         double coverageThreshold = Math.Clamp(options.MinLoopCoverageToDrop, 0.0, 1.0);
-        int wholeSingleThreshold = Math.Max(2, options.MaxSingleUnitConsecutiveRepeats + 1);
+        int lowEnergySingleThreshold = Math.Max(2, options.MaxSingleUnitConsecutiveRepeats + 1);
+        int wholeSingleThreshold = isLowEnergy
+            ? lowEnergySingleThreshold
+            : isCharLang
+                ? Math.Max(lowEnergySingleThreshold, options.MinNormalEnergyWholeCharacterSingleUnitRepeats)
+                : Math.Max(lowEnergySingleThreshold, options.MinNormalEnergyWholeSingleUnitRepeats);
         int partialSingleThreshold = isCharLang
-            ? Math.Max(wholeSingleThreshold, options.MinCharacterPartialSingleUnitRepeats)
-            : Math.Max(wholeSingleThreshold, options.MinPartialSingleUnitRepeats);
+            ? Math.Max(lowEnergySingleThreshold, options.MinCharacterPartialSingleUnitRepeats)
+            : Math.Max(lowEnergySingleThreshold, options.MinPartialSingleUnitRepeats);
 
         LoopSpan? partialCandidate = null;
 
         // 1-gram consecutive runs (ignoring digit units and Unicode ModifierLetter / Lm units like U+30FC).
+        // Compare with ignoreDiacritics: false because ASR loops repeat exact text, whereas Vietnamese
+        // tone-distinct sequences (e.g., "Ba bà bá bạ ba") are distinct words.
         int index = 0;
         while (index < units.Count)
         {
@@ -207,28 +229,25 @@ public sealed class HallucinationFilter
 
             int runEnd = index + 1;
             while (runEnd < units.Count
-                && TextUnits.AreEquivalent(units[index].Unit, units[runEnd].Unit, ignoreDiacritics: true))
+                && TextUnits.AreEquivalent(units[index].Unit, units[runEnd].Unit, ignoreDiacritics: false))
             {
                 runEnd++;
             }
 
             int runLength = runEnd - index;
-            if (runLength >= wholeSingleThreshold)
+            double coverage = (double)runLength / units.Count;
+            if (runLength >= wholeSingleThreshold && coverage >= coverageThreshold)
             {
-                double coverage = (double)runLength / units.Count;
-                if (coverage >= coverageThreshold)
-                {
-                    loop = new LoopSpan(units[index].RawIndex, units[runEnd - 1].RawIndex, DropWholeSegment: true);
-                    return true;
-                }
+                loop = new LoopSpan(units[index].RawIndex, units[runEnd - 1].RawIndex, DropWholeSegment: true);
+                return true;
+            }
 
-                if (runLength >= partialSingleThreshold && partialCandidate is null)
-                {
-                    partialCandidate = new LoopSpan(
-                        units[index].RawIndex,
-                        units[runEnd - 1].RawIndex,
-                        DropWholeSegment: false);
-                }
+            if (runLength >= partialSingleThreshold && coverage < coverageThreshold && partialCandidate is null)
+            {
+                partialCandidate = new LoopSpan(
+                    units[index].RawIndex,
+                    units[runEnd - 1].RawIndex,
+                    DropWholeSegment: false);
             }
 
             index = runEnd;
@@ -238,19 +257,37 @@ public sealed class HallucinationFilter
         int maxN = isCharLang
             ? Math.Max(options.MaxNgramLength * 2, 16)
             : options.MaxNgramLength;
-        int baseWholeMinRepeats = Math.Max(2, options.MinMultiUnitNgramConsecutiveRepeats);
-        int limitN = Math.Min(maxN, units.Count / baseWholeMinRepeats);
+        int baseLowWholeMinRepeats = Math.Max(2, options.MinMultiUnitNgramConsecutiveRepeats);
+        int limitN = Math.Min(maxN, units.Count / baseLowWholeMinRepeats);
 
         for (int n = 2; n <= limitN; n++)
         {
-            int wholeMinRepeats = isCharLang && n == 2
-                ? Math.Max(baseWholeMinRepeats, options.MinCharacterShortNgramRepeats)
-                : baseWholeMinRepeats;
-            int partialMinRepeats = isCharLang && n == 2
-                ? Math.Max(wholeMinRepeats, options.MinCharacterPartialShortNgramRepeats)
-                : Math.Max(wholeMinRepeats, options.MinPartialMultiUnitNgramRepeats);
+            int wholeMinRepeats;
+            if (isLowEnergy)
+            {
+                wholeMinRepeats = isCharLang && n == 2
+                    ? Math.Max(baseLowWholeMinRepeats, options.MinCharacterShortNgramRepeats)
+                    : baseLowWholeMinRepeats;
+            }
+            else
+            {
+                wholeMinRepeats = n == 2
+                    ? Math.Max(baseLowWholeMinRepeats, options.MinNormalEnergyWholeShortNgramRepeats)
+                    : isCharLang && n == 3
+                        ? Math.Max(baseLowWholeMinRepeats, options.MinNormalEnergyWholeMultiUnitNgramRepeats + 1)
+                        : Math.Max(baseLowWholeMinRepeats, options.MinNormalEnergyWholeMultiUnitNgramRepeats);
+            }
 
-            int maxStart = units.Count - (n * wholeMinRepeats);
+            int partialMinRepeats = n == 2
+                ? isCharLang
+                    ? Math.Max(baseLowWholeMinRepeats, options.MinCharacterPartialShortNgramRepeats)
+                    : Math.Max(baseLowWholeMinRepeats, options.MinPartialShortNgramRepeats)
+                : isCharLang && n == 3
+                    ? Math.Max(baseLowWholeMinRepeats, options.MinPartialMultiUnitNgramRepeats + 1)
+                    : Math.Max(baseLowWholeMinRepeats, options.MinPartialMultiUnitNgramRepeats);
+
+            int minNeeded = Math.Min(wholeMinRepeats, partialMinRepeats);
+            int maxStart = units.Count - (n * minNeeded);
             for (int start = 0; start <= maxStart; start++)
             {
                 if (HasUniformSpan(units, start, n) || IsAllIgnoredUnitsSpan(units, start, n))
@@ -266,20 +303,20 @@ public sealed class HallucinationFilter
                     cursor += n;
                 }
 
-                if (repeats >= wholeMinRepeats)
+                if (repeats >= minNeeded)
                 {
                     int spanLength = repeats * n;
                     double coverage = (double)spanLength / units.Count;
-                    if (coverage >= coverageThreshold)
+                    if (repeats >= wholeMinRepeats && coverage >= coverageThreshold)
                     {
-                        loop = new LoopSpan(units[start].RawIndex, units[cursor - 1].RawIndex, DropWholeSegment: true);
+                        loop = new LoopSpan(units[start + n - 1].RawIndex, units[cursor - 1].RawIndex, DropWholeSegment: true);
                         return true;
                     }
 
-                    if (repeats >= partialMinRepeats && partialCandidate is null)
+                    if (repeats >= partialMinRepeats && coverage < coverageThreshold && partialCandidate is null)
                     {
                         partialCandidate = new LoopSpan(
-                            units[start].RawIndex,
+                            units[start + n - 1].RawIndex,
                             units[cursor - 1].RawIndex,
                             DropWholeSegment: false);
                     }
@@ -300,6 +337,33 @@ public sealed class HallucinationFilter
 
         loop = default;
         return false;
+    }
+
+    private static string TrimLeadingOrphanPunctuation(string text, string original)
+    {
+        if (text.Length == 0 || original.Length == 0)
+        {
+            return text;
+        }
+
+        int start = 0;
+        while (start < text.Length)
+        {
+            Rune.DecodeFromUtf16(text.AsSpan(start), out Rune rune, out int len);
+            if (!Rune.IsWhiteSpace(rune) && !Rune.IsPunctuation(rune))
+            {
+                break;
+            }
+
+            if (start == 0 && Rune.DecodeFromUtf16(original.AsSpan(), out Rune origRune, out _) == System.Buffers.OperationStatus.Done && origRune == rune)
+            {
+                return text;
+            }
+
+            start += len;
+        }
+
+        return start > 0 ? text[start..].TrimStart() : text;
     }
 
     private static bool IsIgnoredSingleRepeatUnit(TextUnit unit)
@@ -340,7 +404,7 @@ public sealed class HallucinationFilter
         TextUnit first = units[start].Unit;
         for (int i = 1; i < length; i++)
         {
-            if (!TextUnits.AreEquivalent(first, units[start + i].Unit, ignoreDiacritics: true))
+            if (!TextUnits.AreEquivalent(first, units[start + i].Unit, ignoreDiacritics: false))
             {
                 return false;
             }
@@ -353,7 +417,7 @@ public sealed class HallucinationFilter
     {
         for (int i = 0; i < length; i++)
         {
-            if (!TextUnits.AreEquivalent(units[leftStart + i].Unit, units[rightStart + i].Unit, ignoreDiacritics: true))
+            if (!TextUnits.AreEquivalent(units[leftStart + i].Unit, units[rightStart + i].Unit, ignoreDiacritics: false))
             {
                 return false;
             }
