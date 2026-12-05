@@ -37,7 +37,6 @@ public sealed class WhisperTranscriberIntegrationTests
         await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
         {
             ModelPath = modelPath,
-            Threads = Math.Clamp(Environment.ProcessorCount, 1, 4),
         });
 
         // Measured on Linux x64 CPU with whisper-tiny (ggml-tiny.bin, Temperature=0, TemperatureInc=0):
@@ -99,7 +98,6 @@ public sealed class WhisperTranscriberIntegrationTests
         await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
         {
             ModelPath = modelPath,
-            Threads = Math.Clamp(Environment.ProcessorCount, 1, 4),
         });
 
         var cases = new (string Name, float[] Samples, bool StationaryNoiseFloor)[]
@@ -143,7 +141,6 @@ public sealed class WhisperTranscriberIntegrationTests
         await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
         {
             ModelPath = modelPath,
-            Threads = Math.Clamp(Environment.ProcessorCount, 1, 4),
         });
 
         float[] enSamples = SpeechFixtureLoader.ReadSamples("en_weather_forecast.wav");
@@ -423,7 +420,6 @@ public sealed class WhisperTranscriberIntegrationTests
         await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
         {
             ModelPath = modelPath,
-            Threads = Math.Clamp(Environment.ProcessorCount, 1, 4),
             LazyLoad = true,
         });
 
@@ -478,7 +474,6 @@ public sealed class WhisperTranscriberIntegrationTests
         await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
         {
             ModelPath = modelPath,
-            Threads = Math.Clamp(Environment.ProcessorCount, 1, 4),
         });
 
         // Warm up model and native runtime before timing.
@@ -569,7 +564,6 @@ public sealed class WhisperTranscriberIntegrationTests
         await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
         {
             ModelPath = modelPath,
-            Threads = Math.Clamp(Environment.ProcessorCount, 1, 4),
         });
 
         const double MinKeywordRecall = 0.60;
@@ -609,7 +603,6 @@ public sealed class WhisperTranscriberIntegrationTests
         await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
         {
             ModelPath = modelPath,
-            Threads = Math.Clamp(Environment.ProcessorCount, 1, 4),
         });
 
         float[] enSamples = SpeechFixtureLoader.ReadSamples("en_kitchen_recipe.wav");
