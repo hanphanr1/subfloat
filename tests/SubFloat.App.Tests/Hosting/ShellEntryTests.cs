@@ -96,6 +96,27 @@ public sealed class ShellEntryTests : IDisposable
     }
 
     [Fact]
+    public void Self_test_builds_features_that_use_shell_services_and_still_writes_no_files()
+    {
+        int code = ShellEntry.Run(["--self-test", "--data-dir", DataDir], Services());
+
+        Assert.True(code == ShellExitCodes.Ok, _out.ToString() + _error.ToString());
+        Assert.Contains("self-test: modules ok (3 modules, 3 pages)", _out.ToString(), StringComparison.Ordinal);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_temp.Path));
+    }
+
+    [Fact]
+    public void An_invalid_data_dir_path_exits_2_with_a_message_instead_of_throwing()
+    {
+        int code = ShellEntry.Run(["--data-dir", "bad\0path"], Services());
+
+        Assert.Equal(ShellExitCodes.BadArguments, code);
+        Assert.StartsWith("SubFloat: ", _error.ToString(), StringComparison.Ordinal);
+        Assert.Equal(0, _uiRuns);
+        Assert.Empty(_gates);
+    }
+
+    [Fact]
     public void Self_test_does_not_need_the_single_instance_lock()
     {
         _otherInstanceRunning = true;

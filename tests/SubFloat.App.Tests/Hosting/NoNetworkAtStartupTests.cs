@@ -52,7 +52,7 @@ public sealed class NoNetworkAtStartupTests : IDisposable
 
         new VelopackStartupHook().Run([]);
         IReadOnlyList<IFeatureModule> modules = FeatureModuleDiscovery.Discover(typeof(AppHost).Assembly);
-        AppHost host = AppHost.Build(context, modules);
+        AppHost host = AppHost.Build(context, modules, s => s.AddHeadlessShellServices(context.Version));
         _ = host.Services.GetService(typeof(NavPageCatalog));
         await host.StartAsync(TestContext.Current.CancellationToken);
         Assert.True(await host.StopAsync(Bound));

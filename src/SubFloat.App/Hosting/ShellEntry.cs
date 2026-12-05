@@ -92,6 +92,11 @@ public static class ShellEntry
             services.GetError().WriteLine($"SubFloat: {ex.Message}");
             return ShellExitCodes.Failure;
         }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            services.GetError().WriteLine($"SubFloat: --data-dir is not a valid folder path ({ex.Message})");
+            return ShellExitCodes.BadArguments;
+        }
 
         var context = new AppLaunchContext(options, paths, services.Version);
         if (options.Command == ShellCommand.SelfTest)

@@ -11,7 +11,8 @@ namespace SubFloat.App.Hosting;
 
 /// <summary>
 /// <c>--self-test</c>: headless checks that the build can start (CI runs it on the unzipped portable build, AC19).
-/// It builds the service container from every feature module, checks localisation, log redaction and crash-report
+/// It builds the service container from every feature module (with headless shell services, see
+/// <see cref="ShellServices.AddHeadlessShellServices"/>), checks localisation, log redaction and crash-report
 /// privacy, and, when run as the app itself, the RAM-light runtime settings. It writes no files, takes no
 /// single-instance lock, starts no hosted service and opens no connection.
 /// </summary>
@@ -82,7 +83,7 @@ public static class SelfTest
             modules.AddRange(FeatureModuleDiscovery.Discover(assembly));
         }
 
-        AppHost host = AppHost.Build(context, modules);
+        AppHost host = AppHost.Build(context, modules, services => services.AddHeadlessShellServices(context.Version));
         int pages;
         try
         {

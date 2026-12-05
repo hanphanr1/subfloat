@@ -1,4 +1,3 @@
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using SubFloat.App.Infrastructure.Crash;
 using SubFloat.App.Infrastructure.Logging;
@@ -40,15 +39,7 @@ public static class AppRunner
             host = AppHost.Build(
                 context,
                 FeatureModuleDiscovery.Discover(typeof(App).Assembly),
-                services =>
-                {
-                    services.AddSingleton(redactor);
-                    services.AddSingleton(privacy);
-                    services.AddSingleton(crash);
-                    services.AddSingleton<IAppShell>(app);
-                    services.AddSingleton<ISystemAnimationSource, WpfSystemAnimationSource>();
-                    services.AddSingleton(sp => new ReducedMotionService(sp.GetRequiredService<ISystemAnimationSource>()));
-                },
+                services => services.AddShellServices<WpfSystemAnimationSource>(app, redactor, privacy, crash),
                 loggerProvider);
         }
         catch (Exception ex)
