@@ -81,10 +81,13 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
     /// the checked <see cref="IPAddress"/>, so DNS rebinding cannot redirect a plaintext connection to a public address.
     /// Internal on purpose: production code cannot pair the translator with any other transport.
     /// </summary>
-    internal static SocketsHttpHandler CreateHttpHandler(OpenAiCompatibleTranslatorOptions options)
+    internal static SocketsHttpHandler CreateHttpHandler(
+        OpenAiCompatibleTranslatorOptions options,
+        Func<AddressFamily, Socket>? socketFactory = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         IEndpointAddressResolver resolver = options.AddressResolver;
+        Func<AddressFamily, Socket> createSocket = socketFactory ?? CreateTcpSocket;
         bool isHttpsEndpoint = string.Equals(options.EndpointUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
 
         return new SocketsHttpHandler
@@ -108,10 +111,8 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
                 Exception? lastError = null;
                 foreach (IPAddress address in addresses)
                 {
-                    var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
-                    {
-                        NoDelay = true,
-                    };
+                    Socket socket = createSocket(address.AddressFamily);
+                    socket.NoDelay = true;
 
                     try
                     {
@@ -136,6 +137,9 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
             },
         };
     }
+
+    private static Socket CreateTcpSocket(AddressFamily addressFamily) =>
+        new(addressFamily, SocketType.Stream, ProtocolType.Tcp);
 
     public ValueTask<TranslationResult> TranslateAsync(
         TranslationRequest request,

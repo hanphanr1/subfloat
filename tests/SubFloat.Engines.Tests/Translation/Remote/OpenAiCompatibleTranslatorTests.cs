@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -558,6 +559,50 @@ public sealed class OpenAiCompatibleTranslatorTests
         Assert.Equal(expectProxy, handler.UseProxy);
         Assert.Equal(options.RequestTimeout, handler.ConnectTimeout);
         Assert.NotNull(handler.ConnectCallback);
+    }
+
+    [Fact]
+    public async Task ConnectCallback_falls_back_to_next_address_when_socket_creation_throws_address_family_not_supported()
+    {
+        await using var server = new LoopbackTestServer((_, _) =>
+            Task.FromResult(OkCompletion("Xin chào.")));
+
+        var dualStackResolver = new EndpointAddressPolicyTests.ScriptedAddressResolver(
+            _ => [IPAddress.IPv6Loopback, IPAddress.Loopback]);
+
+        var attemptedFamilies = new List<AddressFamily>();
+        Socket SocketFactory(AddressFamily family)
+        {
+            attemptedFamilies.Add(family);
+            if (family == AddressFamily.InterNetworkV6)
+            {
+                throw new SocketException((int)SocketError.AddressFamilyNotSupported);
+            }
+
+            return new Socket(family, SocketType.Stream, ProtocolType.Tcp);
+        }
+
+        var options = new OpenAiCompatibleTranslatorOptions(
+            $"http://dualstack.test:{server.Port}/v1",
+            "test-model",
+            maxRetries: 0,
+            addressResolver: dualStackResolver);
+
+        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler(options, SocketFactory);
+        using var client = new HttpClient(handler, disposeHandler: false);
+        using var safety = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            safety.Token,
+            TestContext.Current.CancellationToken);
+
+        using HttpResponseMessage response = await client.PostAsync(
+            options.EndpointUri,
+            new StringContent("{}"),
+            linked.Token);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(1, server.RequestCount);
+        Assert.Equal([AddressFamily.InterNetworkV6, AddressFamily.InterNetwork], attemptedFamilies);
     }
 
     [Fact]
