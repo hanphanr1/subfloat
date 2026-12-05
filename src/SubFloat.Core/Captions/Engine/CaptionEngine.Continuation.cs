@@ -47,15 +47,16 @@ public sealed partial class CaptionEngine
     }
 
     private static (int Samples, int TextLength) FindWordCut(
-        Decode decode, TranscriptionResult result, string hypothesis, StabilizationResult stabilized)
+        Decode decode, TranscriptionResult result, string hypothesis, string committed, string? language)
     {
         var raw = result.Text.AsSpan().TrimEnd();
-        if (stabilized.Committed.Length == 0 || result.WordBoundaries is not { Count: > 0 } boundaries ||
+        if (committed.Length == 0 || result.WordBoundaries is not { Count: > 0 } boundaries ||
             boundaries.Count > raw.Length || !raw.EndsWith(hypothesis, StringComparison.Ordinal))
         {
             return default;
         }
 
+        bool wordLanguage = !TextUnits.IsCharacterLanguage(language);
         int start = raw.Length - hypothesis.Length;
         // Only trust offsets that map to the shown committed prefix after normalisation and deduplication.
         for (int i = boundaries.Count - 1; i >= 0; i--)
@@ -68,7 +69,14 @@ public sealed partial class CaptionEngine
             }
 
             int length = boundary.TextEnd - start;
-            if (stabilized.Committed.AsSpan().StartsWith(hypothesis.AsSpan(0, length), StringComparison.OrdinalIgnoreCase))
+            if (length > committed.Length || char.IsHighSurrogate(committed[length - 1]) ||
+                (wordLanguage && ((length < committed.Length && committed[length] != ' ') ||
+                    (length < hypothesis.Length && hypothesis[length] != ' '))))
+            {
+                continue;
+            }
+
+            if (committed.AsSpan().StartsWith(hypothesis.AsSpan(0, length), StringComparison.OrdinalIgnoreCase))
             {
                 return (boundary.EndSample, length);
             }
@@ -152,15 +160,14 @@ public sealed partial class CaptionEngine
             return;
         }
 
-        if (firstSlowDecode is null)
-        {
-            firstSlowDecode = startedAt;
-            firstSlowAudio = audioDuration;
-        }
+        ObserveSlowDecodeLocked(startedAt, elapsed);
+    }
 
-        // The streak began when the first slow decode ran past its audio duration.
-        if (!slow && timeProvider.GetElapsedTime(firstSlowDecode.Value, startedAt) >=
-                SlowThreshold - (elapsed - firstSlowAudio))
+    private void ObserveSlowDecodeLocked(long startedAt, TimeSpan elapsed)
+    {
+        firstSlowDecode ??= startedAt;
+        if (!slow && (elapsed >= SlowThreshold ||
+            timeProvider.GetElapsedTime(firstSlowDecode.Value, startedAt) >= SlowThreshold - elapsed))
         {
             slow = true;
             ChangeStateLocked(new(CaptionEngineState.Slow));
@@ -171,15 +178,22 @@ public sealed partial class CaptionEngine
         Segment segment, Decode decode, PartialUpdatedEvent? partial, (int Samples, int TextLength) wordCut)
     {
         string? text = partial?.Committed;
+        string? language = partial?.Language;
         int cut = decode.SampleCount;
-        if (wordCut.Samples > 0)
+        if (partial is null && segment.LastPartial is { } last)
+        {
+            text = PartialText(last);
+            language = last.Language;
+            cut = segment.LastPartialSamples;
+        }
+        else if (wordCut.Samples > 0)
         {
             cut = wordCut.Samples;
             text = text![..wordCut.TextLength];
         }
         else if (!string.IsNullOrEmpty(text))
         {
-            cut = decode.FallbackCut > 0 ? decode.FallbackCut : cut;
+            cut = decode.FallbackCut;
         }
         else
         {
@@ -190,7 +204,7 @@ public sealed partial class CaptionEngine
         var end = segment.Start.StartTime + SampleDuration(cut);
         FinalizedEvent? final = string.IsNullOrEmpty(text)
             ? null
-            : new(segment.Start.SegmentId, text, segment.Start.StartTime, end, partial?.Language);
+            : new(segment.Start.SegmentId, text, segment.Start.StartTime, end, language);
         ContinueLocked(segment, cut, text, pinsBuffer: false);
         segment.Stabilizer.Reset();
         return final;
@@ -201,15 +215,13 @@ public sealed partial class CaptionEngine
         bool decodingSegment = ReferenceEquals(inFlight?.Segment, segment);
         if (decodingSegment)
         {
-            inFlight!.Discarded = true;
+            inFlight!.Discard = DecodeDiscard.Backlog;
             inFlight.Cancel();
         }
 
         if (segment.LastPartial is { } last)
         {
-            string text = last.Committed.Length == 0 ? last.Tail
-                : last.Tail.Length == 0 ? last.Committed
-                : last.Committed + (TextUnits.IsCharacterLanguage(last.Language) ? "" : " ") + last.Tail;
+            string text = PartialText(last);
             var end = segment.Start.StartTime + SampleDuration(segment.LastPartialSamples);
             EnqueueFinalLocked(new Segment(segment.Start, null, segment.NoiseFloor, options)
             {
@@ -252,7 +264,29 @@ public sealed partial class CaptionEngine
         segment.DecodedSamples = 0;
         segment.LastPartial = null;
         segment.LastPartialSamples = 0;
+        if (prompt is { Length: > MaxHypothesisCharacters })
+        {
+            int start = prompt.Length - MaxHypothesisCharacters;
+            prompt = prompt[(char.IsLowSurrogate(prompt[start]) ? start + 1 : start)..];
+        }
+
+        segment.PreviousFinal = prompt;
         segment.Options = prompt is null || prompt == options.Prompt ? options : options with { Prompt = prompt };
+    }
+
+    private static string PartialText(PartialUpdatedEvent partial)
+    {
+        if (partial.Committed.Length == 0)
+        {
+            return partial.Tail;
+        }
+
+        if (partial.Tail.Length == 0)
+        {
+            return partial.Committed;
+        }
+
+        return partial.Committed + (TextUnits.IsCharacterLanguage(partial.Language) ? "" : " ") + partial.Tail;
     }
 
     private static TimeSpan SampleDuration(int samples) =>

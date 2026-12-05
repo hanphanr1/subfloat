@@ -57,21 +57,17 @@ internal sealed class FrameEnergy(int frameSize)
     public int FindCut(int priorSnapshotSamples)
     {
         int first = Math.Max(0, completedFrames - frames.Length);
-        int cut = 0;
-        int nearest = int.MaxValue;
+        int last = Math.Min(completedFrames, priorSnapshotSamples / frameSize);
+        int cut = priorSnapshotSamples;
         double minimum = double.PositiveInfinity;
-        for (int frame = first; frame < completedFrames; frame++)
+        // Search backwards so equally quiet frames prefer the end closest to agreement.
+        for (int frame = last - 1; frame >= first; frame--)
         {
             double power = frames[frame % frames.Length];
-            int end = (frame + 1) * frameSize;
-            // When the troughs have the same energy, prefer the one nearest the prior
-            // hypothesis end, which is the only timing clue available for agreement.
-            int distance = Math.Abs(end - priorSnapshotSamples);
-            if (power < minimum || (power == minimum && distance < nearest))
+            if (power < minimum)
             {
                 minimum = power;
-                nearest = distance;
-                cut = end;
+                cut = (frame + 1) * frameSize;
             }
         }
 

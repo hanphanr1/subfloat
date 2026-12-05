@@ -61,9 +61,7 @@ public sealed partial class CaptionEngine : IAsyncDisposable
     private bool running;
     private bool disposed;
     private int nextContinuationId = int.MinValue;
-    private string? previousFinal;
     private long? firstSlowDecode;
-    private TimeSpan firstSlowAudio;
     private bool slow;
 
     public CaptionEngine(
@@ -234,7 +232,6 @@ public sealed partial class CaptionEngine : IAsyncDisposable
     private Task StopLocked()
     {
         running = false;
-        previousFinal = null;
         liveSample = 0;
         firstSlowDecode = null;
         slow = false;
@@ -248,7 +245,7 @@ public sealed partial class CaptionEngine : IAsyncDisposable
 
         if (inFlight is { } decode)
         {
-            decode.Discarded = true;
+            decode.Discard = DecodeDiscard.Stop;
             decode.Cancel();
         }
 
@@ -487,19 +484,19 @@ public sealed partial class CaptionEngine : IAsyncDisposable
                         if (ended.ReadyFinal is { } ready)
                         {
                             forced = ready;
-                            previousFinal = ready.Text;
                         }
                         else
                         {
-                            inFlight = decode = new Decode(ended, previousFinal, ended.Rms, fallbackCut: 0);
+                            inFlight = decode = new Decode(ended, ended.Rms, fallbackCut: 0);
                             ReleaseAudioLocked(ended);
                         }
                     }
                     else if (PartialDelayLocked() == TimeSpan.Zero)
                     {
                         var segment = active!;
-                        inFlight = decode = new Decode(segment, previousFinal, energy.Rms(segment.SampleCount),
-                            energy.FindCut(segment.DecodedSamples));
+                        // Filtered snapshots can advance DecodedSamples without extending agreement.
+                        inFlight = decode = new Decode(segment, energy.Rms(segment.SampleCount),
+                            energy.FindCut(segment.LastPartialSamples));
                     }
                     else
                     {
@@ -562,9 +559,18 @@ public sealed partial class CaptionEngine : IAsyncDisposable
             {
                 token.ThrowIfCancellationRequested();
                 startedAt = timeProvider.GetTimestamp();
-                var result = await transcriber.TranscribeAsync(
-                    decode.Buffer.AsMemory(0, decode.SampleCount), OptionsFor(decode), token).ConfigureAwait(false);
-                elapsed = timeProvider.GetElapsedTime(startedAt);
+                TranscriptionResult result;
+                try
+                {
+                    result = await transcriber.TranscribeAsync(
+                        decode.Buffer.AsMemory(0, decode.SampleCount), OptionsFor(decode), token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    // Backlog cancellations also provide a duration for the slow streak.
+                    elapsed = timeProvider.GetElapsedTime(startedAt);
+                }
+
                 token.ThrowIfCancellationRequested();
                 completed = true;
 
@@ -584,7 +590,7 @@ public sealed partial class CaptionEngine : IAsyncDisposable
                     if (hypothesis.Length > 0)
                     {
                         partial = new(decode.Start.SegmentId, stabilized.Committed, stabilized.Tail, language);
-                        wordCut = FindWordCut(decode, result, hypothesis, stabilized);
+                        wordCut = FindWordCut(decode, result, hypothesis, stabilized.Committed, language);
                     }
                 }
             }
@@ -619,13 +625,14 @@ public sealed partial class CaptionEngine : IAsyncDisposable
             lock (gate)
             {
                 bool stillCurrent = ReferenceEquals(active, segment);
-                publish = !decode.Discarded && (decode.End.HasValue || stillCurrent);
+                bool discarded = decode.Discard != DecodeDiscard.None;
+                publish = !discarded && (decode.End.HasValue || stillCurrent);
                 // Finals take priority, so the only pending final for an in-flight partial
                 // can be at the head of the queue.
                 bool ending = error is not null && pendingFinals.TryPeek(out var firstFinal) &&
                     ReferenceEquals(firstFinal, segment);
 
-                if (!decode.Discarded && error is not null && (publish || ending))
+                if (!discarded && error is not null && (publish || ending))
                 {
                     if (stillCurrent)
                     {
@@ -667,11 +674,10 @@ public sealed partial class CaptionEngine : IAsyncDisposable
                             }
                         }
                     }
-
-                    if (final is not null)
-                    {
-                        previousFinal = final.Text;
-                    }
+                }
+                else if (decode.Discard == DecodeDiscard.Backlog && elapsed > SampleDuration(decode.SampleCount))
+                {
+                    ObserveSlowDecodeLocked(startedAt, elapsed);
                 }
             }
         }
@@ -754,11 +760,19 @@ public sealed partial class CaptionEngine : IAsyncDisposable
         public int DecodedSamples { get; set; }
         public PartialUpdatedEvent? LastPartial { get; set; }
         public int LastPartialSamples { get; set; }
+        public string? PreviousFinal { get; set; }
         public long LastDecodeStart { get; set; }
         public TimeSpan Step { get; set; }
     }
 
-    private sealed class Decode(Segment segment, string? previousText, float rms, int fallbackCut)
+    private enum DecodeDiscard
+    {
+        None,
+        Backlog,
+        Stop,
+    }
+
+    private sealed class Decode(Segment segment, float rms, int fallbackCut)
     {
         public Segment Segment { get; } = segment;
         public SpeechStartedEvent Start { get; } = segment.Start;
@@ -767,7 +781,7 @@ public sealed partial class CaptionEngine : IAsyncDisposable
         public int SampleCount { get; } = segment.SampleCount;
         public HypothesisStabilizer Stabilizer { get; } = segment.Stabilizer;
         public TranscriptionOptions Options { get; } = segment.Options;
-        public string? PreviousText { get; } = previousText;
+        public string? PreviousText { get; } = segment.PreviousFinal;
         public float Rms { get; } = rms;
         public float NoiseFloor { get; } = segment.NoiseFloor;
         public int FallbackCut { get; } = fallbackCut;
@@ -775,7 +789,7 @@ public sealed partial class CaptionEngine : IAsyncDisposable
         public TaskCompletionSource Drained { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task? Cancelling { get; private set; }
         public bool Returned { get; set; }
-        public bool Discarded { get; set; }
+        public DecodeDiscard Discard { get; set; }
 
         public void Cancel()
         {
