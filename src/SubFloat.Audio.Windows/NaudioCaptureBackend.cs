@@ -374,7 +374,23 @@ internal sealed class NaudioCaptureBackend : IAudioCaptureBackend
             }
 
             // Zero-copy span straight from WASAPI IAudioCaptureClient::GetBuffer.
-            DataAvailable?.Invoke(buffer, (flags & AudioClientBufferFlags.Silent) != 0);
+            AudioPacketFlags packetFlags = AudioPacketFlags.None;
+            if ((flags & AudioClientBufferFlags.Silent) != 0)
+            {
+                packetFlags |= AudioPacketFlags.Silent;
+            }
+
+            if ((flags & AudioClientBufferFlags.DataDiscontinuity) != 0)
+            {
+                packetFlags |= AudioPacketFlags.DataDiscontinuity;
+            }
+
+            if ((flags & AudioClientBufferFlags.TimestampError) != 0)
+            {
+                packetFlags |= AudioPacketFlags.TimestampError;
+            }
+
+            DataAvailable?.Invoke(buffer, packetFlags, qpcPosition);
         }
 
         private void OnRecordingStopped(object? sender, StoppedEventArgs e)

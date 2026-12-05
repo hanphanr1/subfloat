@@ -904,8 +904,12 @@ public abstract class WindowsAudioSourceBase : IAudioSource
             client.Dispose();
         }
 
-        private void HandleDataAvailable(ReadOnlySpan<byte> data, bool isSilent)
+        private void HandleDataAvailable(
+            ReadOnlySpan<byte> data,
+            AudioPacketFlags flags,
+            long captureTimestampTicks)
         {
+            bool isSilent = (flags & AudioPacketFlags.Silent) != 0;
             if (Volatile.Read(ref active) == 0 || data.IsEmpty)
             {
                 return;

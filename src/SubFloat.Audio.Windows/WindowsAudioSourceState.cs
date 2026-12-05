@@ -61,10 +61,23 @@ public sealed record WindowsAudioSourceOptions
     public TimeSpan MaxGapSynthesis { get; init; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// Maximum consecutive device-switch retries without receiving audio before reporting device removal,
-    /// bounding recovery work on flapping endpoints.
+    /// Maximum consecutive device-switch retries without receiving audio (or transient switch-open retries)
+    /// before reporting device removal, bounding recovery work on flapping or initialising endpoints.
     /// </summary>
     public int MaxConsecutiveSwitchRetries { get; init; } = 3;
+
+    /// <summary>
+    /// Backoff delay between transient endpoint-open retries during a default-device switch or fallback
+    /// (for example while a Bluetooth profile transition completes). Default 250 ms.
+    /// </summary>
+    public TimeSpan SwitchRetryDelay { get; init; } = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// Maximum time <see cref="WindowsAudioSourceBase.DisposeAsync"/> waits for an active capture client's
+    /// teardown thread to exit before returning cleanly, preventing a wedged driver from freezing shutdown.
+    /// Default 2 seconds.
+    /// </summary>
+    public TimeSpan DisposeTimeout { get; init; } = TimeSpan.FromSeconds(2);
 
     public void Validate()
     {
@@ -96,5 +109,21 @@ public sealed record WindowsAudioSourceOptions
 
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxConsecutiveSwitchRetries, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxConsecutiveSwitchRetries, 16);
+
+        if (SwitchRetryDelay < TimeSpan.Zero || SwitchRetryDelay > TimeSpan.FromSeconds(5))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(SwitchRetryDelay),
+                SwitchRetryDelay,
+                "SwitchRetryDelay must be between 0 and 5 seconds.");
+        }
+
+        if (DisposeTimeout <= TimeSpan.Zero || DisposeTimeout > TimeSpan.FromSeconds(30))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(DisposeTimeout),
+                DisposeTimeout,
+                "DisposeTimeout must be positive and at most 30 seconds.");
+        }
     }
 }

@@ -209,7 +209,12 @@ internal sealed class FakeCaptureClient(string deviceId, CaptureWaveFormat forma
 
     public void Push(ReadOnlySpan<byte> data, bool isSilent = false)
     {
-        DataAvailable?.Invoke(data, isSilent);
+        DataAvailable?.Invoke(data, isSilent ? AudioPacketFlags.Silent : AudioPacketFlags.None, 0);
+    }
+
+    public void Push(ReadOnlySpan<byte> data, AudioPacketFlags flags, long captureTimestampTicks = 0)
+    {
+        DataAvailable?.Invoke(data, flags, captureTimestampTicks);
     }
 
     public void RaiseStopped(Exception? exception = null)
