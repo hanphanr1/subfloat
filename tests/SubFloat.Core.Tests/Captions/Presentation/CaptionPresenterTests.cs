@@ -126,40 +126,102 @@ public sealed class CaptionPresenterTests
         clock.Advance(TimeSpan.FromMilliseconds(400));
         presenter.ApplyFinal(new CaptionFinalUpdate(2, "gamma delta epsilon zeta", TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(700), "en"));
 
-        // Still under 1.2 s: line 1 ("alpha beta") stays visible.
+        // Still under 1.2 s: line 1 ("alpha beta") stays visible while line 2 ("gamma") fills immediately.
         Assert.Equal("alpha beta", presenter.CurrentSnapshot.SourceLines[0].Text);
+        Assert.Equal("gamma", presenter.CurrentSnapshot.SourceLines[1].Text);
 
         clock.Advance(TimeSpan.FromMilliseconds(799));
         Assert.Equal("alpha beta", presenter.CurrentSnapshot.SourceLines[0].Text);
 
-        // At exactly 1.2 s, the pending scroll commits.
+        // At exactly 1.2 s, slot 0 evicts by 1 line without skipping "gamma" or "delta".
         clock.Advance(TimeSpan.FromMilliseconds(1));
-        Assert.NotEqual("alpha beta", presenter.CurrentSnapshot.SourceLines[0].Text);
         Assert.Equal(CaptionTrackTransition.LineScrolled, presenter.CurrentSnapshot.SourceTransition);
-        Assert.Contains("epsilon", presenter.CurrentSnapshot.SourceLines[0].Text + " " + presenter.CurrentSnapshot.SourceLines[1].Text);
+        Assert.Equal(1, presenter.CurrentSnapshot.SourceScrollDelta);
+        Assert.Equal("gamma", presenter.CurrentSnapshot.SourceLines[0].Text);
+        Assert.Equal("delta", presenter.CurrentSnapshot.SourceLines[1].Text);
+
+        // Advancing through each 1.2 s display hold shows "epsilon" and "zeta" in order.
+        clock.Advance(TimeSpan.FromMilliseconds(400));
+        Assert.Equal("delta", presenter.CurrentSnapshot.SourceLines[0].Text);
+        Assert.Equal("epsilon", presenter.CurrentSnapshot.SourceLines[1].Text);
+
+        clock.Advance(TimeSpan.FromMilliseconds(800));
+        Assert.Equal("epsilon", presenter.CurrentSnapshot.SourceLines[0].Text);
+        Assert.Equal("zeta", presenter.CurrentSnapshot.SourceLines[1].Text);
     }
 
     [Fact]
-    public void Soft_clear_respects_minimum_display_1_2_seconds()
+    public void Constructor_requires_non_null_time_provider()
     {
+        Assert.Throws<ArgumentNullException>(() =>
+            new CaptionPresenter(new CaptionPresenterOptions(), null!));
+    }
+
+    [Fact]
+    public async Task Concurrent_updates_never_deadlock_and_sequence_filtering_converges()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
         var clock = new ManualTimeProvider();
         using var presenter = new CaptionPresenter(
-            new CaptionPresenterOptions { Mode = CaptionMode.Source, CellsPerLine = 30, TargetLanguage = "vi" },
+            new CaptionPresenterOptions { Mode = CaptionMode.Dual, CellsPerLine = 24, TargetLanguage = "vi" },
             clock);
 
-        presenter.ApplyFinal(new CaptionFinalUpdate(1, "Short line", TimeSpan.Zero, TimeSpan.FromMilliseconds(200), "en"));
-        clock.Advance(TimeSpan.FromMilliseconds(500));
+        var consumerLock = new Lock();
+        long lastAppliedSeq = 0;
+        CaptionPresentationSnapshot? appliedSnapshot = null;
 
-        presenter.RequestClear();
-        Assert.True(presenter.CurrentSnapshot.HasVisibleText);
+        presenter.SnapshotChanged += (_, snapshot) =>
+        {
+            lock (consumerLock)
+            {
+                if (snapshot.SequenceNumber > lastAppliedSeq)
+                {
+                    lastAppliedSeq = snapshot.SequenceNumber;
+                    appliedSnapshot = snapshot;
+                }
+            }
+        };
 
-        clock.Advance(TimeSpan.FromMilliseconds(699));
-        Assert.True(presenter.CurrentSnapshot.HasVisibleText);
+        Task[] workers =
+        [
+            Task.Run(
+                () =>
+                {
+                    for (int i = 1; i <= 150; i++)
+                    {
+                        presenter.UpdatePartial(new CaptionPartialUpdate(i, $"segment {i}", "tail", "en"));
+                        presenter.ApplyFinal(new CaptionFinalUpdate(i, $"segment {i} final", TimeSpan.Zero, TimeSpan.FromMilliseconds(100), "en"));
+                    }
+                },
+                ct),
+            Task.Run(
+                () =>
+                {
+                    for (int i = 1; i <= 150; i++)
+                    {
+                        presenter.UpdateTranslation(new CaptionTranslationUpdate(i, $"bản dịch {i}", IsFinal: true));
+                    }
+                },
+                ct),
+            Task.Run(
+                () =>
+                {
+                    CaptionMode[] modes = [CaptionMode.Dual, CaptionMode.Source, CaptionMode.Translation];
+                    for (int i = 0; i < 60; i++)
+                    {
+                        presenter.SetMode(modes[i % modes.Length]);
+                        presenter.SetCellsPerLine(20 + (i % 15));
+                    }
+                },
+                ct),
+        ];
 
-        clock.Advance(TimeSpan.FromMilliseconds(1));
-        Assert.False(presenter.CurrentSnapshot.HasVisibleText);
-        Assert.Equal(CaptionTrackTransition.Cleared, presenter.CurrentSnapshot.SourceTransition);
-        Assert.Equal(0, clock.ActiveTimers);
+        await Task.WhenAll(workers);
+
+        CaptionPresentationSnapshot finalSnapshot = presenter.CurrentSnapshot;
+        Assert.NotNull(appliedSnapshot);
+        Assert.Equal(finalSnapshot.SequenceNumber, lastAppliedSeq);
+        Assert.Same(finalSnapshot, appliedSnapshot);
     }
 
     [Fact]

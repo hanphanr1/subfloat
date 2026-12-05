@@ -6,8 +6,6 @@ namespace SubFloat.Core.Captions.Presentation;
 /// <summary>Half-open character span within a <see cref="CaptionLine.Text"/> string.</summary>
 public readonly record struct CaptionTextSpan(int Start, int Length)
 {
-    public static CaptionTextSpan Empty => default;
-
     public int End => Start + Length;
 
     public bool IsEmpty => Length == 0;
@@ -23,7 +21,7 @@ public readonly record struct CaptionLine(
     long SegmentId,
     bool IsSourceFallback = false)
 {
-    public static CaptionLine Empty => new(0, string.Empty, CaptionTextSpan.Empty, CaptionTextSpan.Empty, 0, 0, false);
+    public static CaptionLine Empty => new(0, string.Empty, default, default, 0, 0, false);
 
     public bool IsEmpty => Text.Length == 0;
 
@@ -79,15 +77,6 @@ public readonly record struct CaptionPillState(
     public static CaptionPillState Hidden => new(CaptionPillKind.None, false, null);
 }
 
-/// <summary>Translation state attached to a segment.</summary>
-public enum CaptionTranslationState
-{
-    Ready,
-    Pending,
-    Unavailable,
-    SkippedSameLanguage,
-}
-
 /// <summary>Disposition returned when applying a translation update to <see cref="CaptionPresenter"/>.</summary>
 public enum CaptionTranslationDisposition
 {
@@ -116,17 +105,7 @@ public readonly record struct CaptionFinalUpdate(
 public readonly record struct CaptionTranslationUpdate(
     long SegmentId,
     string Text,
-    bool IsFinal,
-    CaptionTranslationState State = CaptionTranslationState.Ready);
-
-/// <summary>Output of a single <see cref="CaptionLineLayouter"/> update.</summary>
-public readonly record struct CaptionLayoutResult(
-    ImmutableArray<CaptionLine> Lines,
-    CaptionTrackTransition Transition,
-    int ScrollDelta,
-    long VisibleTopLineId,
-    long TipLineId,
-    bool TextChanged);
+    bool IsFinal);
 
 /// <summary>Immutable presentation snapshot consumed by the overlay view model.</summary>
 public sealed record CaptionPresentationSnapshot(
@@ -185,49 +164,27 @@ public readonly record struct CaptionTranslationResult(
 /// <summary>Configuration and timing bounds for <see cref="CaptionPresenter"/>.</summary>
 public sealed record CaptionPresenterOptions
 {
-    public const int DefaultCellsPerLine = 42;
-    public const int DefaultMaxLinesPerLanguage = 2;
-    public const int MinAllowedLinesPerLanguage = 1;
-    public const int MaxAllowedLinesPerLanguage = 2;
-
-    public static readonly TimeSpan DefaultMinDisplayDuration = TimeSpan.FromMilliseconds(1_200);
-    public static readonly TimeSpan DefaultMinExpiryDuration = TimeSpan.FromMilliseconds(2_500);
-    public static readonly TimeSpan DefaultMaxExpiryDuration = TimeSpan.FromMilliseconds(7_000);
-    public static readonly TimeSpan DefaultPerCharExpiryDuration = TimeSpan.FromMilliseconds(60);
-    public static readonly TimeSpan DefaultSilencePillDuration = TimeSpan.FromMilliseconds(3_000);
-
     public CaptionMode Mode { get; init; } = CaptionMode.Dual;
 
-    public int CellsPerLine { get; init; } = DefaultCellsPerLine;
-
-    public int MaxLinesPerLanguage { get; init; } = DefaultMaxLinesPerLanguage;
+    public int CellsPerLine { get; init; } = 42;
 
     public string TargetLanguage { get; init; } = "vi";
 
-    public TimeSpan MinDisplayDuration { get; init; } = DefaultMinDisplayDuration;
+    public TimeSpan MinDisplayDuration { get; init; } = TimeSpan.FromMilliseconds(1_200);
 
-    public TimeSpan MinExpiryDuration { get; init; } = DefaultMinExpiryDuration;
+    public TimeSpan MinExpiryDuration { get; init; } = TimeSpan.FromMilliseconds(2_500);
 
-    public TimeSpan MaxExpiryDuration { get; init; } = DefaultMaxExpiryDuration;
+    public TimeSpan MaxExpiryDuration { get; init; } = TimeSpan.FromMilliseconds(7_000);
 
-    public TimeSpan PerCharExpiryDuration { get; init; } = DefaultPerCharExpiryDuration;
+    public TimeSpan PerCharExpiryDuration { get; init; } = TimeSpan.FromMilliseconds(60);
 
-    public TimeSpan SilencePillDuration { get; init; } = DefaultSilencePillDuration;
+    public TimeSpan SilencePillDuration { get; init; } = TimeSpan.FromMilliseconds(3_000);
 
-    /// <summary>Validates option invariants and throws <see cref="ArgumentOutOfRangeException"/> on invalid values.</summary>
-    public void Validate()
+    internal void Validate()
     {
         if (CellsPerLine <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(CellsPerLine), CellsPerLine, "CellsPerLine must be positive.");
-        }
-
-        if (MaxLinesPerLanguage is < MinAllowedLinesPerLanguage or > MaxAllowedLinesPerLanguage)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(MaxLinesPerLanguage),
-                MaxLinesPerLanguage,
-                $"MaxLinesPerLanguage must be between {MinAllowedLinesPerLanguage} and {MaxAllowedLinesPerLanguage}.");
         }
 
         if (MinDisplayDuration < TimeSpan.Zero)
@@ -256,8 +213,7 @@ public sealed record CaptionPresenterOptions
         }
     }
 
-    /// <summary>Computes caption expiry duration as <c>clamp(2.5 s, chars × 60 ms, 7 s)</c> floored at <see cref="MinDisplayDuration"/>.</summary>
-    public TimeSpan ComputeExpiryDuration(int characterCount)
+    internal TimeSpan ComputeExpiryDuration(int characterCount)
     {
         int clampedChars = Math.Max(0, characterCount);
         long perCharTicks = PerCharExpiryDuration.Ticks;
@@ -277,7 +233,6 @@ public sealed record CaptionPresenterOptions
 
         long minTicks = Math.Max(MinExpiryDuration.Ticks, MinDisplayDuration.Ticks);
         long maxTicks = Math.Max(MaxExpiryDuration.Ticks, minTicks);
-        long clamped = Math.Clamp(scaledTicks, minTicks, maxTicks);
-        return TimeSpan.FromTicks(clamped);
+        return TimeSpan.FromTicks(Math.Clamp(scaledTicks, minTicks, maxTicks));
     }
 }

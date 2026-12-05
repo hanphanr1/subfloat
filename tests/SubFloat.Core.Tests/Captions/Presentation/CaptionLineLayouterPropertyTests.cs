@@ -51,13 +51,23 @@ public sealed class CaptionLineLayouterPropertyTests
         for (int trial = 0; trial < 250; trial++)
         {
             int cellsPerLine = rng.Next(6, 48);
-            using var layouter = new CaptionLineLayouter(cellsPerLine);
+            var clock = new ManualTimeProvider();
+            using var presenter = new CaptionPresenter(
+                new CaptionPresenterOptions
+                {
+                    Mode = CaptionMode.Source,
+                    CellsPerLine = cellsPerLine,
+                    TargetLanguage = "fr",
+                    MinDisplayDuration = TimeSpan.Zero,
+                },
+                clock);
 
             var committedBuilder = new StringBuilder();
             var tailBuilder = new StringBuilder();
             var lineByCommittedLineId = new Dictionary<long, string>();
             var slotByLineId = new Dictionary<long, int>();
             long segmentId = 1;
+            bool hasEmittedText = false;
 
             int steps = rng.Next(8, 28);
             for (int step = 0; step < steps; step++)
@@ -77,16 +87,25 @@ public sealed class CaptionLineLayouterPropertyTests
                     AppendToken(tailBuilder, vocabulary[rng.Next(vocabulary.Length)], isCharLang);
                 }
 
-                CaptionLayoutResult result = layouter.ApplyPartial(
-                    segmentId,
-                    committedBuilder.ToString(),
-                    tailBuilder.ToString(),
-                    language);
-
-                Assert.Equal(2, result.Lines.Length);
-                for (int slot = 0; slot < result.Lines.Length; slot++)
+                string committed = committedBuilder.ToString();
+                string tail = tailBuilder.ToString();
+                if (committed.Length > 0 || tail.Length > 0)
                 {
-                    CaptionLine line = result.Lines[slot];
+                    hasEmittedText = true;
+                }
+
+                CaptionPresentationSnapshot result = presenter.UpdatePartial(
+                    new CaptionPartialUpdate(segmentId, committed, tail, language)).Snapshot;
+
+                Assert.Equal(2, result.SourceLines.Length);
+                if (hasEmittedText)
+                {
+                    Assert.True(result.HasVisibleText, $"Trial {trial} step {step}: output went blank.");
+                }
+
+                for (int slot = 0; slot < result.SourceLines.Length; slot++)
+                {
+                    CaptionLine line = result.SourceLines[slot];
                     Assert.Equal(0, line.CommittedSpan.Start);
                     Assert.Equal(line.CommittedSpan.End, line.TailSpan.Start);
                     Assert.Equal(line.Text.Length, line.TailSpan.End);
@@ -130,8 +149,10 @@ public sealed class CaptionLineLayouterPropertyTests
                 // Occasionally finalise segment and start the next segment.
                 if (rng.Next(0, 8) == 0 && committedBuilder.Length > 0)
                 {
-                    CaptionLayoutResult finalResult = layouter.ApplyFinal(segmentId, committedBuilder.ToString(), language);
-                    Assert.Equal(2, finalResult.Lines.Length);
+                    CaptionPresentationSnapshot finalResult = presenter.ApplyFinal(
+                        new CaptionFinalUpdate(segmentId, committedBuilder.ToString(), TimeSpan.Zero, TimeSpan.FromSeconds(1), language)).Snapshot;
+                    Assert.Equal(2, finalResult.SourceLines.Length);
+                    Assert.True(finalResult.HasVisibleText);
                     segmentId++;
                     committedBuilder.Clear();
                     tailBuilder.Clear();

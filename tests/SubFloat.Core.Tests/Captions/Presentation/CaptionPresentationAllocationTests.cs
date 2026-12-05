@@ -11,11 +11,11 @@ public sealed class CaptionPresentationAllocationTests
     private const int MeasuredIterations = 10_000;
 
     // Conservative per-update allocation budgets across 10,000 live updates after warm-up:
-    // - Layouter: changing 1 line allocates at most ~1 string + 1 two-element ImmutableArray backing array (< 400 B/update).
-    // - Presenter: changing 1 line allocates layouter output + 1 immutable snapshot (< 512 B/update).
+    // - Source-mode presenter: changing 1 line allocates at most ~1 string + 1 two-element array + 1 immutable snapshot (< 400 B/update).
+    // - Dual-mode presenter: changing 1 line allocates < 512 B/update.
     // - Duplicate/no-op update: 0 B/update.
-    private const long LayouterBudgetBytes = MeasuredIterations * 400L;
-    private const long PresenterBudgetBytes = MeasuredIterations * 512L;
+    private const long SourceModeBudgetBytes = MeasuredIterations * 400L;
+    private const long DualModeBudgetBytes = MeasuredIterations * 512L;
 
     private static readonly string[] CyclingTails =
     [
@@ -26,26 +26,29 @@ public sealed class CaptionPresentationAllocationTests
     ];
 
     [Fact]
-    public void Layouter_10k_live_updates_stay_within_allocation_budget()
+    public void Source_mode_presenter_10k_live_updates_stay_within_allocation_budget()
     {
-        using var layouter = new CaptionLineLayouter(cellsPerLine: 42);
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Source, CellsPerLine = 42, TargetLanguage = "vi" },
+            clock);
         const string committed = "Live bilingual captions stay steady on screen while";
 
         for (int i = 0; i < WarmupIterations; i++)
         {
-            layouter.ApplyPartial(1, committed, CyclingTails[i & 3], "en");
+            presenter.UpdatePartial(new CaptionPartialUpdate(1, committed, CyclingTails[i & 3], "en"));
         }
 
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < MeasuredIterations; i++)
         {
-            layouter.ApplyPartial(1, committed, CyclingTails[i & 3], "en");
+            presenter.UpdatePartial(new CaptionPartialUpdate(1, committed, CyclingTails[i & 3], "en"));
         }
 
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.True(
-            allocated <= LayouterBudgetBytes,
-            $"Layouter allocated {allocated:N0} bytes over {MeasuredIterations:N0} updates (budget {LayouterBudgetBytes:N0} bytes).");
+            allocated <= SourceModeBudgetBytes,
+            $"Source-mode presenter allocated {allocated:N0} bytes over {MeasuredIterations:N0} updates (budget {SourceModeBudgetBytes:N0} bytes).");
     }
 
     [Fact]
@@ -73,8 +76,8 @@ public sealed class CaptionPresentationAllocationTests
 
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.True(
-            allocated <= PresenterBudgetBytes,
-            $"Presenter allocated {allocated:N0} bytes over {MeasuredIterations:N0} updates (budget {PresenterBudgetBytes:N0} bytes).");
+            allocated <= DualModeBudgetBytes,
+            $"Dual-mode presenter allocated {allocated:N0} bytes over {MeasuredIterations:N0} updates (budget {DualModeBudgetBytes:N0} bytes).");
     }
 
     [Fact]

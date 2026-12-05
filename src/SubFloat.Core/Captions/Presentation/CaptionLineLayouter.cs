@@ -1,38 +1,25 @@
 using System.Buffers;
 using System.Collections.Immutable;
 using System.Globalization;
-using System.Runtime.InteropServices;
 using System.Text;
 using SubFloat.Core.Text;
 
 namespace SubFloat.Core.Captions.Presentation;
 
 /// <summary>
-/// Cell-based, allocation-light greedy line layouter with hysteresis for up to 2 caption lines.
+/// Cell-based, allocation-light greedy line layouter with bounded buffering for 2 visible caption lines.
 /// </summary>
-/// <remarks>
-/// <para>
-/// Time complexity: O(N) in the active segment's UTF-16 length per update. Previously finalized segments are
-/// checkpointed in the bounded 2-line buffer and are not re-tokenised on subsequent partial updates.
-/// </para>
-/// <para>
-/// Memory bounds: retains at most <see cref="CaptionPresenterOptions.MaxAllowedLinesPerLanguage"/> (2) checkpoint lines
-/// and 2 working lines. Each line buffer is rented from <see cref="ArrayPool{T}.Shared"/> (initial capacity 128 chars;
-/// buffers larger than <see cref="MaxRetainedBufferCapacity"/> chars are returned and trimmed on clear to prevent
-/// unbounded heap retention after anomalous bursts).
-/// </para>
-/// <para>
-/// Cell widths and character-language detection delegate directly to <see cref="TextUnits"/>.
-/// </para>
-/// </remarks>
-public sealed class CaptionLineLayouter : IDisposable
+internal sealed class CaptionLineLayouter : IDisposable
 {
+    internal const int MaxVisibleLines = 2;
+    internal const int MaxBufferedLines = 8;
+
     private const int DefaultBufferCapacity = 128;
     private const int MaxRetainedBufferCapacity = 1_024;
 
-    private readonly int _maxLines;
-    private readonly LineBuffer[] _checkpoint;
-    private readonly LineBuffer[] _working;
+    private readonly LineBuffer[] _checkpoint = new LineBuffer[MaxBufferedLines];
+    private readonly LineBuffer[] _working = new LineBuffer[MaxBufferedLines];
+    private LineBuffer _scratch;
 
     private int _cellsPerLine;
     private int _checkpointCount;
@@ -40,9 +27,9 @@ public sealed class CaptionLineLayouter : IDisposable
     private bool _checkpointEndedInCharLang;
 
     private long _baseLineId = 1;
-    private long _visibleTopLineId = 1;
-    private long _tipLineId;
     private long _highestLineIdEverEmitted;
+    private long _slot0MaskBase = 1;
+    private ulong _slot0Mask;
 
     private long _activeSegmentId;
     private long _lastFinalizedSegmentId;
@@ -50,126 +37,266 @@ public sealed class CaptionLineLayouter : IDisposable
     private string? _lastCommittedNfc;
     private string? _lastTailNfc;
     private string? _lastLanguage;
-
-    private ImmutableArray<CaptionLine> _currentLines;
     private bool _disposed;
 
-    public CaptionLineLayouter(int cellsPerLine, int maxLines = CaptionPresenterOptions.DefaultMaxLinesPerLanguage)
+    internal CaptionLineLayouter(int cellsPerLine)
     {
-        if (cellsPerLine <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(cellsPerLine), cellsPerLine, "CellsPerLine must be positive.");
-        }
-
-        if (maxLines is < CaptionPresenterOptions.MinAllowedLinesPerLanguage or > CaptionPresenterOptions.MaxAllowedLinesPerLanguage)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(maxLines),
-                maxLines,
-                $"MaxLines must be between {CaptionPresenterOptions.MinAllowedLinesPerLanguage} and {CaptionPresenterOptions.MaxAllowedLinesPerLanguage}.");
-        }
-
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(cellsPerLine);
         _cellsPerLine = cellsPerLine;
-        _maxLines = maxLines;
-        _checkpoint = new LineBuffer[maxLines];
-        _working = new LineBuffer[maxLines];
-        _currentLines = CreateEmptyLines(maxLines);
     }
 
-    public int CellsPerLine => _cellsPerLine;
+    internal long BaseLineId => _baseLineId;
 
-    public int MaxLines => _maxLines;
+    internal int WorkingCount => _workingCount;
 
-    public long VisibleTopLineId => _visibleTopLineId;
+    internal long WorkingFirstLineId => _workingCount > 0 ? _working[0].LineId : 0;
 
-    public long TipLineId => _tipLineId;
+    internal long WorkingTipLineId => _workingCount > 0 ? _working[_workingCount - 1].LineId : 0;
 
-    public ImmutableArray<CaptionLine> CurrentLines => _currentLines;
-
-    /// <summary>Updates layout width for subsequent layout operations.</summary>
-    public void SetCellsPerLine(int cellsPerLine)
+    internal void SetCellsPerLine(int cellsPerLine)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (cellsPerLine <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(cellsPerLine), cellsPerLine, "CellsPerLine must be positive.");
-        }
-
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(cellsPerLine);
         _cellsPerLine = cellsPerLine;
         InvalidateDuplicateCache();
     }
 
-    /// <summary>Applies a partial hypothesis update (monotonically growing committed prefix + unstable tail).</summary>
-    public CaptionLayoutResult ApplyPartial(long segmentId, string? committedText, string? tailText, string? language = null)
+    internal bool Apply(
+        long segmentId,
+        string? committedText,
+        string? tailText,
+        string? language,
+        bool isFinal,
+        out long segmentFirstLineId,
+        out long segmentLastLineId)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return ApplyInternal(segmentId, committedText, tailText, language, isFinal: false);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(segmentId);
+
+        segmentFirstLineId = 0;
+        segmentLastLineId = WorkingTipLineId;
+
+        if (segmentId < _activeSegmentId || (segmentId == _lastFinalizedSegmentId && !isFinal))
+        {
+            return false;
+        }
+
+        string committedNfc = TextUnits.NormalizeNfc(committedText);
+        string tailNfc = isFinal ? string.Empty : TextUnits.NormalizeNfc(tailText);
+
+        if ((committedNfc.Length == 0 && tailNfc.Length == 0)
+            || (segmentId == _activeSegmentId
+                && isFinal == _activeWasFinal
+                && string.Equals(committedNfc, _lastCommittedNfc, StringComparison.Ordinal)
+                && string.Equals(tailNfc, _lastTailNfc, StringComparison.Ordinal)
+                && string.Equals(language, _lastLanguage, StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        if (_activeSegmentId != 0 && segmentId != _activeSegmentId && !_activeWasFinal)
+        {
+            PromoteWorkingToCheckpoint(TextUnits.IsCharacterLanguage(_lastLanguage));
+        }
+
+        CopyBuffers(_checkpoint, _checkpointCount, _working, out _workingCount);
+
+        bool isCharLang = TextUnits.IsCharacterLanguage(language);
+        bool hadPriorContent = _workingCount > 0 && _working[_workingCount - 1].Length > 0;
+        bool committedStartsWithSpace = StartsWithTokenSeparator(committedNfc);
+        bool committedEndsWithSpace = EndsWithTokenSeparator(committedNfc);
+        bool tailStartsWithSpace = StartsWithTokenSeparator(tailNfc);
+
+        long segFirstLine = 0;
+        bool hasCommittedTokens = false;
+        if (committedNfc.Length > 0)
+        {
+            bool spaceBeforeCommitted = hadPriorContent
+                && (!isCharLang || !_checkpointEndedInCharLang || committedStartsWithSpace);
+            TryProcessTokens(committedNfc, isCharLang, isCommitted: true, segmentId, spaceBeforeCommitted, singleLineOnly: false, ref segFirstLine, out hasCommittedTokens);
+        }
+
+        if (tailNfc.Length > 0)
+        {
+            bool hasContentBeforeTail = _workingCount > 0 && _working[_workingCount - 1].Length > 0;
+            bool spaceBeforeTail = hasContentBeforeTail && (!isCharLang || (hasCommittedTokens
+                ? committedEndsWithSpace || tailStartsWithSpace
+                : !_checkpointEndedInCharLang || committedStartsWithSpace || committedEndsWithSpace || tailStartsWithSpace));
+            TryProcessTokens(tailNfc, isCharLang, isCommitted: false, segmentId, spaceBeforeTail, singleLineOnly: false, ref segFirstLine, out _);
+        }
+
+        // Whitespace-only input produced no tokens: never blank existing lines.
+        if (segFirstLine == 0)
+        {
+            return false;
+        }
+
+        _activeSegmentId = segmentId;
+        _activeWasFinal = isFinal;
+        _lastCommittedNfc = committedNfc;
+        _lastTailNfc = tailNfc;
+        _lastLanguage = language;
+
+        if (isFinal)
+        {
+            PromoteWorkingToCheckpoint(isCharLang);
+            _lastFinalizedSegmentId = segmentId;
+        }
+
+        long tipLineId = WorkingTipLineId;
+        if (tipLineId > _highestLineIdEverEmitted)
+        {
+            _highestLineIdEverEmitted = tipLineId;
+        }
+
+        segmentFirstLineId = segFirstLine;
+        segmentLastLineId = tipLineId;
+        return true;
     }
 
-    /// <summary>Applies a finalized segment and locks its lines into the checkpoint.</summary>
-    public CaptionLayoutResult ApplyFinal(long segmentId, string? text, string? language = null)
+    internal CaptionLine BuildLine(long lineId, ImmutableArray<CaptionLine> existingLines)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        return ApplyInternal(segmentId, text, string.Empty, language, isFinal: true);
+        int index = FindBufferIndex(_working, _workingCount, lineId);
+        if (index < 0 || _working[index].Length == 0)
+        {
+            return CaptionLine.Empty;
+        }
+
+        ref LineBuffer line = ref _working[index];
+        string text = ReuseOrAllocateString(line.AsSpan(), existingLines);
+        int committedLen = Math.Clamp(line.CommittedLength, 0, text.Length);
+        return new CaptionLine(
+            line.LineId,
+            text,
+            new CaptionTextSpan(0, committedLen),
+            new CaptionTextSpan(committedLen, text.Length - committedLen),
+            line.CellWidth,
+            line.SegmentId,
+            IsSourceFallback: false);
     }
 
-    /// <summary>Clears all visible lines and resets segment state while preserving monotonic line IDs.</summary>
-    public CaptionLayoutResult Clear()
+    internal bool TryReplaceLineInPlace(long targetLineId, ReadOnlySpan<SegmentTextSlice> segments, string? language)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        int workingIdx = FindBufferIndex(_working, _workingCount, targetLineId);
+        if (workingIdx < 0)
+        {
+            return false;
+        }
 
-        bool hadContent = HasAnyContent(_currentLines);
-        ResetBuffers(trimOversized: true);
+        _scratch.Clear();
+        _scratch.LineId = targetLineId;
 
+        bool isCharLang = TextUnits.IsCharacterLanguage(language);
+        bool allCommittedSoFar = true;
+        long ignored = 0;
+
+        for (int i = 0; i < segments.Length; i++)
+        {
+            SegmentTextSlice slice = segments[i];
+            string nfc = TextUnits.NormalizeNfc(slice.Text);
+            if (nfc.Length == 0)
+            {
+                continue;
+            }
+
+            if (!slice.IsFinal)
+            {
+                allCommittedSoFar = false;
+            }
+
+            bool spaceBefore = _scratch.Length > 0 && (!isCharLang || StartsWithTokenSeparator(nfc));
+            if (!TryProcessTokens(nfc, isCharLang, allCommittedSoFar, slice.SegmentId, spaceBefore, singleLineOnly: true, ref ignored, out _))
+            {
+                return false;
+            }
+        }
+
+        if (_scratch.Length == 0)
+        {
+            return false;
+        }
+
+        _working[workingIdx].CopyFrom(ref _scratch);
+
+        int checkpointIdx = FindBufferIndex(_checkpoint, _checkpointCount, targetLineId);
+        if (checkpointIdx >= 0)
+        {
+            _checkpoint[checkpointIdx].CopyFrom(ref _scratch);
+            if (allCommittedSoFar)
+            {
+                _checkpoint[checkpointIdx].CommittedLength = _checkpoint[checkpointIdx].Length;
+            }
+        }
+
+        InvalidateDuplicateCache();
+        return true;
+    }
+
+    internal void RecordSlot0(long lineId)
+    {
+        if (lineId <= 0 || lineId < _slot0MaskBase)
+        {
+            return;
+        }
+
+        long offset = lineId - _slot0MaskBase;
+        if (offset >= 64)
+        {
+            long shift = offset - 63;
+            _slot0Mask = shift >= 64 ? 0UL : _slot0Mask >> (int)shift;
+            _slot0MaskBase += shift;
+            offset = 63;
+        }
+
+        _slot0Mask |= 1UL << (int)offset;
+    }
+
+    internal bool WasLineEverInSlot0(long lineId)
+    {
+        if (lineId <= 0)
+        {
+            return false;
+        }
+
+        if (lineId < _slot0MaskBase)
+        {
+            return true;
+        }
+
+        long offset = lineId - _slot0MaskBase;
+        return offset < 64 && (_slot0Mask & (1UL << (int)offset)) != 0;
+    }
+
+    internal void TrimCheckpointBefore(long minTopLineId)
+    {
+        // Keep at least the tip checkpoint line so an in-flight partial can still re-append cleanly on retraction.
+        while (_checkpointCount > 1 && _checkpoint[0].LineId < minTopLineId)
+        {
+            ShiftBufferLeft(_checkpoint, ref _checkpointCount);
+        }
+
+        if (_checkpointCount > 0)
+        {
+            _baseLineId = _checkpoint[0].LineId;
+        }
+    }
+
+    internal void Reset(bool trimOversized)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _checkpointCount = 0;
+        _workingCount = 0;
+        for (int i = 0; i < MaxBufferedLines; i++)
+        {
+            _checkpoint[i].Clear(trimOversized);
+            _working[i].Clear(trimOversized);
+        }
+
+        _scratch.Clear(trimOversized);
         _baseLineId = _highestLineIdEverEmitted + 1;
-        _visibleTopLineId = _baseLineId;
-        _tipLineId = 0;
-        _activeSegmentId = 0;
-        _lastFinalizedSegmentId = 0;
-        _activeWasFinal = false;
-        _checkpointEndedInCharLang = false;
-        InvalidateDuplicateCache();
-
-        if (!hadContent)
-        {
-            return new CaptionLayoutResult(
-                _currentLines,
-                CaptionTrackTransition.None,
-                0,
-                _visibleTopLineId,
-                0,
-                TextChanged: false);
-        }
-
-        _currentLines = CreateEmptyLines(_maxLines);
-        return new CaptionLayoutResult(
-            _currentLines,
-            CaptionTrackTransition.Cleared,
-            0,
-            _visibleTopLineId,
-            0,
-            TextChanged: true);
-    }
-
-    /// <summary>Resets internal line state for an in-place rebuild (for example on width resize or out-of-order translation).</summary>
-    internal void ResetForRebuild(bool preserveVisibleTop)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-
-        long preservedTop = _visibleTopLineId;
-        ResetBuffers(trimOversized: false);
-
-        if (!preserveVisibleTop)
-        {
-            _baseLineId = _highestLineIdEverEmitted + 1;
-            _visibleTopLineId = _baseLineId;
-        }
-        else
-        {
-            _visibleTopLineId = preservedTop;
-        }
-
-        _tipLineId = 0;
+        _slot0MaskBase = _baseLineId;
+        _slot0Mask = 0;
         _activeSegmentId = 0;
         _lastFinalizedSegmentId = 0;
         _activeWasFinal = false;
@@ -185,166 +312,74 @@ public sealed class CaptionLineLayouter : IDisposable
         }
 
         _disposed = true;
-        ReturnAllBuffers(_checkpoint);
-        ReturnAllBuffers(_working);
+        for (int i = 0; i < MaxBufferedLines; i++)
+        {
+            _checkpoint[i].ReturnBuffer();
+            _working[i].ReturnBuffer();
+        }
+
+        _scratch.ReturnBuffer();
     }
 
-    private CaptionLayoutResult ApplyInternal(
-        long segmentId,
-        string? committedText,
-        string? tailText,
-        string? language,
-        bool isFinal)
-    {
-        if (segmentId <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(segmentId), segmentId, "SegmentId must be positive.");
-        }
-
-        // Ignore stale updates for already-passed segments.
-        if (segmentId < _activeSegmentId || (segmentId == _lastFinalizedSegmentId && !isFinal))
-        {
-            return new CaptionLayoutResult(
-                _currentLines,
-                CaptionTrackTransition.None,
-                0,
-                _visibleTopLineId,
-                _tipLineId,
-                TextChanged: false);
-        }
-
-        string committedNfc = TextUnits.NormalizeNfc(committedText);
-        string tailNfc = isFinal ? string.Empty : TextUnits.NormalizeNfc(tailText);
-
-        if (segmentId == _activeSegmentId
-            && isFinal == _activeWasFinal
-            && string.Equals(committedNfc, _lastCommittedNfc, StringComparison.Ordinal)
-            && string.Equals(tailNfc, _lastTailNfc, StringComparison.Ordinal)
-            && string.Equals(language, _lastLanguage, StringComparison.Ordinal))
-        {
-            return new CaptionLayoutResult(
-                _currentLines,
-                CaptionTrackTransition.None,
-                0,
-                _visibleTopLineId,
-                _tipLineId,
-                TextChanged: false);
-        }
-
-        // If transitioning from a previous unfinalised segment directly to a new segment, lock the previous working buffer.
-        if (_activeSegmentId != 0 && segmentId != _activeSegmentId && !_activeWasFinal)
-        {
-            PromoteWorkingToCheckpoint(TextUnits.IsCharacterLanguage(_lastLanguage));
-        }
-
-        CopyBuffers(_checkpoint, _checkpointCount, _working, out _workingCount);
-
-        bool isCharLang = TextUnits.IsCharacterLanguage(language);
-        bool hadPriorContent = _workingCount > 0 && _working[_workingCount - 1].Length > 0;
-
-        bool committedStartsWithSpace = StartsWithTokenSeparator(committedNfc);
-        bool committedEndsWithSpace = EndsWithTokenSeparator(committedNfc);
-        bool tailStartsWithSpace = StartsWithTokenSeparator(tailNfc);
-
-        bool hasCommittedTokens = false;
-        if (committedNfc.Length > 0)
-        {
-            bool spaceBeforeCommitted = hadPriorContent
-                && (!isCharLang || !_checkpointEndedInCharLang || committedStartsWithSpace);
-            hasCommittedTokens = AppendNormalizedText(
-                committedNfc,
-                isCharLang,
-                isCommitted: true,
-                segmentId,
-                spaceBeforeFirstToken: spaceBeforeCommitted);
-        }
-
-        if (tailNfc.Length > 0)
-        {
-            bool hasContentBeforeTail = _workingCount > 0 && _working[_workingCount - 1].Length > 0;
-            bool spaceBeforeTail;
-            if (!hasContentBeforeTail)
-            {
-                spaceBeforeTail = false;
-            }
-            else if (!isCharLang)
-            {
-                spaceBeforeTail = true;
-            }
-            else if (hasCommittedTokens)
-            {
-                spaceBeforeTail = committedEndsWithSpace || tailStartsWithSpace;
-            }
-            else
-            {
-                spaceBeforeTail = !_checkpointEndedInCharLang || committedStartsWithSpace || committedEndsWithSpace || tailStartsWithSpace;
-            }
-
-            AppendNormalizedText(
-                tailNfc,
-                isCharLang,
-                isCommitted: false,
-                segmentId,
-                spaceBeforeFirstToken: spaceBeforeTail);
-        }
-
-        _activeSegmentId = segmentId;
-        _activeWasFinal = isFinal;
-        _lastCommittedNfc = committedNfc;
-        _lastTailNfc = tailNfc;
-        _lastLanguage = language;
-
-        if (isFinal)
-        {
-            PromoteWorkingToCheckpoint(isCharLang);
-            _lastFinalizedSegmentId = segmentId;
-        }
-
-        return BuildResult(isFinal);
-    }
-
-    private bool AppendNormalizedText(
+    private bool TryProcessTokens(
         string nfc,
         bool isCharLang,
         bool isCommitted,
         long segmentId,
-        bool spaceBeforeFirstToken)
-    {
-        if (isCharLang)
-        {
-            return AppendCharacterTokens(nfc, isCommitted, segmentId, spaceBeforeFirstToken);
-        }
-
-        return AppendWordTokens(nfc, isCommitted, segmentId, spaceBeforeFirstToken);
-    }
-
-    private bool AppendWordTokens(string nfc, bool isCommitted, long segmentId, bool spaceBeforeFirstToken)
+        bool spaceBeforeFirstToken,
+        bool singleLineOnly,
+        ref long firstPlacedLineId,
+        out bool placedAny)
     {
         ReadOnlySpan<char> span = nfc.AsSpan();
         int index = 0;
-        int tokenStart = -1;
-        int tokenWidth = 0;
-        bool placedAny = false;
+        placedAny = false;
 
-        while (index < span.Length)
+        if (isCharLang)
         {
-            OperationStatus status = Rune.DecodeFromUtf16(span[index..], out Rune rune, out int charsConsumed);
-            if (status != OperationStatus.Done)
+            bool pendingSpace = spaceBeforeFirstToken;
+            while (index < span.Length)
             {
-                rune = Rune.ReplacementChar;
-                charsConsumed = Math.Max(1, charsConsumed);
+                int elemLen = Math.Max(1, StringInfo.GetNextTextElementLength(span[index..]));
+                ReadOnlySpan<char> elem = span.Slice(index, elemLen);
+                if (MeasureElement(elem, out int elemWidth))
+                {
+                    if (placedAny || spaceBeforeFirstToken)
+                    {
+                        pendingSpace = true;
+                    }
+                }
+                else
+                {
+                    if (!EmitToken(elem, elemWidth, pendingSpace, isCommitted, segmentId, singleLineOnly, ref firstPlacedLineId))
+                    {
+                        return false;
+                    }
+
+                    placedAny = true;
+                    pendingSpace = false;
+                }
+
+                index += elemLen;
             }
 
+            return true;
+        }
+
+        int tokenStart = -1;
+        int tokenWidth = 0;
+        while (index < span.Length)
+        {
+            Rune rune = DecodeRune(span[index..], out int charsConsumed);
             if (IsTokenSeparator(rune))
             {
                 if (tokenStart >= 0)
                 {
-                    PlaceToken(
-                        span.Slice(tokenStart, index - tokenStart),
-                        tokenWidth,
-                        needsSpace: placedAny || spaceBeforeFirstToken,
-                        isCommitted,
-                        segmentId);
+                    if (!EmitToken(span.Slice(tokenStart, index - tokenStart), tokenWidth, placedAny || spaceBeforeFirstToken, isCommitted, segmentId, singleLineOnly, ref firstPlacedLineId))
+                    {
+                        return false;
+                    }
+
                     placedAny = true;
                     tokenStart = -1;
                     tokenWidth = 0;
@@ -365,86 +400,45 @@ public sealed class CaptionLineLayouter : IDisposable
 
         if (tokenStart >= 0)
         {
-            PlaceToken(
-                span[tokenStart..],
-                tokenWidth,
-                needsSpace: placedAny || spaceBeforeFirstToken,
-                isCommitted,
-                segmentId);
+            if (!EmitToken(span[tokenStart..], tokenWidth, placedAny || spaceBeforeFirstToken, isCommitted, segmentId, singleLineOnly, ref firstPlacedLineId))
+            {
+                return false;
+            }
+
             placedAny = true;
         }
 
-        return placedAny;
+        return true;
     }
 
-    private bool AppendCharacterTokens(string nfc, bool isCommitted, long segmentId, bool spaceBeforeFirstToken)
-    {
-        ReadOnlySpan<char> span = nfc.AsSpan();
-        int index = 0;
-        bool placedAny = false;
-        bool pendingSpace = spaceBeforeFirstToken;
-
-        while (index < span.Length)
-        {
-            int elemLen = StringInfo.GetNextTextElementLength(span[index..]);
-            if (elemLen <= 0)
-            {
-                elemLen = 1;
-            }
-
-            ReadOnlySpan<char> elem = span.Slice(index, elemLen);
-            if (MeasureElement(elem, out int elemWidth))
-            {
-                // All runes in this text element are token separators.
-                if (placedAny || spaceBeforeFirstToken)
-                {
-                    pendingSpace = true;
-                }
-            }
-            else
-            {
-                PlaceToken(elem, elemWidth, needsSpace: pendingSpace, isCommitted, segmentId);
-                placedAny = true;
-                pendingSpace = false;
-            }
-
-            index += elemLen;
-        }
-
-        return placedAny;
-    }
-
-    private void PlaceToken(
+    private bool EmitToken(
         ReadOnlySpan<char> token,
         int tokenWidth,
         bool needsSpace,
         bool isCommitted,
-        long segmentId)
+        long segmentId,
+        bool singleLineOnly,
+        ref long firstPlacedLineId)
     {
-        EnsureWorkingLine(segmentId);
-        ref LineBuffer tip = ref _working[_workingCount - 1];
-
-        int sepCells = needsSpace && tip.Length > 0 ? 1 : 0;
-        if (tip.CellWidth + sepCells + tokenWidth <= _cellsPerLine)
+        if (singleLineOnly)
         {
-            if (sepCells == 1)
-            {
-                tip.AppendChar(' ');
-                tip.CellWidth += 1;
-            }
-
-            tip.AppendSpan(token);
-            tip.CellWidth += tokenWidth;
-            tip.SegmentId = segmentId;
-            if (isCommitted)
-            {
-                tip.CommittedLength = tip.Length;
-            }
-
-            return;
+            return TryAppendTokenToLine(ref _scratch, token, tokenWidth, needsSpace, isCommitted, segmentId, ref firstPlacedLineId);
         }
 
-        // Token does not fit on the current line: wrap to a new line if the current line has content.
+        if (_workingCount == 0)
+        {
+            _workingCount = 1;
+            _working[0].Clear();
+            _working[0].LineId = _baseLineId;
+            _working[0].SegmentId = segmentId;
+        }
+
+        ref LineBuffer tip = ref _working[_workingCount - 1];
+        if (TryAppendTokenToLine(ref tip, token, tokenWidth, needsSpace, isCommitted, segmentId, ref firstPlacedLineId))
+        {
+            return true;
+        }
+
         if (tip.Length > 0)
         {
             AdvanceWorkingLine(segmentId);
@@ -453,71 +447,83 @@ public sealed class CaptionLineLayouter : IDisposable
 
         if (tokenWidth <= _cellsPerLine)
         {
-            tip.AppendSpan(token);
-            tip.CellWidth = tokenWidth;
-            tip.SegmentId = segmentId;
-            if (isCommitted)
-            {
-                tip.CommittedLength = tip.Length;
-            }
-
-            return;
+            WriteSpan(ref tip, token, tokenWidth, isCommitted, segmentId, ref firstPlacedLineId);
+            return true;
         }
 
         // Unbreakable token wider than a full line: hard-split on grapheme-cluster cell boundaries.
-        HardSplitToken(token, isCommitted, segmentId);
-    }
-
-    private void HardSplitToken(ReadOnlySpan<char> token, bool isCommitted, long segmentId)
-    {
         int index = 0;
         while (index < token.Length)
         {
-            int elemLen = StringInfo.GetNextTextElementLength(token[index..]);
-            if (elemLen <= 0)
-            {
-                elemLen = 1;
-            }
-
+            int elemLen = Math.Max(1, StringInfo.GetNextTextElementLength(token[index..]));
             ReadOnlySpan<char> elem = token.Slice(index, elemLen);
             MeasureElement(elem, out int elemWidth);
 
-            ref LineBuffer tip = ref _working[_workingCount - 1];
+            tip = ref _working[_workingCount - 1];
             if (tip.Length > 0 && tip.CellWidth + elemWidth > _cellsPerLine)
             {
                 AdvanceWorkingLine(segmentId);
                 tip = ref _working[_workingCount - 1];
             }
 
-            tip.AppendSpan(elem);
-            tip.CellWidth += elemWidth;
-            tip.SegmentId = segmentId;
-            if (isCommitted)
-            {
-                tip.CommittedLength = tip.Length;
-            }
-
+            WriteSpan(ref tip, elem, elemWidth, isCommitted, segmentId, ref firstPlacedLineId);
             index += elemLen;
         }
+
+        return true;
     }
 
-    private void EnsureWorkingLine(long segmentId)
+    private bool TryAppendTokenToLine(
+        ref LineBuffer line,
+        ReadOnlySpan<char> token,
+        int tokenWidth,
+        bool needsSpace,
+        bool isCommitted,
+        long segmentId,
+        ref long firstPlacedLineId)
     {
-        if (_workingCount > 0)
+        int sepCells = needsSpace && line.Length > 0 ? 1 : 0;
+        if (line.CellWidth + sepCells + tokenWidth > _cellsPerLine)
         {
-            return;
+            return false;
         }
 
-        _workingCount = 1;
-        _working[0].Clear();
-        _working[0].LineId = _baseLineId;
-        _working[0].SegmentId = segmentId;
+        if (sepCells == 1)
+        {
+            line.AppendChar(' ');
+            line.CellWidth += 1;
+        }
+
+        WriteSpan(ref line, token, tokenWidth, isCommitted, segmentId, ref firstPlacedLineId);
+        return true;
+    }
+
+    private static void WriteSpan(
+        ref LineBuffer line,
+        ReadOnlySpan<char> span,
+        int width,
+        bool isCommitted,
+        long segmentId,
+        ref long firstPlacedLineId)
+    {
+        line.AppendSpan(span);
+        line.CellWidth += width;
+        line.SegmentId = segmentId;
+        if (isCommitted)
+        {
+            line.CommittedLength = line.Length;
+        }
+
+        if (firstPlacedLineId == 0)
+        {
+            firstPlacedLineId = line.LineId;
+        }
     }
 
     private void AdvanceWorkingLine(long segmentId)
     {
         long nextLineId = _working[_workingCount - 1].LineId + 1;
-        if (_workingCount < _maxLines)
+        if (_workingCount < MaxBufferedLines)
         {
             _working[_workingCount].Clear();
             _working[_workingCount].LineId = nextLineId;
@@ -526,188 +532,17 @@ public sealed class CaptionLineLayouter : IDisposable
             return;
         }
 
-        if (_maxLines == 2)
+        // Bounded ring rotation in O(MaxBufferedLines) pointer swaps with zero character copying.
+        LineBuffer recycled = _working[0];
+        for (int i = 0; i < MaxBufferedLines - 1; i++)
         {
-            // Swap buffer references in O(1) without copying line characters.
-            LineBuffer recycled = _working[0];
-            _working[0] = _working[1];
-            recycled.Clear();
-            recycled.LineId = nextLineId;
-            recycled.SegmentId = segmentId;
-            _working[1] = recycled;
-        }
-        else
-        {
-            _working[0].Clear();
-            _working[0].LineId = nextLineId;
-            _working[0].SegmentId = segmentId;
-        }
-    }
-
-    private CaptionLayoutResult BuildResult(bool isFinal)
-    {
-        long prevTipLineId = _tipLineId;
-        int scrollDelta = 0;
-
-        if (_workingCount == 0 || (_workingCount == 1 && _working[0].Length == 0))
-        {
-            bool hadContent = HasAnyContent(_currentLines);
-            _tipLineId = 0;
-            if (!hadContent)
-            {
-                return new CaptionLayoutResult(
-                    _currentLines,
-                    CaptionTrackTransition.None,
-                    0,
-                    _visibleTopLineId,
-                    0,
-                    TextChanged: false);
-            }
-
-            _currentLines = CreateEmptyLines(_maxLines);
-            return new CaptionLayoutResult(
-                _currentLines,
-                CaptionTrackTransition.Updated,
-                0,
-                _visibleTopLineId,
-                0,
-                TextChanged: true);
+            _working[i] = _working[i + 1];
         }
 
-        long tipLineId = _working[_workingCount - 1].LineId;
-        if (tipLineId >= _visibleTopLineId + _maxLines)
-        {
-            long newTop = tipLineId - _maxLines + 1;
-            scrollDelta = (int)Math.Min(int.MaxValue, newTop - _visibleTopLineId);
-            _visibleTopLineId = newTop;
-        }
-        else if (isFinal && tipLineId < _visibleTopLineId)
-        {
-            // A final revised shorter than an earlier speculative tail scroll:
-            // re-anchor onto fresh monotonic line IDs so the final is visible without moving any prior line backward.
-            long freshBase = Math.Max(_highestLineIdEverEmitted + 1, _visibleTopLineId + 1);
-            long shift = freshBase - _working[0].LineId;
-            for (int i = 0; i < _workingCount; i++)
-            {
-                _working[i].LineId += shift;
-            }
-
-            if (_checkpointCount == _workingCount)
-            {
-                for (int i = 0; i < _checkpointCount; i++)
-                {
-                    _checkpoint[i].LineId = _working[i].LineId;
-                }
-            }
-
-            _baseLineId = freshBase;
-            _visibleTopLineId = freshBase;
-            tipLineId = _working[_workingCount - 1].LineId;
-        }
-
-        _tipLineId = tipLineId;
-        if (tipLineId > _highestLineIdEverEmitted)
-        {
-            _highestLineIdEverEmitted = tipLineId;
-        }
-
-        CaptionLine slot0 = CaptionLine.Empty;
-        CaptionLine slot1 = CaptionLine.Empty;
-
-        for (int i = 0; i < _workingCount; i++)
-        {
-            ref LineBuffer line = ref _working[i];
-            if (line.Length == 0 || line.LineId < _visibleTopLineId)
-            {
-                continue;
-            }
-
-            int slotIndex = (int)(line.LineId - _visibleTopLineId);
-            if ((uint)slotIndex >= (uint)_maxLines)
-            {
-                continue;
-            }
-
-            string text = ReuseOrAllocateString(line.AsSpan());
-            int committedLen = Math.Clamp(line.CommittedLength, 0, text.Length);
-            var built = new CaptionLine(
-                line.LineId,
-                text,
-                new CaptionTextSpan(0, committedLen),
-                new CaptionTextSpan(committedLen, text.Length - committedLen),
-                line.CellWidth,
-                line.SegmentId,
-                IsSourceFallback: false);
-
-            if (slotIndex == 0)
-            {
-                slot0 = built;
-            }
-            else
-            {
-                slot1 = built;
-            }
-        }
-
-        bool unchanged = _maxLines == 1
-            ? _currentLines[0] == slot0
-            : _currentLines[0] == slot0 && _currentLines[1] == slot1;
-
-        if (unchanged && scrollDelta == 0)
-        {
-            return new CaptionLayoutResult(
-                _currentLines,
-                CaptionTrackTransition.None,
-                0,
-                _visibleTopLineId,
-                _tipLineId,
-                TextChanged: false);
-        }
-
-        var array = new CaptionLine[_maxLines];
-        array[0] = slot0;
-        if (_maxLines == 2)
-        {
-            array[1] = slot1;
-        }
-
-        _currentLines = ImmutableCollectionsMarshal.AsImmutableArray(array);
-
-        CaptionTrackTransition transition;
-        if (scrollDelta > 0)
-        {
-            transition = CaptionTrackTransition.LineScrolled;
-        }
-        else if (tipLineId > prevTipLineId)
-        {
-            transition = CaptionTrackTransition.LineAdded;
-        }
-        else
-        {
-            transition = CaptionTrackTransition.Updated;
-        }
-
-        return new CaptionLayoutResult(
-            _currentLines,
-            transition,
-            scrollDelta,
-            _visibleTopLineId,
-            _tipLineId,
-            TextChanged: true);
-    }
-
-    private string ReuseOrAllocateString(ReadOnlySpan<char> candidate)
-    {
-        for (int i = 0; i < _currentLines.Length; i++)
-        {
-            string existing = _currentLines[i].Text;
-            if (existing.Length == candidate.Length && candidate.SequenceEqual(existing.AsSpan()))
-            {
-                return existing;
-            }
-        }
-
-        return new string(candidate);
+        recycled.Clear();
+        recycled.LineId = nextLineId;
+        recycled.SegmentId = segmentId;
+        _working[MaxBufferedLines - 1] = recycled;
     }
 
     private void PromoteWorkingToCheckpoint(bool endedInCharLang)
@@ -721,22 +556,51 @@ public sealed class CaptionLineLayouter : IDisposable
         _checkpointEndedInCharLang = endedInCharLang;
     }
 
-    private void ResetBuffers(bool trimOversized)
-    {
-        _checkpointCount = 0;
-        _workingCount = 0;
-        for (int i = 0; i < _maxLines; i++)
-        {
-            _checkpoint[i].Clear(trimOversized);
-            _working[i].Clear(trimOversized);
-        }
-    }
-
     private void InvalidateDuplicateCache()
     {
         _lastCommittedNfc = null;
         _lastTailNfc = null;
         _lastLanguage = null;
+    }
+
+    private static string ReuseOrAllocateString(ReadOnlySpan<char> candidate, ImmutableArray<CaptionLine> existingLines)
+    {
+        for (int i = 0; i < existingLines.Length; i++)
+        {
+            string existing = existingLines[i].Text;
+            if (existing.Length == candidate.Length && candidate.SequenceEqual(existing.AsSpan()))
+            {
+                return existing;
+            }
+        }
+
+        return new string(candidate);
+    }
+
+    private static int FindBufferIndex(LineBuffer[] buffers, int count, long lineId)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            if (buffers[i].LineId == lineId)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private static void ShiftBufferLeft(LineBuffer[] buffers, ref int count)
+    {
+        LineBuffer recycled = buffers[0];
+        for (int i = 0; i < count - 1; i++)
+        {
+            buffers[i] = buffers[i + 1];
+        }
+
+        recycled.Clear();
+        buffers[count - 1] = recycled;
+        count--;
     }
 
     private static void CopyBuffers(LineBuffer[] source, int sourceCount, LineBuffer[] destination, out int destinationCount)
@@ -748,36 +612,15 @@ public sealed class CaptionLineLayouter : IDisposable
         }
     }
 
-    private static void ReturnAllBuffers(LineBuffer[] buffers)
+    private static Rune DecodeRune(ReadOnlySpan<char> span, out int charsConsumed)
     {
-        for (int i = 0; i < buffers.Length; i++)
+        if (Rune.DecodeFromUtf16(span, out Rune rune, out charsConsumed) == OperationStatus.Done)
         {
-            buffers[i].ReturnBuffer();
-        }
-    }
-
-    private static ImmutableArray<CaptionLine> CreateEmptyLines(int count)
-    {
-        var array = new CaptionLine[count];
-        for (int i = 0; i < count; i++)
-        {
-            array[i] = CaptionLine.Empty;
+            return rune;
         }
 
-        return ImmutableCollectionsMarshal.AsImmutableArray(array);
-    }
-
-    private static bool HasAnyContent(ImmutableArray<CaptionLine> lines)
-    {
-        for (int i = 0; i < lines.Length; i++)
-        {
-            if (!lines[i].IsEmpty)
-            {
-                return true;
-            }
-        }
-
-        return false;
+        charsConsumed = Math.Max(1, charsConsumed);
+        return Rune.ReplacementChar;
     }
 
     private static bool MeasureElement(ReadOnlySpan<char> element, out int cellWidth)
@@ -787,13 +630,7 @@ public sealed class CaptionLineLayouter : IDisposable
         int index = 0;
         while (index < element.Length)
         {
-            OperationStatus status = Rune.DecodeFromUtf16(element[index..], out Rune rune, out int charsConsumed);
-            if (status != OperationStatus.Done)
-            {
-                rune = Rune.ReplacementChar;
-                charsConsumed = Math.Max(1, charsConsumed);
-            }
-
+            Rune rune = DecodeRune(element[index..], out int charsConsumed);
             if (!IsTokenSeparator(rune))
             {
                 allSeparators = false;
@@ -807,32 +644,15 @@ public sealed class CaptionLineLayouter : IDisposable
         return allSeparators;
     }
 
-    private static bool IsTokenSeparator(Rune rune)
-    {
-        return Rune.IsWhiteSpace(rune) || rune.Value is 0x200B or 0xFEFF;
-    }
+    private static bool IsTokenSeparator(Rune rune) => Rune.IsWhiteSpace(rune) || rune.Value is 0x200B or 0xFEFF;
 
-    private static bool StartsWithTokenSeparator(string text)
-    {
-        if (text.Length == 0)
-        {
-            return false;
-        }
+    private static bool StartsWithTokenSeparator(string text) =>
+        text.Length > 0 && Rune.DecodeFromUtf16(text.AsSpan(), out Rune rune, out _) == OperationStatus.Done && IsTokenSeparator(rune);
 
-        OperationStatus status = Rune.DecodeFromUtf16(text.AsSpan(), out Rune rune, out _);
-        return status == OperationStatus.Done && IsTokenSeparator(rune);
-    }
+    private static bool EndsWithTokenSeparator(string text) =>
+        text.Length > 0 && Rune.DecodeLastFromUtf16(text.AsSpan(), out Rune rune, out _) == OperationStatus.Done && IsTokenSeparator(rune);
 
-    private static bool EndsWithTokenSeparator(string text)
-    {
-        if (text.Length == 0)
-        {
-            return false;
-        }
-
-        OperationStatus status = Rune.DecodeLastFromUtf16(text.AsSpan(), out Rune rune, out _);
-        return status == OperationStatus.Done && IsTokenSeparator(rune);
-    }
+    internal readonly record struct SegmentTextSlice(long SegmentId, string Text, bool IsFinal);
 
     private struct LineBuffer
     {
@@ -844,12 +664,8 @@ public sealed class CaptionLineLayouter : IDisposable
         public int CommittedLength;
         public int CellWidth;
 
-        public readonly ReadOnlySpan<char> AsSpan()
-        {
-            return _chars is null || Length == 0
-                ? ReadOnlySpan<char>.Empty
-                : _chars.AsSpan(0, Length);
-        }
+        public readonly ReadOnlySpan<char> AsSpan() =>
+            _chars is null || Length == 0 ? ReadOnlySpan<char>.Empty : _chars.AsSpan(0, Length);
 
         public void AppendChar(char c)
         {
@@ -889,7 +705,6 @@ public sealed class CaptionLineLayouter : IDisposable
             Length = 0;
             CommittedLength = 0;
             CellWidth = 0;
-
             if (trimOversized && _chars is not null && _chars.Length > MaxRetainedBufferCapacity)
             {
                 ArrayPool<char>.Shared.Return(_chars);
@@ -905,11 +720,7 @@ public sealed class CaptionLineLayouter : IDisposable
                 _chars = null;
             }
 
-            Length = 0;
-            CommittedLength = 0;
-            CellWidth = 0;
-            LineId = 0;
-            SegmentId = 0;
+            Clear();
         }
 
         private void EnsureCapacity(int required)
