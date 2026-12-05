@@ -244,7 +244,7 @@ public sealed class TranslationSchedulerStabilityTests
                 break;
             }
 
-            if (submitted == count && providerClock.ActiveTimers == 0 && probe.Clock.CurrentDue is null)
+            if (submitted > outcomes.Count && providerClock.ActiveTimers == 0 && probe.Clock.CurrentDue is null)
             {
                 timerSignal ??= providerClock.WaitForTimerAsync();
                 schedulerTimerSignal ??= probe.Clock.WaitForTimerAtMostAsync(TimeSpan.MaxValue);
@@ -269,16 +269,22 @@ public sealed class TranslationSchedulerStabilityTests
             probe.Clock.Advance(step);
         }
 
+        await SchedulerProbe.Within(probe.Scheduler.StopAsync());
+        while (probe.HasNotice)
+        {
+            var trailing = await probe.Next();
+            Assert.False(trailing.IsFinal, $"Duplicate final outcome for segment {trailing.Id}");
+            Assert.DoesNotContain(trailing.Id, outcomes.Keys);
+        }
+
         Task drained = probe.Scheduler.WhenProviderCallsDrained();
-        for (int i = 0; i < 2_000 && !drained.IsCompleted; i++)
+        for (int i = 0; i < 2_000 && !drained.IsCompleted && providerClock.ActiveTimers > 0; i++)
         {
             await Task.Yield();
             providerClock.Advance(100);
-            probe.Clock.Advance(100);
         }
 
         await SchedulerProbe.Within(drained);
-        await SchedulerProbe.Within(probe.Scheduler.StopAsync());
         Assert.InRange(Volatile.Read(ref peak), 1, concurrency);
         Assert.Contains(outcomes.Values, notice => notice.Text is not null);
         Assert.Contains(outcomes.Values, notice => notice.Reason == TranslationUnavailableReason.Timeout);
