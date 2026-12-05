@@ -163,6 +163,12 @@ public sealed class OutputSanitizerTests
         Assert.False(unclosedResult.IsValid);
         Assert.Equal(SanitizeFailureReason.EmptyOutput, unclosedResult.FailureReason);
 
+        // Valid first line followed by 100 kB of trailing commentary lines must still succeed cleanly
+        string validWithHugeTail = "<think>ok</think>\nXin chào thế giới.\n" + new string('z', 100_000);
+        SanitizeResult tailResult = OutputSanitizer.Default.Sanitize(validWithHugeTail, "Hello world.", "en", "vi");
+        Assert.True(tailResult.IsValid);
+        Assert.Equal("Xin chào thế giới.", tailResult.Text);
+
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"Expected linear-time scan, took {sw.Elapsed}.");
     }
 

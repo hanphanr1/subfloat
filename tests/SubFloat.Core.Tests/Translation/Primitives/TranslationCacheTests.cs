@@ -115,6 +115,33 @@ public sealed class TranslationCacheTests
     }
 
     [Fact]
+    public void CapacityOne_HandlesHitEvictRemoveAndReinsert()
+    {
+        var cache = new TranslationCache(capacity: 1);
+        TranslationCacheKey k1 = TranslationCacheKey.Create("one", "en", "vi");
+        TranslationCacheKey k2 = TranslationCacheKey.Create("two", "en", "vi");
+        TranslationCacheKey k3 = TranslationCacheKey.Create("three", "en", "vi");
+
+        Assert.True(cache.Set(k1, "một"));
+        Assert.True(cache.TryGet(k1, out string? v1));
+        Assert.Equal("một", v1);
+
+        Assert.True(cache.Set(k2, "hai"));
+        Assert.False(cache.TryGet(k1, out _));
+        Assert.True(cache.TryGet(k2, out string? v2));
+        Assert.Equal("hai", v2);
+        Assert.Equal(1, cache.GetStats().Evictions);
+
+        Assert.True(cache.Remove(k2));
+        Assert.Equal(0, cache.Count);
+
+        Assert.True(cache.Set(k3, "ba"));
+        Assert.True(cache.TryGet(k3, out string? v3));
+        Assert.Equal("ba", v3);
+        Assert.Equal(1, cache.Count);
+    }
+
+    [Fact]
     public void Set_RefusesOversizedEntriesToBoundMemory()
     {
         var cache = new TranslationCache(capacity: 16);

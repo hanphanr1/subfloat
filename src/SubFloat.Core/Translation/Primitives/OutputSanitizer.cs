@@ -1,3 +1,8 @@
+using System.Buffers;
+using System.Text;
+using SubFloat.Core.Languages;
+using SubFloat.Core.Text;
+
 namespace SubFloat.Core.Translation.Primitives;
 
 /// <summary>Reason why <see cref="OutputSanitizer"/> rejected a raw translator output.</summary>
@@ -60,18 +65,50 @@ public readonly record struct SanitizeResult(
     SanitizeFailureReason FailureReason,
     double LengthRatio)
 {
-    public TranslationResult ToTranslationResult() => throw new NotImplementedException();
+    public TranslationResult ToTranslationResult()
+    {
+        if (IsValid && !string.IsNullOrEmpty(Text))
+        {
+            return TranslationResult.Succeeded(Text);
+        }
+
+        string reason = FailureReason switch
+        {
+            SanitizeFailureReason.EmptySource => "Source text was empty.",
+            SanitizeFailureReason.EmptyOutput => "Translator returned empty output after sanitisation.",
+            SanitizeFailureReason.SourceEcho => "Translator output echoed the source text.",
+            SanitizeFailureReason.LengthRatioTooLow => "Translator output was shorter than the allowed cell-width ratio.",
+            SanitizeFailureReason.LengthRatioTooHigh => "Translator output exceeded the allowed cell-width ratio.",
+            _ => "Translator output failed validation.",
+        };
+
+        return TranslationResult.FailedValidation(reason);
+    }
 
     public override string ToString() =>
         $"SanitizeResult(IsValid={IsValid}, FailureReason={FailureReason}, LengthRatio={LengthRatio:F2}, TextChars={Text?.Length ?? 0})";
 }
 
 /// <summary>
-/// Strips reasoning blocks, labels, outer quotes, and extra lines from raw translator output,
-/// and validates single-line output against source-echo and cell-width ratio bounds (0.2–4×).
+/// Strips reasoning blocks, labels, outer quotes, and extra lines from raw translator output using bounded O(N) manual scanning
+/// (no backtracking regular expressions), and validates single-line output against source-echo and cell-width ratio bounds (0.2–4×).
 /// </summary>
 public sealed class OutputSanitizer
 {
+    private const int MaxLabelPrefixLength = 48;
+    private const int MaxHeaderLinesToSkip = 4;
+
+    private static readonly string[] ReasoningTagNames =
+    [
+        "think",
+        "thinking",
+        "thought",
+        "reasoning",
+        "analysis",
+    ];
+
+    private static readonly HashSet<string> LabelPrefixes = BuildLabelPrefixSet();
+
     public static OutputSanitizer Default { get; } = new();
 
     public OutputSanitizer(OutputSanitizerOptions? options = null)
@@ -85,5 +122,597 @@ public sealed class OutputSanitizer
         string? rawOutput,
         string sourceText,
         string sourceLanguage,
-        string targetLanguage) => throw new NotImplementedException();
+        string targetLanguage)
+    {
+        ArgumentNullException.ThrowIfNull(sourceText);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceLanguage);
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetLanguage);
+
+        string normalizedSource = CollapseWhitespaceInline(TextUnits.NormalizeNfc(sourceText));
+        int sourceCells = TextUnits.GetCellWidth(normalizedSource);
+        if (sourceCells <= 0)
+        {
+            return new SanitizeResult(false, null, SanitizeFailureReason.EmptySource, 0);
+        }
+
+        if (string.IsNullOrWhiteSpace(rawOutput))
+        {
+            return new SanitizeResult(false, null, SanitizeFailureReason.EmptyOutput, 0);
+        }
+
+        // 1. Strip reasoning blocks (<think>...</think>, nested, unclosed, stray) in O(N) time and O(1) nesting state.
+        int stripCap = Options.MaxOutputChars + 256;
+        string withoutReasoning = StripReasoningBlocks(rawOutput, stripCap, out bool exceededOutputCap);
+        if (string.IsNullOrWhiteSpace(withoutReasoning))
+        {
+            return new SanitizeResult(false, null, SanitizeFailureReason.EmptyOutput, 0);
+        }
+
+        // 2. Extract first non-empty content line (skipping code fences and standalone label headers).
+        ReadOnlySpan<char> line = ExtractFirstContentLine(withoutReasoning.AsSpan());
+        if (line.IsEmpty)
+        {
+            return new SanitizeResult(false, null, SanitizeFailureReason.EmptyOutput, 0);
+        }
+
+        bool lineHitCap = exceededOutputCap && line.Length >= Options.MaxOutputChars;
+
+        // 3. Iteratively strip label prefixes and balanced outer quotes (bounded to 4 passes).
+        for (int pass = 0; pass < 4; pass++)
+        {
+            ReadOnlySpan<char> before = line;
+            line = StripLabelPrefix(line).Trim();
+            line = StripOuterQuotes(line).Trim();
+            if (line.Length == before.Length)
+            {
+                break;
+            }
+        }
+
+        if (line.IsEmpty)
+        {
+            return new SanitizeResult(false, null, SanitizeFailureReason.EmptyOutput, 0);
+        }
+
+        // 4. Normalise NFC and collapse internal whitespace.
+        string cleaned = CollapseWhitespaceInline(TextUnits.NormalizeNfc(line.ToString()));
+        if (cleaned.Length == 0)
+        {
+            return new SanitizeResult(false, null, SanitizeFailureReason.EmptyOutput, 0);
+        }
+
+        // 5. Compute cell-width length ratio via LC-8 TextUnits (no duplicated width tables).
+        int outputCells = TextUnits.GetCellWidth(cleaned);
+        if (outputCells <= 0)
+        {
+            return new SanitizeResult(false, null, SanitizeFailureReason.EmptyOutput, 0);
+        }
+
+        double ratio = (double)outputCells / sourceCells;
+        if (lineHitCap || ratio > Options.MaxLengthRatio)
+        {
+            return new SanitizeResult(false, null, SanitizeFailureReason.LengthRatioTooHigh, ratio);
+        }
+
+        if (ratio < Options.MinLengthRatio)
+        {
+            return new SanitizeResult(false, null, SanitizeFailureReason.LengthRatioTooLow, ratio);
+        }
+
+        // 6. Reject source echo when translating between different languages and source contains letters.
+        bool sameLanguage = string.Equals(sourceLanguage.Trim(), targetLanguage.Trim(), StringComparison.OrdinalIgnoreCase);
+        if (!sameLanguage && ContainsLetter(normalizedSource) && IsSourceEcho(cleaned, normalizedSource))
+        {
+            return new SanitizeResult(false, null, SanitizeFailureReason.SourceEcho, ratio);
+        }
+
+        return new SanitizeResult(true, cleaned, SanitizeFailureReason.None, ratio);
+    }
+
+    private static string StripReasoningBlocks(string rawOutput, int maxOutputChars, out bool exceededOutputCap)
+    {
+        exceededOutputCap = false;
+        ReadOnlySpan<char> span = rawOutput.AsSpan();
+        int firstAngle = span.IndexOf('<');
+        if (firstAngle < 0)
+        {
+            if (span.Length > maxOutputChars)
+            {
+                exceededOutputCap = true;
+                return rawOutput.Substring(0, maxOutputChars);
+            }
+
+            return rawOutput;
+        }
+
+        int bufferCap = Math.Min(span.Length, maxOutputChars + 64);
+        var sb = new StringBuilder(Math.Min(bufferCap, 512));
+        int depth = 0;
+        int i = 0;
+
+        while (i < span.Length)
+        {
+            if (span[i] == '<' && TryMatchReasoningTag(span, i, out bool isClosing, out int tagEnd))
+            {
+                if (isClosing)
+                {
+                    if (depth > 0)
+                    {
+                        depth--;
+                    }
+                }
+                else
+                {
+                    depth++;
+                }
+
+                i = tagEnd;
+                continue;
+            }
+
+            if (depth == 0)
+            {
+                if (sb.Length < maxOutputChars)
+                {
+                    sb.Append(span[i]);
+                }
+                else
+                {
+                    exceededOutputCap = true;
+                }
+            }
+
+            i++;
+        }
+
+        return sb.ToString();
+    }
+
+    private static bool TryMatchReasoningTag(
+        ReadOnlySpan<char> span,
+        int start,
+        out bool isClosing,
+        out int tagEnd)
+    {
+        isClosing = false;
+        tagEnd = start;
+
+        int pos = start + 1;
+        if (pos >= span.Length)
+        {
+            return false;
+        }
+
+        if (span[pos] == '/')
+        {
+            isClosing = true;
+            pos++;
+        }
+
+        int nameStart = pos;
+        while (pos < span.Length && char.IsAsciiLetter(span[pos]) && pos - nameStart <= 16)
+        {
+            pos++;
+        }
+
+        ReadOnlySpan<char> tagName = span.Slice(nameStart, pos - nameStart);
+        if (!IsReasoningTagName(tagName))
+        {
+            return false;
+        }
+
+        // Allow optional bounded whitespace before '>' (e.g., "<think >")
+        int wsCount = 0;
+        while (pos < span.Length && (span[pos] == ' ' || span[pos] == '\t') && wsCount < 16)
+        {
+            pos++;
+            wsCount++;
+        }
+
+        if (pos < span.Length && span[pos] == '>')
+        {
+            tagEnd = pos + 1;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsReasoningTagName(ReadOnlySpan<char> name)
+    {
+        for (int i = 0; i < ReasoningTagNames.Length; i++)
+        {
+            if (name.Equals(ReasoningTagNames[i].AsSpan(), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static ReadOnlySpan<char> ExtractFirstContentLine(ReadOnlySpan<char> text)
+    {
+        int pos = 0;
+        int skippedHeaders = 0;
+
+        while (pos < text.Length)
+        {
+            int lineEnd = FindNextLineBreak(text, pos, out int breakLen);
+            ReadOnlySpan<char> line = text.Slice(pos, lineEnd - pos).Trim();
+            pos = lineEnd + breakLen;
+
+            if (line.IsEmpty)
+            {
+                continue;
+            }
+
+            if (line.StartsWith("```", StringComparison.Ordinal))
+            {
+                if (skippedHeaders < MaxHeaderLinesToSkip)
+                {
+                    skippedHeaders++;
+                    continue;
+                }
+
+                return ReadOnlySpan<char>.Empty;
+            }
+
+            if (skippedHeaders < MaxHeaderLinesToSkip && IsStandaloneLabelHeader(line))
+            {
+                skippedHeaders++;
+                continue;
+            }
+
+            return line;
+        }
+
+        return ReadOnlySpan<char>.Empty;
+    }
+
+    private static int FindNextLineBreak(ReadOnlySpan<char> text, int start, out int breakLength)
+    {
+        for (int i = start; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '\r')
+            {
+                breakLength = i + 1 < text.Length && text[i + 1] == '\n' ? 2 : 1;
+                return i;
+            }
+
+            if (c is '\n' or '\u0085' or '\u2028' or '\u2029')
+            {
+                breakLength = 1;
+                return i;
+            }
+        }
+
+        breakLength = 0;
+        return text.Length;
+    }
+
+    private static bool IsStandaloneLabelHeader(ReadOnlySpan<char> line)
+    {
+        if (line.Length > MaxLabelPrefixLength)
+        {
+            return false;
+        }
+
+        char last = line[^1];
+        if (last is not (':' or '：'))
+        {
+            return false;
+        }
+
+        return IsKnownLabelPrefix(line.Slice(0, line.Length - 1));
+    }
+
+    private static ReadOnlySpan<char> StripLabelPrefix(ReadOnlySpan<char> line)
+    {
+        int searchLimit = Math.Min(line.Length, MaxLabelPrefixLength);
+        int colonIndex = -1;
+        for (int i = 0; i < searchLimit; i++)
+        {
+            if (line[i] is ':' or '：')
+            {
+                colonIndex = i;
+                break;
+            }
+        }
+
+        if (colonIndex <= 0)
+        {
+            return line;
+        }
+
+        ReadOnlySpan<char> prefix = line.Slice(0, colonIndex);
+        if (!IsKnownLabelPrefix(prefix))
+        {
+            return line;
+        }
+
+        return line.Slice(colonIndex + 1).TrimStart();
+    }
+
+    private static bool IsKnownLabelPrefix(ReadOnlySpan<char> prefix)
+    {
+        ReadOnlySpan<char> trimmed = prefix.Trim();
+        if (trimmed.IsEmpty || trimmed.Length > MaxLabelPrefixLength)
+        {
+            return false;
+        }
+
+        string normalized = Glossary.ToInvariantLowerString(CollapseWhitespaceInline(TextUnits.NormalizeNfc(trimmed.ToString())));
+        return LabelPrefixes.Contains(normalized);
+    }
+
+    private static ReadOnlySpan<char> StripOuterQuotes(ReadOnlySpan<char> line)
+    {
+        if (line.Length < 2)
+        {
+            return line;
+        }
+
+        char first = line[0];
+        char last = line[^1];
+
+        if ((first == '"' && last == '"')
+            || (first == '`' && last == '`'))
+        {
+            ReadOnlySpan<char> inner = line.Slice(1, line.Length - 2);
+            if (inner.IndexOf(first) < 0)
+            {
+                return inner;
+            }
+
+            return line;
+        }
+
+        if (first == '\'' && last == '\'')
+        {
+            ReadOnlySpan<char> inner = line.Slice(1, line.Length - 2);
+            if (!ContainsNonApostropheSingleQuote(inner))
+            {
+                return inner;
+            }
+
+            return line;
+        }
+
+        char expectedClose = first switch
+        {
+            '“' => '”',
+            '‘' => '’',
+            '«' => '»',
+            '「' => '」',
+            '『' => '』',
+            _ => '\0',
+        };
+
+        if (expectedClose != '\0' && last == expectedClose)
+        {
+            ReadOnlySpan<char> inner = line.Slice(1, line.Length - 2);
+            if (IsBalancedEnclosingPair(inner, first, expectedClose))
+            {
+                return inner;
+            }
+        }
+
+        return line;
+    }
+
+    private static bool ContainsNonApostropheSingleQuote(ReadOnlySpan<char> inner)
+    {
+        for (int i = 0; i < inner.Length; i++)
+        {
+            if (inner[i] != '\'')
+            {
+                continue;
+            }
+
+            bool prevLetter = i > 0 && char.IsLetter(inner[i - 1]);
+            bool nextLetter = i + 1 < inner.Length && char.IsLetter(inner[i + 1]);
+            if (!(prevLetter && nextLetter))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsBalancedEnclosingPair(ReadOnlySpan<char> inner, char open, char close)
+    {
+        int depth = 1;
+        for (int i = 0; i < inner.Length; i++)
+        {
+            char c = inner[i];
+            if (c == open)
+            {
+                depth++;
+            }
+            else if (c == close)
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return depth == 1;
+    }
+
+    private static bool ContainsLetter(string text)
+    {
+        foreach (Rune rune in text.EnumerateRunes())
+        {
+            if (Rune.IsLetter(rune))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsSourceEcho(string output, string source)
+    {
+        string outputKey = BuildEchoComparisonKey(output);
+        if (outputKey.Length == 0)
+        {
+            return false;
+        }
+
+        string sourceKey = BuildEchoComparisonKey(source);
+        return string.Equals(outputKey, sourceKey, StringComparison.Ordinal);
+    }
+
+    private static string BuildEchoComparisonKey(string nfcText)
+    {
+        var sb = new StringBuilder(nfcText.Length);
+        Span<char> pair = stackalloc char[2];
+        foreach (Rune rune in nfcText.EnumerateRunes())
+        {
+            if (Rune.IsLetterOrDigit(rune))
+            {
+                Rune lower = Rune.ToLowerInvariant(rune);
+                if (lower.IsBmp)
+                {
+                    sb.Append((char)lower.Value);
+                }
+                else
+                {
+                    lower.EncodeToUtf16(pair);
+                    sb.Append(pair);
+                }
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static string CollapseWhitespaceInline(string nfc)
+    {
+        if (nfc.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        if (IsAlreadyCleanInlineWhitespace(nfc))
+        {
+            return nfc;
+        }
+
+        var sb = new StringBuilder(nfc.Length);
+        Span<char> pair = stackalloc char[2];
+        bool pendingSpace = false;
+        bool hasContent = false;
+
+        foreach (Rune rune in nfc.EnumerateRunes())
+        {
+            if (Rune.IsWhiteSpace(rune) || rune.Value is 0x200B or 0xFEFF)
+            {
+                if (hasContent)
+                {
+                    pendingSpace = true;
+                }
+
+                continue;
+            }
+
+            if (Rune.IsControl(rune))
+            {
+                continue;
+            }
+
+            if (pendingSpace)
+            {
+                sb.Append(' ');
+                pendingSpace = false;
+            }
+
+            if (rune.IsBmp)
+            {
+                sb.Append((char)rune.Value);
+            }
+            else
+            {
+                rune.EncodeToUtf16(pair);
+                sb.Append(pair);
+            }
+
+            hasContent = true;
+        }
+
+        return sb.ToString();
+    }
+
+    private static bool IsAlreadyCleanInlineWhitespace(string text)
+    {
+        bool prevWasSpace = true; // Leading whitespace is not clean.
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == ' ')
+            {
+                if (prevWasSpace)
+                {
+                    return false;
+                }
+
+                prevWasSpace = true;
+                continue;
+            }
+
+            if (char.IsWhiteSpace(c) || char.IsControl(c) || c is '\u200B' or '\uFEFF')
+            {
+                return false;
+            }
+
+            prevWasSpace = false;
+        }
+
+        return !prevWasSpace; // Trailing space is not clean.
+    }
+
+    private static HashSet<string> BuildLabelPrefixSet()
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "translation",
+            "translated",
+            "translated text",
+            "translated subtitle",
+            "output",
+            "result",
+            "answer",
+            "subtitle",
+            "caption",
+            "bản dịch",
+            "dịch",
+            "here is the translation",
+            "the translation is",
+        };
+
+        IReadOnlyList<LanguageInfo> targets = LanguageCatalog.TargetLanguages;
+        for (int i = 0; i < targets.Count; i++)
+        {
+            LanguageInfo lang = targets[i];
+            string en = Glossary.ToInvariantLowerString(TextUnits.NormalizeNfc(lang.EnglishName));
+            string vi = Glossary.ToInvariantLowerString(TextUnits.NormalizeNfc(lang.VietnameseName));
+            string native = Glossary.ToInvariantLowerString(TextUnits.NormalizeNfc(lang.NativeName));
+
+            set.Add(en);
+            set.Add($"{en} translation");
+            set.Add($"translation ({en})");
+            set.Add($"translated to {en}");
+            set.Add(vi);
+            set.Add(native);
+        }
+
+        return set;
+    }
 }

@@ -112,6 +112,21 @@ public sealed class FakeTranslatorTests
     }
 
     [Fact]
+    public async Task RecordedCalls_AreBoundedToMaxRecordedCalls()
+    {
+        var translator = new FakeTranslator(maxRecordedCalls: 3);
+        for (int i = 1; i <= 5; i++)
+        {
+            await translator.TranslateAsync(new TranslationRequest($"Line {i}", "en", "vi"), TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal(5, translator.CallCount);
+        Assert.Equal(3, translator.Calls.Count);
+        Assert.Equal(3, translator.Calls[0].SequenceNumber);
+        Assert.Equal(5, translator.Calls[2].SequenceNumber);
+    }
+
+    [Fact]
     public void RequestAndResult_ToString_NeverLeakTranscriptOrTranslationText()
     {
         var request = new TranslationRequest(

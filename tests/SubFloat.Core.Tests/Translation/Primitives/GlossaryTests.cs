@@ -65,6 +65,12 @@ public sealed class GlossaryTests
 
         Assert.Equal("Học Vietnamese cùng bạn ở table.", result.Text);
         Assert.Equal(2, result.Matches.Count);
+
+        // Non-ASCII initial letter case-folding (Đ / đ)
+        Glossary nonAsciiStart = Glossary.Create([new GlossaryTerm("Đà Nẵng", "Da Nang")]);
+        GlossaryApplyResult nonAsciiResult = nonAsciiStart.Apply("Chuyến đi đà nẵng rất đẹp.");
+        Assert.Equal("Chuyến đi Da Nang rất đẹp.", nonAsciiResult.Text);
+        Assert.Single(nonAsciiResult.Matches);
     }
 
     [Fact]
