@@ -6,7 +6,17 @@
     <OutputType>WinExe</OutputType>
     <UseWPF>true</UseWPF>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Own Main so the installer hook runs before WPF starts: App.xaml builds as a page, so no Main is generated. -->
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <StartupObject>SubFloat.App.Hosting.Program</StartupObject>
+    <!-- RAM-light runtime (SPEC 4.9): workstation GC, conserve memory, return freed memory to the OS. -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
   </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../SubFloat.Audio.Windows/SubFloat.Audio.Windows.csproj" />

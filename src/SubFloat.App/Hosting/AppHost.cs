@@ -96,7 +96,8 @@ public sealed class AppHost : IAsyncDisposable
     {
         lock (_gate)
         {
-            return _stop ??= StopCoreAsync(timeout);
+            // On the thread pool: nothing below may depend on the caller's (UI) context, which may already be gone.
+            return _stop ??= Task.Run(() => StopCoreAsync(timeout));
         }
     }
 
@@ -104,8 +105,6 @@ public sealed class AppHost : IAsyncDisposable
 
     private async Task<bool> StopCoreAsync(TimeSpan timeout)
     {
-        // Leave the caller's (UI) context first: nothing below may need it to finish.
-        await Task.Yield();
         using var budget = new CancellationTokenSource(timeout);
         bool clean = true;
         ILogger? log = TryGetLogger();
