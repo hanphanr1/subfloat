@@ -219,4 +219,208 @@ public sealed class LocalizerTests
 
         Assert.Equal(localizer.CurrentCulture.Name, ordered[^1].CultureName);
     }
+
+    [Fact]
+    public void SetCulture_RejectsInvariantAndEmptyNameCultures_WithoutChangingCultureOrVersion()
+    {
+        var localizer = new Localizer();
+        var events = new List<(string CultureName, long Version)>();
+        localizer.CultureChanged += (_, args) => events.Add((args.Culture.Name, args.Version));
+
+        // Reject from initial state (default "vi")
+        CultureNotFoundException initialEx = Assert.Throws<CultureNotFoundException>(
+            () => localizer.SetCulture(CultureInfo.InvariantCulture));
+        Assert.Equal("culture", initialEx.ParamName);
+        Assert.Contains("Unknown culture ''", initialEx.Message);
+        Assert.Equal("vi", localizer.CurrentCulture.Name);
+        Assert.Empty(events);
+
+        // Advance once so we can verify Version does not advance across subsequent rejections
+        localizer.SetCulture("en");
+        Assert.Single(events);
+        Assert.Equal(("en", 1L), events[0]);
+
+        CultureInfo[] rejectedCultures =
+        [
+            CultureInfo.InvariantCulture,
+            new CultureInfo(string.Empty),
+            CultureInfo.GetCultureInfo(string.Empty),
+        ];
+
+        foreach (CultureInfo rejected in rejectedCultures)
+        {
+            CultureNotFoundException ex = Assert.Throws<CultureNotFoundException>(() => localizer.SetCulture(rejected));
+            Assert.Equal("culture", ex.ParamName);
+            Assert.Contains("Unknown culture ''", ex.Message);
+            Assert.Equal("en", localizer.CurrentCulture.Name);
+            Assert.Single(events);
+        }
+
+        // Next valid transition must still receive Version == 2 (no skipped version on rejection)
+        localizer.SetCulture("vi");
+        Assert.Equal(2, events.Count);
+        Assert.Equal(("vi", 2L), events[1]);
+        Assert.Equal("vi", localizer.CurrentCulture.Name);
+    }
+
+    [Fact]
+    public void CultureChanged_VersionCheckingSubscribers_EndOnFinalCulture_WhenHandlerReentrantlySetsCulture()
+    {
+        var localizer = new Localizer();
+        var sub1 = new VersionCheckingSubscriber("vi");
+        var sub2 = new VersionCheckingSubscriber("vi");
+        var sub3 = new VersionCheckingSubscriber("vi");
+
+        localizer.CultureChanged += (_, args) =>
+        {
+            sub1.OnCultureChanged(args);
+            if (args.Version == 1)
+            {
+                localizer.SetCulture("vi");
+            }
+        };
+        localizer.CultureChanged += (_, args) => sub2.OnCultureChanged(args);
+        localizer.CultureChanged += (_, args) => sub3.OnCultureChanged(args);
+
+        localizer.SetCulture("en");
+
+        Assert.Equal("vi", localizer.CurrentCulture.Name);
+
+        // H1 receives in order; H2 and H3 receive stale en/v1 AFTER vi/v2
+        Assert.Equal([(1L, "en"), (2L, "vi")], sub1.Received);
+        Assert.Equal([(2L, "vi"), (1L, "en")], sub2.Received);
+        Assert.Equal([(2L, "vi"), (1L, "en")], sub3.Received);
+
+        // All three subscribers applying only strictly higher versions end on "vi" at version 2
+        Assert.Equal("vi", sub1.AppliedCulture);
+        Assert.Equal(2L, sub1.LastVersion);
+        Assert.Equal("vi", sub2.AppliedCulture);
+        Assert.Equal(2L, sub2.LastVersion);
+        Assert.Equal("vi", sub3.AppliedCulture);
+        Assert.Equal(2L, sub3.LastVersion);
+    }
+
+    [Fact]
+    public async Task CultureChanged_VersionCheckingSubscribers_EndOnFinalCulture_UnderForcedInterleaving()
+    {
+        var localizer = new Localizer();
+        var sub1 = new VersionCheckingSubscriber("vi");
+        var sub2 = new VersionCheckingSubscriber("vi");
+        var sub3 = new VersionCheckingSubscriber("vi");
+
+        using var enteredV1 = new ManualResetEventSlim(false);
+        using var releaseV1 = new ManualResetEventSlim(false);
+        int heldOnce = 0;
+
+        localizer.CultureChanged += (_, args) =>
+        {
+            sub1.OnCultureChanged(args);
+            if (args.Version == 1 && Interlocked.Exchange(ref heldOnce, 1) == 0)
+            {
+                enteredV1.Set();
+                Assert.True(releaseV1.Wait(TimeSpan.FromSeconds(5)), "Timed out waiting for concurrent v2 delivery.");
+            }
+        };
+        localizer.CultureChanged += (_, args) => sub2.OnCultureChanged(args);
+        localizer.CultureChanged += (_, args) => sub3.OnCultureChanged(args);
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        Task first = Task.Run(() => localizer.SetCulture("en"), ct);
+        Assert.True(enteredV1.Wait(TimeSpan.FromSeconds(3), ct));
+
+        try
+        {
+            Task second = Task.Run(() => localizer.SetCulture("vi"), ct);
+            await second.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        }
+        finally
+        {
+            releaseV1.Set();
+            await first.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        }
+
+        Assert.Equal("vi", localizer.CurrentCulture.Name);
+
+        // Forced interleaving delivers stale en/v1 after vi/v2 to H2 and H3
+        Assert.Equal([(1L, "en"), (2L, "vi")], sub1.Received);
+        Assert.Equal([(2L, "vi"), (1L, "en")], sub2.Received);
+        Assert.Equal([(2L, "vi"), (1L, "en")], sub3.Received);
+
+        Assert.Equal("vi", sub1.AppliedCulture);
+        Assert.Equal(2L, sub1.LastVersion);
+        Assert.Equal("vi", sub2.AppliedCulture);
+        Assert.Equal(2L, sub2.LastVersion);
+        Assert.Equal("vi", sub3.AppliedCulture);
+        Assert.Equal(2L, sub3.LastVersion);
+    }
+
+    [Fact]
+    public void SetCulture_AcceptsKnownSystemCultureWithoutDedicatedResources_AndFallsBackToEnglish()
+    {
+        var localizer = new Localizer();
+        var events = new List<(string CultureName, long Version)>();
+        localizer.CultureChanged += (_, args) => events.Add((args.Culture.Name, args.Version));
+
+        localizer.SetCulture("fr");
+
+        Assert.Equal("fr", localizer.CurrentCulture.Name);
+        Assert.Single(events);
+        Assert.Equal(("fr", 1L), events[0]);
+        Assert.Equal("Download model", localizer.GetString("Common", "Action_DownloadModel"));
+        Assert.Equal("Downloading model base...", localizer.Format("Common", "Status_DownloadingModel", "base"));
+    }
+
+    private sealed class VersionCheckingSubscriber(string initialCulture)
+    {
+        private readonly Lock _gate = new();
+        private readonly List<(long Version, string CultureName)> _received = [];
+        private long _lastVersion;
+        private string _appliedCulture = initialCulture;
+
+        public long LastVersion
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _lastVersion;
+                }
+            }
+        }
+
+        public string AppliedCulture
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _appliedCulture;
+                }
+            }
+        }
+
+        public IReadOnlyList<(long Version, string CultureName)> Received
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return [.. _received];
+                }
+            }
+        }
+
+        public void OnCultureChanged(CultureChangedEventArgs args)
+        {
+            lock (_gate)
+            {
+                _received.Add((args.Version, args.Culture.Name));
+                if (args.Version > _lastVersion)
+                {
+                    _lastVersion = args.Version;
+                    _appliedCulture = args.Culture.Name;
+                }
+            }
+        }
+    }
 }
