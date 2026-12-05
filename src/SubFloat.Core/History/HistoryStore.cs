@@ -34,6 +34,9 @@ public sealed class HistoryStore
     /// <summary>Maximum total transcript characters (about 2 MiB of UTF-16) held in the read window.</summary>
     public const int ReadWindowMaxChars = 1 << 20;
 
+    /// <summary>Maximum length of an optional <see cref="HistoryEntry.SegmentId"/>.</summary>
+    public const int MaxSegmentIdLength = 128;
+
     /// <summary>Fixed chunk size (16 KiB) rented per streaming reader.</summary>
     internal const int ReadChunkBytes = 16 * 1024;
 
@@ -236,10 +239,18 @@ public sealed class HistoryStore
     /// Lines longer than <see cref="MaxLineBytes"/> (1 MiB) and truncated/malformed lines are skipped cleanly.
     /// Returns an empty sequence if the session file does not exist.
     /// </summary>
-    public IEnumerable<HistoryEntry> ReadEntries(string sessionId)
+    /// <remarks>
+    /// Late <c>"translation"</c> patch records (<see cref="HistorySessionWriter.AppendTranslation"/>) are merged into the
+    /// entry with the same <see cref="HistoryEntry.SegmentId"/> while it is still in the read window; the latest patch
+    /// wins. Patches whose entry is not in the window are ignored.
+    /// </remarks>
+    public IEnumerable<HistoryEntry> ReadEntries(string sessionId) => ReadEntries(sessionId, statistics: null);
+
+    /// <summary>Same as <see cref="ReadEntries(string)"/>, also counting ignored patches into <paramref name="statistics"/>.</summary>
+    public IEnumerable<HistoryEntry> ReadEntries(string sessionId, HistoryReadStatistics? statistics)
     {
         string path = HistoryFileName.ResolveSessionPath(DirectoryPath, sessionId);
-        return ReadEntriesCore(path);
+        return ReadEntriesCore(path, statistics);
     }
 
     /// <summary>
@@ -404,7 +415,7 @@ public sealed class HistoryStore
         }
     }
 
-    private static IEnumerable<HistoryEntry> ReadEntriesCore(string path)
+    private static IEnumerable<HistoryEntry> ReadEntriesCore(string path, HistoryReadStatistics? statistics)
     {
         FileStream? stream;
         try
@@ -437,13 +448,19 @@ public sealed class HistoryStore
                     continue;
                 }
 
-                if (HistoryJson.TryReadEntry(span, out HistoryEntry? entry) && entry is not null)
+                HistoryRecordKind kind = HistoryJson.TryReadRecord(span, out HistoryEntry? entry, out HistoryTranslationPatch patch);
+                if (kind == HistoryRecordKind.Entry && entry is not null)
                 {
                     window.Add(entry);
-                    while (window.IsOverBudget)
-                    {
-                        yield return window.RemoveFirst();
-                    }
+                }
+                else if (kind == HistoryRecordKind.TranslationPatch && !window.TryApplyPatch(patch) && statistics is not null)
+                {
+                    statistics.IgnoredTranslationPatches++;
+                }
+
+                while (window.IsOverBudget)
+                {
+                    yield return window.RemoveFirst();
                 }
             }
         }
@@ -613,6 +630,44 @@ public sealed class HistoryStore
             int chars = CharCount(entry);
             _slots.Insert(low, new Slot(entry, _nextSequence++, chars));
             _chars += chars;
+        }
+
+        /// <summary>Merges a well-formed patch into the latest-appended entry with its segment id.</summary>
+        public bool TryApplyPatch(in HistoryTranslationPatch patch)
+        {
+            if (!patch.IsWellFormed)
+            {
+                return false;
+            }
+
+            int match = -1;
+            long matchSequence = long.MinValue;
+            for (int i = 0; i < _slots.Count; i++)
+            {
+                Slot slot = _slots[i];
+                if (slot.Sequence > matchSequence
+                    && string.Equals(slot.Entry.SegmentId, patch.SegmentId, StringComparison.Ordinal))
+                {
+                    match = i;
+                    matchSequence = slot.Sequence;
+                }
+            }
+
+            if (match < 0)
+            {
+                return false;
+            }
+
+            Slot target = _slots[match];
+            HistoryEntry patched = target.Entry with
+            {
+                TranslationText = patch.TranslationText,
+                TargetLanguage = patch.TargetLanguage ?? target.Entry.TargetLanguage,
+            };
+            int chars = CharCount(patched);
+            _slots[match] = target with { Entry = patched, Chars = chars };
+            _chars += chars - target.Chars;
+            return true;
         }
 
         public HistoryEntry RemoveFirst()
@@ -806,10 +861,12 @@ public sealed class HistorySessionWriter : IDisposable
         string sourceText,
         string? sourceLanguage = null,
         string? translationText = null,
-        string? targetLanguage = null)
+        string? targetLanguage = null,
+        string? segmentId = null)
     {
         ArgumentNullException.ThrowIfNull(sourceText);
         ValidateOffsets(startOffset, endOffset);
+        ValidateSegmentId(segmentId, required: false);
 
         var entry = new HistoryEntry(
             StartOffset: startOffset,
@@ -818,7 +875,8 @@ public sealed class HistorySessionWriter : IDisposable
             SourceText: sourceText,
             SourceLanguage: sourceLanguage,
             TranslationText: translationText,
-            TargetLanguage: targetLanguage);
+            TargetLanguage: targetLanguage,
+            SegmentId: segmentId);
 
         Append(entry);
         return entry;
@@ -830,6 +888,7 @@ public sealed class HistorySessionWriter : IDisposable
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentNullException.ThrowIfNull(entry.SourceText);
         ValidateOffsets(entry.StartOffset, entry.EndOffset);
+        ValidateSegmentId(entry.SegmentId, required: false);
 
         if ((long)entry.SourceText.Length + (entry.TranslationText?.Length ?? 0) > HistoryStore.MaxLineBytes)
         {
@@ -845,6 +904,39 @@ public sealed class HistorySessionWriter : IDisposable
             }
 
             WriteLineLocked(static (writer, state) => HistoryJson.WriteEntry(writer, state), entry);
+        }
+    }
+
+    /// <summary>
+    /// Appends a <c>"translation"</c> patch record that attaches <paramref name="translationText"/> to the entry with
+    /// <paramref name="segmentId"/> when the session is read (see <see cref="HistoryStore.ReadEntries(string)"/>). The
+    /// file stays append-only; earlier lines are never rewritten.
+    /// </summary>
+    /// <param name="segmentId">Segment id of an entry appended earlier in this session.</param>
+    /// <param name="translationText">Late translation text.</param>
+    /// <param name="targetLanguage">Target language; <c>null</c> keeps the entry's own <see cref="HistoryEntry.TargetLanguage"/>.</param>
+    /// <returns><c>true</c> when the patch was written; <c>false</c> when recording is off or the writer is detached.</returns>
+    public bool AppendTranslation(string segmentId, string translationText, string? targetLanguage = null)
+    {
+        ValidateSegmentId(segmentId, required: true);
+        ArgumentNullException.ThrowIfNull(translationText);
+
+        if ((long)translationText.Length + segmentId.Length > HistoryStore.MaxLineBytes)
+        {
+            throw new InvalidOperationException($"History line exceeds the {HistoryStore.MaxLineBytes}-byte limit.");
+        }
+
+        lock (_writeGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_detached || _stream is null || !_store.IsEnabled)
+            {
+                return false;
+            }
+
+            var patch = new HistoryTranslationPatch(segmentId, _store.GetUtcNow(), translationText, targetLanguage);
+            WriteLineLocked(static (writer, state) => HistoryJson.WriteTranslationPatch(writer, state), patch);
+            return true;
         }
     }
 
@@ -956,6 +1048,29 @@ public sealed class HistorySessionWriter : IDisposable
         _stream?.Dispose();
         _stream = null;
         _buffer = null;
+    }
+
+    private static void ValidateSegmentId(string? segmentId, bool required)
+    {
+        if (segmentId is null)
+        {
+            if (required)
+            {
+                throw new ArgumentNullException(nameof(segmentId));
+            }
+
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(segmentId))
+        {
+            throw new ArgumentException("Segment id cannot be empty or whitespace.", nameof(segmentId));
+        }
+
+        if (segmentId.Length > HistoryStore.MaxSegmentIdLength)
+        {
+            throw new ArgumentException($"Segment id exceeds {HistoryStore.MaxSegmentIdLength} characters.", nameof(segmentId));
+        }
     }
 
     private static void ValidateOffsets(TimeSpan startOffset, TimeSpan endOffset)

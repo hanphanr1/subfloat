@@ -15,6 +15,7 @@ internal static class HistoryJson
     public const int CurrentFormatVersion = 1;
     private const string SessionRecordType = "session";
     private const string EntryRecordType = "entry";
+    private const string TranslationRecordType = "translation";
 
     // Local transcript data is never embedded directly in HTML, so relaxed escaping keeps Vietnamese/CJK readable.
     private static readonly JsonSerializerOptions SerializerOptions = new(HistoryJsonContext.Default.Options)
@@ -57,8 +58,22 @@ internal static class HistoryJson
             SourceLanguage = entry.SourceLanguage,
             TranslationText = entry.TranslationText,
             TargetLanguage = entry.TargetLanguage,
+            SegmentId = entry.SegmentId,
         };
         JsonSerializer.Serialize(writer, dto, Context.EntryDto);
+    }
+
+    public static void WriteTranslationPatch(Utf8JsonWriter writer, HistoryTranslationPatch patch)
+    {
+        var dto = new TranslationPatchDto
+        {
+            Type = TranslationRecordType,
+            SegmentId = patch.SegmentId,
+            RecordedAt = patch.RecordedAt,
+            TranslationText = patch.TranslationText,
+            TargetLanguage = patch.TargetLanguage,
+        };
+        JsonSerializer.Serialize(writer, dto, Context.TranslationPatchDto);
     }
 
     public static bool TryReadSessionHeader(ReadOnlySpan<byte> utf8Line, string canonicalSessionId, out HistorySession? session)
@@ -87,30 +102,53 @@ internal static class HistoryJson
         }
     }
 
-    public static bool TryReadEntry(ReadOnlySpan<byte> utf8Line, out HistoryEntry? entry)
+    /// <summary>
+    /// Parses one record line. Returns <see cref="HistoryRecordKind.Entry"/> with <paramref name="entry"/>,
+    /// <see cref="HistoryRecordKind.TranslationPatch"/> with <paramref name="patch"/> (whose fields may be missing when
+    /// malformed), or <see cref="HistoryRecordKind.Other"/> for headers, unknown record types, and unparsable lines.
+    /// </summary>
+    public static HistoryRecordKind TryReadRecord(ReadOnlySpan<byte> utf8Line, out HistoryEntry? entry, out HistoryTranslationPatch patch)
     {
         entry = null;
+        patch = default;
         try
         {
             EntryDto? dto = JsonSerializer.Deserialize(utf8Line, Context.EntryDto);
-            if (dto is null || !string.Equals(dto.Type, EntryRecordType, StringComparison.Ordinal) || dto.SourceText is null)
+            if (dto is null)
             {
-                return false;
+                return HistoryRecordKind.Other;
             }
 
-            entry = new HistoryEntry(
-                StartOffset: dto.StartOffset,
-                EndOffset: dto.EndOffset,
-                RecordedAt: dto.RecordedAt,
-                SourceText: dto.SourceText,
-                SourceLanguage: dto.SourceLanguage,
-                TranslationText: dto.TranslationText,
-                TargetLanguage: dto.TargetLanguage);
-            return true;
+            if (string.Equals(dto.Type, EntryRecordType, StringComparison.Ordinal))
+            {
+                if (dto.SourceText is null)
+                {
+                    return HistoryRecordKind.Other;
+                }
+
+                entry = new HistoryEntry(
+                    StartOffset: dto.StartOffset,
+                    EndOffset: dto.EndOffset,
+                    RecordedAt: dto.RecordedAt,
+                    SourceText: dto.SourceText,
+                    SourceLanguage: dto.SourceLanguage,
+                    TranslationText: dto.TranslationText,
+                    TargetLanguage: dto.TargetLanguage,
+                    SegmentId: dto.SegmentId);
+                return HistoryRecordKind.Entry;
+            }
+
+            if (string.Equals(dto.Type, TranslationRecordType, StringComparison.Ordinal))
+            {
+                patch = new HistoryTranslationPatch(dto.SegmentId, dto.RecordedAt, dto.TranslationText, dto.TargetLanguage);
+                return HistoryRecordKind.TranslationPatch;
+            }
+
+            return HistoryRecordKind.Other;
         }
         catch (Exception error) when (error is JsonException or FormatException or NotSupportedException or DecoderFallbackException)
         {
-            return false;
+            return HistoryRecordKind.Other;
         }
     }
 
@@ -148,7 +186,39 @@ internal static class HistoryJson
         public string? TranslationText { get; set; }
 
         public string? TargetLanguage { get; set; }
+
+        public string? SegmentId { get; set; }
     }
+
+    internal sealed class TranslationPatchDto
+    {
+        public string? Type { get; set; }
+
+        public string? SegmentId { get; set; }
+
+        public DateTimeOffset RecordedAt { get; set; }
+
+        public string? TranslationText { get; set; }
+
+        public string? TargetLanguage { get; set; }
+    }
+}
+
+internal enum HistoryRecordKind
+{
+    Other,
+    Entry,
+    TranslationPatch,
+}
+
+/// <summary>An append-only <c>"translation"</c> record that attaches a late translation to an entry by segment id.</summary>
+internal readonly record struct HistoryTranslationPatch(
+    string? SegmentId,
+    DateTimeOffset RecordedAt,
+    string? TranslationText,
+    string? TargetLanguage)
+{
+    public bool IsWellFormed => !string.IsNullOrWhiteSpace(SegmentId) && TranslationText is not null;
 }
 
 [JsonSourceGenerationOptions(
@@ -158,4 +228,5 @@ internal static class HistoryJson
     WriteIndented = false)]
 [JsonSerializable(typeof(HistoryJson.SessionHeaderDto))]
 [JsonSerializable(typeof(HistoryJson.EntryDto))]
+[JsonSerializable(typeof(HistoryJson.TranslationPatchDto))]
 internal sealed partial class HistoryJsonContext : JsonSerializerContext;
