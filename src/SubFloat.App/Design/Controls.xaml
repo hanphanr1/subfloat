@@ -27,6 +27,21 @@
     </Setter>
   </Style>
 
+  <!-- Inset 2 px focus ring for full-width list/nav rows where ScrollContentPresenter clips negative margins. -->
+  <Style x:Key="FocusVisual.Accent.Inset">
+    <Setter Property="Control.Template">
+      <Setter.Value>
+        <ControlTemplate>
+          <Border Margin="{StaticResource Margin.None}"
+                  BorderBrush="{DynamicResource Brush.Accent}"
+                  BorderThickness="{StaticResource Border.Thickness.Focus}"
+                  CornerRadius="{StaticResource Radius.Control}"
+                  SnapsToDevicePixels="True" />
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
   <!-- Primary CTA button: the single amber accent action per view. -->
   <Style x:Key="SubFloat.Button.Primary" TargetType="Button">
     <Setter Property="FontFamily" Value="{StaticResource Font.Chrome}" />
@@ -238,7 +253,7 @@
     <Setter Property="MinHeight" Value="{StaticResource Layout.RowHeight}" />
     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
-    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusVisual.Accent}" />
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusVisual.Accent.Inset}" />
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ListBoxItem">
