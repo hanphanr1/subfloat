@@ -55,7 +55,7 @@ public sealed class ModelStoreTests
         Assert.Throws<ModelCatalogValidationException>(() => store.GetPartialPath(unsafeEntry));
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Partial_file_is_never_reported_as_installed()
     {
         using var root = new TempDirectory();
@@ -77,7 +77,7 @@ public sealed class ModelStoreTests
         Assert.False(verified.IsInstalled);
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task VerifyAsync_distinguishes_verified_corrupt_size_and_corrupt_hash()
     {
         using var root = new TempDirectory();

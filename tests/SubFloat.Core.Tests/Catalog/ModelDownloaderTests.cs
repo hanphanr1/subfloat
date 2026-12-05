@@ -10,7 +10,7 @@ namespace SubFloat.Core.Tests.Catalog;
 
 public sealed class ModelDownloaderTests
 {
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Full_download_verifies_hash_and_atomically_installs_model()
     {
         byte[] payload = CreatePayload(250_000);
@@ -51,7 +51,7 @@ public sealed class ModelDownloaderTests
         Assert.Single(server.Requests);
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Interrupted_transfer_resumes_from_byte_offset_and_verifies()
     {
         byte[] payload = CreatePayload(200_000);
@@ -91,7 +91,7 @@ public sealed class ModelDownloaderTests
         Task<string> downloadTask = downloader.DownloadAsync(entry, cancellationToken: TestContext.Current.CancellationToken);
 
         // Wait for the retry backoff timer after attempt 1 is interrupted, then advance fake clock.
-        await clock.WaitForActiveTimerWithDelayAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
+        await clock.WaitForActiveTimerWithDelayAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken, downloadTask);
         clock.Advance(TimeSpan.FromSeconds(1));
 
         string installedPath = await downloadTask;
@@ -105,7 +105,7 @@ public sealed class ModelDownloaderTests
         Assert.Equal(0, clock.ActiveTimerCount);
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Server_without_range_support_restarts_cleanly_from_zero()
     {
         byte[] payload = CreatePayload(180_000);
@@ -138,7 +138,7 @@ public sealed class ModelDownloaderTests
         Assert.Equal(50_000L, requestedStart);
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Wrong_hash_is_rejected_and_partial_file_is_removed()
     {
         byte[] actualPayload = CreatePayload(120_000);
@@ -169,7 +169,7 @@ public sealed class ModelDownloaderTests
         Assert.Equal(ModelInstallState.NotInstalled, store.GetInstallInfo(entry).State);
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Wrong_declared_size_is_rejected_and_file_removed()
     {
         byte[] actualPayload = CreatePayload(90_000);
@@ -197,7 +197,7 @@ public sealed class ModelDownloaderTests
         Assert.False(File.Exists(store.GetPartialPath(entry)));
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Oversized_stream_without_content_length_aborts_and_removes_partial_file()
     {
         byte[] expectedPayload = CreatePayload(40_000);
@@ -231,7 +231,7 @@ public sealed class ModelDownloaderTests
         Assert.False(File.Exists(store.GetPartialPath(entry)));
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Insufficient_disk_space_fails_before_making_any_http_request()
     {
         byte[] payload = CreatePayload(50_000);
@@ -259,7 +259,7 @@ public sealed class ModelDownloaderTests
         Assert.False(File.Exists(store.GetPartialPath(entry)));
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Cancel_mid_transfer_leaves_resumable_part_and_subsequent_download_resumes()
     {
         byte[] payload = CreatePayload(200_000);
@@ -300,7 +300,7 @@ public sealed class ModelDownloaderTests
 
         ModelCatalogEntry entry = CreateEntry("cancel-resume", "cancel.bin", server.HttpsUrl(), payload);
 
-        using var cts = new CancellationTokenSource();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var progressGotBytes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var progress = new DelegateProgress(p =>
         {
@@ -338,7 +338,7 @@ public sealed class ModelDownloaderTests
         Assert.Equal(partialInfo.PartialBytes, resumedFrom);
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Redirects_stay_on_https_and_reject_http_downgrade_or_excessive_hops()
     {
         byte[] payload = CreatePayload(32_000);
@@ -422,7 +422,7 @@ public sealed class ModelDownloaderTests
         Assert.Equal(ModelDownloadErrorKind.TooManyRedirects, loopEx.Kind);
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Transient_503_retries_with_exponential_backoff_using_injected_TimeProvider()
     {
         byte[] payload = CreatePayload(64_000);
@@ -470,11 +470,11 @@ public sealed class ModelDownloaderTests
         Task<string> task = downloader.DownloadAsync(entry, cancellationToken: TestContext.Current.CancellationToken);
 
         // First backoff: 2s
-        await clock.WaitForActiveTimerWithDelayAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+        await clock.WaitForActiveTimerWithDelayAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken, task);
         clock.Advance(TimeSpan.FromSeconds(2));
 
         // Second backoff: 4s
-        await clock.WaitForActiveTimerWithDelayAsync(TimeSpan.FromSeconds(4), TestContext.Current.CancellationToken);
+        await clock.WaitForActiveTimerWithDelayAsync(TimeSpan.FromSeconds(4), TestContext.Current.CancellationToken, task);
         clock.Advance(TimeSpan.FromSeconds(4));
 
         string installedPath = await task;
@@ -485,7 +485,7 @@ public sealed class ModelDownloaderTests
         Assert.Equal(0, clock.ActiveTimerCount);
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Licence_store_blocks_download_before_http_until_licence_is_accepted()
     {
         byte[] payload = CreatePayload(16_384);
@@ -519,7 +519,7 @@ public sealed class ModelDownloaderTests
         Assert.Single(server.Requests);
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Progress_reporting_is_throttled_and_computes_smoothed_speed_and_eta()
     {
         // Use a chunked/in-memory handler that advances virtual time deterministically per chunk
@@ -562,7 +562,7 @@ public sealed class ModelDownloaderTests
         Assert.Equal(0, clock.ActiveTimerCount);
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Already_verified_installed_model_skips_network_request()
     {
         byte[] payload = CreatePayload(32_000);
@@ -590,7 +590,7 @@ public sealed class ModelDownloaderTests
         Assert.Empty(server.Requests);
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Defense_in_depth_rejects_auto_redirected_http_response()
     {
         byte[] payload = CreatePayload(8_192);
@@ -618,7 +618,7 @@ public sealed class ModelDownloaderTests
         Assert.False(File.Exists(store.GetPartialPath(entry)));
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Non_retryable_404_fails_immediately_without_retries()
     {
         byte[] payload = CreatePayload(16_384);
@@ -656,7 +656,7 @@ public sealed class ModelDownloaderTests
         Assert.All(clock.ScheduledDelays, delay => Assert.Equal(new ModelDownloaderOptions().ReadTimeout, delay));
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Retry_after_header_on_429_is_honored_and_clamped_to_MaxRetryDelay()
     {
         byte[] payload = CreatePayload(32_000);
@@ -703,7 +703,7 @@ public sealed class ModelDownloaderTests
 
         Task<string> task = downloader.DownloadAsync(entry, cancellationToken: TestContext.Current.CancellationToken);
 
-        await clock.WaitForActiveTimerWithDelayAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        await clock.WaitForActiveTimerWithDelayAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken, task);
         // Retry-After was 60s, clamped to MaxRetryDelay = 10s.
         Assert.Contains(TimeSpan.FromSeconds(10), clock.ScheduledDelays);
         clock.Advance(TimeSpan.FromSeconds(10));
@@ -713,7 +713,7 @@ public sealed class ModelDownloaderTests
         Assert.Equal(2, server.Requests.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Resume_preserves_range_header_across_https_redirect()
     {
         byte[] payload = CreatePayload(150_000);
@@ -760,7 +760,7 @@ public sealed class ModelDownloaderTests
         Assert.Equal(60_000L, rangeStart);
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Stalled_read_times_out_via_injected_TimeProvider_and_surfaces_Timeout()
     {
         byte[] payload = CreatePayload(16_384);
@@ -792,7 +792,7 @@ public sealed class ModelDownloaderTests
 
         Task<string> task = downloader.DownloadAsync(entry, cancellationToken: TestContext.Current.CancellationToken);
 
-        await clock.WaitForActiveTimerWithDelayAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        await clock.WaitForActiveTimerWithDelayAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken, task);
         clock.Advance(TimeSpan.FromSeconds(5));
 
         var ex = await Assert.ThrowsAsync<ModelDownloadException>(() => task);
@@ -800,7 +800,7 @@ public sealed class ModelDownloaderTests
         Assert.Equal(0, clock.ActiveTimerCount);
     }
 
-    [Fact]
+    [Fact(Timeout = 15_000)]
     public async Task Corrupt_existing_part_and_final_files_are_replaced_cleanly_using_injected_HttpClient()
     {
         byte[] payload = CreatePayload(64_000);

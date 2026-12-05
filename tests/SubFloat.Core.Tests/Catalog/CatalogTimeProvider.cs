@@ -72,11 +72,17 @@ internal sealed class CatalogTimeProvider : TimeProvider
         return timer;
     }
 
-    /// <summary>Waits until an active timer with the exact <paramref name="expectedDueTime"/> is armed.</summary>
-    public async Task WaitForActiveTimerWithDelayAsync(TimeSpan expectedDueTime, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Waits until an active timer with the exact <paramref name="expectedDueTime"/> is armed.
+    /// Fails fast if <paramref name="observedTask"/> finishes before the timer appears or if the bounded timeout elapses.
+    /// </summary>
+    public async Task WaitForActiveTimerWithDelayAsync(
+        TimeSpan expectedDueTime,
+        CancellationToken cancellationToken = default,
+        Task? observedTask = null)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(15));
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
 
         while (true)
         {
@@ -92,7 +98,20 @@ internal sealed class CatalogTimeProvider : TimeProvider
                 waitTask = _timerRegistered.Task;
             }
 
-            await waitTask.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
+            if (observedTask is not null)
+            {
+                Task completed = await Task.WhenAny(waitTask, observedTask).WaitAsync(timeoutCts.Token).ConfigureAwait(false);
+                if (ReferenceEquals(completed, observedTask))
+                {
+                    await observedTask.ConfigureAwait(false);
+                    throw new InvalidOperationException(
+                        $"Observed task completed before expected timer ({expectedDueTime}) was armed.");
+                }
+            }
+            else
+            {
+                await waitTask.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
+            }
         }
     }
 

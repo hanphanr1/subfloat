@@ -139,7 +139,10 @@ internal sealed class LoopbackModelServer : IAsyncDisposable
         _listener.Stop();
         try
         {
-            await _acceptLoop.ConfigureAwait(false);
+            await _acceptLoop.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
         }
         catch (OperationCanceledException)
         {
