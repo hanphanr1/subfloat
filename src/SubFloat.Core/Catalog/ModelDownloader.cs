@@ -669,12 +669,7 @@ public sealed class ModelDownloader : IDisposable
         IProgress<ModelDownloadProgress>? progress,
         CancellationToken cancellationToken)
     {
-        long partLen = ReadCurrentPartLength(partPath, fallback: -1, long.MaxValue);
-        if (partLen < 0)
-        {
-            return 0;
-        }
-
+        long partLen = ReadCurrentPartLength(partPath, fallback: 0, long.MaxValue);
         if (partLen > entry.Bytes)
         {
             ModelStore.TryDeleteFile(partPath);
@@ -1060,12 +1055,18 @@ public sealed class ModelDownloader : IDisposable
         return null;
     }
 
+    /// <summary>Returns the <c>.part</c> length to resume from: 0 when it is missing, <paramref name="fallback"/> when unreadable or oversized.</summary>
     private static long ReadCurrentPartLength(string partPath, long fallback, long maxBytes)
     {
         try
         {
             var info = new FileInfo(partPath);
-            if (info.Exists && info.Length >= 0 && info.Length <= maxBytes)
+            if (!info.Exists)
+            {
+                return 0;
+            }
+
+            if (info.Length <= maxBytes)
             {
                 return info.Length;
             }
