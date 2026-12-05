@@ -56,6 +56,40 @@ public sealed class RollingFileLogSinkTests : IDisposable
     }
 
     [Fact]
+    public void Rolling_still_works_when_the_current_file_was_removed_from_under_the_sink()
+    {
+        using var sink = new RollingFileLogSink(LogDir, maxFileBytes: 64, maxFiles: 3);
+        sink.Write("first " + new string('x', 40));
+        File.Delete(Path.Combine(LogDir, RollingFileLogSink.FileName));
+
+        sink.Write("second " + new string('y', 40));
+
+        Assert.Contains("second", File.ReadAllText(Path.Combine(LogDir, RollingFileLogSink.FileName)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Leftover_files_in_the_rotation_slots_do_not_stop_rolling()
+    {
+        Directory.CreateDirectory(LogDir);
+        for (int i = 1; i <= 3; i++)
+        {
+            File.WriteAllText(Path.Combine(LogDir, $"subfloat.{i}.log"), $"leftover {i}{Environment.NewLine}");
+        }
+
+        using (var sink = new RollingFileLogSink(LogDir, maxFileBytes: 64, maxFiles: 3))
+        {
+            for (int i = 0; i < 6; i++)
+            {
+                sink.Write($"line {i} " + new string('x', 40));
+            }
+        }
+
+        Assert.Contains("line 5", File.ReadAllText(Path.Combine(LogDir, RollingFileLogSink.FileName)), StringComparison.Ordinal);
+        Assert.Contains("line 4", File.ReadAllText(Path.Combine(LogDir, "subfloat.1.log")), StringComparison.Ordinal);
+        Assert.Contains("line 3", File.ReadAllText(Path.Combine(LogDir, "subfloat.2.log")), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Writing_after_dispose_is_ignored()
     {
         var sink = new RollingFileLogSink(LogDir, maxFileBytes: 1024, maxFiles: 2);

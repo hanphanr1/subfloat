@@ -167,6 +167,50 @@ public sealed class CrashHandlerTests : IDisposable
     }
 
     [Fact]
+    public void A_failure_raised_while_handling_a_failure_on_the_same_thread_is_not_handled_again()
+    {
+        var logger = new ReenteringLogger();
+        var handler = new CrashHandler(Writer(), logger, _time);
+        logger.Handler = handler;
+
+        handler.OnUnhandledException(new InvalidOperationException("first"), "test", isTerminating: true);
+
+        Assert.Equal(1, logger.Calls);
+        Assert.Single(Directory.GetFiles(LogDir, "crash-*.txt"));
+    }
+
+    [Fact]
+    public void A_ui_exception_raised_while_handling_one_still_counts_towards_the_burst()
+    {
+        var logger = new ReenteringLogger { ReenterOnUiThread = true };
+        var handler = new CrashHandler(Writer(), logger, _time);
+        logger.Handler = handler;
+
+        Assert.True(handler.OnUiThreadException(new InvalidOperationException("click")));
+
+        Assert.Equal(1, logger.Calls);
+        Assert.Single(Directory.GetFiles(LogDir, "crash-*.txt"));
+        // The nested failure was counted: two of the burst allowance are used.
+        Assert.True(handler.OnUiThreadException(new InvalidOperationException("again")));
+        Assert.False(handler.OnUiThreadException(new InvalidOperationException("and again")));
+    }
+
+    [Fact]
+    public void Handling_works_again_after_a_reentrant_failure_was_skipped()
+    {
+        var logger = new ReenteringLogger();
+        var handler = new CrashHandler(Writer(), logger, _time);
+        logger.Handler = handler;
+
+        handler.OnUnhandledException(new InvalidOperationException("first"), "test", isTerminating: false);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        handler.OnUnhandledException(new InvalidOperationException("second"), "test", isTerminating: false);
+
+        Assert.Equal(2, logger.Calls);
+        Assert.Equal(2, Directory.GetFiles(LogDir, "crash-*.txt").Length);
+    }
+
+    [Fact]
     public void A_handler_without_a_logger_still_writes_reports()
     {
         var handler = new CrashHandler(Writer(), logger: null, _time);
@@ -174,5 +218,50 @@ public sealed class CrashHandlerTests : IDisposable
         handler.OnUnhandledException(new InvalidOperationException("early"), "startup", isTerminating: true);
 
         Assert.Single(Directory.GetFiles(LogDir, "crash-*.txt"));
+    }
+
+    /// <summary>A logger that fails into the crash handler again (bounded, so a missing guard fails instead of overflowing).</summary>
+    private sealed class ReenteringLogger : ILogger
+    {
+        private const int MaxDepth = 4;
+        private int _depth;
+
+        public CrashHandler? Handler { get; set; }
+
+        public bool ReenterOnUiThread { get; init; }
+
+        public int Calls { get; private set; }
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            Calls++;
+            if (_depth >= MaxDepth)
+            {
+                return;
+            }
+
+            _depth++;
+            try
+            {
+                var nested = new InvalidOperationException("failure while logging a failure");
+                if (ReenterOnUiThread)
+                {
+                    Handler!.OnUiThreadException(nested);
+                }
+                else
+                {
+                    Handler!.OnUnhandledException(nested, "logger", isTerminating: true);
+                }
+            }
+            finally
+            {
+                _depth--;
+            }
+        }
     }
 }

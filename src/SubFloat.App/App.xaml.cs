@@ -15,7 +15,9 @@ public partial class App : Application, IAppShell
 {
     private readonly CrashHandler _crash;
     private readonly ILogger _log;
+    private readonly CancellationTokenSource _startCancel = new();
     private AppHost? _host;
+    private int _shutdownRequested;
 
     internal App(CrashHandler crash, ILogger log)
     {
@@ -26,7 +28,7 @@ public partial class App : Application, IAppShell
     public event EventHandler? ActivationRequested;
 
     public void RequestExit(int exitCode = ShellExitCodes.Ok) =>
-        Dispatcher.BeginInvoke(() => Shutdown(exitCode));
+        Dispatcher.BeginInvoke(() => ShutdownOnce(exitCode));
 
     internal void Attach(AppHost host, IInstanceGate gate)
     {
@@ -48,13 +50,32 @@ public partial class App : Application, IAppShell
         try
         {
             // Hosted services start on the UI thread, so a feature may create its UI objects here.
-            await _host!.StartAsync();
+            await _host!.StartAsync(_startCancel.Token);
             _log.LogInformation("SubFloat {Version} started ({Launch}).", _host.Context.Version, _host.Context);
+        }
+        catch (OperationCanceledException) when (_startCancel.IsCancellationRequested)
+        {
+            // The app is exiting while services were still starting.
         }
         catch (Exception ex)
         {
             _crash.OnUnhandledException(ex, "AppHost.Start", isTerminating: true);
-            Shutdown(ShellExitCodes.Failure);
+            ShutdownOnce(ShellExitCodes.Failure);
+        }
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        _startCancel.Cancel();
+        base.OnExit(e);
+    }
+
+    /// <summary>A burst of failures can ask to stop more than once; only the first request counts.</summary>
+    private void ShutdownOnce(int exitCode)
+    {
+        if (Interlocked.Exchange(ref _shutdownRequested, 1) == 0)
+        {
+            Shutdown(exitCode);
         }
     }
 
@@ -72,7 +93,7 @@ public partial class App : Application, IAppShell
         e.Handled = true;
         if (!_crash.OnUiThreadException(e.Exception))
         {
-            Shutdown(ShellExitCodes.Failure);
+            ShutdownOnce(ShellExitCodes.Failure);
         }
     }
 }

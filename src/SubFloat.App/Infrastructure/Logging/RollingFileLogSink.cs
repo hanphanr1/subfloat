@@ -96,13 +96,19 @@ public sealed class RollingFileLogSink : ILogSink
         {
             if (File.Exists(PathOf(i)))
             {
-                File.Move(PathOf(i), PathOf(i + 1));
+                File.Move(PathOf(i), PathOf(i + 1), overwrite: true);
             }
+        }
+
+        if (!File.Exists(PathOf(0)))
+        {
+            // Removed from under the open file (FileShare.Delete): nothing to keep.
+            return;
         }
 
         if (_maxFiles > 1)
         {
-            File.Move(PathOf(0), PathOf(1));
+            File.Move(PathOf(0), PathOf(1), overwrite: true);
         }
         else
         {

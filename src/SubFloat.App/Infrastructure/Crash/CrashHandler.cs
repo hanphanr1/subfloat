@@ -14,6 +14,9 @@ public sealed class CrashHandler
 
     public static readonly TimeSpan UiBurstWindow = TimeSpan.FromSeconds(10);
 
+    [ThreadStatic]
+    private static bool s_handling;
+
     private readonly CrashReportWriter _writer;
     private readonly ILogger? _logger;
     private readonly TimeProvider _time;
@@ -35,14 +38,46 @@ public sealed class CrashHandler
         return new Hooks(this);
     }
 
+    /// <remarks>
+    /// A failure raised on the same thread while one is being handled (by the logger, or a nested dispatcher frame) is
+    /// skipped: the outer report stands, and handling cannot recurse.
+    /// </remarks>
     public void OnUnhandledException(Exception exception, string source, bool isTerminating)
     {
-        string? path = _writer.Write(exception, source, isTerminating);
-        Log(LogLevel.Critical, exception, "Unhandled exception from {Source}; crash report written: {ReportWritten}.", source, path is not null);
+        if (s_handling)
+        {
+            return;
+        }
+
+        s_handling = true;
+        try
+        {
+            string? path = _writer.Write(exception, source, isTerminating);
+            Log(LogLevel.Critical, exception, "Unhandled exception from {Source}; crash report written: {ReportWritten}.", source, path is not null);
+        }
+        finally
+        {
+            s_handling = false;
+        }
     }
 
-    public void OnUnobservedTaskException(AggregateException exception) =>
-        Log(LogLevel.Warning, exception, "A background task failed and nobody observed it.");
+    public void OnUnobservedTaskException(AggregateException exception)
+    {
+        if (s_handling)
+        {
+            return;
+        }
+
+        s_handling = true;
+        try
+        {
+            Log(LogLevel.Warning, exception, "A background task failed and nobody observed it.");
+        }
+        finally
+        {
+            s_handling = false;
+        }
+    }
 
     /// <returns><c>true</c> to mark the exception handled and keep running.</returns>
     public bool OnUiThreadException(Exception exception)

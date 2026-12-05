@@ -54,6 +54,32 @@ public sealed class LogRedactorTests
     }
 
     [Fact]
+    public void A_registered_secret_that_contains_a_shorter_registered_one_is_redacted_whole()
+    {
+        var redactor = new LogRedactor();
+        redactor.RegisterSecret("plainword42");
+        redactor.RegisterSecret("plainword42-and-more");
+
+        Assert.Equal($"value {LogRedactor.Mask} end", redactor.Redact("value plainword42-and-more end"));
+        Assert.Equal($"value {LogRedactor.Mask} end", redactor.Redact("value plainword42 end"));
+    }
+
+    [Fact]
+    public void Eviction_still_drops_the_oldest_registered_secret_whatever_its_length()
+    {
+        var redactor = new LogRedactor();
+        redactor.RegisterSecret("oldest-and-much-longer-than-the-rest");
+        for (int i = 0; i < LogRedactor.MaxRegisteredSecrets; i++)
+        {
+            redactor.RegisterSecret($"newer{i:D3}");
+        }
+
+        Assert.Equal(LogRedactor.MaxRegisteredSecrets, redactor.RegisteredCount);
+        Assert.Equal("oldest-and-much-longer-than-the-rest", redactor.Redact("oldest-and-much-longer-than-the-rest"));
+        Assert.Equal(LogRedactor.Mask, redactor.Redact("newer000"));
+    }
+
+    [Fact]
     public void Very_short_registered_values_are_ignored_to_avoid_masking_ordinary_words()
     {
         var redactor = new LogRedactor();

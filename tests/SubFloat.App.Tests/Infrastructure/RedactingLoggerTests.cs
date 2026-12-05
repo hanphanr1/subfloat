@@ -188,6 +188,39 @@ public sealed class RedactingLoggerTests
     }
 
     [Fact]
+    public void Line_breaks_in_the_template_itself_cannot_forge_extra_log_lines()
+    {
+        CreateLogger().LogInformation("Device {Name}\r\n2026-01-01 ERR forged", "Speakers");
+
+        string line = Single();
+        Assert.DoesNotContain('\n', line);
+        Assert.DoesNotContain('\r', line);
+        Assert.Contains("Device Speakers", line, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Fewer_arguments_than_template_holes_still_writes_the_line()
+    {
+#pragma warning disable CA2017 // The mismatch is the point of the test.
+        CreateLogger().LogInformation("Loaded {Model} in {ElapsedMs} ms", "whisper-small");
+#pragma warning restore CA2017
+
+        Assert.Contains("Loaded whisper-small in (?) ms", Single(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_template_without_arguments_does_not_render_its_own_text_into_a_hole()
+    {
+#pragma warning disable CA2017 // The mismatch is the point of the test.
+        CreateLogger().LogInformation("Loaded {Model}");
+#pragma warning restore CA2017
+
+        string line = Single();
+        Assert.Contains("Loaded (?)", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("Loaded Loaded", line, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_sink_that_throws_never_breaks_the_caller()
     {
         var provider = new RedactingLoggerProvider(new ThrowingSink(), _privacy, new LogRedactor(), LogLevel.Information, TimeProvider.System);

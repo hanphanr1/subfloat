@@ -26,7 +26,8 @@ public static class ParentConsole
 
     private static void Attach()
     {
-        if (Interlocked.Exchange(ref _attached, 1) == 0 && OperatingSystem.IsWindows() && !System.Console.IsOutputRedirected)
+        if (Interlocked.Exchange(ref _attached, 1) == 0 && OperatingSystem.IsWindows()
+            && (!System.Console.IsOutputRedirected || !System.Console.IsErrorRedirected))
         {
             _ = AttachConsole(AttachParentProcess);
         }

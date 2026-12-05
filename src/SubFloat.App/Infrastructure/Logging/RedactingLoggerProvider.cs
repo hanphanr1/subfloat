@@ -49,10 +49,10 @@ public sealed class RedactingLoggerProvider : ILoggerProvider
                 .Append(' ').Append(LevelCode(level))
                 .Append(' ').Append(category).Append(": ");
 
-            string message = state is IReadOnlyList<KeyValuePair<string, object?>> values && TryGetTemplate(values, out string? template)
-                ? Render(template, values)
-                : ExceptionText.OneLine(formatter(state, null) ?? string.Empty);
-            line.Append(_redactor.Redact(message));
+            string message = state is IReadOnlyList<KeyValuePair<string, object?>> values && TryGetTemplate(values, out string? template, out int templateIndex)
+                ? Render(template, values, templateIndex)
+                : formatter(state, null) ?? string.Empty;
+            line.Append(_redactor.Redact(ExceptionText.OneLine(message)));
 
             if (exception is not null)
             {
@@ -67,22 +67,44 @@ public sealed class RedactingLoggerProvider : ILoggerProvider
         }
     }
 
-    private static bool TryGetTemplate(IReadOnlyList<KeyValuePair<string, object?>> values, out string template)
+    private static bool TryGetTemplate(IReadOnlyList<KeyValuePair<string, object?>> values, out string template, out int index)
     {
         for (int i = values.Count - 1; i >= 0; i--)
         {
             if (values[i].Key == OriginalFormatKey && values[i].Value is string text)
             {
                 template = text;
+                index = i;
                 return true;
             }
         }
 
         template = string.Empty;
+        index = -1;
         return false;
     }
 
-    private string Render(string template, IReadOnlyList<KeyValuePair<string, object?>> values)
+    /// <summary>The value for the <paramref name="hole"/>-th placeholder, or <c>null</c> when the call supplied too few.</summary>
+    private static KeyValuePair<string, object?>? ValueFor(IReadOnlyList<KeyValuePair<string, object?>> values, int hole, int templateIndex)
+    {
+        int position = hole < templateIndex ? hole : hole + 1;
+        if (position >= values.Count)
+        {
+            return null;
+        }
+
+        try
+        {
+            return values[position];
+        }
+        catch (Exception ex) when (ex is IndexOutOfRangeException or ArgumentOutOfRangeException)
+        {
+            // The framework's value list counts the template's holes, not the arguments actually passed.
+            return null;
+        }
+    }
+
+    private string Render(string template, IReadOnlyList<KeyValuePair<string, object?>> values, int templateIndex)
     {
         var text = new StringBuilder(template.Length + 32);
         int hole = 0;
@@ -109,7 +131,7 @@ public sealed class RedactingLoggerProvider : ILoggerProvider
                     break;
                 }
 
-                text.Append(RenderHole(template.AsSpan(i + 1, close - i - 1), hole < values.Count ? values[hole] : null));
+                text.Append(RenderHole(template.AsSpan(i + 1, close - i - 1), ValueFor(values, hole, templateIndex)));
                 hole++;
                 i = close + 1;
             }

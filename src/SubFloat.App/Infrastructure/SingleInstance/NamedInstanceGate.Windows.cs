@@ -31,18 +31,25 @@ public sealed class NamedInstanceGate : IInstanceGate
         {
             _ownsMutex = createdNew || TryTake(_mutex);
             _activate = new EventWaitHandle(false, EventResetMode.AutoReset, $@"Local\{key}.activate");
+            try
+            {
+                if (_ownsMutex)
+                {
+                    _registration = ThreadPool.RegisterWaitForSingleObject(
+                        _activate, static (state, _) => ((NamedInstanceGate)state!).OnActivate(), this, Timeout.Infinite, executeOnlyOnce: false);
+                }
+            }
+            catch
+            {
+                _activate.Dispose();
+                throw;
+            }
         }
         catch
         {
             ReleaseMutex();
             _mutex.Dispose();
             throw;
-        }
-
-        if (_ownsMutex)
-        {
-            _registration = ThreadPool.RegisterWaitForSingleObject(
-                _activate, static (state, _) => ((NamedInstanceGate)state!).OnActivate(), this, Timeout.Infinite, executeOnlyOnce: false);
         }
     }
 

@@ -21,9 +21,9 @@ public sealed partial class LogRedactor
 
     private static readonly string[] SecretNameSuffixes = ["apikey", "secret", "password", "passwd", "token", "authorization", "credential", "credentials"];
 
-    private ImmutableArray<string> _registered = [];
+    private Registered _registered = Registered.Empty;
 
-    public int RegisteredCount => _registered.Length;
+    public int RegisteredCount => _registered.OldestFirst.Length;
 
     /// <summary>Masks <paramref name="value"/> wherever it appears from now on.</summary>
     public void RegisterSecret(string? value)
@@ -33,18 +33,21 @@ public sealed partial class LogRedactor
             return;
         }
 
-        ImmutableArray<string> current, next;
+        Registered current, next;
         do
         {
             current = _registered;
-            if (current.Contains(value, StringComparer.Ordinal))
+            if (current.OldestFirst.Contains(value, StringComparer.Ordinal))
             {
                 return;
             }
 
-            next = current.Length >= MaxRegisteredSecrets ? current.RemoveAt(0).Add(value) : current.Add(value);
+            ImmutableArray<string> kept = current.OldestFirst.Length >= MaxRegisteredSecrets
+                ? current.OldestFirst.RemoveAt(0).Add(value)
+                : current.OldestFirst.Add(value);
+            next = new Registered(kept, kept.Sort(static (a, b) => b.Length.CompareTo(a.Length)));
         }
-        while (ImmutableInterlocked.InterlockedCompareExchange(ref _registered, next, current) != current);
+        while (!ReferenceEquals(Interlocked.CompareExchange(ref _registered, next, current), current));
     }
 
     public string Redact(string? text)
@@ -54,7 +57,8 @@ public sealed partial class LogRedactor
             return string.Empty;
         }
 
-        foreach (string secret in _registered)
+        // Longest first: a registered value inside a longer one must not leave the longer one's tail behind.
+        foreach (string secret in _registered.LongestFirst)
         {
             text = text.Replace(secret, Mask, StringComparison.Ordinal);
         }
@@ -92,6 +96,12 @@ public sealed partial class LogRedactor
         }
 
         return false;
+    }
+
+    /// <summary>Registered values in eviction order and in redaction order, swapped as one snapshot.</summary>
+    private sealed record Registered(ImmutableArray<string> OldestFirst, ImmutableArray<string> LongestFirst)
+    {
+        public static readonly Registered Empty = new([], []);
     }
 
     [GeneratedRegex(
