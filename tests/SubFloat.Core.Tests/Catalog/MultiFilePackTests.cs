@@ -389,33 +389,64 @@ public sealed class MultiFilePackTests
     public async Task Unpublished_entry_is_refused_with_NotPublished_and_default_only_activates_when_published()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
-        ModelCatalog catalog = ModelCatalog.LoadDefault();
 
-        // While opus-mt-en-vi is Unpublished, GetDefault(Translation) returns null.
-        Assert.Null(catalog.GetDefault(ModelRole.Translation));
+        // Synthetic unpublished default: the embedded catalog no longer carries unpublished entries, but the code path
+        // must stay covered for future packs that are cataloged before they are hosted.
+        string unpublishedJson = """
+        {
+          "entries": [
+            {
+              "id": "opus-mt-xx-yy",
+              "role": "Translation",
+              "publicationState": "Unpublished",
+              "files": [],
+              "upstreamSource": "Helsinki-NLP/opus-mt-xx-yy@989c9fb9ec",
+              "conversionNote": "Convert locally to CTranslate2 int8; awaiting hosted URLs and SHA-256 hashes.",
+              "licence": "Apache-2.0",
+              "licenceUrl": "https://spdx.org/licenses/Apache-2.0.html",
+              "attribution": "Helsinki-NLP OPUS-MT xx-yy (Apache-2.0)",
+              "isDefault": true
+            }
+          ]
+        }
+        """;
+        ModelCatalog unpublishedCatalog = ModelCatalog.LoadFromJson(unpublishedJson);
 
-        ModelCatalogEntry enVi = catalog.GetRequired("opus-mt-en-vi");
-        Assert.Equal(ModelPublicationState.Unpublished, enVi.PublicationState);
-        Assert.False(enVi.IsPublished);
-        Assert.True(enVi.IsDefault);
-        Assert.Empty(enVi.GetFiles());
-        Assert.False(string.IsNullOrWhiteSpace(enVi.UpstreamSource));
-        Assert.False(string.IsNullOrWhiteSpace(enVi.ConversionNote));
-        Assert.Equal("Apache-2.0", enVi.Licence);
+        // While the default pack is Unpublished, GetDefault(Translation) returns null.
+        Assert.Null(unpublishedCatalog.GetDefault(ModelRole.Translation));
 
-        ModelCatalogEntry zhEn = catalog.GetRequired("opus-mt-zh-en");
-        Assert.Equal("CC-BY-4.0", zhEn.Licence);
-        Assert.False(string.IsNullOrWhiteSpace(zhEn.Attribution));
+        ModelCatalogEntry pending = unpublishedCatalog.GetRequired("opus-mt-xx-yy");
+        Assert.Equal(
+            ModelCatalogEntry.CreateUnpublished(
+                id: "opus-mt-xx-yy",
+                role: ModelRole.Translation,
+                upstreamSource: "Helsinki-NLP/opus-mt-xx-yy@989c9fb9ec",
+                conversionNote: "Convert locally to CTranslate2 int8; awaiting hosted URLs and SHA-256 hashes.",
+                licence: "Apache-2.0",
+                licenceUrl: "https://spdx.org/licenses/Apache-2.0.html",
+                attribution: "Helsinki-NLP OPUS-MT xx-yy (Apache-2.0)",
+                isDefault: true),
+            pending);
+        Assert.Equal(ModelPublicationState.Unpublished, pending.PublicationState);
+        Assert.False(pending.IsPublished);
+        Assert.False(pending.IsMultiFile);
+        Assert.True(pending.IsDefault);
+        Assert.Empty(pending.GetFiles());
+        Assert.Equal(0L, pending.TotalBytes);
+        Assert.Empty(ModelCatalogValidator.ValidateEntry(pending));
 
         // Unpublished entry with files or missing provenance is rejected by validator.
-        ModelCatalogEntry badUnpublishedWithFiles = enVi with
+        ModelCatalogEntry badUnpublishedWithFiles = pending with
         {
             Files = [new ModelCatalogFile("model.bin", $"https://example.com/resolve/{PinnedRevision}/model.bin", 100, ValidSha)],
         };
         Assert.NotEmpty(ModelCatalogValidator.ValidateEntry(badUnpublishedWithFiles));
 
-        ModelCatalogEntry badUnpublishedNoNote = enVi with { ConversionNote = "  " };
+        ModelCatalogEntry badUnpublishedNoNote = pending with { ConversionNote = "  " };
         Assert.NotEmpty(ModelCatalogValidator.ValidateEntry(badUnpublishedNoNote));
+
+        ModelCatalogEntry badUnpublishedNoSource = pending with { UpstreamSource = null };
+        Assert.NotEmpty(ModelCatalogValidator.ValidateEntry(badUnpublishedNoSource));
 
         // Store reports NotPublished (never installed), downloader refuses with typed NotPublished and 0 HTTP calls.
         await using var server = new LoopbackModelServer((req, stream, serverCt) =>
@@ -424,18 +455,18 @@ public sealed class MultiFilePackTests
         var store = new ModelStore(dir.Path);
         using ModelDownloader downloader = CreateDownloader(store, server, new CatalogTimeProvider());
 
-        ModelInstallInfo info = store.GetInstallInfo(enVi);
+        ModelInstallInfo info = store.GetInstallInfo(pending);
         Assert.Equal(ModelInstallState.NotPublished, info.State);
         Assert.False(info.IsInstalled);
 
-        ModelInstallInfo verified = await store.VerifyAsync(enVi, ct).WaitAsync(Bound, ct);
+        ModelInstallInfo verified = await store.VerifyAsync(pending, ct).WaitAsync(Bound, ct);
         Assert.Equal(ModelInstallState.NotPublished, verified.State);
         Assert.False(verified.IsInstalled);
 
         var ex = await Assert.ThrowsAsync<ModelDownloadException>(() =>
-            downloader.DownloadAsync(enVi, cancellationToken: ct).WaitAsync(Bound, ct));
+            downloader.DownloadAsync(pending, cancellationToken: ct).WaitAsync(Bound, ct));
         Assert.Equal(ModelDownloadErrorKind.NotPublished, ex.Kind);
-        Assert.Equal(enVi.Id, ex.ModelId);
+        Assert.Equal(pending.Id, ex.ModelId);
         Assert.Empty(server.Requests);
 
         // Once published, GetDefault(Translation) returns the default translation pack id.
@@ -443,7 +474,7 @@ public sealed class MultiFilePackTests
         {
           "entries": [
             {
-              "id": "opus-mt-en-vi",
+              "id": "opus-mt-xx-yy",
               "role": "Translation",
               "publicationState": "Published",
               "files": [
@@ -456,7 +487,7 @@ public sealed class MultiFilePackTests
               ],
               "licence": "Apache-2.0",
               "licenceUrl": "https://spdx.org/licenses/Apache-2.0.html",
-              "attribution": "Helsinki-NLP OPUS-MT en-vi (Apache-2.0)",
+              "attribution": "Helsinki-NLP OPUS-MT xx-yy (Apache-2.0)",
               "isDefault": true
             }
           ]
@@ -466,29 +497,16 @@ public sealed class MultiFilePackTests
         ModelCatalog publishedCatalog = ModelCatalog.LoadFromJson(publishedJson);
         ModelCatalogEntry? defaultTranslation = publishedCatalog.GetDefault(ModelRole.Translation);
         Assert.NotNull(defaultTranslation);
-        Assert.Equal("opus-mt-en-vi", defaultTranslation.Id);
+        Assert.Equal("opus-mt-xx-yy", defaultTranslation.Id);
     }
 
     [Fact]
-    public void Embedded_catalog_lists_all_unpublished_opus_mt_entries_so_hosting_todo_cannot_be_forgotten()
+    public void Embedded_catalog_has_no_unpublished_entries_once_opus_mt_packs_are_hosted()
     {
         ModelCatalog catalog = ModelCatalog.LoadDefault();
 
-        string[] unpublishedIds = catalog.Entries
-            .Where(e => !e.IsPublished)
-            .Select(e => e.Id)
-            .ToArray();
-
-        // Update this list as each Opus-MT CTranslate2 int8 pack receives hosted URLs and pinned SHA-256 hashes.
-        Assert.Equal(
-            [
-                "opus-mt-en-vi",
-                "opus-mt-vi-en",
-                "opus-mt-ja-en",
-                "opus-mt-ko-en",
-                "opus-mt-zh-en",
-            ],
-            unpublishedIds);
+        // Every embedded entry is downloadable; a new unpublished placeholder must update this assertion deliberately.
+        Assert.All(catalog.Entries, entry => Assert.Equal(ModelPublicationState.Published, entry.PublicationState));
 
         Assert.Equal("Apache-2.0", catalog.GetRequired("opus-mt-en-vi").Licence);
         Assert.Equal("Apache-2.0", catalog.GetRequired("opus-mt-vi-en").Licence);

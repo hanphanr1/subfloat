@@ -20,8 +20,11 @@ public sealed partial class ModelCatalogTests
         Assert.NotNull(defaultAsr);
         Assert.Equal("whisper-small-q5_1", defaultAsr.Id);
 
-        // Default translation pack is opus-mt-en-vi, which stays hidden from GetDefault until published.
-        Assert.Null(catalog.GetDefault(ModelRole.Translation));
+        // Default translation pack is the published opus-mt-en-vi CTranslate2 int8 pack.
+        ModelCatalogEntry? defaultTranslation = catalog.GetDefault(ModelRole.Translation);
+        Assert.NotNull(defaultTranslation);
+        Assert.Equal("opus-mt-en-vi", defaultTranslation.Id);
+        Assert.True(defaultTranslation.IsMultiFile);
 
         Assert.NotNull(catalog.FindById("whisper-tiny"));
         Assert.NotNull(catalog.FindById("whisper-base"));
@@ -264,6 +267,8 @@ public sealed partial class ModelCatalogTests
         LicenceUrl: "https://spdx.org/licenses/MIT.html",
         Attribution: "OpenAI Whisper / whisper.cpp contributors");
 
-    [GeneratedRegex("/resolve/[0-9a-f]{40}/", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(
+        @"(/resolve/[0-9a-f]{40}/|\Ahttps://github\.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/)",
+        RegexOptions.CultureInvariant)]
     private static partial Regex PinnedRevisionRegex();
 }

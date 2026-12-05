@@ -75,10 +75,41 @@
     {
       "id": "opus-mt-en-vi",
       "role": "Translation",
-      "publicationState": "Unpublished",
-      "files": [],
-      "upstreamSource": "Helsinki-NLP/opus-mt-en-vi@989c9fb9ec",
-      "conversionNote": "Convert locally to CTranslate2 int8 (~72.65 MB on disk: model.bin, config.json, shared_vocabulary.json, source.spm, target.spm); awaiting hosted URLs and SHA-256 hashes.",
+      "publicationState": "Published",
+      "files": [
+        {
+          "name": "config.json",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-en-vi--config.json",
+          "bytes": 223,
+          "sha256": "8f6496adfc930cbfecbe8281112197705c488fab47d34b4829b06d7f478909af"
+        },
+        {
+          "name": "model.bin",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-en-vi--model.bin",
+          "bytes": 73683315,
+          "sha256": "1d18bc1c4fa11ac7535cf62e9e4cf2fc437666368e9c2e15263fee0dea101b26"
+        },
+        {
+          "name": "shared_vocabulary.json",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-en-vi--shared_vocabulary.json",
+          "bytes": 935068,
+          "sha256": "5f2a279e57b170f567fb605bd44fb40f8ed22f73a06648eefa9b877831e95a3e"
+        },
+        {
+          "name": "source.spm",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-en-vi--source.spm",
+          "bytes": 808612,
+          "sha256": "fdd9ab486ca8ea060967105e30db7d8928729c78a67448711d2dd7c3153b37cd"
+        },
+        {
+          "name": "target.spm",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-en-vi--target.spm",
+          "bytes": 756198,
+          "sha256": "fb8ad63c818f073c246952c91b2cb1f16aa30728bf51b5c179b8481bc0e20bb5"
+        }
+      ],
+      "upstreamSource": "Helsinki-NLP/opus-mt-en-vi@989c9fb9ec63987901022baf0182dcec3e149be6",
+      "conversionNote": "Converted from the pinned upstream revision with CTranslate2 4.9.2 (int8 quantization); hosted as GitHub Release assets on hanphanr1/subfloat-models release models-opus-mt-v1 (config.json, model.bin, shared_vocabulary.json, source.spm, target.spm).",
       "licence": "Apache-2.0",
       "licenceUrl": "https://spdx.org/licenses/Apache-2.0.html",
       "attribution": "Helsinki-NLP OPUS-MT en-vi (Apache-2.0), Language Technology Research Group at the University of Helsinki",
@@ -87,10 +118,41 @@
     {
       "id": "opus-mt-vi-en",
       "role": "Translation",
-      "publicationState": "Unpublished",
-      "files": [],
-      "upstreamSource": "Helsinki-NLP/opus-mt-vi-en@c8d2853e77",
-      "conversionNote": "Convert locally to CTranslate2 int8 (~73 MB on disk: model.bin, config.json, shared_vocabulary.json, source.spm, target.spm); awaiting hosted URLs and SHA-256 hashes.",
+      "publicationState": "Published",
+      "files": [
+        {
+          "name": "config.json",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-vi-en--config.json",
+          "bytes": 223,
+          "sha256": "8f6496adfc930cbfecbe8281112197705c488fab47d34b4829b06d7f478909af"
+        },
+        {
+          "name": "model.bin",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-vi-en--model.bin",
+          "bytes": 73711395,
+          "sha256": "5e2c12db02a70df47266bda2bec237a05cbbadc02e636d59603647d05b5ec379"
+        },
+        {
+          "name": "shared_vocabulary.json",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-vi-en--shared_vocabulary.json",
+          "bytes": 936003,
+          "sha256": "1a261fb75cbe05d3f184b74199aecb8c764859d1324dd3203f080f3c181b4db5"
+        },
+        {
+          "name": "source.spm",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-vi-en--source.spm",
+          "bytes": 756168,
+          "sha256": "9deb4f9e7bebd3876f4bf238a9eb52f2f95a1fba2210a4a8239167c55c15e67d"
+        },
+        {
+          "name": "target.spm",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-vi-en--target.spm",
+          "bytes": 808853,
+          "sha256": "629182070d11db929990c603779345a11743b749f6586f224829303fa979c138"
+        }
+      ],
+      "upstreamSource": "Helsinki-NLP/opus-mt-vi-en@c8d2853e77f5fae31124d993e0b35176b1c8914e",
+      "conversionNote": "Converted from the pinned upstream revision with CTranslate2 4.9.2 (int8 quantization); hosted as GitHub Release assets on hanphanr1/subfloat-models release models-opus-mt-v1 (config.json, model.bin, shared_vocabulary.json, source.spm, target.spm).",
       "licence": "Apache-2.0",
       "licenceUrl": "https://spdx.org/licenses/Apache-2.0.html",
       "attribution": "Helsinki-NLP OPUS-MT vi-en (Apache-2.0), Language Technology Research Group at the University of Helsinki",
@@ -99,10 +161,41 @@
     {
       "id": "opus-mt-ja-en",
       "role": "Translation",
-      "publicationState": "Unpublished",
-      "files": [],
-      "upstreamSource": "Helsinki-NLP/opus-mt-ja-en@0770961a39",
-      "conversionNote": "Convert locally to CTranslate2 int8 (~76.42 MB on disk: model.bin, config.json, shared_vocabulary.json, source.spm, target.spm); awaiting hosted URLs and SHA-256 hashes.",
+      "publicationState": "Published",
+      "files": [
+        {
+          "name": "config.json",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-ja-en--config.json",
+          "bytes": 223,
+          "sha256": "8f6496adfc930cbfecbe8281112197705c488fab47d34b4829b06d7f478909af"
+        },
+        {
+          "name": "model.bin",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-ja-en--model.bin",
+          "bytes": 77339435,
+          "sha256": "94ea549b9aaca8b4899d8406f8323c1c558874534ba629659af9874c63bbdf63"
+        },
+        {
+          "name": "shared_vocabulary.json",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-ja-en--shared_vocabulary.json",
+          "bytes": 1208862,
+          "sha256": "c6e7f9988e5fe15c59ed331ce2d7c3dd551e70add8efc09f839f5a48168da4d6"
+        },
+        {
+          "name": "source.spm",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-ja-en--source.spm",
+          "bytes": 781853,
+          "sha256": "d0b5c3b10b5959f056ff2c86e2f2356129242ff1fc72d3a4a34d6a8c0eee4e57"
+        },
+        {
+          "name": "target.spm",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-ja-en--target.spm",
+          "bytes": 801883,
+          "sha256": "35d89c704e270d441fade716a3931d49c43179400682edcca7f180694982a2f6"
+        }
+      ],
+      "upstreamSource": "Helsinki-NLP/opus-mt-ja-en@0770961a39ba6bd66305b149c3f4110bcafca2e6",
+      "conversionNote": "Converted from the pinned upstream revision with CTranslate2 4.9.2 (int8 quantization); hosted as GitHub Release assets on hanphanr1/subfloat-models release models-opus-mt-v1 (config.json, model.bin, shared_vocabulary.json, source.spm, target.spm).",
       "licence": "Apache-2.0",
       "licenceUrl": "https://spdx.org/licenses/Apache-2.0.html",
       "attribution": "Helsinki-NLP OPUS-MT ja-en (Apache-2.0), Language Technology Research Group at the University of Helsinki",
@@ -111,10 +204,41 @@
     {
       "id": "opus-mt-ko-en",
       "role": "Translation",
-      "publicationState": "Unpublished",
-      "files": [],
-      "upstreamSource": "Helsinki-NLP/opus-mt-ko-en@e42d1f41b6",
-      "conversionNote": "Convert locally to CTranslate2 int8 (~76 MB on disk: model.bin, config.json, shared_vocabulary.json, source.spm, target.spm); awaiting hosted URLs and SHA-256 hashes.",
+      "publicationState": "Published",
+      "files": [
+        {
+          "name": "config.json",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-ko-en--config.json",
+          "bytes": 223,
+          "sha256": "8f6496adfc930cbfecbe8281112197705c488fab47d34b4829b06d7f478909af"
+        },
+        {
+          "name": "model.bin",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-ko-en--model.bin",
+          "bytes": 79567635,
+          "sha256": "777822da53524112be3b198dfbe59026d4de04f68175d1ba1ddfd9d0361c4cca"
+        },
+        {
+          "name": "shared_vocabulary.json",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-ko-en--shared_vocabulary.json",
+          "bytes": 1405962,
+          "sha256": "598510ee69f4cbdaeed42f5a583f0a1260b175199a277ef79b2504ffac1565de"
+        },
+        {
+          "name": "source.spm",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-ko-en--source.spm",
+          "bytes": 841805,
+          "sha256": "c9496f7c2be9aecb84c751ae9f35a875915dde8e3892f652a5c76811ab2a0f49"
+        },
+        {
+          "name": "target.spm",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-ko-en--target.spm",
+          "bytes": 813126,
+          "sha256": "f1531ac8576fe64267dfca0dc33950a6e9a2d3fd9e05346558ad7ea5ee0e65bf"
+        }
+      ],
+      "upstreamSource": "Helsinki-NLP/opus-mt-ko-en@e42d1f41b66194e6d10512f8a27bebc1f4f5097e",
+      "conversionNote": "Converted from the pinned upstream revision with CTranslate2 4.9.2 (int8 quantization); hosted as GitHub Release assets on hanphanr1/subfloat-models release models-opus-mt-v1 (config.json, model.bin, shared_vocabulary.json, source.spm, target.spm).",
       "licence": "Apache-2.0",
       "licenceUrl": "https://spdx.org/licenses/Apache-2.0.html",
       "attribution": "Helsinki-NLP OPUS-MT ko-en (Apache-2.0), Language Technology Research Group at the University of Helsinki",
@@ -123,10 +247,41 @@
     {
       "id": "opus-mt-zh-en",
       "role": "Translation",
-      "publicationState": "Unpublished",
-      "files": [],
-      "upstreamSource": "Helsinki-NLP/opus-mt-zh-en@cf10909547",
-      "conversionNote": "Convert locally to CTranslate2 int8 (~76 MB on disk: model.bin, config.json, shared_vocabulary.json, source.spm, target.spm); awaiting hosted URLs and SHA-256 hashes.",
+      "publicationState": "Published",
+      "files": [
+        {
+          "name": "config.json",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-zh-en--config.json",
+          "bytes": 223,
+          "sha256": "8f6496adfc930cbfecbe8281112197705c488fab47d34b4829b06d7f478909af"
+        },
+        {
+          "name": "model.bin",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-zh-en--model.bin",
+          "bytes": 79567635,
+          "sha256": "e4955858cae9542bef37424a9b79720e3db2f32501fe62264c0cd3eac6319777"
+        },
+        {
+          "name": "shared_vocabulary.json",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-zh-en--shared_vocabulary.json",
+          "bytes": 1303998,
+          "sha256": "acbf13516c56af2bb78ebdb770c2e4648fd8232ddd17af75298119cbfa7ee33d"
+        },
+        {
+          "name": "source.spm",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-zh-en--source.spm",
+          "bytes": 804677,
+          "sha256": "e27a3a1b539f4959ec72ea60e453f49156289f95d4e6000b29332efc45616203"
+        },
+        {
+          "name": "target.spm",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/opus-mt-zh-en--target.spm",
+          "bytes": 806530,
+          "sha256": "6a881f4717cd7265f53fea54fd3dc689c767c05338fac7a4590f3088cb2d7855"
+        }
+      ],
+      "upstreamSource": "Helsinki-NLP/opus-mt-zh-en@cf109095479db38d6df799875e34039d4938aaa6",
+      "conversionNote": "Converted from the pinned upstream revision with CTranslate2 4.9.2 (int8 quantization); hosted as GitHub Release assets on hanphanr1/subfloat-models release models-opus-mt-v1 (config.json, model.bin, shared_vocabulary.json, source.spm, target.spm).",
       "licence": "CC-BY-4.0",
       "licenceUrl": "https://spdx.org/licenses/CC-BY-4.0.html",
       "attribution": "Helsinki-NLP OPUS-MT zh-en (CC-BY-4.0), Language Technology Research Group at the University of Helsinki",
