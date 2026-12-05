@@ -495,6 +495,120 @@ public sealed class CaptionLineLayouterPropertyTests
         }
     }
 
+    [Theory]
+    [InlineData(41_001, false)]
+    [InlineData(41_002, false)]
+    [InlineData(41_003, true)]
+    [InlineData(41_004, true)]
+    public void Every_word_stays_visible_at_least_min_display_duration_across_widths_and_partial_modes(
+        int seed,
+        bool usePartials)
+    {
+        var rng = new Random(seed);
+        TimeSpan minDisplay = TimeSpan.FromMilliseconds(1_200);
+
+        for (int trial = 0; trial < 40; trial++)
+        {
+            int cellsPerLine = rng.Next(20, 43);
+            var clock = new ManualTimeProvider();
+            using var presenter = new CaptionPresenter(
+                new CaptionPresenterOptions
+                {
+                    Mode = CaptionMode.Source,
+                    CellsPerLine = cellsPerLine,
+                    TargetLanguage = "vi",
+                    MinDisplayDuration = minDisplay,
+                },
+                clock);
+
+            DateTimeOffset lastTime = clock.GetUtcNow();
+            var visibleNow = new HashSet<string>(StringComparer.Ordinal);
+            var visibleDuration = new Dictionary<string, TimeSpan>(StringComparer.Ordinal);
+
+            void RecordSnapshot(CaptionPresentationSnapshot snap)
+            {
+                DateTimeOffset now = clock.GetUtcNow();
+                TimeSpan elapsed = now - lastTime;
+                if (elapsed > TimeSpan.Zero)
+                {
+                    foreach (string word in visibleNow)
+                    {
+                        visibleDuration[word] = visibleDuration.GetValueOrDefault(word) + elapsed;
+                    }
+                }
+
+                visibleNow.Clear();
+                foreach (CaptionLine line in snap.SourceLines)
+                {
+                    if (!line.IsEmpty)
+                    {
+                        foreach (string word in line.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            visibleNow.Add(word);
+                        }
+                    }
+                }
+
+                lastTime = now;
+            }
+
+            presenter.SnapshotChanged += (_, snap) => RecordSnapshot(snap);
+
+            var expectedWords = new List<string>();
+            int wordSeq = 0;
+            int segments = rng.Next(8, 15);
+
+            for (int seg = 1; seg <= segments; seg++)
+            {
+                int count = rng.Next(4, 13);
+                string[] segWords = new string[count];
+                for (int w = 0; w < count; w++)
+                {
+                    string word = $"w{++wordSeq:D3}{((w & 1) == 0 ? "a" : "bc")}";
+                    segWords[w] = word;
+                    expectedWords.Add(word);
+                }
+
+                if (usePartials)
+                {
+                    int committedCount = 0;
+                    int partialStep = 0;
+                    while (committedCount < count)
+                    {
+                        int add = rng.Next(1, 4);
+                        committedCount = Math.Min(count, committedCount + add);
+                        string committed = string.Join(' ', segWords, 0, committedCount);
+                        string tail = committedCount < count && rng.Next(0, 2) == 0
+                            ? (rng.Next(0, 2) == 0 ? segWords[committedCount] : $"tmp{seg}p{++partialStep}")
+                            : string.Empty;
+
+                        presenter.UpdatePartial(new CaptionPartialUpdate(seg, committed, tail, "en"));
+                        clock.Advance(TimeSpan.FromMilliseconds(rng.Next(220, 480)));
+                    }
+                }
+
+                string finalText = string.Join(' ', segWords);
+                presenter.ApplyFinal(new CaptionFinalUpdate(seg, finalText, TimeSpan.Zero, TimeSpan.FromSeconds(1), "en"));
+
+                int charsPerSec = rng.Next(10, 16);
+                int advanceMs = usePartials
+                    ? rng.Next(350, 1_100)
+                    : Math.Max(500, finalText.Length * 1_000 / charsPerSec);
+                clock.Advance(TimeSpan.FromMilliseconds(advanceMs));
+            }
+
+            clock.Advance(TimeSpan.FromSeconds(25));
+            RecordSnapshot(presenter.CurrentSnapshot);
+
+            foreach (string word in expectedWords)
+            {
+                Assert.True(
+                    visibleDuration.TryGetValue(word, out TimeSpan shown) && shown >= minDisplay,
+                    $"Seed {seed} trial {trial} (width={cellsPerLine}, partials={usePartials}): word '{word}' visible for {shown.TotalMilliseconds:F0} ms (expected >= {minDisplay.TotalMilliseconds:F0} ms).");
+            }
+        }
+    }
+
     private static void AssertTranslationLineInvariants(
         System.Collections.Immutable.ImmutableArray<CaptionLine> lines,
         int cellsPerLine,

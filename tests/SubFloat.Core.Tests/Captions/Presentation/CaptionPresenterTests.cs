@@ -1010,7 +1010,7 @@ public sealed class CaptionPresenterTests
     }
 
     [Fact]
-    public void Resize_during_hold_reanchors_to_first_visible_segment_without_dropping_text()
+    public void Resize_during_hold_reanchors_to_newest_visible_words_without_jumping_ahead()
     {
         var clock = new ManualTimeProvider();
         using var presenter = new CaptionPresenter(
@@ -1024,20 +1024,193 @@ public sealed class CaptionPresenterTests
         Assert.Equal("aaaa bbbb", presenter.CurrentSnapshot.SourceLines[0].Text);
         Assert.Equal("cccc dddd", presenter.CurrentSnapshot.SourceLines[1].Text);
 
-        // Resize narrower during the 1.2 s hold: must re-anchor to the first visible segment, not jump to ['eeee' | 'ffff'].
+        // Resize narrower during the 1.2 s hold: anchor to the newest visible words ['cccc' | 'dddd']
+        // without jumping ahead to pending ['eeee' | 'ffff'] and without moving backwards to ['aaaa' | 'bbbb'].
         clock.Advance(TimeSpan.FromMilliseconds(200));
         CaptionPresentationSnapshot resized = presenter.SetCellsPerLine(7);
-        Assert.Equal("aaaa", resized.SourceLines[0].Text);
-        Assert.Equal("bbbb", resized.SourceLines[1].Text);
+        Assert.Equal("cccc", resized.SourceLines[0].Text);
+        Assert.Equal("dddd", resized.SourceLines[1].Text);
 
-        // Subsequent holds reveal every remaining line in order without dropping visible text.
-        clock.Advance(TimeSpan.FromMilliseconds(1_200));
+        // Pending lines stay held until the 1.2 s display duration elapses, then reveal in order.
+        clock.Advance(TimeSpan.FromMilliseconds(999));
         Assert.Equal("cccc", presenter.CurrentSnapshot.SourceLines[0].Text);
         Assert.Equal("dddd", presenter.CurrentSnapshot.SourceLines[1].Text);
 
-        clock.Advance(TimeSpan.FromMilliseconds(1_200));
+        clock.Advance(TimeSpan.FromMilliseconds(1));
         Assert.Equal("eeee", presenter.CurrentSnapshot.SourceLines[0].Text);
         Assert.Equal("ffff", presenter.CurrentSnapshot.SourceLines[1].Text);
+    }
+
+    [Fact]
+    public void Finals_only_stream_at_width_20_displays_all_2040_characters_without_skipping_appended_words()
+    {
+        var clock = new ManualTimeProvider();
+        var options = new CaptionPresenterOptions { Mode = CaptionMode.Source, CellsPerLine = 20, TargetLanguage = "vi" };
+        using var presenter = new CaptionPresenter(options, clock);
+
+        DateTimeOffset lastTime = clock.GetUtcNow();
+        var visibleNow = new HashSet<string>(StringComparer.Ordinal);
+        var visibleDuration = new Dictionary<string, TimeSpan>(StringComparer.Ordinal);
+        var displayedTokens = new HashSet<string>(StringComparer.Ordinal);
+
+        void RecordSnapshot(CaptionPresentationSnapshot snap)
+        {
+            DateTimeOffset now = clock.GetUtcNow();
+            TimeSpan elapsed = now - lastTime;
+            if (elapsed > TimeSpan.Zero)
+            {
+                foreach (string word in visibleNow)
+                {
+                    visibleDuration[word] = visibleDuration.GetValueOrDefault(word) + elapsed;
+                }
+            }
+
+            visibleNow.Clear();
+            foreach (CaptionLine line in snap.SourceLines)
+            {
+                if (!line.IsEmpty)
+                {
+                    foreach (string word in line.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        visibleNow.Add(word);
+                        displayedTokens.Add(word);
+                    }
+                }
+            }
+
+            lastTime = now;
+        }
+
+        presenter.SnapshotChanged += (_, snap) => RecordSnapshot(snap);
+
+        // 34 finals of 60 characters each = 2,040 characters at 18 chars/s, no partials.
+        const int segmentCount = 34;
+        TimeSpan interval = TimeSpan.FromTicks(TimeSpan.TicksPerSecond * 60 / 18);
+        var expectedTokens = new List<string>(segmentCount * 10);
+        int totalChars = 0;
+
+        for (int s = 1; s <= segmentCount; s++)
+        {
+            string[] tokens =
+            [
+                $"r{s:D2}01", $"r{s:D2}02", $"r{s:D2}03", $"r{s:D2}04", $"r{s:D2}05",
+                $"r{s:D2}06", $"r{s:D2}07", $"r{s:D2}08", $"r{s:D2}09", $"r{s:D2}10x",
+            ];
+            string text = string.Join(' ', tokens);
+            Assert.Equal(60, text.Length);
+            totalChars += text.Length;
+            expectedTokens.AddRange(tokens);
+
+            presenter.ApplyFinal(new CaptionFinalUpdate(s, text, interval * (s - 1), interval * s, "en"));
+            clock.Advance(interval);
+        }
+
+        // Drain all remaining pending scrolls and final expiry.
+        clock.Advance(TimeSpan.FromSeconds(15));
+        RecordSnapshot(presenter.CurrentSnapshot);
+
+        Assert.Equal(2_040, totalChars);
+        Assert.Equal(expectedTokens.Count, displayedTokens.Count);
+        foreach (string token in expectedTokens)
+        {
+            Assert.True(
+                visibleDuration.TryGetValue(token, out TimeSpan shown) && shown >= options.MinDisplayDuration,
+                $"Token '{token}' was displayed for {shown.TotalMilliseconds:F0} ms (expected >= {options.MinDisplayDuration.TotalMilliseconds:F0} ms).");
+        }
+    }
+
+    [Fact]
+    public void Resize_after_long_segment_scroll_keeps_newest_word_visible_without_bringing_back_scrolled_off_words()
+    {
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Source, CellsPerLine = 20, TargetLanguage = "vi" },
+            clock);
+
+        string[] words = Enumerable.Range(1, 37).Select(i => $"wd{i:D2}").ToArray();
+        string longFinal = string.Join(' ', words);
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, longFinal, TimeSpan.Zero, TimeSpan.FromSeconds(2), "en"));
+
+        // Scroll through the long segment until it reaches the live tip: ['wd33 wd34 wd35 wd36' | 'wd37'].
+        for (int step = 0; step < 8 && !presenter.CurrentSnapshot.SourceLines[1].Text.Contains("wd37", StringComparison.Ordinal); step++)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(1_200));
+        }
+
+        Assert.Equal("wd33 wd34 wd35 wd36", presenter.CurrentSnapshot.SourceLines[0].Text);
+        Assert.Equal("wd37", presenter.CurrentSnapshot.SourceLines[1].Text);
+
+        string[] scrolledOff = words[..32];
+
+        // Narrowing from width 20 to 19 must not resurrect any scrolled-off word and must keep wd37 visible.
+        CaptionPresentationSnapshot resized19 = presenter.SetCellsPerLine(19);
+        string visible19 = $"{resized19.SourceLines[0].Text} {resized19.SourceLines[1].Text}";
+        Assert.Contains("wd37", visible19, StringComparison.Ordinal);
+        foreach (string oldWord in scrolledOff)
+        {
+            Assert.DoesNotContain(oldWord, visible19, StringComparison.Ordinal);
+        }
+
+        // Narrowing further to width 15 must still keep wd37 visible without resurrecting scrolled-off words.
+        CaptionPresentationSnapshot resized15 = presenter.SetCellsPerLine(15);
+        string visible15 = $"{resized15.SourceLines[0].Text} {resized15.SourceLines[1].Text}";
+        Assert.Contains("wd37", visible15, StringComparison.Ordinal);
+        foreach (string oldWord in scrolledOff)
+        {
+            Assert.DoesNotContain(oldWord, visible15, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Resize_drag_from_width_30_to_21_every_40ms_keeps_following_live_text()
+    {
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Source, CellsPerLine = 30, TargetLanguage = "vi" },
+            clock);
+
+        string[] seedWords = Enumerable.Range(1, 36).Select(i => $"wd{i:D2}").ToArray();
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, string.Join(' ', seedWords), TimeSpan.Zero, TimeSpan.FromSeconds(2), "en"));
+
+        for (int step = 0; step < 8 && !presenter.CurrentSnapshot.SourceLines[0].Text.Contains("wd36", StringComparison.Ordinal)
+            && !presenter.CurrentSnapshot.SourceLines[1].Text.Contains("wd36", StringComparison.Ordinal); step++)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(1_200));
+        }
+
+        // Wait until the live tip lines have satisfied the 1.2 s display hold (< 2.5 s expiry).
+        clock.Advance(TimeSpan.FromMilliseconds(1_300));
+        Assert.Contains("wd36", $"{presenter.CurrentSnapshot.SourceLines[0].Text} {presenter.CurrentSnapshot.SourceLines[1].Text}", StringComparison.Ordinal);
+
+        // Phase 1: drag width from 30 down to 21 (one call every 40 ms) — must keep wd36 visible and never snap back to wd01.
+        for (int width = 29; width >= 21; width--)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(40));
+            CaptionPresentationSnapshot snap = presenter.SetCellsPerLine(width);
+            string visible = $"{snap.SourceLines[0].Text} {snap.SourceLines[1].Text}";
+            Assert.Contains("wd36", visible, StringComparison.Ordinal);
+            Assert.DoesNotContain("wd01", visible, StringComparison.Ordinal);
+        }
+
+        // Phase 2: continue dragging from 30 down to 21 while live words stream in — must keep following live text.
+        presenter.SetCellsPerLine(30);
+        var liveCommitted = new List<string>();
+        int liveIndex = 0;
+        for (int width = 29; width >= 21; width--)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(40));
+            if (width is 29 or 27 or 25 or 23)
+            {
+                string nextLive = $"lv{++liveIndex:D2}";
+                liveCommitted.Add(nextLive);
+                presenter.UpdatePartial(new CaptionPartialUpdate(2, string.Join(' ', liveCommitted), string.Empty, "en"));
+            }
+
+            CaptionPresentationSnapshot snap = presenter.SetCellsPerLine(width);
+            string visible = $"{snap.SourceLines[0].Text} {snap.SourceLines[1].Text}";
+            Assert.Contains($"lv{liveIndex:D2}", visible, StringComparison.Ordinal);
+            Assert.DoesNotContain("wd01", visible, StringComparison.Ordinal);
+        }
     }
 
     private sealed class DeferredTimerTimeProvider : TimeProvider
