@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <IncludeWindowsRuntimes Condition="'$(IncludeWindowsRuntimes)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">true</IncludeWindowsRuntimes>
+    <IncludeWindowsRuntimes Condition="'$(IncludeWindowsRuntimes)' == '' and ($([MSBuild]::IsOSPlatform('Windows')) or $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win', System.StringComparison.OrdinalIgnoreCase)))">true</IncludeWindowsRuntimes>
   </PropertyGroup>
 
   <ItemGroup>
@@ -16,4 +16,15 @@
     <PackageReference Include="LLamaSharp.Backend.Vulkan" />
     <PackageReference Include="Whisper.net.Runtime.Vulkan" />
   </ItemGroup>
+
+  <!-- Whisper.net.Runtime.Vulkan.targets unconditionally includes Linux .so natives (~61 MB).
+       Strip those when building or publishing Windows runtimes so Windows packages only ship win-x64 Vulkan DLLs. -->
+  <Target Name="StripNonWindowsVulkanRuntimes"
+          BeforeTargets="AssignTargetPaths;GetCopyToOutputDirectoryItems"
+          Condition="'$(IncludeWindowsRuntimes)' == 'true'">
+    <ItemGroup>
+      <None Remove="@(None)"
+            Condition="$([System.String]::Copy('%(None.TargetPath)').StartsWith('runtimes/vulkan/linux-x64/', System.StringComparison.OrdinalIgnoreCase))" />
+    </ItemGroup>
+  </Target>
 </Project>
