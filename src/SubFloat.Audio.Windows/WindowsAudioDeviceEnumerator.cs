@@ -17,11 +17,14 @@ public sealed class WindowsAudioDeviceEnumerator : IWindowsAudioDeviceEnumerator
     }
 
     public IReadOnlyList<AudioDeviceInfo> EnumerateDevices(AudioDeviceFlow flow) =>
-        throw new NotImplementedException();
+        backend.EnumerateDevices(flow);
 
     public AudioDeviceInfo? GetDefaultDevice(AudioDeviceFlow flow) =>
-        throw new NotImplementedException();
+        backend.GetDefaultDevice(flow);
 
-    public AudioDeviceInfo? GetDevice(string deviceId) =>
-        throw new NotImplementedException();
+    public AudioDeviceInfo? GetDevice(string deviceId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(deviceId);
+        return backend.GetDevice(deviceId);
+    }
 }

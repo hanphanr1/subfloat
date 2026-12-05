@@ -1,29 +1,473 @@
+using System.Runtime.InteropServices;
+using NAudio.CoreAudioApi;
+using NAudio.Wave;
+
 namespace SubFloat.Audio.Windows;
 
-/// <summary>Production NAudio WASAPI backend. All COM wrappers are disposed deterministically.</summary>
+/// <summary>
+/// Production NAudio WASAPI backend using <see cref="WasapiRecorder"/>. Every <see cref="MMDeviceEnumerator"/>,
+/// <see cref="MMDeviceCollection"/>, <see cref="MMDevice"/>, <see cref="WasapiRecorder"/> and
+/// <see cref="MMDeviceNotificationClient"/> COM wrapper is deterministically disposed on normal exit, error,
+/// device removal and source disposal.
+/// </summary>
 internal sealed class NaudioCaptureBackend : IAudioCaptureBackend
 {
+    private const int LoopbackBufferMilliseconds = 100;
+    private const int MicrophoneBufferMilliseconds = 40;
+
     public static NaudioCaptureBackend Instance { get; } = new();
 
     private NaudioCaptureBackend()
     {
     }
 
-    public IReadOnlyList<AudioDeviceInfo> EnumerateDevices(AudioDeviceFlow flow) =>
-        throw new NotImplementedException();
+    public IReadOnlyList<AudioDeviceInfo> EnumerateDevices(AudioDeviceFlow flow)
+    {
+        DataFlow naudioFlow = ToNaudioFlow(flow);
+        Role role = DefaultRoleFor(flow);
 
-    public AudioDeviceInfo? GetDefaultDevice(AudioDeviceFlow flow) =>
-        throw new NotImplementedException();
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            string? defaultId = null;
+            if (enumerator.TryGetDefaultAudioEndpoint(naudioFlow, role, out MMDevice? defaultDevice)
+                && defaultDevice is not null)
+            {
+                using (defaultDevice)
+                {
+                    defaultId = defaultDevice.ID;
+                }
+            }
 
-    public AudioDeviceInfo? GetDevice(string deviceId) =>
-        throw new NotImplementedException();
+            using var collection = enumerator.EnumerateAudioEndPoints(naudioFlow, DeviceState.Active);
+            var devices = new List<AudioDeviceInfo>(collection.Count);
+            for (int i = 0; i < collection.Count; i++)
+            {
+                using var device = collection[i];
+                string id = device.ID;
+                string name = SafeFriendlyName(device, id);
+                bool isDefault = defaultId is not null
+                    && string.Equals(id, defaultId, StringComparison.OrdinalIgnoreCase);
+                devices.Add(new AudioDeviceInfo(id, name, flow, isDefault));
+            }
+
+            return devices;
+        }
+        catch (COMException ex) when (ex.HResult == WindowsAudioErrorMapper.ENotFound)
+        {
+            return [];
+        }
+        catch (Exception ex) when (ex is not WindowsAudioException)
+        {
+            throw WindowsAudioErrorMapper.Map(ex, $"Enumerate Windows {flow} audio devices");
+        }
+    }
+
+    public AudioDeviceInfo? GetDefaultDevice(AudioDeviceFlow flow)
+    {
+        DataFlow naudioFlow = ToNaudioFlow(flow);
+        Role role = DefaultRoleFor(flow);
+
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            if (!enumerator.TryGetDefaultAudioEndpoint(naudioFlow, role, out MMDevice? device) || device is null)
+            {
+                return null;
+            }
+
+            using (device)
+            {
+                if (device.State != DeviceState.Active)
+                {
+                    return null;
+                }
+
+                string id = device.ID;
+                return new AudioDeviceInfo(id, SafeFriendlyName(device, id), flow, IsDefault: true);
+            }
+        }
+        catch (COMException ex) when (ex.HResult == WindowsAudioErrorMapper.ENotFound)
+        {
+            return null;
+        }
+        catch (Exception ex) when (ex is not WindowsAudioException)
+        {
+            throw WindowsAudioErrorMapper.Map(ex, $"Query default Windows {flow} audio device");
+        }
+    }
+
+    public AudioDeviceInfo? GetDevice(string deviceId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(deviceId);
+
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            using MMDevice device = enumerator.GetDevice(deviceId);
+            if (device.State != DeviceState.Active)
+            {
+                return null;
+            }
+
+            AudioDeviceFlow flow = device.DataFlow == DataFlow.Render
+                ? AudioDeviceFlow.Render
+                : AudioDeviceFlow.Capture;
+
+            bool isDefault = false;
+            if (enumerator.TryGetDefaultAudioEndpoint(device.DataFlow, DefaultRoleFor(flow), out MMDevice? defaultDevice)
+                && defaultDevice is not null)
+            {
+                using (defaultDevice)
+                {
+                    isDefault = string.Equals(device.ID, defaultDevice.ID, StringComparison.OrdinalIgnoreCase);
+                }
+            }
+
+            string id = device.ID;
+            return new AudioDeviceInfo(id, SafeFriendlyName(device, id), flow, isDefault);
+        }
+        catch (COMException ex) when (ex.HResult is WindowsAudioErrorMapper.ENotFound or WindowsAudioErrorMapper.EInvalidArg)
+        {
+            return null;
+        }
+        catch (Exception ex) when (ex is not WindowsAudioException)
+        {
+            throw WindowsAudioErrorMapper.Map(ex, $"Query Windows audio device '{deviceId}'");
+        }
+    }
 
     public IAudioCaptureClient OpenLoopback(string? deviceId = null) =>
-        throw new NotImplementedException();
+        OpenCapture(AudioDeviceFlow.Render, deviceId);
 
     public IAudioCaptureClient OpenMicrophone(string? deviceId = null) =>
-        throw new NotImplementedException();
+        OpenCapture(AudioDeviceFlow.Capture, deviceId);
 
-    public IAudioDeviceNotificationSource CreateNotificationSource() =>
-        throw new NotImplementedException();
+    public IAudioDeviceNotificationSource CreateNotificationSource()
+    {
+        MMDeviceEnumerator? enumerator = null;
+        MMDeviceNotificationClient? client = null;
+        try
+        {
+            enumerator = new MMDeviceEnumerator();
+            // Do not marshal onto a UI SynchronizationContext: callbacks are non-blocking and work from any thread.
+            client = enumerator.CreateNotificationClient(useSynchronizationContext: false);
+            var source = new NaudioDeviceNotificationSource(enumerator, client);
+            enumerator = null;
+            client = null;
+            return source;
+        }
+        catch (Exception ex) when (ex is not WindowsAudioException)
+        {
+            client?.Dispose();
+            enumerator?.Dispose();
+            throw WindowsAudioErrorMapper.Map(ex, "Register Windows audio endpoint notifications");
+        }
+    }
+
+    private static IAudioCaptureClient OpenCapture(AudioDeviceFlow flow, string? deviceId)
+    {
+        DataFlow naudioFlow = ToNaudioFlow(flow);
+        Role role = DefaultRoleFor(flow);
+
+        MMDevice? device = null;
+        WasapiRecorder? recorder = null;
+        try
+        {
+            using (var enumerator = new MMDeviceEnumerator())
+            {
+                if (string.IsNullOrWhiteSpace(deviceId))
+                {
+                    if (!enumerator.TryGetDefaultAudioEndpoint(naudioFlow, role, out device) || device is null)
+                    {
+                        throw new AudioNoDeviceException($"No default Windows {flow} audio device is available.");
+                    }
+                }
+                else
+                {
+                    try
+                    {
+                        device = enumerator.GetDevice(deviceId);
+                    }
+                    catch (COMException ex) when (ex.HResult is WindowsAudioErrorMapper.ENotFound or WindowsAudioErrorMapper.EInvalidArg)
+                    {
+                        throw new AudioNoDeviceException(
+                            $"Windows {flow} audio device '{deviceId}' was not found.",
+                            ex,
+                            ex.HResult);
+                    }
+
+                    if (device.DataFlow != naudioFlow || device.State != DeviceState.Active)
+                    {
+                        throw new AudioNoDeviceException(
+                            $"Windows {flow} audio device '{deviceId}' is not active.");
+                    }
+                }
+            }
+
+            string resolvedId = device.ID;
+            WasapiRecorderBuilder builder = new WasapiRecorderBuilder()
+                .WithDevice(device)
+                .WithSharedMode();
+
+            if (flow == AudioDeviceFlow.Render)
+            {
+                builder = builder
+                    .WithLoopbackCapture()
+                    .WithBufferLength(LoopbackBufferMilliseconds);
+            }
+            else
+            {
+                builder = builder
+                    .WithEventSync()
+                    .WithBufferLength(MicrophoneBufferMilliseconds);
+            }
+
+            recorder = builder.Build();
+            CaptureWaveFormat format = WaveFormatMapper.FromNaudio(recorder.WaveFormat);
+            var client = new NaudioCaptureClient(device, recorder, resolvedId, format);
+            device = null;
+            recorder = null;
+            return client;
+        }
+        catch (Exception ex) when (ex is not WindowsAudioException)
+        {
+            recorder?.Dispose();
+            device?.Dispose();
+            throw WindowsAudioErrorMapper.Map(ex, $"Open Windows {flow} audio device");
+        }
+        catch
+        {
+            recorder?.Dispose();
+            device?.Dispose();
+            throw;
+        }
+    }
+
+    private static DataFlow ToNaudioFlow(AudioDeviceFlow flow) => flow switch
+    {
+        AudioDeviceFlow.Render => DataFlow.Render,
+        AudioDeviceFlow.Capture => DataFlow.Capture,
+        _ => throw new ArgumentOutOfRangeException(nameof(flow), flow, "Unsupported audio device flow."),
+    };
+
+    private static Role DefaultRoleFor(AudioDeviceFlow flow) => flow == AudioDeviceFlow.Render
+        ? Role.Multimedia
+        : Role.Console;
+
+    private static string SafeFriendlyName(MMDevice device, string fallbackId)
+    {
+        try
+        {
+            string name = device.FriendlyName;
+            return string.IsNullOrWhiteSpace(name) ? fallbackId : name;
+        }
+        catch
+        {
+            return fallbackId;
+        }
+    }
+
+    private sealed class NaudioCaptureClient : IAudioCaptureClient
+    {
+        private readonly MMDevice device;
+        private readonly WasapiRecorder recorder;
+        private int disposed;
+
+        public NaudioCaptureClient(
+            MMDevice device,
+            WasapiRecorder recorder,
+            string deviceId,
+            CaptureWaveFormat format)
+        {
+            this.device = device;
+            this.recorder = recorder;
+            DeviceId = deviceId;
+            Format = format;
+
+            recorder.DataAvailable += OnDataAvailable;
+            recorder.RecordingStopped += OnRecordingStopped;
+        }
+
+        public string DeviceId { get; }
+
+        public CaptureWaveFormat Format { get; }
+
+        public event AudioPacketHandler? DataAvailable;
+
+        public event Action<Exception?>? CaptureStopped;
+
+        public void StartCapture()
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
+            try
+            {
+                recorder.StartRecording();
+            }
+            catch (Exception ex) when (ex is not WindowsAudioException)
+            {
+                throw WindowsAudioErrorMapper.Map(ex, $"Start WASAPI capture on '{DeviceId}'");
+            }
+        }
+
+        public void StopCapture()
+        {
+            if (Volatile.Read(ref disposed) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                if (recorder.CaptureState != CaptureState.Stopped)
+                {
+                    recorder.StopRecording();
+                }
+            }
+            catch
+            {
+                // Ignore COM errors when stopping an invalidated endpoint.
+            }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) != 0)
+            {
+                return;
+            }
+
+            recorder.DataAvailable -= OnDataAvailable;
+            recorder.RecordingStopped -= OnRecordingStopped;
+
+            try
+            {
+                if (recorder.CaptureState != CaptureState.Stopped)
+                {
+                    recorder.StopRecording();
+                }
+            }
+            catch
+            {
+                // Always proceed to COM disposal even if StopRecording fails.
+            }
+
+            try
+            {
+                recorder.Dispose();
+            }
+            finally
+            {
+                device.Dispose();
+            }
+        }
+
+        private void OnDataAvailable(
+            ReadOnlySpan<byte> buffer,
+            AudioClientBufferFlags flags,
+            long devicePosition,
+            long qpcPosition)
+        {
+            if (buffer.IsEmpty || Volatile.Read(ref disposed) != 0)
+            {
+                return;
+            }
+
+            // Zero-copy span straight from WASAPI IAudioCaptureClient::GetBuffer.
+            DataAvailable?.Invoke(buffer, (flags & AudioClientBufferFlags.Silent) != 0);
+        }
+
+        private void OnRecordingStopped(object? sender, StoppedEventArgs e)
+        {
+            if (Volatile.Read(ref disposed) != 0)
+            {
+                return;
+            }
+
+            CaptureStopped?.Invoke(e.Exception);
+        }
+    }
+
+    private sealed class NaudioDeviceNotificationSource : IAudioDeviceNotificationSource
+    {
+        private readonly MMDeviceEnumerator enumerator;
+        private readonly MMDeviceNotificationClient client;
+        private int disposed;
+
+        public NaudioDeviceNotificationSource(
+            MMDeviceEnumerator enumerator,
+            MMDeviceNotificationClient client)
+        {
+            this.enumerator = enumerator;
+            this.client = client;
+
+            client.DefaultDeviceChanged += OnDefaultDeviceChanged;
+            client.DeviceRemoved += OnDeviceRemoved;
+            client.DeviceStateChanged += OnDeviceStateChanged;
+        }
+
+        public event Action<AudioDeviceFlow, string?>? DefaultDeviceChanged;
+
+        public event Action<string>? DeviceRemoved;
+
+        public event Action<string, bool>? DeviceAvailabilityChanged;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) != 0)
+            {
+                return;
+            }
+
+            client.DefaultDeviceChanged -= OnDefaultDeviceChanged;
+            client.DeviceRemoved -= OnDeviceRemoved;
+            client.DeviceStateChanged -= OnDeviceStateChanged;
+
+            try
+            {
+                client.Dispose();
+            }
+            finally
+            {
+                enumerator.Dispose();
+            }
+        }
+
+        private void OnDefaultDeviceChanged(object? sender, DefaultDeviceChangedEventArgs e)
+        {
+            if (Volatile.Read(ref disposed) != 0)
+            {
+                return;
+            }
+
+            if (e.Flow == DataFlow.Render && e.Role == Role.Multimedia)
+            {
+                DefaultDeviceChanged?.Invoke(AudioDeviceFlow.Render, e.DeviceId);
+            }
+            else if (e.Flow == DataFlow.Capture && e.Role == Role.Console)
+            {
+                DefaultDeviceChanged?.Invoke(AudioDeviceFlow.Capture, e.DeviceId);
+            }
+        }
+
+        private void OnDeviceRemoved(object? sender, DeviceNotificationEventArgs e)
+        {
+            if (Volatile.Read(ref disposed) != 0 || string.IsNullOrWhiteSpace(e.DeviceId))
+            {
+                return;
+            }
+
+            DeviceRemoved?.Invoke(e.DeviceId);
+        }
+
+        private void OnDeviceStateChanged(object? sender, DeviceStateChangedEventArgs e)
+        {
+            if (Volatile.Read(ref disposed) != 0 || string.IsNullOrWhiteSpace(e.DeviceId))
+            {
+                return;
+            }
+
+            DeviceAvailabilityChanged?.Invoke(e.DeviceId, e.NewState == DeviceState.Active);
+        }
+    }
 }

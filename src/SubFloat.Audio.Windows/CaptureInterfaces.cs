@@ -14,7 +14,7 @@ public interface IWindowsAudioDeviceEnumerator
 /// Synchronous packet delivery callback from a capture client. The <paramref name="data"/> span aliases a
 /// producer-owned buffer and is only valid until the callback returns.
 /// </summary>
-internal delegate void AudioPacketHandler(ReadOnlySpan<byte> data);
+internal delegate void AudioPacketHandler(ReadOnlySpan<byte> data, bool isSilent = false);
 
 /// <summary>Thin testable interface over a single WASAPI capture stream (loopback or microphone).</summary>
 internal interface IAudioCaptureClient : IDisposable
