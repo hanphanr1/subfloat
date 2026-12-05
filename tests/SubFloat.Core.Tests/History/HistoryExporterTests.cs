@@ -117,7 +117,7 @@ public sealed class HistoryExporterTests
     }
 
     [Fact]
-    public void Export_SrtAndVtt_OutOfOrderAndNegativeTimestamps_AreClampedMonotonically()
+    public void Export_SrtAndVtt_OutOfOrderAndNegativeTimestamps_AreMonotonicAndNeverZeroLength()
     {
         HistoryEntry[] entries =
         [
@@ -137,15 +137,15 @@ public sealed class HistoryExporterTests
             "Negative start.\n" +
             "\n" +
             "2\n" +
-            "00:00:05,000 --> 00:00:05,000\n" +
+            "00:00:05,000 --> 00:00:05,500\n" +
             "Later start.\n" +
             "\n" +
             "3\n" +
-            "00:00:05,000 --> 00:00:06,000\n" +
+            "00:00:05,500 --> 00:00:06,000\n" +
             "Out-of-order earlier start.\n" +
             "\n" +
             "4\n" +
-            "102:03:04,056 --> 102:03:04,056\n" +
+            "102:03:04,056 --> 102:03:04,556\n" +
             "Inverted end past 100 hours.\n";
 
         Assert.Equal(expectedSrt, srt);
