@@ -1,5 +1,7 @@
 using System.Text;
 using SubFloat.Core.Captions.Presentation;
+using SubFloat.Core.Settings;
+using SubFloat.Core.Tests.Settings;
 using SubFloat.Core.Text;
 using Xunit;
 
@@ -133,6 +135,284 @@ public sealed class CaptionLineLayouterPropertyTests
                     segmentId++;
                     committedBuilder.Clear();
                     tailBuilder.Clear();
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(21_001, "en", 0)]
+    [InlineData(21_002, "vi", 0)]
+    [InlineData(21_003, "ja", 0)]
+    [InlineData(21_004, "ko", 0)]
+    [InlineData(21_005, "en", 1_200)]
+    [InlineData(21_006, "vi", 1_200)]
+    public void Presenter_never_blanks_and_keeps_placed_words_stable_across_shortening_scrolls_resize_and_mode_switches(
+        int seed,
+        string language,
+        int minDisplayMs)
+    {
+        var rng = new Random(seed);
+        string[] vocabulary = language switch
+        {
+            "vi" => VietnameseWords,
+            "ja" => JapaneseChunks,
+            "ko" => KoreanWords,
+            _ => EnglishWords,
+        };
+        bool isCharLang = TextUnits.IsCharacterLanguage(language);
+        CaptionMode[] modes = [CaptionMode.Source, CaptionMode.Dual, CaptionMode.Translation];
+
+        for (int trial = 0; trial < 80; trial++)
+        {
+            int cellsPerLine = rng.Next(8, 36);
+            var clock = new ManualTimeProvider();
+            using var presenter = new CaptionPresenter(
+                new CaptionPresenterOptions
+                {
+                    Mode = CaptionMode.Dual,
+                    CellsPerLine = cellsPerLine,
+                    TargetLanguage = "fr",
+                    MinDisplayDuration = TimeSpan.FromMilliseconds(minDisplayMs),
+                },
+                clock);
+
+            var committedBuilder = new StringBuilder();
+            var tailBuilder = new StringBuilder();
+            var committedPrefixByLineId = new Dictionary<long, string>();
+            var lineIdByUniqueWord = new Dictionary<string, long>(StringComparer.Ordinal);
+            var slotByLineId = new Dictionary<long, int>();
+            long segmentId = 1;
+            int uniqueWordSeq = 0;
+            bool hasEmittedSourceText = false;
+            int steps = rng.Next(12, 32);
+
+            for (int step = 0; step < steps; step++)
+            {
+                // Advance time moderately (< 2.5 s expiry) so captions stay alive while exercising min-display holds.
+                if (rng.Next(0, 3) == 0 && hasEmittedSourceText)
+                {
+                    clock.Advance(TimeSpan.FromMilliseconds(rng.Next(50, 450)));
+                }
+
+                // Occasionally switch mode and verify slot counts and non-blank invariant.
+                if (rng.Next(0, 9) == 0)
+                {
+                    CaptionMode nextMode = modes[rng.Next(modes.Length)];
+                    CaptionPresentationSnapshot switched = presenter.SetMode(nextMode);
+                    AssertModeSlotCounts(switched);
+                    if (hasEmittedSourceText && nextMode != CaptionMode.Translation)
+                    {
+                        Assert.True(switched.HasVisibleText, $"Trial {trial} step {step}: blank after switching to {nextMode}.");
+                    }
+
+                    // Switch back to Source or Dual so source invariants remain observable.
+                    if (nextMode == CaptionMode.Translation)
+                    {
+                        switched = presenter.SetMode(rng.Next(0, 2) == 0 ? CaptionMode.Source : CaptionMode.Dual);
+                        AssertModeSlotCounts(switched);
+                    }
+                }
+
+                // Occasionally resize width (resets per-word line tracking since resize intentionally re-wraps).
+                if (rng.Next(0, 14) == 0)
+                {
+                    cellsPerLine = rng.Next(8, 40);
+                    CaptionPresentationSnapshot resized = presenter.SetCellsPerLine(cellsPerLine);
+                    committedPrefixByLineId.Clear();
+                    lineIdByUniqueWord.Clear();
+                    slotByLineId.Clear();
+                    if (hasEmittedSourceText && resized.Mode != CaptionMode.Translation)
+                    {
+                        Assert.True(resized.HasVisibleText, $"Trial {trial} step {step}: blank after resize to {cellsPerLine}.");
+                    }
+                }
+
+                // Monotonically append 0..2 committed tokens (tag non-char-lang words with unique sequence IDs when they fit so every word's line is tracked without ambiguity).
+                int addCommitted = step == 0 ? 1 : rng.Next(0, 3);
+                for (int i = 0; i < addCommitted; i++)
+                {
+                    string token = vocabulary[rng.Next(vocabulary.Length)];
+                    if (!isCharLang)
+                    {
+                        string tagged = $"{token}#{++uniqueWordSeq}";
+                        if (TextUnits.GetCellWidth(tagged) <= cellsPerLine)
+                        {
+                            token = tagged;
+                        }
+                    }
+
+                    AppendToken(committedBuilder, token, isCharLang);
+                }
+
+                // Generate tail: mix of long speculative bursts (forcing scroll) and sudden shortening to 0..1 tokens.
+                tailBuilder.Clear();
+                int tailRoll = rng.Next(0, 10);
+                int tailCount = tailRoll switch
+                {
+                    0 or 1 or 2 => 0, // sharp retraction to empty tail
+                    3 => rng.Next(6, 12), // long speculative burst that triggers scroll
+                    _ => rng.Next(1, 4),
+                };
+
+                for (int i = 0; i < tailCount; i++)
+                {
+                    AppendToken(tailBuilder, vocabulary[rng.Next(vocabulary.Length)], isCharLang);
+                }
+
+                string committed = committedBuilder.ToString();
+                string tail = tailBuilder.ToString();
+                if (committed.Length > 0 || tail.Length > 0)
+                {
+                    hasEmittedSourceText = true;
+                }
+
+                CaptionPresentationSnapshot snap = presenter.UpdatePartial(
+                    new CaptionPartialUpdate(segmentId, committed, tail, language)).Snapshot;
+
+                AssertModeSlotCounts(snap);
+                if (hasEmittedSourceText && snap.Mode != CaptionMode.Translation)
+                {
+                    Assert.True(
+                        snap.HasVisibleText,
+                        $"Trial {trial} step {step} (seed {seed}): output went blank with committed='{committed}' tail='{tail}'.");
+                }
+
+                AssertSourceLineInvariants(
+                    snap.SourceLines,
+                    cellsPerLine,
+                    trial,
+                    step,
+                    committedPrefixByLineId,
+                    slotByLineId,
+                    lineIdByUniqueWord,
+                    isCharLang);
+
+                // Occasionally finalise segment and start next.
+                if (rng.Next(0, 7) == 0 && committedBuilder.Length > 0)
+                {
+                    CaptionPresentationSnapshot finalSnap = presenter.ApplyFinal(
+                        new CaptionFinalUpdate(
+                            segmentId,
+                            committedBuilder.ToString(),
+                            TimeSpan.Zero,
+                            TimeSpan.FromSeconds(1),
+                            language)).Snapshot;
+
+                    AssertModeSlotCounts(finalSnap);
+                    if (finalSnap.Mode != CaptionMode.Translation)
+                    {
+                        Assert.True(finalSnap.HasVisibleText, $"Trial {trial} step {step}: blank after final.");
+                    }
+
+                    AssertSourceLineInvariants(
+                        finalSnap.SourceLines,
+                        cellsPerLine,
+                        trial,
+                        step,
+                        committedPrefixByLineId,
+                        slotByLineId,
+                        lineIdByUniqueWord,
+                        isCharLang);
+
+                    segmentId++;
+                    committedBuilder.Clear();
+                    tailBuilder.Clear();
+                }
+            }
+        }
+    }
+
+    private static void AssertModeSlotCounts(CaptionPresentationSnapshot snap)
+    {
+        switch (snap.Mode)
+        {
+            case CaptionMode.Source:
+                Assert.Equal(2, snap.SourceLines.Length);
+                Assert.Empty(snap.TranslationLines);
+                break;
+            case CaptionMode.Translation:
+                Assert.Empty(snap.SourceLines);
+                Assert.Equal(2, snap.TranslationLines.Length);
+                break;
+            default:
+                Assert.Equal(2, snap.SourceLines.Length);
+                Assert.Equal(2, snap.TranslationLines.Length);
+                break;
+        }
+    }
+
+    private static void AssertSourceLineInvariants(
+        System.Collections.Immutable.ImmutableArray<CaptionLine> lines,
+        int cellsPerLine,
+        int trial,
+        int step,
+        Dictionary<long, string> committedPrefixByLineId,
+        Dictionary<long, int> slotByLineId,
+        Dictionary<string, long> lineIdByUniqueWord,
+        bool isCharLang)
+    {
+        for (int slot = 0; slot < lines.Length; slot++)
+        {
+            CaptionLine line = lines[slot];
+            Assert.Equal(0, line.CommittedSpan.Start);
+            Assert.Equal(line.CommittedSpan.End, line.TailSpan.Start);
+            Assert.Equal(line.Text.Length, line.TailSpan.End);
+
+            if (line.IsEmpty)
+            {
+                continue;
+            }
+
+            Assert.True(
+                line.CellWidth <= cellsPerLine,
+                $"Trial {trial} step {step}: line '{line.Text}' width {line.CellWidth} exceeded {cellsPerLine}.");
+            Assert.Equal(TextUnits.GetCellWidth(line.Text), line.CellWidth);
+
+            // Once a line has been in slot 0, it must never move back to slot 1.
+            if (slotByLineId.TryGetValue(line.LineId, out int previousSlot))
+            {
+                Assert.True(
+                    slot <= previousSlot,
+                    $"Trial {trial} step {step}: line {line.LineId} moved backward from slot {previousSlot} to slot {slot}.");
+            }
+
+            slotByLineId[line.LineId] = slot;
+
+            // Committed prefix on a line never retracts or reflows.
+            string committedOnLine = line.CommittedText.ToString();
+            if (committedOnLine.Length > 0)
+            {
+                if (committedPrefixByLineId.TryGetValue(line.LineId, out string? previousCommitted))
+                {
+                    Assert.True(
+                        committedOnLine.StartsWith(previousCommitted, StringComparison.Ordinal),
+                        $"Trial {trial} step {step}: line {line.LineId} committed retracted/reflowed from '{previousCommitted}' to '{committedOnLine}'.");
+                }
+
+                committedPrefixByLineId[line.LineId] = committedOnLine;
+
+                // Each placed committed word must keep its exact LineId (no reflow across lines).
+                if (!isCharLang)
+                {
+                    foreach (string word in committedOnLine.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        if (!word.Contains('#'))
+                        {
+                            continue;
+                        }
+
+                        if (lineIdByUniqueWord.TryGetValue(word, out long expectedLineId))
+                        {
+                            Assert.True(
+                                expectedLineId == line.LineId,
+                                $"Trial {trial} step {step}: committed word '{word}' moved from line {expectedLineId} to line {line.LineId}.");
+                        }
+                        else
+                        {
+                            lineIdByUniqueWord[word] = line.LineId;
+                        }
+                    }
                 }
             }
         }

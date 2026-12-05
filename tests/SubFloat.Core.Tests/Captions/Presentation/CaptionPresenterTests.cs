@@ -457,6 +457,328 @@ public sealed class CaptionPresenterTests
         Assert.Equal("model_missing", snapshot.Pill.ReasonCode);
     }
 
+    [Fact]
+    public void Shorter_partial_after_speculative_scroll_never_blanks_source_or_translation()
+    {
+        var clock = new ManualTimeProvider();
+        using var sourcePresenter = new CaptionPresenter(
+            new CaptionPresenterOptions
+            {
+                Mode = CaptionMode.Source,
+                CellsPerLine = 10,
+                TargetLanguage = "vi",
+                MinDisplayDuration = TimeSpan.Zero,
+            },
+            clock);
+
+        CaptionPresentationSnapshot expanded = sourcePresenter.UpdatePartial(
+            new CaptionPartialUpdate(1, "aaaa", "bbbb cccc dddd eeee", "en")).Snapshot;
+        Assert.Equal("cccc dddd", expanded.SourceLines[0].Text);
+        Assert.Equal("eeee", expanded.SourceLines[1].Text);
+
+        // Retracting tail to empty after speculative scroll must never blank output.
+        CaptionPresentationSnapshot retracted = sourcePresenter.UpdatePartial(
+            new CaptionPartialUpdate(1, "aaaa", string.Empty, "en")).Snapshot;
+        Assert.True(retracted.HasVisibleText);
+        Assert.Equal("aaaa", retracted.SourceLines[0].Text);
+        Assert.NotNull(retracted.ExpiresAtUtc);
+
+        CaptionPresentationSnapshot committedOnly = sourcePresenter.UpdatePartial(
+            new CaptionPartialUpdate(1, "aaaa bbbb", string.Empty, "en")).Snapshot;
+        Assert.True(committedOnly.HasVisibleText);
+        Assert.Equal("aaaa bbbb", committedOnly.SourceLines[0].Text);
+        Assert.NotNull(committedOnly.ExpiresAtUtc);
+
+        // An empty hypothesis mid-speech keeps the previous visible text until replaced.
+        CaptionPresentationSnapshot emptyHypothesis = sourcePresenter.UpdatePartial(
+            new CaptionPartialUpdate(1, string.Empty, string.Empty, "en")).Snapshot;
+        Assert.True(emptyHypothesis.HasVisibleText);
+        Assert.Equal("aaaa bbbb", emptyHypothesis.SourceLines[0].Text);
+
+        // Translation track: shortening a partial translation after a speculative scroll must not blank either.
+        using var dualPresenter = new CaptionPresenter(
+            new CaptionPresenterOptions
+            {
+                Mode = CaptionMode.Dual,
+                CellsPerLine = 10,
+                TargetLanguage = "vi",
+                MinDisplayDuration = TimeSpan.Zero,
+            },
+            clock);
+
+        dualPresenter.ApplyFinal(new CaptionFinalUpdate(1, "hello", TimeSpan.Zero, TimeSpan.FromSeconds(1), "en"));
+        CaptionTranslationResult longPartial = dualPresenter.UpdateTranslation(
+            new CaptionTranslationUpdate(1, "xxxx yyyy zzzz wwww vvvv", IsFinal: false));
+        Assert.Equal(CaptionTranslationDisposition.Displayed, longPartial.Disposition);
+        Assert.False(longPartial.Snapshot.TranslationLines[0].IsEmpty);
+
+        CaptionTranslationResult shortPartial = dualPresenter.UpdateTranslation(
+            new CaptionTranslationUpdate(1, "xin chao", IsFinal: false));
+        Assert.Equal(CaptionTranslationDisposition.Displayed, shortPartial.Disposition);
+        Assert.Equal("xin chao", shortPartial.Snapshot.TranslationLines[0].Text);
+    }
+
+    [Fact]
+    public void Late_timer_deadline_during_update_raises_snapshot_changed_for_expiry_and_scroll()
+    {
+        // Case 1: Expiry due before timer fires, caller invokes UpdateTranslation which returns HistoryOnly.
+        var deferredClock = new DeferredTimerTimeProvider();
+        using var expiryPresenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Dual, CellsPerLine = 30, TargetLanguage = "vi" },
+            deferredClock);
+
+        CaptionPresentationSnapshot? lastEvent = null;
+        expiryPresenter.SnapshotChanged += (_, snapshot) => lastEvent = snapshot;
+
+        expiryPresenter.ApplyFinal(new CaptionFinalUpdate(1, "Hello", TimeSpan.Zero, TimeSpan.FromMilliseconds(500), "en"));
+        Assert.NotNull(lastEvent);
+        Assert.True(lastEvent.HasVisibleText);
+
+        deferredClock.AdvanceWithoutFiringTimers(TimeSpan.FromSeconds(3));
+        CaptionTranslationResult late = expiryPresenter.UpdateTranslation(
+            new CaptionTranslationUpdate(1, "Xin chào", IsFinal: true));
+
+        Assert.Equal(CaptionTranslationDisposition.HistoryOnly, late.Disposition);
+        Assert.False(expiryPresenter.CurrentSnapshot.HasVisibleText);
+        Assert.NotNull(lastEvent);
+        Assert.False(lastEvent.HasVisibleText);
+        Assert.Equal(CaptionTrackTransition.Expired, lastEvent.SourceTransition);
+        Assert.Equal(expiryPresenter.CurrentSnapshot.SequenceNumber, lastEvent.SequenceNumber);
+
+        deferredClock.FireDueTimers();
+        Assert.Equal(0, deferredClock.ActiveTimers);
+
+        // Case 2: Scroll due before timer fires, caller sends a duplicate partial.
+        var scrollClock = new DeferredTimerTimeProvider();
+        using var scrollPresenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Source, CellsPerLine = 12, TargetLanguage = "vi" },
+            scrollClock);
+
+        CaptionPresentationSnapshot? lastScrollEvent = null;
+        scrollPresenter.SnapshotChanged += (_, snapshot) => lastScrollEvent = snapshot;
+
+        scrollPresenter.ApplyFinal(new CaptionFinalUpdate(1, "alpha beta", TimeSpan.Zero, TimeSpan.FromMilliseconds(200), "en"));
+        scrollClock.AdvanceWithoutFiringTimers(TimeSpan.FromMilliseconds(100));
+        var partial = new CaptionPartialUpdate(2, "gamma delta", "epsilon zeta", "en");
+        scrollPresenter.UpdatePartial(partial);
+
+        scrollClock.AdvanceWithoutFiringTimers(TimeSpan.FromMilliseconds(1_150));
+        scrollPresenter.UpdatePartial(partial);
+
+        Assert.NotNull(lastScrollEvent);
+        Assert.Equal(scrollPresenter.CurrentSnapshot.SequenceNumber, lastScrollEvent.SequenceNumber);
+        Assert.Equal(scrollPresenter.CurrentSnapshot.SourceLines, lastScrollEvent.SourceLines);
+        Assert.NotEqual("alpha beta", lastScrollEvent.SourceLines[0].Text);
+    }
+
+    [Fact]
+    public void Out_of_order_translation_does_not_reflow_placed_lines_and_reports_honest_disposition()
+    {
+        // Multi-line case from review repro: seg 2 occupies multiple lines, then seg 1 arrives out of order.
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Dual, CellsPerLine = 12, TargetLanguage = "vi" },
+            clock);
+
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, "one", TimeSpan.Zero, TimeSpan.FromMilliseconds(400), "en"));
+        presenter.ApplyFinal(new CaptionFinalUpdate(2, "two", TimeSpan.FromMilliseconds(400), TimeSpan.FromMilliseconds(800), "en"));
+
+        CaptionTranslationResult seg2 = presenter.UpdateTranslation(
+            new CaptionTranslationUpdate(2, "xxxx yyyy zzzz wwww vvvv", IsFinal: true));
+        Assert.Equal(CaptionTranslationDisposition.Displayed, seg2.Disposition);
+
+        clock.Advance(TimeSpan.FromMilliseconds(1_300));
+        CaptionLine before0 = presenter.CurrentSnapshot.TranslationLines[0];
+        CaptionLine before1 = presenter.CurrentSnapshot.TranslationLines[1];
+        Assert.Equal("zzzz wwww", before0.Text);
+        Assert.Equal("vvvv", before1.Text);
+
+        CaptionTranslationResult seg1 = presenter.UpdateTranslation(
+            new CaptionTranslationUpdate(1, "mot", IsFinal: true));
+
+        Assert.Equal(CaptionTranslationDisposition.HistoryOnly, seg1.Disposition);
+        Assert.Equal(before0, seg1.Snapshot.TranslationLines[0]);
+        Assert.Equal(before1, seg1.Snapshot.TranslationLines[1]);
+
+        // Single-line overflow case: prepending seg 1 would push seg 2 onto line 2 (reflow), so must go to HistoryOnly.
+        using var singleLinePresenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Dual, CellsPerLine = 15, TargetLanguage = "vi" },
+            clock);
+
+        singleLinePresenter.ApplyFinal(new CaptionFinalUpdate(1, "Hello.", TimeSpan.Zero, TimeSpan.FromMilliseconds(400), "en"));
+        singleLinePresenter.ApplyFinal(new CaptionFinalUpdate(2, "Welcome.", TimeSpan.FromMilliseconds(400), TimeSpan.FromMilliseconds(800), "en"));
+        CaptionTranslationResult placed2 = singleLinePresenter.UpdateTranslation(
+            new CaptionTranslationUpdate(2, "Chào mừng.", IsFinal: true));
+        Assert.Equal(CaptionTranslationDisposition.Displayed, placed2.Disposition);
+
+        CaptionTranslationResult late1 = singleLinePresenter.UpdateTranslation(
+            new CaptionTranslationUpdate(1, "Xin chào.", IsFinal: true));
+        Assert.Equal(CaptionTranslationDisposition.HistoryOnly, late1.Disposition);
+        Assert.Equal("Chào mừng.", late1.Snapshot.TranslationLines[0].Text);
+        Assert.True(late1.Snapshot.TranslationLines[1].IsEmpty);
+    }
+
+    [Fact]
+    public void Minimum_display_hold_fills_slot_two_without_freezing_or_skipping_lines()
+    {
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Source, CellsPerLine = 12, TargetLanguage = "vi" },
+            clock);
+
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, "one two", TimeSpan.Zero, TimeSpan.FromMilliseconds(200), "en"));
+        Assert.Equal("one two", presenter.CurrentSnapshot.SourceLines[0].Text);
+        Assert.True(presenter.CurrentSnapshot.SourceLines[1].IsEmpty);
+
+        // At 100 ms, slot 0 ("one two") is still within 1.2 s hold, but slot 1 must fill immediately.
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        presenter.UpdatePartial(new CaptionPartialUpdate(2, "three four five", "six", "en"));
+        Assert.Equal("one two", presenter.CurrentSnapshot.SourceLines[0].Text);
+        Assert.Equal("three four", presenter.CurrentSnapshot.SourceLines[1].Text);
+
+        // Further partials during the hold must keep slot 0 and slot 1 populated without freezing slot 1 empty.
+        for (int i = 0; i < 5; i++)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(200));
+            presenter.UpdatePartial(new CaptionPartialUpdate(2, "three four five six seven", $"eight{i}", "en"));
+            Assert.Equal("one two", presenter.CurrentSnapshot.SourceLines[0].Text);
+            Assert.Equal("three four", presenter.CurrentSnapshot.SourceLines[1].Text);
+        }
+
+        // At 1.2 s (100 ms later), slot 0 evicts by 1 line: "three four" moves to slot 0 and is NEVER skipped.
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        Assert.Equal(CaptionTrackTransition.LineScrolled, presenter.CurrentSnapshot.SourceTransition);
+        Assert.Equal(1, presenter.CurrentSnapshot.SourceScrollDelta);
+        Assert.Equal("three four", presenter.CurrentSnapshot.SourceLines[0].Text);
+        Assert.Equal("five six", presenter.CurrentSnapshot.SourceLines[1].Text);
+
+        // "three four" appeared at t=100 ms, so it meets 1.2 s at t=1300 ms (+100 ms).
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        Assert.Equal(CaptionTrackTransition.LineScrolled, presenter.CurrentSnapshot.SourceTransition);
+        Assert.Equal("five six", presenter.CurrentSnapshot.SourceLines[0].Text);
+        Assert.Equal("seven eight4", presenter.CurrentSnapshot.SourceLines[1].Text);
+    }
+
+    [Fact]
+    public void Mode_switch_re_derives_expiry_from_active_mode_character_count()
+    {
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Dual, CellsPerLine = 200, TargetLanguage = "vi" },
+            clock);
+
+        DateTimeOffset t0 = clock.GetUtcNow();
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, "Hello", TimeSpan.Zero, TimeSpan.FromMilliseconds(500), "en"));
+        presenter.UpdateTranslation(new CaptionTranslationUpdate(1, new string('a', 100), IsFinal: true));
+
+        Assert.Equal(t0 + TimeSpan.FromSeconds(6), presenter.CurrentSnapshot.ExpiresAtUtc);
+
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        CaptionPresentationSnapshot sourceMode = presenter.SetMode(CaptionMode.Source);
+        Assert.Equal(t0 + TimeSpan.FromMilliseconds(2_500), sourceMode.ExpiresAtUtc);
+
+        CaptionPresentationSnapshot dualAgain = presenter.SetMode(CaptionMode.Dual);
+        Assert.Equal(t0 + TimeSpan.FromSeconds(6), dualAgain.ExpiresAtUtc);
+    }
+
+    private sealed class DeferredTimerTimeProvider : TimeProvider
+    {
+        private readonly Lock _gate = new();
+        private readonly List<DeferredTimer> _timers = [];
+        private DateTimeOffset _now = new(2026, 12, 4, 0, 0, 0, TimeSpan.Zero);
+
+        public int ActiveTimers
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _timers.Count(t => t.DueAt is not null);
+                }
+            }
+        }
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            lock (_gate)
+            {
+                return _now;
+            }
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new DeferredTimer(this, callback, state);
+            lock (_gate)
+            {
+                _timers.Add(timer);
+            }
+
+            timer.Change(dueTime, period);
+            return timer;
+        }
+
+        public void AdvanceWithoutFiringTimers(TimeSpan duration)
+        {
+            lock (_gate)
+            {
+                _now += duration;
+            }
+        }
+
+        public void FireDueTimers()
+        {
+            while (true)
+            {
+                DeferredTimer? due;
+                lock (_gate)
+                {
+                    due = _timers.Where(t => t.DueAt <= _now).MinBy(t => t.DueAt);
+                    if (due is null)
+                    {
+                        return;
+                    }
+
+                    due.DueAt = null;
+                }
+
+                due.Fire();
+            }
+        }
+
+        private sealed class DeferredTimer(DeferredTimerTimeProvider owner, TimerCallback callback, object? state) : ITimer
+        {
+            public DateTimeOffset? DueAt { get; set; }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                lock (owner._gate)
+                {
+                    DueAt = dueTime == Timeout.InfiniteTimeSpan ? null : owner._now + dueTime;
+                }
+
+                return true;
+            }
+
+            public void Fire() => callback(state);
+
+            public void Dispose()
+            {
+                lock (owner._gate)
+                {
+                    DueAt = null;
+                    owner._timers.Remove(this);
+                }
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
+    }
+
     private static void AssertSlotCounts(
         CaptionPresentationSnapshot snapshot,
         int expectedSourceSlots,
