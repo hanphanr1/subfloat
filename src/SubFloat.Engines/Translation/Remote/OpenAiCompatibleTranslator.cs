@@ -36,6 +36,7 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
     private static readonly MediaTypeHeaderValue JsonUtf8MediaType = new("application/json", "utf-8");
 
     private readonly HttpClient _httpClient;
+    private readonly CancellationTokenSource _disposeCts;
     private readonly OpenAiCompatibleTranslatorOptions _options;
     private readonly ISecretStore? _secretStore;
     private readonly TimeProvider _timeProvider;
@@ -62,6 +63,7 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
         {
             Timeout = Timeout.InfiniteTimeSpan,
         };
+        _disposeCts = new CancellationTokenSource();
         Capabilities = new TranslatorCapabilities(
             TranslatorKind.Remote,
             canAffordPartials: true,
@@ -205,8 +207,22 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
             return;
         }
 
-        // Cancels in-flight requests; they surface as ObjectDisposedException (see ThrowIfDisposed).
-        _httpClient.Dispose();
+        // Cancels in-flight requests and retry backoffs; they surface as ObjectDisposedException (see ThrowIfDisposed).
+        try
+        {
+            _disposeCts.Cancel();
+        }
+        finally
+        {
+            try
+            {
+                _httpClient.Dispose();
+            }
+            finally
+            {
+                _disposeCts.Dispose();
+            }
+        }
     }
 
     public override string ToString() =>
@@ -252,6 +268,7 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
         // inside the per-attempt timeout; there is no separate pre-check lookup that could hang or disagree.
         for (int attempt = 0; attempt <= maxRetries; attempt++)
         {
+            ThrowIfDisposed();
             cancellationToken.ThrowIfCancellationRequested();
 
             EmitLog(
@@ -261,7 +278,7 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
 
             TimeSpan? retryDelay = null;
             using (var timeoutCts = new CancellationTokenSource(_options.RequestTimeout, _timeProvider))
-            using (var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token))
+            using (CancellationTokenSource attemptCts = CreateLinkedCts(cancellationToken, timeoutCts.Token))
             using (HttpRequestMessage httpRequest = CreateHttpRequest(payloadBytes, authorization))
             {
                 HttpResponseMessage response;
@@ -425,7 +442,7 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
 
             if (retryDelay is { } delay && delay > TimeSpan.Zero)
             {
-                await Task.Delay(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
+                await DelayForRetryAsync(delay, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -549,6 +566,41 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
             UriComponents.SchemeAndServer,
             UriFormat.Unescaped,
             StringComparison.OrdinalIgnoreCase) != 0;
+    }
+
+    private CancellationTokenSource CreateLinkedCts(
+        CancellationToken callerToken,
+        CancellationToken timeoutToken = default)
+    {
+        try
+        {
+            return timeoutToken.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(callerToken, timeoutToken, _disposeCts.Token)
+                : CancellationTokenSource.CreateLinkedTokenSource(callerToken, _disposeCts.Token);
+        }
+        catch (ObjectDisposedException)
+        {
+            ThrowIfDisposed();
+            throw;
+        }
+    }
+
+    private async Task DelayForRetryAsync(TimeSpan delay, CancellationToken cancellationToken)
+    {
+        using CancellationTokenSource delayCts = CreateLinkedCts(cancellationToken);
+        try
+        {
+            await Task.Delay(delay, _timeProvider, delayCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            ThrowIfDisposed();
+            throw;
+        }
     }
 
     private void ThrowIfDisposed() =>
