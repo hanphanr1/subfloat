@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+using System.Collections.Frozen;
 using System.Text;
 using SubFloat.Core.Audio;
 using SubFloat.Core.Languages;
@@ -12,25 +12,37 @@ namespace SubFloat.Engines.Transcription;
 /// <para>
 /// Resource and concurrency guarantees:
 /// <list type="bullet">
-/// <item>Lazy-loads the native ggml model on demand (or on explicit <see cref="LoadAsync(CancellationToken)"/>) and releases all native handles on <see cref="UnloadAsync"/> / <see cref="DisposeAsync"/>.</item>
+/// <item>Lazy-loads the native ggml model on demand (or on explicit <see cref="LoadAsync(CancellationToken)"/>) and releases all native handles on <see cref="UnloadAsync(bool, CancellationToken)"/> / <see cref="DisposeAsync"/>.</item>
 /// <item>Serialises every load, unload, and decode through a single <see cref="SemaphoreSlim"/> gate so concurrent calls on one instance never race on native state.</item>
 /// <item>Runs with <c>WithNoContext()</c> on every decode so segments never inherit hidden cross-segment state; only an explicit <see cref="TranscriptionOptions.Prompt"/> is passed.</item>
 /// <item>Passes caller <see cref="ReadOnlyMemory{T}"/> directly to Whisper.net with zero audio-buffer copy and creates no background polling timers.</item>
+/// <item>UI callers must use <see cref="DisposeAsync"/> and <see cref="UnloadAsync(bool, CancellationToken)"/> rather than synchronous <see cref="Dispose"/> / <see cref="Unload"/>, which block until an active native decode returns.</item>
 /// </list>
 /// </para>
 /// </summary>
 public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDisposable
 {
-    // Standard ggml Whisper file magic: "lmgg" (0x67676d6c little-endian) + 11 int32 hparams = 48 bytes minimum.
-    private const uint GgmlMagicLittleEndian = 0x67676d6c;
-    private const int MinimumModelHeaderBytes = 48;
-    private const int MaxReasonableMelDimension = 4_096;
-    private const int MaxReasonableVocabCount = 200_000;
-    private const int MaxReasonableTokenBytes = 4_096;
+    // Exact ISO-639 decoder language codes supported by whisper.cpp (IDs 0..99, including yue in v3).
+    private static readonly FrozenSet<string> SupportedWhisperLanguages = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr",
+        "pl", "ca", "nl", "ar", "sv", "it", "id", "hi", "fi", "vi",
+        "he", "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no",
+        "th", "ur", "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk",
+        "te", "fa", "lv", "bn", "sr", "az", "sl", "kn", "et", "mk",
+        "br", "eu", "is", "hy", "ne", "mn", "bs", "kk", "sq", "sw",
+        "gl", "mr", "pa", "si", "km", "sn", "yo", "so", "af", "oc",
+        "ka", "be", "tg", "sd", "gu", "am", "yi", "lo", "uz", "fo",
+        "ht", "ps", "tk", "nn", "mt", "sa", "lb", "my", "bo", "tl",
+        "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su", "yue",
+    }.ToFrozenSet(StringComparer.Ordinal);
 
     private readonly WhisperTranscriberOptions _options;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly CancellationTokenSource _disposeCts = new();
+    private readonly Lock _activeDecodeLock = new();
+    private CancellationTokenSource? _activeDecodeCts;
+    private int _pendingUnloadCancels;
     private WhisperFactory? _factory;
     private string? _loadedModelPath;
     private int _disposed;
@@ -48,6 +60,23 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
     public string? LoadedModelPath => Volatile.Read(ref _loadedModelPath);
 
     private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    /// <summary>
+    /// Structurally validates a Whisper GGML model file (magic, bounded &amp; cross-checked hyperparameters,
+    /// mel filter dimensions, vocabulary table, and every tensor header/payload through exact EOF)
+    /// without invoking native <c>whisper_init</c>.
+    /// </summary>
+    public static void ValidateModelFile(string modelPath)
+    {
+        if (string.IsNullOrWhiteSpace(modelPath))
+        {
+            throw new WhisperTranscriptionException(
+                WhisperTranscriptionErrorKind.InvalidConfiguration,
+                "Model path must not be empty.");
+        }
+
+        WhisperGgmlValidator.ValidateFile(Path.GetFullPath(modelPath.Trim()));
+    }
 
     /// <summary>Loads the configured <see cref="WhisperTranscriberOptions.ModelPath"/> into native memory.</summary>
     public Task LoadAsync(CancellationToken cancellationToken = default)
@@ -94,8 +123,17 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
         }
     }
 
-    /// <summary>Releases the loaded native Whisper model handle, returning its memory to the OS.</summary>
-    public async Task UnloadAsync(CancellationToken cancellationToken = default)
+    /// <summary>Releases the loaded native Whisper model handle after any active decode finishes.</summary>
+    public Task UnloadAsync(CancellationToken cancellationToken = default)
+        => UnloadAsync(cancelInFlight: false, cancellationToken);
+
+    /// <summary>
+    /// Releases the loaded native Whisper model handle, returning its memory to the OS.
+    /// When <paramref name="cancelInFlight"/> is <see langword="true"/>, signals cancellation to any active decode
+    /// before waiting to acquire the serialisation gate so switching subtitles off stops decoding as soon as native
+    /// execution reaches a cancellation point.
+    /// </summary>
+    public async Task UnloadAsync(bool cancelInFlight, CancellationToken cancellationToken = default)
     {
         if (IsDisposed)
         {
@@ -112,29 +150,49 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
             return;
         }
 
-        using (linkedCts)
+        if (cancelInFlight)
         {
-            try
-            {
-                await AcquireGateAsync(cancellationToken, linkedCts.Token).ConfigureAwait(false);
-            }
-            catch (ObjectDisposedException)
-            {
-                return;
-            }
+            Interlocked.Increment(ref _pendingUnloadCancels);
+            TryCancelActiveDecode();
+        }
 
-            try
+        try
+        {
+            using (linkedCts)
             {
-                UnloadModelLocked();
+                try
+                {
+                    await AcquireGateAsync(cancellationToken, linkedCts.Token).ConfigureAwait(false);
+                }
+                catch (ObjectDisposedException)
+                {
+                    return;
+                }
+
+                try
+                {
+                    UnloadModelLocked();
+                }
+                finally
+                {
+                    _gate.Release();
+                }
             }
-            finally
+        }
+        finally
+        {
+            if (cancelInFlight)
             {
-                _gate.Release();
+                Interlocked.Decrement(ref _pendingUnloadCancels);
             }
         }
     }
 
-    /// <summary>Synchronously releases the loaded native Whisper model handle.</summary>
+    /// <summary>
+    /// Synchronously releases the loaded native Whisper model handle.
+    /// UI threads must call <see cref="UnloadAsync(bool, CancellationToken)"/> instead because this method blocks
+    /// until any in-flight native decode completes.
+    /// </summary>
     public void Unload()
     {
         if (IsDisposed)
@@ -218,7 +276,11 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Synchronously cancels any active decode and disposes the loaded native Whisper handle.
+    /// UI threads must call <see cref="DisposeAsync"/> instead because this method blocks the calling thread
+    /// until an in-flight native decode (up to one encoder pass) returns.
+    /// </summary>
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -265,7 +327,8 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
     }
 
     /// <summary>
-    /// Normalises a caller language code to Whisper's two-letter decoder code, or <see langword="null"/> for auto-detection.
+    /// Normalises a caller language code to Whisper's decoder language code, or <see langword="null"/> for auto-detection.
+    /// Rejects unknown language codes with <see cref="WhisperTranscriptionErrorKind.InvalidConfiguration"/>.
     /// </summary>
     public static string? NormalizeLanguageCode(string? language)
     {
@@ -280,6 +343,19 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
             return null;
         }
 
+        string? normalized = TryNormalizeKnownLanguageCode(trimmed);
+        if (normalized is null)
+        {
+            throw new WhisperTranscriptionException(
+                WhisperTranscriptionErrorKind.InvalidConfiguration,
+                $"Unsupported Whisper language code '{trimmed}'.");
+        }
+
+        return normalized;
+    }
+
+    private static string? TryNormalizeKnownLanguageCode(string trimmed)
+    {
         LanguageInfo? known = LanguageCatalog.FindByCode(trimmed);
         if (known is not null)
         {
@@ -288,13 +364,19 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
 
         int separator = trimmed.IndexOfAny(['-', '_']);
         string primary = separator > 0 ? trimmed[..separator] : trimmed;
-        if (string.IsNullOrWhiteSpace(primary) || string.Equals(primary, "auto", StringComparison.OrdinalIgnoreCase))
+        if (string.IsNullOrWhiteSpace(primary))
         {
             return null;
         }
 
         LanguageInfo? primaryKnown = LanguageCatalog.FindByCode(primary);
-        return primaryKnown is not null ? primaryKnown.DecoderCode : primary.ToLowerInvariant();
+        if (primaryKnown is not null)
+        {
+            return primaryKnown.DecoderCode;
+        }
+
+        string lowered = primary.ToLowerInvariant();
+        return SupportedWhisperLanguages.Contains(lowered) ? lowered : null;
     }
 
     private static StringComparison PathComparison =>
@@ -359,14 +441,14 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
                 () =>
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    ValidateModelFileHeader(fullPath);
+                    WhisperGgmlValidator.ValidateFile(fullPath);
 
                     WhisperFactory created = WhisperFactory.FromPath(fullPath, factoryOptions);
                     try
                     {
-                        // Whisper.net initializes and validates the native context/state when building a processor,
-                        // throwing WhisperModelLoadException if whisper_init_from_file_with_params returned NULL.
-                        using WhisperProcessor probe = created.CreateBuilder().WithThreads(1).Build();
+                        // WhisperFactory.CreateBuilder() validates that the native whisper_context pointer is non-null
+                        // and throws WhisperModelLoadException if whisper_init_from_file_with_params returned NULL.
+                        _ = created.CreateBuilder();
                         if (cancellationToken.IsCancellationRequested)
                         {
                             created.Dispose();
@@ -448,207 +530,15 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
                 ex);
         }
 
-        _factory = factory;
-        _loadedModelPath = fullPath;
+        Volatile.Write(ref _factory, factory);
+        Volatile.Write(ref _loadedModelPath, fullPath);
     }
-
-    private static void ValidateModelFileHeader(string fullPath)
-    {
-        if (!File.Exists(fullPath))
-        {
-            throw new WhisperTranscriptionException(
-                WhisperTranscriptionErrorKind.ModelNotFound,
-                "Whisper model file was not found.",
-                fullPath);
-        }
-
-        try
-        {
-            using var fileStream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 8192);
-            ValidateGgmlStreamStructure(fileStream, fullPath);
-        }
-        catch (WhisperTranscriptionException)
-        {
-            throw;
-        }
-        catch (FileNotFoundException ex)
-        {
-            throw new WhisperTranscriptionException(
-                WhisperTranscriptionErrorKind.ModelNotFound,
-                "Whisper model file was not found.",
-                fullPath,
-                ex);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or EndOfStreamException)
-        {
-            throw new WhisperTranscriptionException(
-                WhisperTranscriptionErrorKind.ModelLoadFailed,
-                "Whisper model file could not be read or is truncated.",
-                fullPath,
-                ex);
-        }
-    }
-
-    private static void ValidateGgmlStreamStructure(FileStream stream, string fullPath)
-    {
-        long fileLength = stream.Length;
-        if (fileLength < MinimumModelHeaderBytes)
-        {
-            throw new WhisperTranscriptionException(
-                WhisperTranscriptionErrorKind.ModelLoadFailed,
-                $"Whisper model file is truncated ({fileLength} bytes; expected at least {MinimumModelHeaderBytes} bytes).",
-                fullPath);
-        }
-
-        Span<byte> header = stackalloc byte[MinimumModelHeaderBytes];
-        stream.ReadExactly(header);
-        uint magic = BinaryPrimitives.ReadUInt32LittleEndian(header[..4]);
-        if (magic != GgmlMagicLittleEndian)
-        {
-            throw new WhisperTranscriptionException(
-                WhisperTranscriptionErrorKind.ModelLoadFailed,
-                "Whisper model file does not have a valid GGML header.",
-                fullPath);
-        }
-
-        // Whisper GGML header: 10 positive int32 model dimensions (n_vocab..n_mels) followed by non-negative ftype.
-        for (int i = 0; i < 10; i++)
-        {
-            int dim = BinaryPrimitives.ReadInt32LittleEndian(header.Slice(4 + (i * 4), 4));
-            if (dim <= 0)
-            {
-                throw new WhisperTranscriptionException(
-                    WhisperTranscriptionErrorKind.ModelLoadFailed,
-                    "Whisper model file header contains invalid model dimensions.",
-                    fullPath);
-            }
-        }
-
-        int ftype = BinaryPrimitives.ReadInt32LittleEndian(header.Slice(44, 4));
-        if (ftype < 0)
-        {
-            throw new WhisperTranscriptionException(
-                WhisperTranscriptionErrorKind.ModelLoadFailed,
-                "Whisper model file header contains an invalid tensor type.",
-                fullPath);
-        }
-
-        // Mel filter bank: int32 n_mel, int32 n_fft, followed by n_mel * n_fft float32 weights.
-        Span<byte> pair = stackalloc byte[8];
-        if (!TryReadExactly(stream, pair))
-        {
-            throw TruncatedModelException(fullPath, "file ended inside mel filter header");
-        }
-
-        int nMel = BinaryPrimitives.ReadInt32LittleEndian(pair[..4]);
-        int nFft = BinaryPrimitives.ReadInt32LittleEndian(pair[4..8]);
-        if (nMel <= 0 || nMel > MaxReasonableMelDimension || nFft <= 0 || nFft > MaxReasonableMelDimension)
-        {
-            throw new WhisperTranscriptionException(
-                WhisperTranscriptionErrorKind.ModelLoadFailed,
-                "Whisper model file contains invalid mel filter dimensions.",
-                fullPath);
-        }
-
-        long melFilterBytes = (long)nMel * nFft * sizeof(float);
-        if (stream.Position + melFilterBytes > fileLength)
-        {
-            throw TruncatedModelException(fullPath, "file ended inside mel filter table");
-        }
-
-        stream.Seek(melFilterBytes, SeekOrigin.Current);
-
-        // Vocabulary table: int32 n_vocab followed by n_vocab length-prefixed UTF-8 entries.
-        // Note: whisper.cpp allows 0-tensor files as "empty model for testing"; validating that
-        // the vocab completes and at least one tensor header follows prevents silent acceptance of
-        // files truncated before tensor weights begin.
-        Span<byte> intBuf = stackalloc byte[4];
-        if (!TryReadExactly(stream, intBuf))
-        {
-            throw TruncatedModelException(fullPath, "file ended before vocabulary table");
-        }
-
-        int vocabCount = BinaryPrimitives.ReadInt32LittleEndian(intBuf);
-        if (vocabCount <= 0 || vocabCount > MaxReasonableVocabCount)
-        {
-            throw new WhisperTranscriptionException(
-                WhisperTranscriptionErrorKind.ModelLoadFailed,
-                "Whisper model file contains an invalid vocabulary size.",
-                fullPath);
-        }
-
-        for (int i = 0; i < vocabCount; i++)
-        {
-            if (!TryReadExactly(stream, intBuf))
-            {
-                throw TruncatedModelException(fullPath, "file ended inside vocabulary table");
-            }
-
-            int tokenLen = BinaryPrimitives.ReadInt32LittleEndian(intBuf);
-            if (tokenLen < 0 || tokenLen > MaxReasonableTokenBytes || stream.Position + tokenLen > fileLength)
-            {
-                throw TruncatedModelException(fullPath, "file ended inside vocabulary entry");
-            }
-
-            if (tokenLen > 0)
-            {
-                stream.Seek(tokenLen, SeekOrigin.Current);
-            }
-        }
-
-        // First tensor header: int32 n_dims (1..4), int32 name_len (1..256), int32 tensor_ftype (>= 0), plus dims + name + data.
-        Span<byte> tensorHeader = stackalloc byte[12];
-        if (!TryReadExactly(stream, tensorHeader))
-        {
-            throw TruncatedModelException(fullPath, "file contains no tensor weights");
-        }
-
-        int nDims = BinaryPrimitives.ReadInt32LittleEndian(tensorHeader[..4]);
-        int nameLen = BinaryPrimitives.ReadInt32LittleEndian(tensorHeader[4..8]);
-        int tensorType = BinaryPrimitives.ReadInt32LittleEndian(tensorHeader[8..12]);
-        if (nDims < 1 || nDims > 4 || nameLen <= 0 || nameLen > 256 || tensorType < 0)
-        {
-            throw new WhisperTranscriptionException(
-                WhisperTranscriptionErrorKind.ModelLoadFailed,
-                "Whisper model file contains a malformed tensor header.",
-                fullPath);
-        }
-
-        long minFirstTensorMetaBytes = ((long)nDims * sizeof(int)) + nameLen + 1;
-        if (stream.Position + minFirstTensorMetaBytes > fileLength)
-        {
-            throw TruncatedModelException(fullPath, "file ended inside first tensor");
-        }
-    }
-
-    private static bool TryReadExactly(Stream stream, Span<byte> destination)
-    {
-        int totalRead = 0;
-        while (totalRead < destination.Length)
-        {
-            int read = stream.Read(destination[totalRead..]);
-            if (read == 0)
-            {
-                return false;
-            }
-
-            totalRead += read;
-        }
-
-        return true;
-    }
-
-    private static WhisperTranscriptionException TruncatedModelException(string fullPath, string detail)
-        => new(
-            WhisperTranscriptionErrorKind.ModelLoadFailed,
-            $"Whisper model file is truncated ({detail}).",
-            fullPath);
 
     private void UnloadModelLocked()
     {
-        WhisperFactory? factory = _factory;
-        _factory = null;
-        _loadedModelPath = null;
+        WhisperFactory? factory = Volatile.Read(ref _factory);
+        Volatile.Write(ref _factory, null);
+        Volatile.Write(ref _loadedModelPath, null);
         factory?.Dispose();
     }
 
@@ -660,19 +550,33 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
         CancellationToken callerToken,
         CancellationToken linkedToken)
     {
-        WhisperProcessor processor = BuildProcessor(factory, samples.Length, options, normalizedLanguage);
+        using var decodeCts = CancellationTokenSource.CreateLinkedTokenSource(linkedToken);
+        lock (_activeDecodeLock)
+        {
+            _activeDecodeCts = decodeCts;
+        }
+
+        if (Volatile.Read(ref _pendingUnloadCancels) > 0)
+        {
+            decodeCts.Cancel();
+        }
+
+        WhisperProcessor? processor = null;
         try
         {
+            decodeCts.Token.ThrowIfCancellationRequested();
+            processor = BuildProcessor(factory, samples.Length, options, normalizedLanguage);
+
             var textBuilder = new StringBuilder();
             string? detectedLanguage = normalizedLanguage;
 
-            await foreach (SegmentData segment in processor.ProcessAsync(samples, linkedToken).ConfigureAwait(false))
+            await foreach (SegmentData segment in processor.ProcessAsync(samples, decodeCts.Token).ConfigureAwait(false))
             {
-                linkedToken.ThrowIfCancellationRequested();
+                decodeCts.Token.ThrowIfCancellationRequested();
 
                 if (!string.IsNullOrWhiteSpace(segment.Language))
                 {
-                    detectedLanguage = NormalizeLanguageCode(segment.Language) ?? detectedLanguage;
+                    detectedLanguage = TryNormalizeKnownLanguageCode(segment.Language.Trim()) ?? detectedLanguage;
                 }
 
                 if (_options.FilterNoSpeechSegments
@@ -723,7 +627,18 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
         }
         finally
         {
-            await processor.DisposeAsync().ConfigureAwait(false);
+            lock (_activeDecodeLock)
+            {
+                if (ReferenceEquals(_activeDecodeCts, decodeCts))
+                {
+                    _activeDecodeCts = null;
+                }
+            }
+
+            if (processor is not null)
+            {
+                await processor.DisposeAsync().ConfigureAwait(false);
+            }
         }
     }
 
@@ -885,6 +800,28 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
         }
 
         builder.Append(trimmed);
+    }
+
+    private void TryCancelActiveDecode()
+    {
+        CancellationTokenSource? active;
+        lock (_activeDecodeLock)
+        {
+            active = _activeDecodeCts;
+        }
+
+        if (active is null)
+        {
+            return;
+        }
+
+        try
+        {
+            active.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     private void TryCancelDisposeCts()

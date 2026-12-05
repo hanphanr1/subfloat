@@ -8,7 +8,11 @@ public sealed record WhisperTranscriberOptions
     /// <summary>Optional path to a ggml Whisper model file used for lazy or default <see cref="WhisperTranscriber.LoadAsync(CancellationToken)"/>.</summary>
     public string? ModelPath { get; init; }
 
-    /// <summary>CPU thread count for encoding and decoding. Defaults to <see cref="Environment.ProcessorCount"/>.</summary>
+    /// <summary>
+    /// CPU thread count for encoding and decoding.
+    /// Defaults to <c>Math.Clamp(Environment.ProcessorCount / 2, 1, 4)</c> to keep CPU load bounded
+    /// and leave cores available for translation and UI rendering (SPEC §4.6).
+    /// </summary>
     public int? Threads { get; init; }
 
     /// <summary>Enables GPU acceleration in Whisper.net. Defaults to <see langword="false"/> (CPU-first).</summary>
@@ -73,7 +77,7 @@ public sealed record WhisperTranscriberOptions
     public bool EnableTokenTimestamps { get; init; }
 
     public int ResolveEffectiveThreads()
-        => Threads ?? Math.Max(1, Environment.ProcessorCount);
+        => Threads ?? Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
 
     public void Validate()
     {
