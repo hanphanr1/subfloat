@@ -1,0 +1,68 @@
+using SubFloat.Core.Catalog;
+using SubFloat.Core.Settings;
+using SubFloat.Core.Translation.Primitives;
+using SubFloat.Engines.Translation.Local;
+using SubFloat.Engines.Translation.Remote;
+
+namespace SubFloat.App.Features.Controller.Runtime;
+
+/// <summary>
+/// The on-device Opus-MT translator (packs from the model store, preloaded when the spoken language is known) and the
+/// optional OpenAI-compatible API translator (only reached when the settings carry an endpoint and consent; its key is
+/// read from the secret store when one is registered).
+/// </summary>
+public sealed class EngineTranslatorFactory(ModelStore store, ISecretStore? secrets = null, TimeProvider? time = null) : ITranslatorFactory
+{
+    private readonly ModelStore store = store ?? throw new ArgumentNullException(nameof(store));
+
+    public async Task<LoadedTranslator> LoadAsync(
+        TranslatorKind kind, AppSettings settings, string? sourceLanguage, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        if (kind == TranslatorKind.Remote)
+        {
+            TranslationEndpoint endpoint = settings.Translation.Endpoint;
+            OpenAiCompatibleTranslator remote;
+            try
+            {
+                remote = new OpenAiCompatibleTranslator(new OpenAiCompatibleTranslatorOptions(endpoint.BaseUrl, endpoint.Model), secrets, time);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new ControllerIssueException(AppIssueCode.EndpointUnreachable, "The endpoint settings are not usable.", ex);
+            }
+
+            return new LoadedTranslator(remote, () =>
+            {
+                remote.Dispose();
+                return ValueTask.CompletedTask;
+            });
+        }
+
+        var local = new OpusMtTranslator(new OpusMtTranslatorOptions(store.RootDirectory));
+        try
+        {
+            if (sourceLanguage is not null)
+            {
+                await local.LoadAsync(sourceLanguage, settings.Languages.Target, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            await local.DisposeAsync().ConfigureAwait(false);
+            if (ex is OpusMtException { Kind: OpusMtErrorKind.PackMissing })
+            {
+                throw new ControllerIssueException(AppIssueCode.TranslationModelMissing, "A translation pack is missing.", ex);
+            }
+
+            if (ex is OpusMtException)
+            {
+                throw new ControllerIssueException(AppIssueCode.TranslationFailed, "The translator could not load.", ex);
+            }
+
+            throw;
+        }
+
+        return new LoadedTranslator(local, () => local.DisposeAsync());
+    }
+}
