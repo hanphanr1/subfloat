@@ -53,6 +53,21 @@ public sealed class BoundaryDedupTests
     }
 
     [Theory]
+    [InlineData("zh", "我也爱你。", "爱你的人很多", "爱你的人很多")]
+    [InlineData("zh", "这是我们", "我们的家", "我们的家")]
+    [InlineData("ja", "それはいいですね。", "ですね、そうです", "ですね、そうです")]
+    public void RemoveOverlap_CjkShortCommonWordOverlap_IsKept(
+        string language,
+        string previousFinal,
+        string nextHypothesis,
+        string expected)
+    {
+        string result = BoundaryDedup.RemoveOverlap(previousFinal, nextHypothesis, language);
+
+        Assert.Equal(expected, result);
+    }
+
+    [Theory]
     [InlineData("And how about you?", "You know what I mean", "You know what I mean")]
     [InlineData("I said no", "No, I don't think so", "No, I don't think so")]
     public void RemoveOverlap_SingleWordOverlap_IsNotRemoved(

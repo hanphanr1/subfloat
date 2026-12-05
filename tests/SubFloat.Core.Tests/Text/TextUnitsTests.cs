@@ -170,4 +170,29 @@ public sealed class TextUnitsTests
             string.Equals(composed, "\u00E9", StringComparison.Ordinal),
             "Unicode NFC normalization failed to compose 'e' + U+0301 into U+00E9. Verify InvariantGlobalization is disabled and ICU/NLS is active.");
     }
+
+    [Fact]
+    public void JoinUnits_JapaneseAndChineseMixedScript_PreservesSpaces()
+    {
+        var jaUnits = TextUnits.Tokenize("今日は Windows を使う", "ja");
+        Assert.Equal("今日は Windows を使う", TextUnits.JoinUnits(jaUnits, "ja"));
+
+        var zhUnits = TextUnits.Tokenize("我在用 Visual Studio Code 写代码", "zh");
+        Assert.Equal("我在用 Visual Studio Code 写代码", TextUnits.JoinUnits(zhUnits, "zh"));
+
+        // Also verify HypothesisStabilizer preserves mixed-script spaces as units commit incrementally.
+        var stabilizer = new HypothesisStabilizer("ja");
+        stabilizer.Update("今日は");
+        var r2 = stabilizer.Update("今日は Windows");
+        Assert.Equal("今日は", r2.Committed);
+        Assert.Equal("Windows", r2.Tail);
+
+        var r3 = stabilizer.Update("今日は Windows を使う");
+        Assert.Equal("今日は Windows", r3.Committed);
+        Assert.Equal("を使う", r3.Tail);
+
+        var r4 = stabilizer.Update("今日は Windows を使うよ");
+        Assert.Equal("今日は Windows を使う", r4.Committed);
+        Assert.Equal("よ", r4.Tail);
+    }
 }

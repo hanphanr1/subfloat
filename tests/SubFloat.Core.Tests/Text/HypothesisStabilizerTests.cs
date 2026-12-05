@@ -37,7 +37,7 @@ public sealed class HypothesisStabilizerTests
             for (int step = 0; step < steps; step++)
             {
                 string hypothesis = BuildRandomHypothesis(rng, baseSequence, vocab, isCharLang, step);
-                int inputUnitCount = TextUnits.Tokenize(TextNormalizer.Normalize(hypothesis), language).Count;
+                IReadOnlyList<TextUnit> inputUnits = TextUnits.Tokenize(TextNormalizer.Normalize(hypothesis), language);
                 StabilizationResult result = stabilizer.Update(hypothesis);
 
                 Assert.True(
@@ -49,9 +49,7 @@ public sealed class HypothesisStabilizerTests
                 Assert.True(
                     result.CommittedUnits.Count >= prevUnitCount,
                     $"Seq {sequence} step {step} ({language}): committed unit count shrank from {prevUnitCount} to {result.CommittedUnits.Count}.");
-                Assert.Equal(
-                    Math.Max(0, inputUnitCount - result.CommittedUnits.Count),
-                    result.TailUnits.Count);
+                AssertTailIsConsistentSuffix(inputUnits, result.TailUnits, result.Tail, language, $"Seq {sequence} step {step} ({language})");
 
                 prevCommitted = result.Committed;
                 prevUnitCount = result.CommittedUnits.Count;
@@ -158,8 +156,8 @@ public sealed class HypothesisStabilizerTests
             int committedAtRevision = afterInitial.CommittedUnits.Count;
             Assert.True(committedAtRevision >= 3);
 
-            // Mutate an already-committed unit and keep extending the hypothesis.
-            int mutatePos = rng.Next(0, committedAtRevision);
+            // Mutate an interior already-committed unit (leaving the boundary anchor intact) and keep extending.
+            int mutatePos = rng.Next(0, committedAtRevision - 1);
             words[mutatePos] = vocab[(Array.IndexOf(vocab, words[mutatePos]) + 1) % vocab.Length];
 
             string prevCommitted = afterInitial.Committed;
@@ -168,12 +166,12 @@ public sealed class HypothesisStabilizerTests
             for (int len = 5; len <= words.Count; len++)
             {
                 string hyp = string.Join(separator, words.Take(len));
-                int inputUnits = TextUnits.Tokenize(TextNormalizer.Normalize(hyp), language).Count;
+                IReadOnlyList<TextUnit> inputUnits = TextUnits.Tokenize(TextNormalizer.Normalize(hyp), language);
                 var result = stabilizer.Update(hyp);
 
                 Assert.StartsWith(prevCommitted, result.Committed, StringComparison.Ordinal);
                 Assert.True(result.CommittedUnits.Count >= prevUnitCount);
-                Assert.Equal(Math.Max(0, inputUnits - result.CommittedUnits.Count), result.TailUnits.Count);
+                AssertTailIsConsistentSuffix(inputUnits, result.TailUnits, result.Tail, language, $"Seq {sequence} len {len} ({language})");
 
                 prevCommitted = result.Committed;
                 prevUnitCount = result.CommittedUnits.Count;
@@ -278,6 +276,414 @@ public sealed class HypothesisStabilizerTests
         // After Finalize, stabilizer is ready for a new segment.
         Assert.Equal(string.Empty, stabilizer.CommittedText);
         Assert.Empty(stabilizer.CommittedUnits);
+    }
+
+    [Fact]
+    public void Update_NumberFormattingCountChange_NeverCommitsWrongPrice()
+    {
+        var stabilizer = new HypothesisStabilizer("en");
+
+        stabilizer.Update("it costs twenty");
+        var r2 = stabilizer.Update("it costs twenty five");
+        Assert.Equal("it costs twenty", r2.Committed);
+        Assert.Equal("five", r2.Tail);
+
+        var r3 = stabilizer.Update("it costs $25 dollars");
+        Assert.Equal("it costs twenty", r3.Committed);
+        Assert.DoesNotContain("twenty dollars", r3.Committed, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("twenty dollars", $"{r3.Committed} {r3.Tail}", StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("$25", r3.Tail, StringComparison.Ordinal);
+        Assert.Contains("dollars", r3.Tail, StringComparison.Ordinal);
+        Assert.DoesNotContain("costs", r3.Tail, StringComparison.OrdinalIgnoreCase);
+
+        var r4 = stabilizer.Update("it costs $25 dollars now");
+        Assert.Equal("it costs twenty", r4.Committed);
+        Assert.DoesNotContain("twenty dollars", r4.Committed, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("twenty dollars", $"{r4.Committed} {r4.Tail}", StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("$25", r4.Tail, StringComparison.Ordinal);
+        Assert.Contains("dollars", r4.Tail, StringComparison.Ordinal);
+        Assert.Contains("now", r4.Tail, StringComparison.Ordinal);
+
+        // If the anchor reappears in subsequent hypotheses, committing resumes cleanly on agreement.
+        var r5 = stabilizer.Update("it costs twenty five dollars now");
+        Assert.Equal("it costs twenty", r5.Committed);
+        Assert.Equal("five dollars now", r5.Tail);
+
+        var r6 = stabilizer.Update("it costs twenty five dollars now please");
+        Assert.Equal("it costs twenty five dollars now", r6.Committed);
+        Assert.Equal("please", r6.Tail);
+    }
+
+    [Fact]
+    public void Update_ContractionGoingToGonna_NeverLosesGoOrCommitsGoingToThere()
+    {
+        // Variant A: contraction replaces the end of the committed prefix ("to").
+        var stabilizerA = new HypothesisStabilizer("en");
+        stabilizerA.Update("I'm going to");
+        var a2 = stabilizerA.Update("I'm going to go");
+        Assert.Equal("I'm going to", a2.Committed);
+        Assert.Equal("go", a2.Tail);
+
+        var a3 = stabilizerA.Update("I'm gonna go there now");
+        string displayA3 = $"{a3.Committed} {a3.Tail}".Trim();
+        Assert.Equal("I'm going to", a3.Committed);
+        Assert.DoesNotContain("going to there", displayA3, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("go", a3.Tail, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("I'm", a3.Tail, StringComparison.OrdinalIgnoreCase);
+
+        var a4 = stabilizerA.Update("I'm gonna go there now please");
+        string displayA4 = $"{a4.Committed} {a4.Tail}".Trim();
+        Assert.Equal("I'm going to", a4.Committed);
+        Assert.DoesNotContain("going to there", displayA4, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("go", a4.Tail, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("please", a4.Tail, StringComparison.OrdinalIgnoreCase);
+
+        // Variant B: "go" is already committed when "going to" contracts to "gonna".
+        var stabilizerB = new HypothesisStabilizer("en");
+        stabilizerB.Update("I'm going to go");
+        var b2 = stabilizerB.Update("I'm going to go there");
+        Assert.Equal("I'm going to go", b2.Committed);
+        Assert.Equal("there", b2.Tail);
+
+        var b3 = stabilizerB.Update("I'm gonna go there now");
+        Assert.Equal("I'm going to go there", b3.Committed);
+        Assert.Equal("now", b3.Tail);
+        Assert.DoesNotContain("going to there", b3.Committed, StringComparison.OrdinalIgnoreCase);
+
+        var b4 = stabilizerB.Update("I'm gonna go there now please");
+        Assert.Equal("I'm going to go there now", b4.Committed);
+        Assert.Equal("please", b4.Tail);
+    }
+
+    [Fact]
+    public void Update_ContractionDoNotDont_NeverProducesDoNotOutThere()
+    {
+        // Variant A: "do not" committed before contraction to "don't".
+        var stabilizerA = new HypothesisStabilizer("en");
+        stabilizerA.Update("do not");
+        var a2 = stabilizerA.Update("do not go");
+        Assert.Equal("do not", a2.Committed);
+        Assert.Equal("go", a2.Tail);
+
+        var a3 = stabilizerA.Update("don't go out there");
+        string displayA3 = $"{a3.Committed} {a3.Tail}".Trim();
+        Assert.Equal("do not", a3.Committed);
+        Assert.DoesNotContain("do not out there", displayA3, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("go", a3.Tail, StringComparison.OrdinalIgnoreCase);
+
+        var a4 = stabilizerA.Update("don't go out there today");
+        string displayA4 = $"{a4.Committed} {a4.Tail}".Trim();
+        Assert.Equal("do not", a4.Committed);
+        Assert.DoesNotContain("do not out there", displayA4, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("go", a4.Tail, StringComparison.OrdinalIgnoreCase);
+
+        // Variant B: "do not go" committed before contraction to "don't".
+        var stabilizerB = new HypothesisStabilizer("en");
+        stabilizerB.Update("do not go");
+        var b2 = stabilizerB.Update("do not go out");
+        Assert.Equal("do not go", b2.Committed);
+        Assert.Equal("out", b2.Tail);
+
+        var b3 = stabilizerB.Update("don't go out there");
+        Assert.Equal("do not go out", b3.Committed);
+        Assert.Equal("there", b3.Tail);
+        Assert.DoesNotContain("do not out there", $"{b3.Committed} {b3.Tail}", StringComparison.OrdinalIgnoreCase);
+
+        var b4 = stabilizerB.Update("don't go out there today");
+        Assert.Equal("do not go out there", b4.Committed);
+        Assert.Equal("today", b4.Tail);
+    }
+
+    [Fact]
+    public void Update_InsertedAdjectiveInCommittedPrefix_NeverDuplicatesSat()
+    {
+        var stabilizer = new HypothesisStabilizer("en");
+
+        stabilizer.Update("the cat sat");
+        var r2 = stabilizer.Update("the cat sat on");
+        Assert.Equal("the cat sat", r2.Committed);
+        Assert.Equal("on", r2.Tail);
+
+        var r3 = stabilizer.Update("the black cat sat on the");
+        Assert.Equal("the cat sat on", r3.Committed);
+        Assert.Equal("the", r3.Tail);
+        Assert.DoesNotContain("sat sat", $"{r3.Committed} {r3.Tail}", StringComparison.OrdinalIgnoreCase);
+
+        var r4 = stabilizer.Update("the black cat sat on the mat");
+        Assert.Equal("the cat sat on the", r4.Committed);
+        Assert.Equal("mat", r4.Tail);
+        Assert.DoesNotContain("sat sat", $"{r4.Committed} {r4.Tail}", StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Update_VietnameseCountChangeAndToneMarkShift_AlignsByAnchorWithoutDuplication()
+    {
+        var anchored = new HypothesisStabilizer("vi");
+        anchored.Update("Tôi đi học");
+        var a2 = anchored.Update("Tôi đi học về");
+        Assert.Equal("Tôi đi học", a2.Committed);
+        Assert.Equal("về", a2.Tail);
+
+        // Inserted word "mới" + dropped tone mark on anchor word "học" -> "hoc".
+        var a3 = anchored.Update("Tôi mới đi hoc về nhà");
+        Assert.Equal("Tôi đi học về", a3.Committed);
+        Assert.Equal("nhà", a3.Tail);
+        Assert.DoesNotContain("hoc", a3.Tail, StringComparison.OrdinalIgnoreCase);
+
+        var a4 = anchored.Update("Tôi mới đi hoc về nhà rồi");
+        Assert.Equal("Tôi đi học về nhà", a4.Committed);
+        Assert.Equal("rồi", a4.Tail);
+
+        // Number formatting revision at the committed boundary holds off committing.
+        var unanchored = new HypothesisStabilizer("vi");
+        unanchored.Update("giá hai mươi");
+        var u2 = unanchored.Update("giá hai mươi lăm");
+        Assert.Equal("giá hai mươi", u2.Committed);
+
+        var u3 = unanchored.Update("giá 25 nghìn");
+        Assert.Equal("giá hai mươi", u3.Committed);
+        Assert.DoesNotContain("mươi nghìn", u3.Committed, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("25", u3.Tail, StringComparison.Ordinal);
+
+        var u4 = unanchored.Update("giá 25 nghìn đồng");
+        Assert.Equal("giá hai mươi", u4.Committed);
+        Assert.DoesNotContain("mươi nghìn", u4.Committed, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Update_JapaneseAndChineseCountChangeRevisions_AlignByCharacterAnchor()
+    {
+        // Japanese contraction inside committed prefix with intact anchor "日".
+        var jaAnchored = new HypothesisStabilizer("ja");
+        jaAnchored.Update("今日は二十五日");
+        var j2 = jaAnchored.Update("今日は二十五日で");
+        Assert.Equal("今日は二十五日", j2.Committed);
+        Assert.Equal("で", j2.Tail);
+
+        var j3 = jaAnchored.Update("今日は25日です");
+        Assert.Equal("今日は二十五日で", j3.Committed);
+        Assert.Equal("す", j3.Tail);
+
+        var j4 = jaAnchored.Update("今日は25日ですね");
+        Assert.Equal("今日は二十五日です", j4.Committed);
+        Assert.Equal("ね", j4.Tail);
+
+        // Japanese boundary rewrite holds off committing instead of falling back to index k.
+        var jaUnanchored = new HypothesisStabilizer("ja");
+        jaUnanchored.Update("今日は二十五");
+        jaUnanchored.Update("今日は二十五日");
+        var ju3 = jaUnanchored.Update("今日は25日です");
+        Assert.Equal("今日は二十五", ju3.Committed);
+        Assert.DoesNotContain("五です", ju3.Committed, StringComparison.Ordinal);
+        Assert.Contains("25", ju3.Tail, StringComparison.Ordinal);
+
+        var ju4 = jaUnanchored.Update("今日は25日ですね");
+        Assert.Equal("今日は二十五", ju4.Committed);
+        Assert.DoesNotContain("五です", ju4.Committed, StringComparison.Ordinal);
+
+        // Chinese insertion inside committed prefix keeps anchor "去公园".
+        var zh = new HypothesisStabilizer("zh");
+        zh.Update("我们去公园");
+        var z2 = zh.Update("我们去公园玩");
+        Assert.Equal("我们去公园", z2.Committed);
+        Assert.Equal("玩", z2.Tail);
+
+        var z3 = zh.Update("我们一起去公园玩吧");
+        Assert.Equal("我们去公园玩", z3.Committed);
+        Assert.Equal("吧", z3.Tail);
+
+        var z4 = zh.Update("我们一起去公园玩吧明天");
+        Assert.Equal("我们去公园玩吧", z4.Committed);
+        Assert.Equal("明天", z4.Tail);
+    }
+
+    [Fact]
+    public void Update_Seeded1000SequencesWithPrefixInsertDeleteReplace_PreservesAllInvariants()
+    {
+        var rng = new Random(20261207);
+        string[] languages = { "en", "vi", "ja", "zh" };
+        // Distinct tokens per sequence prevent ambiguous natural duplicates so we can verify zero duplication.
+        string[][] vocabularies =
+        {
+            new[] { "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike", "november", "oscar", "papa" },
+            new[] { "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín", "mười", "sáng", "trưa", "chiều", "tối", "đêm", "mai" },
+            new[] { "あ", "い", "う", "え", "お", "か", "き", "く", "け", "こ", "さ", "し", "す", "せ", "そ", "た" },
+            new[] { "一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "东", "南", "西", "北", "中", "大" },
+        };
+        string[][] replacements =
+        {
+            new[] { "extra1", "extra2", "extra3", "extra4" },
+            new[] { "thêm", "mới", "rất", "quá" },
+            new[] { "な", "に", "ぬ", "ね" },
+            new[] { "新", "旧", "好", "多" },
+        };
+
+        for (int sequence = 0; sequence < 1000; sequence++)
+        {
+            int langIndex = sequence % languages.Length;
+            string language = languages[langIndex];
+            string[] vocab = vocabularies[langIndex];
+            string[] extraPool = replacements[langIndex];
+            string separator = TextUnits.IsCharacterLanguage(language) ? string.Empty : " ";
+
+            var stabilizer = new HypothesisStabilizer(language);
+            var stream = vocab.OrderBy(_ => rng.Next()).Take(12).ToList();
+
+            // Commit the first 4 unique units.
+            var r1 = stabilizer.Update(string.Join(separator, stream.Take(4)));
+            var r2 = stabilizer.Update(string.Join(separator, stream.Take(5)));
+            Assert.Equal(4, r2.CommittedUnits.Count);
+
+            string prevCommitted = r2.Committed;
+            int prevCommittedCount = r2.CommittedUnits.Count;
+            IReadOnlyList<TextUnit> prevInputUnits = TextUnits.Tokenize(
+                TextNormalizer.Normalize(string.Join(separator, stream.Take(5))),
+                language);
+            var working = new List<string>(stream.Take(5));
+            int nextStreamIndex = 5;
+
+            int mutationSteps = rng.Next(4, 8);
+            for (int step = 0; step < mutationSteps; step++)
+            {
+                // Apply insert, delete, or replace inside the committed region on early steps.
+                if (step < 3 && working.Count >= 2)
+                {
+                    int op = rng.Next(4);
+                    int regionLimit = Math.Min(working.Count, Math.Max(1, prevCommittedCount));
+                    if (op == 0)
+                    {
+                        // Insert inside committed prefix.
+                        int pos = rng.Next(0, regionLimit);
+                        working.Insert(pos, extraPool[rng.Next(extraPool.Length)]);
+                    }
+                    else if (op == 1 && working.Count > 2)
+                    {
+                        // Delete inside committed prefix.
+                        int pos = rng.Next(0, regionLimit);
+                        working.RemoveAt(pos);
+                    }
+                    else if (op == 2)
+                    {
+                        // Replace inside committed prefix (including possibly the boundary unit).
+                        int pos = rng.Next(0, regionLimit);
+                        working[pos] = extraPool[rng.Next(extraPool.Length)];
+                    }
+                    else if (language == "vi")
+                    {
+                        // Tone-mark / NFD change on a unit inside the committed prefix.
+                        int pos = rng.Next(0, regionLimit);
+                        working[pos] = rng.Next(2) == 0
+                            ? TextUnits.FoldDiacritics(working[pos])
+                            : working[pos].Normalize(NormalizationForm.FormD);
+                    }
+                }
+
+                // Append next unique unit from stream to simulate growing ASR output.
+                if (nextStreamIndex < stream.Count)
+                {
+                    working.Add(stream[nextStreamIndex++]);
+                }
+
+                string hyp = string.Join(separator, working);
+                IReadOnlyList<TextUnit> inputUnits = TextUnits.Tokenize(TextNormalizer.Normalize(hyp), language);
+                StabilizationResult result = stabilizer.Update(hyp);
+
+                // Invariant 1: committed prefix never shrinks.
+                Assert.True(
+                    result.Committed.StartsWith(prevCommitted, StringComparison.Ordinal),
+                    $"Seq {sequence} step {step} ({language}): committed '{result.Committed}' shrank from '{prevCommitted}'.");
+                Assert.True(
+                    result.CommittedUnits.Count >= prevCommittedCount,
+                    $"Seq {sequence} step {step} ({language}): committed count shrank.");
+
+                // Invariant 2: tail is an exact, consistent suffix of the latest hypothesis.
+                AssertTailIsConsistentSuffix(inputUnits, result.TailUnits, result.Tail, language, $"Seq {sequence} step {step} ({language})");
+
+                // Invariant 3: any newly committed units must have been in consecutive agreement
+                // between the previous and current hypotheses.
+                if (result.CommittedUnits.Count > prevCommittedCount)
+                {
+                    int addedCount = result.CommittedUnits.Count - prevCommittedCount;
+                    AssertContainsEquivalentSubsequence(
+                        prevInputUnits,
+                        result.CommittedUnits,
+                        prevCommittedCount,
+                        addedCount,
+                        $"Seq {sequence} step {step} ({language}) prev");
+                    AssertContainsEquivalentSubsequence(
+                        inputUnits,
+                        result.CommittedUnits,
+                        prevCommittedCount,
+                        addedCount,
+                        $"Seq {sequence} step {step} ({language}) cur");
+                }
+
+                // Invariant 4: no unit in committed is duplicated in tail (all base stream units are unique).
+                var committedKeys = new HashSet<string>(
+                    result.CommittedUnits.Select(u => u.DiacriticFoldedKey),
+                    StringComparer.Ordinal);
+                foreach (TextUnit tailUnit in result.TailUnits)
+                {
+                    Assert.False(
+                        committedKeys.Contains(tailUnit.DiacriticFoldedKey),
+                        $"Seq {sequence} step {step} ({language}): tail unit '{tailUnit.Text}' duplicates committed '{result.Committed}' (hyp='{hyp}', tail='{result.Tail}').");
+                }
+
+                prevCommitted = result.Committed;
+                prevCommittedCount = result.CommittedUnits.Count;
+                prevInputUnits = inputUnits;
+            }
+        }
+    }
+
+    private static void AssertContainsEquivalentSubsequence(
+        IReadOnlyList<TextUnit> haystack,
+        IReadOnlyList<TextUnit> committedUnits,
+        int start,
+        int length,
+        string context)
+    {
+        bool found = false;
+        for (int i = 0; i <= haystack.Count - length; i++)
+        {
+            bool match = true;
+            for (int j = 0; j < length; j++)
+            {
+                if (!TextUnits.AreEquivalent(haystack[i + j], committedUnits[start + j], ignoreDiacritics: false))
+                {
+                    match = false;
+                    break;
+                }
+            }
+
+            if (match)
+            {
+                found = true;
+                break;
+            }
+        }
+
+        Assert.True(found, $"{context}: newly committed units were not in agreement.");
+    }
+
+    private static void AssertTailIsConsistentSuffix(
+        IReadOnlyList<TextUnit> inputUnits,
+        IReadOnlyList<TextUnit> tailUnits,
+        string tailText,
+        string language,
+        string context)
+    {
+        Assert.True(
+            tailUnits.Count <= inputUnits.Count,
+            $"{context}: tail unit count {tailUnits.Count} exceeded input unit count {inputUnits.Count}.");
+
+        int offset = inputUnits.Count - tailUnits.Count;
+        for (int i = 0; i < tailUnits.Count; i++)
+        {
+            Assert.Equal(inputUnits[offset + i].Text, tailUnits[i].Text);
+        }
+
+        Assert.Equal(TextUnits.JoinUnits(tailUnits, language), tailText);
     }
 
     private static string BuildRandomHypothesis(

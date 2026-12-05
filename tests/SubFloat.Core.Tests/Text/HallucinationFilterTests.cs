@@ -47,12 +47,50 @@ public sealed class HallucinationFilterTests
     [InlineData("ああああ", "ja")]
     [InlineData("ありがとうありがとうありがとう", "ja")]
     [InlineData("谢谢谢谢谢谢", "zh")]
-    public void Evaluate_NgramLoops_DropsRegardlessOfEnergy(string input, string language)
+    [InlineData("はいはいはいはい", "ja")]
+    [InlineData("Dạ dạ dạ dạ", "vi")]
+    public void Evaluate_ShortWholeSegmentRepeats_DropsAtLowEnergy(string input, string language)
     {
-        var result = filter.Evaluate(input, language, isLowEnergy: false);
+        var result = filter.Evaluate(input, language, isLowEnergy: true);
 
         Assert.True(result.IsHallucination);
         Assert.Equal(HallucinationDropReason.NgramLoop, result.Reason);
+    }
+
+    [Theory]
+    [InlineData("No no no no.", "en")]
+    [InlineData("No, no, no, no, no!", "en")]
+    [InlineData("Go go go go go go!", "en")]
+    [InlineData("Very very very very good", "en")]
+    [InlineData("对对对对对对", "zh")]
+    [InlineData("好好好好好", "zh")]
+    [InlineData("谢谢谢谢", "zh")]
+    [InlineData("はいはいはいはい", "ja")]
+    [InlineData("ドキドキドキドキドキ", "ja")]
+    [InlineData("Dạ dạ dạ dạ", "vi")]
+    [InlineData("Ba bà bá bạ ba", "vi")]
+    [InlineData("Má mà mả mã ma", "vi")]
+    public void Evaluate_ShortRealRepeatedUtterances_AreKeptAtNormalEnergy(string input, string language)
+    {
+        var result = filter.Evaluate(input, language, isLowEnergy: false);
+
+        Assert.False(result.IsHallucination);
+        Assert.True(result.IsKept);
+        Assert.Equal(HallucinationDropReason.None, result.Reason);
+        Assert.Equal(input, result.CleanedText);
+    }
+
+    [Theory]
+    [InlineData("Ba bà bá bạ ba", "vi")]
+    [InlineData("Má mà mả mã ma", "vi")]
+    public void Evaluate_VietnameseToneDistinctSequences_AreNotTreatedAsLoopsEvenAtLowEnergy(string input, string language)
+    {
+        var result = filter.Evaluate(input, language, isLowEnergy: true);
+
+        Assert.False(result.IsHallucination);
+        Assert.True(result.IsKept);
+        Assert.Equal(HallucinationDropReason.None, result.Reason);
+        Assert.Equal(input, result.CleanedText);
     }
 
     [Theory]
@@ -112,6 +150,16 @@ public sealed class HallucinationFilterTests
         Assert.True(jaPhraseResult.IsHallucination);
         Assert.Equal(HallucinationDropReason.NgramLoop, jaPhraseResult.Reason);
 
+        string sixLongPhrasesJa = string.Concat(Enumerable.Repeat("ありがとうございます", 6));
+        var jaLongPhraseResult = filter.Evaluate(sixLongPhrasesJa, "ja", isLowEnergy: false);
+        Assert.True(jaLongPhraseResult.IsHallucination);
+        Assert.Equal(HallucinationDropReason.NgramLoop, jaLongPhraseResult.Reason);
+
+        string fivePhrasesZh = string.Concat(Enumerable.Repeat("谢谢大家", 5));
+        var zhPhraseResult = filter.Evaluate(fivePhrasesZh, "zh", isLowEnergy: false);
+        Assert.True(zhPhraseResult.IsHallucination);
+        Assert.Equal(HallucinationDropReason.NgramLoop, zhPhraseResult.Reason);
+
         string thirtyCharsZh = new string('啊', 30);
         var zhTokenResult = filter.Evaluate(thirtyCharsZh, "zh", isLowEnergy: false);
         Assert.True(zhTokenResult.IsHallucination);
@@ -119,18 +167,28 @@ public sealed class HallucinationFilterTests
     }
 
     [Fact]
-    public void Evaluate_TrailingRunawayLoopAfterRealSpeech_CutsLoopAndKeepsRealSpeech()
+    public void Evaluate_TrailingRunawayLoopAfterRealSpeech_CutsLoopKeepingOneOccurrence()
     {
         string enInput = "We reviewed the quarterly figures and agreed on the next milestones. "
             + string.Join(" ", Enumerable.Repeat("thank you", 6));
         var enResult = filter.Evaluate(enInput, "en", isLowEnergy: false);
         Assert.False(enResult.IsHallucination);
-        Assert.Equal("We reviewed the quarterly figures and agreed on the next milestones.", enResult.CleanedText);
+        Assert.Equal("We reviewed the quarterly figures and agreed on the next milestones. thank you", enResult.CleanedText);
 
         string jaInput = "今日はとても天気がいいので公園に散歩に行きましょう。" + new string('あ', 10);
         var jaResult = filter.Evaluate(jaInput, "ja", isLowEnergy: false);
         Assert.False(jaResult.IsHallucination);
-        Assert.Equal("今日はとても天気がいいので公園に散歩に行きましょう。", jaResult.CleanedText);
+        Assert.Equal("今日はとても天気がいいので公園に散歩に行きましょう。あ", jaResult.CleanedText);
+
+        string jaLeadingLoop = string.Concat(Enumerable.Repeat("はい", 6)) + "、わかりました";
+        var jaLeadingResult = filter.Evaluate(jaLeadingLoop, "ja", isLowEnergy: false);
+        Assert.False(jaLeadingResult.IsHallucination);
+        Assert.Equal("はい、わかりました", jaLeadingResult.CleanedText);
+
+        string enAndThen = "I went to the store " + string.Join(" ", Enumerable.Repeat("and then", 9));
+        var enAndThenResult = filter.Evaluate(enAndThen, "en", isLowEnergy: false);
+        Assert.False(enAndThenResult.IsHallucination);
+        Assert.Equal("I went to the store and then", enAndThenResult.CleanedText);
     }
 
     [Theory]
