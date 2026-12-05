@@ -34,9 +34,13 @@ namespace SubFloat.Core.Pipeline;
 /// <para>
 /// Bounds: the audio queue holds <see cref="AudioQueueCapacity"/> 20 ms frames (2 s) and drops the oldest when full;
 /// the frame pool never exceeds that plus two frames (about 130 KiB). The notification queue holds
-/// <see cref="NoticeCapacity"/> notices and drops new ones when full (counted in
-/// <see cref="CaptionPipelineMetrics.DroppedNotices"/>); lifecycle notices are always kept, at most one per call.
-/// History goes to disk, not memory. Abandoned provider calls are capped by the provider gates (one decode, at most two
+/// <see cref="NoticeCapacity"/> caption notices; when a slow subscriber lets it fill, superseded updates (partials,
+/// partial translations, speech edges) are shed first, and finals, final translation outcomes and engine states are
+/// discarded only when the whole queue holds them. Every discarded notice is counted in
+/// <see cref="CaptionPipelineMetrics.DroppedNotices"/>. Lifecycle notices (one per call) and the first terminal
+/// source notice of each run (end or failure) are never discarded, so a run can never end unreported. A discarded
+/// speech edge only delays the Listening/Silence state until the run's next notice. History goes to disk, not memory.
+/// Abandoned provider calls are capped by the provider gates (one decode, at most two
 /// translations), so the list behind <see cref="WhenProviderCallsDrained"/> stays a few entries long. Engine, scheduler,
 /// presenter and latency tracker keep their own documented bounds. The pipeline creates no timers; while stopped or
 /// paused no loop, worker or component timer runs, and the run's engine buffers, segmenter and translation cache are
@@ -65,6 +69,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
     private readonly SemaphoreSlim lifecycle = new(1, 1);
     private Phase phase;
     private bool disposed;
+    private Task? disposal;
     private IAudioSource? source;
     private Session? session;
     private volatile CaptionPipelineOptions options;
@@ -80,8 +85,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
     private readonly List<Task> drains = [];
 
     private readonly Lock noticeGate = new();
-    private readonly Queue<Notice> notices = new();
-    private int queuedNotices;
+    private readonly NoticeQueue<Notice> notices = new(NoticeCapacity);
     private long droppedNotices;
     private bool pumping;
     private int pumpThread;
@@ -206,42 +210,48 @@ public sealed class CaptionPipeline : IAsyncDisposable
             pending = [.. drains, calls.WhenDrained()];
         }
 
-        return Task.WhenAll(pending);
+        // Observe any fault so the returned task only reports completion.
+        return Task.WhenAll(pending).ContinueWith(static all => _ = all.Exception, CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
+    /// <summary>
+    /// Stops the session and disposes <see cref="Presenter"/>. Every call, including concurrent and repeated ones,
+    /// returns after disposal has completed, except a call made on the notification worker, which cannot wait for it.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         bool onWorker = OnNotificationWorker();
-        Transition transition;
+        Task? done;
         await lifecycle.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (disposed)
+            if (!disposed)
             {
-                return;
+                disposed = true;
+                await RetireRunAsync().ConfigureAwait(false);
+                disposal = Post(new Transition
+                {
+                    Phase = Phase.Stopped,
+                    Fresh = true,
+                    EndSession = session is not null,
+                    Dispose = true,
+                }).Done.Task;
+                phase = Phase.Stopped;
+                session = null;
+                source = null;
             }
 
-            disposed = true;
-            await RetireRunAsync().ConfigureAwait(false);
-            transition = Post(new Transition
-            {
-                Phase = Phase.Stopped,
-                Fresh = true,
-                EndSession = session is not null,
-                Dispose = true,
-            });
-            phase = Phase.Stopped;
-            session = null;
-            source = null;
+            done = disposal;
         }
         finally
         {
             lifecycle.Release();
         }
 
-        if (!onWorker)
+        if (!onWorker && done is not null)
         {
-            await transition.Done.Task.ConfigureAwait(false);
+            await done.ConfigureAwait(false);
         }
     }
 
@@ -284,24 +294,10 @@ public sealed class CaptionPipeline : IAsyncDisposable
             return ValueTask.FromResult<Transition?>(null);
         }
 
-        var initialError = CaptionPipelineError.None;
-        HistorySessionWriter? writer = null;
-        if (history is not null)
-        {
-            try
-            {
-                writer = history.StartSession(title, options.SourceLanguage, options.TargetLanguage);
-            }
-            catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
-            {
-                initialError = CaptionPipelineError.HistoryFailed;
-            }
-        }
-
-        session = new Session(writer, time.GetTimestamp());
+        session = new Session(title, time.GetTimestamp());
         source = newSource;
         phase = Phase.Running;
-        return ValueTask.FromResult<Transition?>(BeginRun(new Transition { Begin = session, InitialError = initialError }));
+        return ValueTask.FromResult<Transition?>(BeginRun(new Transition { Begin = session }));
     }
 
     private async ValueTask<Transition?> StopLockedAsync()
@@ -374,6 +370,12 @@ public sealed class CaptionPipeline : IAsyncDisposable
     /// <summary>Creates a run on the current source, announces it, then starts it so its notices follow the announcement.</summary>
     private Transition BeginRun(Transition transition)
     {
+        if (!StartHistory(session!, out var writer))
+        {
+            transition.InitialError = CaptionPipelineError.HistoryFailed;
+        }
+
+        transition.Writer = writer;
         var next = CreateRun(source!, session!);
         lock (metricsGate)
         {
@@ -390,6 +392,30 @@ public sealed class CaptionPipeline : IAsyncDisposable
         next.Capture = Task.Run(() => CaptureAsync(next));
         next.Processing = Task.Run(() => ProcessAsync(next));
         return transition;
+    }
+
+    /// <summary>
+    /// Opens the session's history file unless it is already open. Every new run retries a failed start, so history
+    /// is never silently off: until a start succeeds, each run begins in <see cref="CaptionPipelineError.HistoryFailed"/>.
+    /// </summary>
+    private bool StartHistory(Session owner, out HistorySessionWriter? writer)
+    {
+        writer = null;
+        if (history is null || owner.HistoryStarted)
+        {
+            return true;
+        }
+
+        try
+        {
+            writer = history.StartSession(owner.Title, options.SourceLanguage, options.TargetLanguage);
+            owner.HistoryStarted = true;
+            return true;
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private Run CreateRun(IAudioSource audio, Session owner)
@@ -416,6 +442,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
 
         segmenter.SpeechStarted += value =>
         {
+            next.Speaking = true;
             Post(new Notice(NoticeKind.SpeechStarted, next, value.SegmentId, At: Elapsed()));
             engine.Feed(value);
         };
@@ -423,6 +450,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
         segmenter.SpeechEnded += value =>
         {
             engine.Feed(value);
+            next.Speaking = false;
             Post(new Notice(NoticeKind.SpeechEnded, next));
         };
         engine.PartialUpdated += value =>
@@ -436,8 +464,14 @@ public sealed class CaptionPipeline : IAsyncDisposable
             scheduler.TranslationUpdated += value =>
                 Post(new Notice(NoticeKind.Translation, next, value.SegmentId, value.Text, IsFinal: value.IsFinal));
             scheduler.TranslationUnavailable += value =>
-                Post(new Notice(NoticeKind.TranslationUnavailable, next, value.SegmentId, Code: (int)value.Reason,
-                    IsFinal: value.IsFinal));
+            {
+                // A failed partial is retried by later text and never changes the state.
+                if (value.IsFinal)
+                {
+                    Post(new Notice(NoticeKind.TranslationUnavailable, next, value.SegmentId, Code: (int)value.Reason,
+                        IsFinal: true));
+                }
+            };
         }
 
         return next;
@@ -571,18 +605,17 @@ public sealed class CaptionPipeline : IAsyncDisposable
     {
         lock (noticeGate)
         {
-            if (notice.Transition is null)
+            var result = notices.Enqueue(notice, Priority(notice), out var shed);
+            if (result != NoticeEnqueueResult.Queued)
             {
-                if (queuedNotices == NoticeCapacity)
+                Interlocked.Increment(ref droppedNotices);
+                MarkSpeechStale(result == NoticeEnqueueResult.Dropped ? notice : shed);
+                if (result == NoticeEnqueueResult.Dropped)
                 {
-                    Interlocked.Increment(ref droppedNotices);
                     return;
                 }
-
-                queuedNotices++;
             }
 
-            notices.Enqueue(notice);
             if (pumping)
             {
                 return;
@@ -592,6 +625,29 @@ public sealed class CaptionPipeline : IAsyncDisposable
         }
 
         ThreadPool.UnsafeQueueUserWorkItem(static pipeline => pipeline.Pump(), this, preferLocal: false);
+    }
+
+    /// <summary>
+    /// Lifecycle notices and the first terminal source notice of each run are never discarded (each lifecycle call
+    /// posts one, each run at most one exempt terminal). Superseded updates (partials, partial translations, speech
+    /// edges) are shed before finals, final translation outcomes and engine states.
+    /// </summary>
+    private static NoticePriority Priority(in Notice notice) => notice.Kind switch
+    {
+        NoticeKind.Transition => NoticePriority.Exempt,
+        NoticeKind.SourceEnded or NoticeKind.SourceFailed when notice.Run!.ClaimTerminal() => NoticePriority.Exempt,
+        NoticeKind.Partial or NoticeKind.SpeechStarted or NoticeKind.SpeechEnded => NoticePriority.Disposable,
+        NoticeKind.Translation when !notice.IsFinal => NoticePriority.Disposable,
+        _ => NoticePriority.Kept,
+    };
+
+    /// <summary>A discarded speech edge makes the worker re-read the run's speech flag on its next notice.</summary>
+    private static void MarkSpeechStale(in Notice discarded)
+    {
+        if (discarded.Kind is NoticeKind.SpeechStarted or NoticeKind.SpeechEnded)
+        {
+            discarded.Run!.SpeechStale = true;
+        }
     }
 
     private void Pump()
@@ -607,11 +663,6 @@ public sealed class CaptionPipeline : IAsyncDisposable
                     pumping = false;
                     Volatile.Write(ref pumpThread, 0);
                     return;
-                }
-
-                if (notice.Transition is null)
-                {
-                    queuedNotices--;
                 }
             }
 
@@ -648,6 +699,11 @@ public sealed class CaptionPipeline : IAsyncDisposable
         if (transition.Begin is { } begun)
         {
             activeSession = begun;
+        }
+
+        if (transition.Writer is { } opened)
+        {
+            activeSession!.Writer = opened;
         }
 
         if (transition.Phase is { } next)
@@ -691,6 +747,12 @@ public sealed class CaptionPipeline : IAsyncDisposable
     private void Apply(in Notice notice)
     {
         var current = notice.Run!;
+        if (current.SpeechStale)
+        {
+            current.SpeechStale = false;
+            speech = current.Speaking;
+        }
+
         switch (notice.Kind)
         {
             case NoticeKind.SpeechStarted:
@@ -718,8 +780,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
             case NoticeKind.Translation:
                 ApplyTranslation(current, notice);
                 break;
-            case NoticeKind.TranslationUnavailable when notice.IsFinal:
-                // Only a final failure degrades the state; a failed partial is retried by later text.
+            case NoticeKind.TranslationUnavailable:
                 translationIssue = (TranslationUnavailableReason)notice.Code;
                 break;
         }
@@ -746,7 +807,12 @@ public sealed class CaptionPipeline : IAsyncDisposable
     private void ApplyPartial(Run current, in Notice notice)
     {
         int segment = SegmentFor(current, notice.Id);
-        latency.RecordFirstPartial(segment, Elapsed());
+        if (current.LastSegmentTracked && current.FirstPartialSegment != segment)
+        {
+            current.FirstPartialSegment = segment;
+            latency.RecordFirstPartial(segment, Elapsed());
+        }
+
         ClearError(CaptionPipelineError.TranscriptionFailed);
         var result = Presenter.UpdatePartial(new CaptionPartialUpdate(segment, notice.Text!, notice.Tail!, notice.Language));
         if (result.RequiresTranslation)
@@ -758,7 +824,11 @@ public sealed class CaptionPipeline : IAsyncDisposable
     private void ApplyFinal(Run current, in Notice notice)
     {
         int segment = SegmentFor(current, notice.Id);
-        latency.RecordFinal(segment, Elapsed());
+        if (current.LastSegmentTracked)
+        {
+            latency.RecordFinal(segment, Elapsed());
+        }
+
         ClearError(CaptionPipelineError.TranscriptionFailed);
 
         string text = notice.Text!;
@@ -778,7 +848,11 @@ public sealed class CaptionPipeline : IAsyncDisposable
         if (notice.IsFinal)
         {
             int segment = notice.Id;
-            latency.RecordTranslation(segment, Elapsed());
+            if (current.IsTracked(segment))
+            {
+                latency.RecordTranslation(segment, Elapsed());
+            }
+
             string target = current.Options.TargetLanguage;
             WriteHistory(writer => writer.AppendTranslation(Key(segment), text, target));
             translationIssue = null;
@@ -797,10 +871,10 @@ public sealed class CaptionPipeline : IAsyncDisposable
         {
             current.LastEngineSegment = engineSegment;
             current.LastSegment = ++lastSegment;
-            if (current.TakeOnset(engineSegment) is { } onset)
-            {
-                latency.RecordOnset(current.LastSegment, onset);
-            }
+
+            // Continuations and segments whose onset was shed have no onset, so their later events are not recorded.
+            bool tracked = current.TakeOnset(engineSegment) is { } onset && latency.RecordOnset(current.LastSegment, onset);
+            current.Track(current.LastSegment, tracked);
         }
 
         return current.LastSegment;
@@ -960,15 +1034,25 @@ public sealed class CaptionPipeline : IAsyncDisposable
         public Session? Begin { get; init; }
         public bool EndSession { get; init; }
         public CaptionPipelineOptions? Options { get; init; }
-        public CaptionPipelineError InitialError { get; init; }
+        public CaptionPipelineError InitialError { get; set; }
+
+        /// <summary>A history file opened for the active session by this transition's run.</summary>
+        public HistorySessionWriter? Writer { get; set; }
+
         public bool Dispose { get; init; }
         public TaskCompletionSource Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private sealed class Session(HistorySessionWriter? writer, long startedAt)
+    private sealed class Session(string? title, long startedAt)
     {
-        public HistorySessionWriter? Writer { get; } = writer;
+        public string? Title { get; } = title;
         public long StartedAt { get; } = startedAt;
+
+        /// <summary>Changed only under the lifecycle semaphore.</summary>
+        public bool HistoryStarted { get; set; }
+
+        /// <summary>Changed only on the notification worker.</summary>
+        public HistorySessionWriter? Writer { get; set; }
 
         /// <summary>End of the audio processed by earlier runs, relative to the session start.</summary>
         public TimeSpan Timeline { get; set; }
@@ -985,7 +1069,12 @@ public sealed class CaptionPipeline : IAsyncDisposable
     {
         private readonly int[] onsetSegments = new int[OnsetSlots];
         private readonly TimeSpan[] onsetTimes = new TimeSpan[OnsetSlots];
+        private readonly int[] trackedSegments = new int[OnsetSlots];
         private int nextOnset;
+        private int nextTracked;
+        private int terminalClaimed;
+        private volatile bool speaking;
+        private volatile bool speechStale;
 
         public IAudioSource Source { get; } = source;
         public CaptionPipelineOptions Options { get; } = options;
@@ -1003,6 +1092,42 @@ public sealed class CaptionPipeline : IAsyncDisposable
         public Task? Processing { get; set; }
         public int LastEngineSegment { get; set; }
         public int LastSegment { get; set; }
+
+        /// <summary>Whether <see cref="LastSegment"/> has a recorded onset, so its latency events count.</summary>
+        public bool LastSegmentTracked { get; private set; }
+
+        /// <summary>The last segment whose first partial was recorded; later partials of it are not latency events.</summary>
+        public int FirstPartialSegment { get; set; }
+
+        /// <summary>The segmenter's view of speech, written on the processing loop.</summary>
+        public bool Speaking
+        {
+            get => speaking;
+            set => speaking = value;
+        }
+
+        /// <summary>Set when a speech edge of this run was discarded under overload.</summary>
+        public bool SpeechStale
+        {
+            get => speechStale;
+            set => speechStale = value;
+        }
+
+        /// <summary>True for the first terminal source notice of the run only.</summary>
+        public bool ClaimTerminal() => Interlocked.Exchange(ref terminalClaimed, 1) == 0;
+
+        public void Track(int segment, bool tracked)
+        {
+            LastSegmentTracked = tracked;
+            if (tracked)
+            {
+                trackedSegments[nextTracked] = segment;
+                nextTracked = (nextTracked + 1) % OnsetSlots;
+            }
+        }
+
+        /// <summary>Whether <paramref name="segment"/> is one of the last 16 segments with a recorded onset.</summary>
+        public bool IsTracked(int segment) => segment > 0 && Array.IndexOf(trackedSegments, segment) >= 0;
 
         /// <summary>Keeps the onset time of the last 16 segmenter segments until their first caption.</summary>
         public void RememberOnset(int segment, TimeSpan at)

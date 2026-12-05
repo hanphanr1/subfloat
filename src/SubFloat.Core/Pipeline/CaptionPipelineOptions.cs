@@ -27,8 +27,14 @@ public sealed record CaptionPipelineOptions
 
     /// <summary>
     /// Maps settings to options. The OpenAI-compatible translator is chosen only with an endpoint and the user's
-    /// consent; otherwise that choice yields no translator, so the default configuration never sends text anywhere.
+    /// consent; otherwise that choice, or an unknown provider value, yields no translator, so the default
+    /// configuration never sends text anywhere.
     /// </summary>
+    /// <remarks>
+    /// Consent is required for every endpoint, loopback included (<c>http://127.0.0.1</c>, a local Ollama or LM Studio).
+    /// This follows SPEC §4.9 ("only when the user … gives consent") and is stricter than SPEC §4.4, which asks for
+    /// consent only for non-loopback endpoints; the Settings UI must present the same rule.
+    /// </remarks>
     public static CaptionPipelineOptions FromSettings(AppSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
@@ -37,7 +43,8 @@ public sealed record CaptionPipelineOptions
         TranslatorKind? translator = translation.Provider switch
         {
             TranslationProvider.Local => TranslatorKind.Local,
-            _ when translation.ConsentGiven && !string.IsNullOrWhiteSpace(translation.Endpoint.BaseUrl) => TranslatorKind.Remote,
+            TranslationProvider.OpenAiCompatible when translation.ConsentGiven &&
+                !string.IsNullOrWhiteSpace(translation.Endpoint.BaseUrl) => TranslatorKind.Remote,
             _ => null,
         };
 
@@ -48,7 +55,7 @@ public sealed record CaptionPipelineOptions
                 string.Equals(source.Trim(), LanguageSettings.AutoDetect, StringComparison.OrdinalIgnoreCase)
                 ? null
                 : source.Trim(),
-            TargetLanguage = settings.Languages.Target,
+            TargetLanguage = settings.Languages.Target.Trim(),
             VadEndSilenceMs = settings.Asr.VadEndMs,
             Translator = translator,
             Glossary = translation.Glossary.Count == 0 ? null : Glossary.Create(translation.Glossary),

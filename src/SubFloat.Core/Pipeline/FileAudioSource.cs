@@ -4,47 +4,56 @@ using SubFloat.Core.Audio;
 namespace SubFloat.Core.Pipeline;
 
 /// <summary>
-/// Plays a PCM16 or float32 WAV file as an audio source (demo and diagnostics), in 100 ms blocks in the file's own
-/// format. At speed 1 a block is delivered every 100 ms of the injected clock, at speed N every 100/N ms (at least
-/// 1 ms), and at <see cref="double.PositiveInfinity"/> as fast as the reader consumes them.
+/// Plays a PCM16 or float32 WAV file as an audio source (demo and diagnostics), in blocks of up to 100 ms in the
+/// file's own format. At speed 1 each block is delivered after its own duration on the injected clock, at speed N
+/// after 1/N of it (at least 1 ms), and at <see cref="double.PositiveInfinity"/> as fast as the reader consumes them.
 /// </summary>
 /// <remarks>
 /// The file opens on the first read and stays open until disposal. A new enumeration continues where the previous one
 /// stopped, so a paused pipeline resumes mid-file. One enumeration at a time; a second concurrent one throws
 /// <see cref="InvalidOperationException"/>. Failures are typed: <see cref="FileNotFoundException"/>,
 /// <see cref="DirectoryNotFoundException"/> or <see cref="UnauthorizedAccessException"/> when the file cannot be
-/// opened, <see cref="WavFormatException"/> when it is malformed or truncated, <see cref="IOException"/> on a read
-/// error. Memory: one block buffer (100 ms of the file's channels) and a 16 KiB file buffer. The one pacing timer
-/// exists only during a paced enumeration.
+/// opened, <see cref="WavFormatException"/> when it is malformed, truncated or above <see cref="MaxSampleRate"/>,
+/// <see cref="IOException"/> on a read error. A failure while reading audio closes the file, and every later
+/// enumeration fails the same way. Memory: one block buffer of at most 64 KiB (100 ms, or less for very wide formats)
+/// and a 16 KiB file buffer, whatever the header claims. The one pacing timer exists only during a paced enumeration.
 /// </remarks>
 public sealed class FileAudioSource : IAudioSource
 {
+    /// <summary>The highest input rate the caption resampler accepts.</summary>
+    public const int MaxSampleRate = 384_000;
+
     private const int BlockMilliseconds = 100;
+    private const int MaxBlockSamples = 16 * 1024;
+
+    // PeriodicTimer rejects periods above uint.MaxValue - 1 milliseconds.
+    private const double MaxPeriodMilliseconds = uint.MaxValue - 1.0;
 
     private readonly string path;
     private readonly TimeProvider timeProvider;
-    private readonly TimeSpan? period;
+    private readonly double speed;
     private FileStream? stream;
     private WavReader? reader;
     private float[]? block;
+    private TimeSpan? period;
+    private Exception? failure;
     private long position;
     private int reading;
-    private bool disposed;
+    private volatile bool disposed;
 
     public FileAudioSource(string path, TimeProvider timeProvider, double speed = 1.0)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(timeProvider);
-        if (double.IsNaN(speed) || speed <= 0)
+        if (double.IsNaN(speed) || speed <= 0 || BlockMilliseconds / speed > MaxPeriodMilliseconds)
         {
-            throw new ArgumentOutOfRangeException(nameof(speed), speed, "Speed must be positive.");
+            throw new ArgumentOutOfRangeException(nameof(speed), speed,
+                "Speed must be positive and fast enough for the pacing timer (a 100 ms block within 49 days).");
         }
 
         this.path = path;
         this.timeProvider = timeProvider;
-        period = double.IsPositiveInfinity(speed)
-            ? null
-            : TimeSpan.FromMilliseconds(Math.Max(1, BlockMilliseconds / speed));
+        this.speed = speed;
     }
 
     public async IAsyncEnumerable<AudioFrame> ReadFramesAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -63,7 +72,7 @@ public sealed class FileAudioSource : IAudioSource
             using var pacer = period is { } interval ? new PeriodicTimer(interval, timeProvider) : null;
             while (true)
             {
-                int frames = wav.ReadFrames(buffer);
+                int frames = Read(wav, buffer);
                 if (frames == 0)
                 {
                     yield break;
@@ -90,32 +99,67 @@ public sealed class FileAudioSource : IAudioSource
     public ValueTask DisposeAsync()
     {
         disposed = true;
-        var file = stream;
-        stream = null;
         reader = null;
         block = null;
-        return file?.DisposeAsync() ?? ValueTask.CompletedTask;
+        return Interlocked.Exchange(ref stream, null)?.DisposeAsync() ?? ValueTask.CompletedTask;
     }
 
     private WavReader Open()
     {
-        if (reader is null)
+        if (failure is { } earlier)
         {
-            stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 16 * 1024);
-            try
-            {
-                reader = new WavReader(stream);
-            }
-            catch
-            {
-                stream.Dispose();
-                stream = null;
-                throw;
-            }
-
-            block = new float[reader.Format.SampleRate * BlockMilliseconds / 1000 * reader.Format.Channels];
+            throw earlier is WavFormatException
+                ? new WavFormatException("The file failed on an earlier read.", earlier)
+                : new IOException("The file failed on an earlier read.", earlier);
         }
 
-        return reader;
+        if (reader is not null)
+        {
+            return reader;
+        }
+
+        var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 16 * 1024);
+        try
+        {
+            var wav = new WavReader(file);
+            var format = wav.Format;
+            if (format.SampleRate > MaxSampleRate)
+            {
+                throw new WavFormatException($"The WAVE sample rate is above the supported {MaxSampleRate} Hz.");
+            }
+
+            long frames = Math.Max(1, (long)format.SampleRate * BlockMilliseconds / 1000);
+            frames = Math.Min(frames, MaxBlockSamples / format.Channels);
+            long blockTicks = frames * TimeSpan.TicksPerSecond / format.SampleRate;
+            block = new float[frames * format.Channels];
+            period = double.IsPositiveInfinity(speed)
+                ? null
+                : TimeSpan.FromTicks(Math.Max(TimeSpan.TicksPerMillisecond, (long)(blockTicks / speed)));
+            stream = file;
+            reader = wav;
+            return wav;
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+    }
+
+    private int Read(WavReader wav, float[] buffer)
+    {
+        try
+        {
+            return wav.ReadFrames(buffer);
+        }
+        catch (Exception error)
+        {
+            // The reader cannot continue after a failed read; release the file and report the same failure later.
+            failure = error;
+            reader = null;
+            block = null;
+            Interlocked.Exchange(ref stream, null)?.Dispose();
+            throw;
+        }
     }
 }
