@@ -111,11 +111,11 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
                 Exception? lastError = null;
                 foreach (IPAddress address in addresses)
                 {
-                    Socket socket = createSocket(address.AddressFamily);
-                    socket.NoDelay = true;
-
+                    Socket? socket = null;
                     try
                     {
+                        socket = createSocket(address.AddressFamily);
+                        socket.NoDelay = true;
                         await socket
                             .ConnectAsync(new IPEndPoint(address, context.DnsEndPoint.Port), cancellationToken)
                             .ConfigureAwait(false);
@@ -123,12 +123,12 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        socket.Dispose();
+                        socket?.Dispose();
                         lastError = ex;
                     }
                     catch
                     {
-                        socket.Dispose();
+                        socket?.Dispose();
                         throw;
                     }
                 }
