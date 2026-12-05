@@ -6,7 +6,11 @@ namespace SubFloat.Core.Hotkeys;
 /// <summary>Associates a <see cref="HotkeyAction"/> with its configured <see cref="HotkeyGesture"/> (or <see cref="HotkeyGesture.Empty"/> if unbound).</summary>
 public readonly record struct HotkeyBinding(HotkeyAction Action, HotkeyGesture Gesture);
 
-/// <summary>Reports two or more actions bound to the same non-empty <see cref="HotkeyGesture"/>.</summary>
+/// <summary>
+/// Reports two or more actions bound to the same non-empty <see cref="HotkeyGesture"/>.
+/// Note: <see cref="ImmutableArray{T}"/> uses reference equality for its underlying array, so default record equality
+/// compares <see cref="Actions"/> by backing-array identity rather than element-wise sequence equality.
+/// </summary>
 public readonly record struct HotkeyDuplicate(HotkeyGesture Gesture, ImmutableArray<HotkeyAction> Actions);
 
 /// <summary>Default global hotkey set defined by SPEC §4.8.</summary>

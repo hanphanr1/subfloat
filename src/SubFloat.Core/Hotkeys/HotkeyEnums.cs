@@ -154,6 +154,7 @@ public enum HotkeyParseError
     DuplicateModifier,
     ModifierOnly,
     MultipleKeys,
+    RequiresModifier,
     Reserved,
 }
 

@@ -16,52 +16,42 @@ public readonly record struct HotkeyGesture : IComparable<HotkeyGesture>, ISpanF
     private const HotkeyModifiers AllModifiers =
         HotkeyModifiers.Control | HotkeyModifiers.Alt | HotkeyModifiers.Shift | HotkeyModifiers.Win;
 
+    private const HotkeyModifiers PrimaryModifiers =
+        HotkeyModifiers.Control | HotkeyModifiers.Alt | HotkeyModifiers.Win;
+
     // Longest possible canonical string: "Ctrl+Alt+Shift+Win+MediaPreviousTrack" (37 chars).
     private const int MaxFormattedLength = 64;
 
     /// <summary>
     /// OS-reserved keyboard combinations rejected by <see cref="TryParse(ReadOnlySpan{char}, out HotkeyGesture, out HotkeyParseError)"/>
     /// and <see cref="TryCreate"/>. Every entry documents the system behaviour that makes it unsafe or unregistrable
-    /// as an application global hotkey.
+    /// as an application global hotkey; <see cref="IsReserved"/> also rejects all Win+[Shift]+letter/digit/punctuation
+    /// Windows shell shortcuts unless Ctrl or Alt is also held.
     /// </summary>
     private static readonly ReservedCombo[] ReservedCombinations =
     [
         // Windows Secure Attention Sequence (handled by kernel/Winlogon; cannot be intercepted).
-        new(HotkeyModifiers.Control | HotkeyModifiers.Alt, HotkeyKey.Delete, "Windows Secure Attention Sequence"),
+        new(HotkeyModifiers.Control | HotkeyModifiers.Alt, HotkeyKey.Delete, HotkeyModifiers.Shift, "Windows Secure Attention Sequence"),
         // Opens Windows Task Manager directly.
-        new(HotkeyModifiers.Control | HotkeyModifiers.Shift, HotkeyKey.Escape, "Windows Task Manager"),
+        new(HotkeyModifiers.Control | HotkeyModifiers.Shift, HotkeyKey.Escape, HotkeyModifiers.None, "Windows Task Manager"),
         // Closes the active window across all desktop applications.
-        new(HotkeyModifiers.Alt, HotkeyKey.F4, "Close active window"),
-        // Switches between top-level windows.
-        new(HotkeyModifiers.Alt, HotkeyKey.Tab, "Windows task switcher"),
-        // Reverse-switches between top-level windows.
-        new(HotkeyModifiers.Alt | HotkeyModifiers.Shift, HotkeyKey.Tab, "Reverse Windows task switcher"),
-        // Opens persistent Windows task switcher.
-        new(HotkeyModifiers.Control | HotkeyModifiers.Alt, HotkeyKey.Tab, "Persistent Windows task switcher"),
-        // Cycles open windows in Z-order.
-        new(HotkeyModifiers.Alt, HotkeyKey.Escape, "Cycle open windows"),
+        new(HotkeyModifiers.Alt, HotkeyKey.F4, HotkeyModifiers.None, "Close active window"),
+        // Switches between top-level windows (forward and Shift-reverse).
+        new(HotkeyModifiers.Alt, HotkeyKey.Tab, HotkeyModifiers.Shift, "Windows task switcher"),
+        // Opens persistent Windows task switcher (forward and Shift-reverse).
+        new(HotkeyModifiers.Control | HotkeyModifiers.Alt, HotkeyKey.Tab, HotkeyModifiers.Shift, "Persistent Windows task switcher"),
+        // Cycles open windows in Z-order (forward and Shift-reverse).
+        new(HotkeyModifiers.Alt, HotkeyKey.Escape, HotkeyModifiers.Shift, "Cycle open windows"),
         // Opens the active window's system menu.
-        new(HotkeyModifiers.Alt, HotkeyKey.Space, "Window system menu"),
-        // Locks the Windows workstation (handled by OS).
-        new(HotkeyModifiers.Win, HotkeyKey.L, "Lock workstation"),
-        // Shows or hides the desktop.
-        new(HotkeyModifiers.Win, HotkeyKey.D, "Show desktop"),
-        // Opens File Explorer.
-        new(HotkeyModifiers.Win, HotkeyKey.E, "Open File Explorer"),
-        // Opens the Run dialog.
-        new(HotkeyModifiers.Win, HotkeyKey.R, "Open Run dialog"),
-        // Opens Windows Settings.
-        new(HotkeyModifiers.Win, HotkeyKey.I, "Open Windows Settings"),
-        // Opens Task View.
-        new(HotkeyModifiers.Win, HotkeyKey.Tab, "Open Task View"),
-        // Opens the Quick Link (Win+X) menu.
-        new(HotkeyModifiers.Win, HotkeyKey.X, "Open Quick Link menu"),
-        // Launches Windows Snipping Tool capture overlay.
-        new(HotkeyModifiers.Shift | HotkeyModifiers.Win, HotkeyKey.S, "Snipping Tool"),
-        // Toggles Windows built-in Live Captions.
-        new(HotkeyModifiers.Control | HotkeyModifiers.Win, HotkeyKey.L, "Windows Live Captions"),
+        new(HotkeyModifiers.Alt, HotkeyKey.Space, HotkeyModifiers.None, "Window system menu"),
+        // Opens Task View (and Shift variant).
+        new(HotkeyModifiers.Win, HotkeyKey.Tab, HotkeyModifiers.Shift, "Open Task View"),
+        // Switches keyboard input language / IME (forward and Shift-reverse).
+        new(HotkeyModifiers.Win, HotkeyKey.Space, HotkeyModifiers.Shift, "Switch input language"),
+        // Toggles Windows built-in Live Captions (and Shift variant).
+        new(HotkeyModifiers.Control | HotkeyModifiers.Win, HotkeyKey.L, HotkeyModifiers.Shift, "Windows Live Captions"),
         // Closes the active virtual desktop.
-        new(HotkeyModifiers.Control | HotkeyModifiers.Win, HotkeyKey.F4, "Close virtual desktop"),
+        new(HotkeyModifiers.Control | HotkeyModifiers.Win, HotkeyKey.F4, HotkeyModifiers.None, "Close virtual desktop"),
     ];
 
     private static readonly string[] CanonicalKeyNames = BuildCanonicalKeyNames();
@@ -92,6 +82,11 @@ public readonly record struct HotkeyGesture : IComparable<HotkeyGesture>, ISpanF
             throw new ArgumentException("A hotkey gesture requires a non-modifier primary key.", nameof(key));
         }
 
+        if (!AllowsUnmodified(key) && (modifiers & PrimaryModifiers) == 0)
+        {
+            throw new ArgumentException($"The hotkey key '{CanonicalKeyNames[(int)key]}' requires Ctrl, Alt, or Win.", nameof(modifiers));
+        }
+
         if (IsReserved(modifiers, key))
         {
             throw new ArgumentException($"The hotkey combination '{FormatUnchecked(modifiers, key)}' is reserved by the operating system.", nameof(key));
@@ -118,10 +113,19 @@ public readonly record struct HotkeyGesture : IComparable<HotkeyGesture>, ISpanF
     /// <summary>Returns <see langword="true"/> if (<paramref name="modifiers"/>, <paramref name="key"/>) is an OS-reserved combination.</summary>
     public static bool IsReserved(HotkeyModifiers modifiers, HotkeyKey key)
     {
+        // Reject Windows shell Win+[Shift]+letter/digit/punctuation combos unless Ctrl or Alt is also held.
+        if ((modifiers & HotkeyModifiers.Win) != 0
+            && (modifiers & (HotkeyModifiers.Control | HotkeyModifiers.Alt)) == 0
+            && IsWinShellKey(key))
+        {
+            return true;
+        }
+
         ReservedCombo[] table = ReservedCombinations;
         for (int i = 0; i < table.Length; i++)
         {
-            if (table[i].Modifiers == modifiers && table[i].Key == key)
+            ref readonly ReservedCombo entry = ref table[i];
+            if (entry.Key == key && (modifiers & ~entry.IgnoredModifiers) == entry.Modifiers)
             {
                 return true;
             }
@@ -148,6 +152,13 @@ public readonly record struct HotkeyGesture : IComparable<HotkeyGesture>, ISpanF
         {
             gesture = default;
             error = modifiers == HotkeyModifiers.None ? HotkeyParseError.Empty : HotkeyParseError.ModifierOnly;
+            return false;
+        }
+
+        if (!AllowsUnmodified(key) && (modifiers & PrimaryModifiers) == 0)
+        {
+            gesture = default;
+            error = HotkeyParseError.RequiresModifier;
             return false;
         }
 
@@ -261,6 +272,13 @@ public readonly record struct HotkeyGesture : IComparable<HotkeyGesture>, ISpanF
         {
             gesture = default;
             error = HotkeyParseError.ModifierOnly;
+            return false;
+        }
+
+        if (!AllowsUnmodified(key) && (modifiers & PrimaryModifiers) == 0)
+        {
+            gesture = default;
+            error = HotkeyParseError.RequiresModifier;
             return false;
         }
 
@@ -418,6 +436,15 @@ public readonly record struct HotkeyGesture : IComparable<HotkeyGesture>, ISpanF
         return false;
     }
 
+    private static bool AllowsUnmodified(HotkeyKey key) =>
+        key is (>= HotkeyKey.F1 and <= HotkeyKey.F24)
+            or (>= HotkeyKey.MediaPlayPause and <= HotkeyKey.VolumeUp);
+
+    private static bool IsWinShellKey(HotkeyKey key) =>
+        key is (>= HotkeyKey.A and <= HotkeyKey.Z)
+            or (>= HotkeyKey.D0 and <= HotkeyKey.D9)
+            or (>= HotkeyKey.Minus and <= HotkeyKey.Backtick);
+
     private static bool IsDefinedKey(HotkeyKey key)
     {
         int index = (int)key;
@@ -432,6 +459,7 @@ public readonly record struct HotkeyGesture : IComparable<HotkeyGesture>, ISpanF
         HotkeyParseError.DuplicateModifier => "Hotkey gesture contains a duplicate modifier.",
         HotkeyParseError.ModifierOnly => "Hotkey gesture must include a non-modifier primary key.",
         HotkeyParseError.MultipleKeys => "Hotkey gesture cannot specify more than one primary key.",
+        HotkeyParseError.RequiresModifier => "Hotkey gesture requires Ctrl, Alt, or Win for this key.",
         HotkeyParseError.Reserved => "Hotkey gesture is reserved by the operating system.",
         _ => "Invalid hotkey gesture.",
     };
@@ -519,7 +547,18 @@ public readonly record struct HotkeyGesture : IComparable<HotkeyGesture>, ISpanF
         map["Snapshot"] = HotkeyKey.PrintScreen;
         map["Break"] = HotkeyKey.Pause;
 
-        // OEM / punctuation aliases.
+        // OEM / punctuation aliases (named and single-character literals; '+' remains the token separator).
+        map["-"] = HotkeyKey.Minus;
+        map["="] = HotkeyKey.Equals;
+        map["["] = HotkeyKey.LeftBracket;
+        map["]"] = HotkeyKey.RightBracket;
+        map[";"] = HotkeyKey.Semicolon;
+        map["'"] = HotkeyKey.Quote;
+        map[","] = HotkeyKey.Comma;
+        map["."] = HotkeyKey.Period;
+        map["/"] = HotkeyKey.Slash;
+        map["\\"] = HotkeyKey.Backslash;
+        map["`"] = HotkeyKey.Backtick;
         map["OemMinus"] = HotkeyKey.Minus;
         map["Plus"] = HotkeyKey.Equals;
         map["OemPlus"] = HotkeyKey.Equals;
@@ -545,5 +584,9 @@ public readonly record struct HotkeyGesture : IComparable<HotkeyGesture>, ISpanF
         return map.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
     }
 
-    private readonly record struct ReservedCombo(HotkeyModifiers Modifiers, HotkeyKey Key, string Reason);
+    private readonly record struct ReservedCombo(
+        HotkeyModifiers Modifiers,
+        HotkeyKey Key,
+        HotkeyModifiers IgnoredModifiers,
+        string Reason);
 }
