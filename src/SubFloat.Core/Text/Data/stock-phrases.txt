@@ -1,0 +1,57 @@
+# Origin: Original compilation authored for SubFloat (MIT licence).
+# Purpose: Common end-of-utterance or silence-triggered stock phrases emitted by ASR models
+# when segment audio energy is near the adaptive noise floor.
+# Format: <iso-639-1>|<phrase>
+
+# English
+en|thank you for watching
+en|thanks for watching
+en|thank you for listening
+en|please subscribe
+en|like and subscribe
+en|subscribe to my channel
+en|subscribe to the channel
+en|subtitles by
+en|captioned by
+en|transcribed by
+en|see you next time
+en|see you in the next video
+en|thank you very much
+en|thank you
+
+# Vietnamese
+vi|cảm ơn các bạn đã theo dõi
+vi|cảm ơn các bạn đã xem
+vi|cảm ơn bạn đã xem
+vi|hãy đăng ký kênh
+vi|đăng ký kênh để ủng hộ
+vi|hẹn gặp lại các bạn
+vi|hẹn gặp lại trong video tiếp theo
+vi|phụ đề được thực hiện bởi
+vi|cảm ơn quý vị đã theo dõi
+vi|xin cảm ơn
+
+# Japanese
+ja|ご視聴ありがとうございました
+ja|ご視聴ありがとうございます
+ja|チャンネル登録お願いします
+ja|チャンネル登録よろしくお願いします
+ja|また次の動画でお会いしましょう
+ja|字幕作成
+
+# Korean
+ko|시청해 주셔서 감사합니다
+ko|구독과 좋아요 부탁드립니다
+ko|구독과 좋아요
+ko|다음 영상에서 만나요
+ko|감사합니다
+
+# Chinese
+zh|感谢观看
+zh|谢谢观看
+zh|请订阅我的频道
+zh|欢迎订阅
+zh|字幕制作
+zh|下次再见
+zh|謝謝觀看
+zh|感謝觀看

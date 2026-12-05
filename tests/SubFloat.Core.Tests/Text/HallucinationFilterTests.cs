@@ -1,0 +1,128 @@
+using System.Reflection;
+using SubFloat.Core.Text;
+using Xunit;
+
+namespace SubFloat.Core.Tests.Text;
+
+public sealed class HallucinationFilterTests
+{
+    private readonly HallucinationFilter filter = new();
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   \t\n  ")]
+    [InlineData("...")]
+    [InlineData("?!.,—")]
+    [InlineData("。。。")]
+    public void Evaluate_EmptyOrPunctuationOnly_DropsWithEmptyOrPunctuationReason(string? input)
+    {
+        var result = filter.Evaluate(input, "en", isLowEnergy: false);
+
+        Assert.True(result.IsHallucination);
+        Assert.Equal(HallucinationDropReason.EmptyOrPunctuation, result.Reason);
+        Assert.Equal(string.Empty, result.CleanedText);
+    }
+
+    [Theory]
+    [InlineData("[Music]", "en")]
+    [InlineData("(Applause) [Silence]", "en")]
+    [InlineData("<|nospeech|>", "en")]
+    [InlineData("♪ ♪", "en")]
+    [InlineData("【音楽】", "ja")]
+    [InlineData("[Nhạc]", "vi")]
+    public void Evaluate_NonSpeechTagsOnly_DropsWithNonSpeechTagReason(string input, string language)
+    {
+        var result = filter.Evaluate(input, language, isLowEnergy: false);
+
+        Assert.True(result.IsHallucination);
+        Assert.Equal(HallucinationDropReason.NonSpeechTag, result.Reason);
+    }
+
+    [Theory]
+    [InlineData("no no no no", "en")]
+    [InlineData("the end the end the end", "en")]
+    [InlineData("Thank you, thank you, thank you.", "en")]
+    [InlineData("xin chào xin chào xin chào", "vi")]
+    [InlineData("ああああ", "ja")]
+    [InlineData("ありがとうありがとうありがとう", "ja")]
+    [InlineData("谢谢谢谢谢谢", "zh")]
+    public void Evaluate_NgramLoops_DropsRegardlessOfEnergy(string input, string language)
+    {
+        var result = filter.Evaluate(input, language, isLowEnergy: false);
+
+        Assert.True(result.IsHallucination);
+        Assert.Equal(HallucinationDropReason.NgramLoop, result.Reason);
+    }
+
+    [Theory]
+    [InlineData("Yes.", "en")]
+    [InlineData("No.", "en")]
+    [InlineData("no no no", "en")]
+    [InlineData("Vâng.", "vi")]
+    [InlineData("Không.", "vi")]
+    [InlineData("はい。", "ja")]
+    [InlineData("是的。", "zh")]
+    public void Evaluate_RealShortAnswersAndGenuineTripleRepeat_AreKept(string input, string language)
+    {
+        var result = filter.Evaluate(input, language, isLowEnergy: true);
+
+        Assert.False(result.IsHallucination);
+        Assert.True(result.IsKept);
+        Assert.Equal(HallucinationDropReason.None, result.Reason);
+        Assert.Equal(input, result.CleanedText);
+    }
+
+    [Theory]
+    [InlineData("Thank you for watching.", "en")]
+    [InlineData("Please subscribe!", "en")]
+    [InlineData("Cảm ơn các bạn đã theo dõi.", "vi")]
+    [InlineData("Cam on cac ban da theo doi", "vi")]
+    [InlineData("ご視聴ありがとうございました。", "ja")]
+    [InlineData("시청해 주셔서 감사합니다.", "ko")]
+    [InlineData("感谢观看。", "zh")]
+    public void Evaluate_PerLanguageStockPhrases_DroppedOnlyWhenLowEnergy(string phrase, string language)
+    {
+        var lowEnergyResult = filter.Evaluate(phrase, language, isLowEnergy: true);
+        Assert.True(lowEnergyResult.IsHallucination);
+        Assert.Equal(HallucinationDropReason.LowEnergyStockPhrase, lowEnergyResult.Reason);
+
+        var normalEnergyResult = filter.Evaluate(phrase, language, isLowEnergy: false);
+        Assert.False(normalEnergyResult.IsHallucination);
+        Assert.Equal(HallucinationDropReason.None, normalEnergyResult.Reason);
+        Assert.NotEmpty(normalEnergyResult.CleanedText);
+    }
+
+    [Fact]
+    public void Evaluate_RmsNearNoiseFloor_GatesStockPhraseFilter()
+    {
+        // Noise floor 0.002 -> low-energy threshold max(0.005, 0.002 * 2.5) = 0.005
+        var lowEnergy = filter.Evaluate("Thank you for watching.", "en", segmentRms: 0.003f, noiseFloorRms: 0.002f);
+        Assert.True(lowEnergy.IsHallucination);
+        Assert.Equal(HallucinationDropReason.LowEnergyStockPhrase, lowEnergy.Reason);
+
+        var speechEnergy = filter.Evaluate("Thank you for watching.", "en", segmentRms: 0.08f, noiseFloorRms: 0.002f);
+        Assert.False(speechEnergy.IsHallucination);
+        Assert.Equal(HallucinationDropReason.None, speechEnergy.Reason);
+    }
+
+    [Fact]
+    public void StockPhrasesDataFile_IsEmbeddedWithOriginCommentAndCoversSupportedLanguages()
+    {
+        Assembly coreAssembly = typeof(HallucinationFilter).Assembly;
+        const string resourceName = "SubFloat.Core.Text.Data.stock-phrases.txt";
+
+        using Stream? stream = coreAssembly.GetManifestResourceStream(resourceName);
+        Assert.NotNull(stream);
+
+        using var reader = new StreamReader(stream!);
+        string content = reader.ReadToEnd();
+        Assert.Contains("# Origin:", content, StringComparison.Ordinal);
+
+        foreach (string lang in new[] { "en", "vi", "ja", "ko", "zh" })
+        {
+            Assert.True(HallucinationFilter.StockPhrasesByLanguage.TryGetValue(lang, out var phrases));
+            Assert.NotEmpty(phrases!);
+        }
+    }
+}
