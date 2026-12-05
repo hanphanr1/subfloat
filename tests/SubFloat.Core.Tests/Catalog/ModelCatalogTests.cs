@@ -1,0 +1,245 @@
+using System.Text.RegularExpressions;
+using SubFloat.Core.Catalog;
+using Xunit;
+
+namespace SubFloat.Core.Tests.Catalog;
+
+public sealed partial class ModelCatalogTests
+{
+    private const string ValidSha256 = "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21";
+
+    [Fact]
+    public void Embedded_catalog_loads_and_validates_all_entries()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadDefault();
+
+        Assert.NotEmpty(catalog.Entries);
+        Assert.Equal(8, catalog.Entries.Count);
+
+        ModelCatalogEntry? defaultAsr = catalog.GetDefault(ModelRole.Asr);
+        Assert.NotNull(defaultAsr);
+        Assert.Equal("whisper-small-q5_1", defaultAsr.Id);
+
+        Assert.NotNull(catalog.FindById("whisper-tiny"));
+        Assert.NotNull(catalog.FindById("whisper-base"));
+        Assert.NotNull(catalog.FindById("whisper-small-q5_1"));
+        Assert.NotNull(catalog.FindById("whisper-small-q8_0"));
+        Assert.NotNull(catalog.FindById("whisper-small"));
+        Assert.NotNull(catalog.FindById("whisper-large-v3-turbo-q5"));
+        Assert.NotNull(catalog.FindById("qwen2.5-1.5b-instruct-q4km"));
+        Assert.NotNull(catalog.FindById("qwen3-4b-q4km"));
+
+        foreach (ModelCatalogEntry entry in catalog.Entries)
+        {
+            IReadOnlyList<string> errors = ModelCatalogValidator.ValidateEntry(entry);
+            Assert.Empty(errors);
+            Assert.StartsWith("https://", entry.DownloadUrl, StringComparison.Ordinal);
+            Assert.StartsWith("https://", entry.LicenceUrl, StringComparison.Ordinal);
+            Assert.True(entry.Bytes > 0);
+            Assert.Equal(64, entry.Sha256.Length);
+            Assert.Matches(PinnedRevisionRegex(), entry.DownloadUrl);
+            Assert.False(string.IsNullOrWhiteSpace(entry.Attribution));
+        }
+    }
+
+    [Fact]
+    public void Embedded_catalog_entries_match_spec_hashes_and_sizes()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadDefault();
+
+        ModelCatalogEntry tiny = catalog.GetRequired("whisper-tiny");
+        Assert.Equal(ModelRole.Asr, tiny.Role);
+        Assert.Equal("ggml-tiny.bin", tiny.FileName);
+        Assert.Equal(77_691_713L, tiny.Bytes);
+        Assert.Equal("be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21", tiny.Sha256);
+        Assert.Equal("MIT", tiny.Licence);
+
+        ModelCatalogEntry baseModel = catalog.GetRequired("whisper-base");
+        Assert.Equal("ggml-base.bin", baseModel.FileName);
+        Assert.Equal(147_951_465L, baseModel.Bytes);
+        Assert.Equal("60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe", baseModel.Sha256);
+
+        ModelCatalogEntry smallQ5 = catalog.GetRequired("whisper-small-q5_1");
+        Assert.Equal(190_085_487L, smallQ5.Bytes);
+        Assert.Equal("ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb", smallQ5.Sha256);
+        Assert.True(smallQ5.IsDefault);
+
+        ModelCatalogEntry qwen15 = catalog.GetRequired("qwen2.5-1.5b-instruct-q4km");
+        Assert.Equal(ModelRole.Translation, qwen15.Role);
+        Assert.Equal(1_117_320_736L, qwen15.Bytes);
+        Assert.Equal("6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e", qwen15.Sha256);
+        Assert.Equal("Apache-2.0", qwen15.Licence);
+    }
+
+    [Theory]
+    [InlineData("http://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin")]
+    [InlineData("file:///tmp/model.bin")]
+    [InlineData("ftp://example.com/model.bin")]
+    [InlineData("/relative/path/model.bin")]
+    [InlineData("//example.com/model.bin")]
+    [InlineData("https://user:pass@example.com/model.bin")]
+    [InlineData("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin")]
+    [InlineData("https://huggingface.co/ggerganov/whisper.cpp/resolve/master/ggml-tiny.bin")]
+    [InlineData("")]
+    public void Validator_rejects_non_https_or_unpinned_download_urls(string url)
+    {
+        ModelCatalogEntry entry = CreateValidEntry() with { DownloadUrl = url };
+        IReadOnlyList<string> errors = ModelCatalogValidator.ValidateEntry(entry);
+
+        Assert.NotEmpty(errors);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("abc123")]
+    [InlineData("be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b2")]
+    [InlineData("be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b210")]
+    [InlineData("zz07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21")]
+    [InlineData("be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b2 ")]
+    public void Validator_rejects_invalid_sha256_hashes(string badHash)
+    {
+        ModelCatalogEntry entry = CreateValidEntry() with { Sha256 = badHash };
+        IReadOnlyList<string> errors = ModelCatalogValidator.ValidateEntry(entry);
+
+        Assert.NotEmpty(errors);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("CC-BY-NC")]
+    [InlineData("CC-BY-NC-4.0")]
+    [InlineData("CC-BY-NC-SA-4.0")]
+    [InlineData("CC-BY-NC-ND-4.0")]
+    [InlineData("NonCommercial-1.0")]
+    [InlineData("Qwen-Research")]
+    [InlineData("Hunyuan-Community")]
+    [InlineData("Gemma-Terms")]
+    [InlineData("GPL-3.0-only")]
+    [InlineData("NOASSERTION")]
+    public void Validator_rejects_missing_non_commercial_or_unapproved_licences(string licence)
+    {
+        ModelCatalogEntry entry = CreateValidEntry() with { Licence = licence };
+        IReadOnlyList<string> errors = ModelCatalogValidator.ValidateEntry(entry);
+
+        Assert.NotEmpty(errors);
+    }
+
+    [Theory]
+    [InlineData("MIT")]
+    [InlineData("Apache-2.0")]
+    [InlineData("CC-BY-4.0")]
+    [InlineData("BSD-3-Clause")]
+    public void Validator_accepts_approved_permissive_spdx_licences(string licence)
+    {
+        ModelCatalogEntry entry = CreateValidEntry() with { Licence = licence };
+        IReadOnlyList<string> errors = ModelCatalogValidator.ValidateEntry(entry);
+
+        Assert.Empty(errors);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("..")]
+    [InlineData("../escape")]
+    [InlineData("model..escape")]
+    [InlineData("sub/model")]
+    [InlineData("sub\\model")]
+    [InlineData(".leading-dot")]
+    [InlineData("trailing-dot.")]
+    [InlineData("UpperCase")]
+    [InlineData("has space")]
+    [InlineData("con")]
+    [InlineData("nul.bin")]
+    [InlineData("com1")]
+    public void Validator_rejects_path_traversal_and_unsafe_model_ids(string badId)
+    {
+        ModelCatalogEntry entry = CreateValidEntry() with { Id = badId };
+        IReadOnlyList<string> errors = ModelCatalogValidator.ValidateEntry(entry);
+
+        Assert.NotEmpty(errors);
+    }
+
+    [Theory]
+    [InlineData("../escape.bin")]
+    [InlineData("dir/file.bin")]
+    [InlineData("dir\\file.bin")]
+    [InlineData("model.bin.part")]
+    [InlineData("model.bin.PART")]
+    [InlineData(".hidden.bin")]
+    [InlineData("trailing.")]
+    [InlineData("aux.bin")]
+    [InlineData("")]
+    public void Validator_rejects_unsafe_file_names(string badFileName)
+    {
+        ModelCatalogEntry entry = CreateValidEntry() with { FileName = badFileName };
+        IReadOnlyList<string> errors = ModelCatalogValidator.ValidateEntry(entry);
+
+        Assert.NotEmpty(errors);
+    }
+
+    [Fact]
+    public void Validator_rejects_http_licence_url_zero_bytes_and_missing_attribution()
+    {
+        ModelCatalogEntry badLicenceUrl = CreateValidEntry() with { LicenceUrl = "http://spdx.org/licenses/MIT.html" };
+        ModelCatalogEntry zeroBytes = CreateValidEntry() with { Bytes = 0 };
+        ModelCatalogEntry emptyAttribution = CreateValidEntry() with { Attribution = "   " };
+
+        Assert.NotEmpty(ModelCatalogValidator.ValidateEntry(badLicenceUrl));
+        Assert.NotEmpty(ModelCatalogValidator.ValidateEntry(zeroBytes));
+        Assert.NotEmpty(ModelCatalogValidator.ValidateEntry(emptyAttribution));
+    }
+
+    [Fact]
+    public void LoadFromJson_rejects_duplicate_ids_and_multiple_defaults_for_same_role()
+    {
+        string duplicateIdJson = """
+        {
+          "entries": [
+            {
+              "id": "demo-model",
+              "role": "Asr",
+              "fileName": "demo.bin",
+              "downloadUrl": "https://example.com/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/demo.bin",
+              "bytes": 1024,
+              "sha256": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+              "licence": "MIT",
+              "licenceUrl": "https://spdx.org/licenses/MIT.html",
+              "attribution": "Example Authors",
+              "isDefault": true
+            },
+            {
+              "id": "demo-model",
+              "role": "Asr",
+              "fileName": "demo2.bin",
+              "downloadUrl": "https://example.com/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/demo2.bin",
+              "bytes": 2048,
+              "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+              "licence": "MIT",
+              "licenceUrl": "https://spdx.org/licenses/MIT.html",
+              "attribution": "Example Authors",
+              "isDefault": true
+            }
+          ]
+        }
+        """;
+
+        var ex = Assert.Throws<ModelCatalogValidationException>(() => ModelCatalog.LoadFromJson(duplicateIdJson));
+        Assert.True(ex.Errors.Count >= 2);
+    }
+
+    private static ModelCatalogEntry CreateValidEntry() => new(
+        Id: "whisper-tiny",
+        Role: ModelRole.Asr,
+        FileName: "ggml-tiny.bin",
+        DownloadUrl: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin",
+        Bytes: 1024,
+        Sha256: ValidSha256,
+        Licence: "MIT",
+        LicenceUrl: "https://spdx.org/licenses/MIT.html",
+        Attribution: "OpenAI Whisper / whisper.cpp contributors");
+
+    [GeneratedRegex("/resolve/[0-9a-f]{40}/", RegexOptions.CultureInvariant)]
+    private static partial Regex PinnedRevisionRegex();
+}
