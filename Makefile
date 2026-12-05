@@ -5,8 +5,9 @@ CORE_TESTS := tests/SubFloat.Core.Tests
 FAST_FILTER := Category!=LocalLlm&Category!=ModelBase&Category!=AudioDevice&Category!=Gpu
 LINUX_FILTER := Category!=AudioDevice&Category!=Gpu
 HYGIENE ?= scripts/hygiene.sh
+BENCH_ARGS ?=
 
-.PHONY: setup build build-win clean test test-fast test-all lint format hygiene
+.PHONY: setup build build-win clean test test-fast test-all lint format hygiene bench
 .DEFAULT_GOAL := build
 
 setup:
@@ -53,3 +54,6 @@ hygiene:
 		printf '%s\n' "hygiene: FAILED - $$script not found (pass HYGIENE=<path>)" >&2; \
 		exit 1; \
 	fi
+
+bench:
+	dotnet run --project tools/SubFloat.Bench -c Release -- $(BENCH_ARGS)

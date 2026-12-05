@@ -1,2 +1,86 @@
-Console.Error.WriteLine("The benchmark is added in LC-22.");
-return 1;
+using System.Text;
+using SubFloat.Bench;
+
+if (!BenchCliOptions.TryParse(args, out BenchCliOptions options, out string? parseError))
+{
+    Console.Error.WriteLine($"Error: {parseError}");
+    Console.Error.WriteLine();
+    Console.Error.WriteLine(BenchCliOptions.Usage);
+    return 2;
+}
+
+if (options.ShowHelp)
+{
+    Console.WriteLine(BenchCliOptions.Usage);
+    return 0;
+}
+
+using var cts = new CancellationTokenSource();
+ConsoleCancelEventHandler cancelHandler = (_, e) =>
+{
+    e.Cancel = true;
+    cts.Cancel();
+};
+Console.CancelKeyPress += cancelHandler;
+
+try
+{
+    BenchReport report = await BenchRunner.RunAsync(options, cts.Token).ConfigureAwait(false);
+    string markdown = BenchReportFormatter.ToMarkdown(report);
+    string json = BenchReportFormatter.ToJson(report);
+
+    if (!string.IsNullOrWhiteSpace(options.JsonOutputPath))
+    {
+        WriteUtf8File(options.JsonOutputPath, json);
+    }
+
+    if (!string.IsNullOrWhiteSpace(options.MarkdownOutputPath))
+    {
+        WriteUtf8File(options.MarkdownOutputPath, markdown);
+    }
+
+    switch (options.Format)
+    {
+        case OutputFormat.Markdown:
+            Console.Write(markdown);
+            break;
+        case OutputFormat.Json:
+            Console.Write(json);
+            break;
+        case OutputFormat.Both:
+            Console.Write(markdown);
+            Console.WriteLine();
+            Console.WriteLine("```json");
+            Console.Write(json);
+            Console.WriteLine("```");
+            break;
+    }
+
+    return 0;
+}
+catch (OperationCanceledException) when (cts.IsCancellationRequested)
+{
+    Console.Error.WriteLine("Benchmark cancelled.");
+    return 130;
+}
+catch (Exception ex)
+{
+    Console.Error.WriteLine($"Benchmark failed: {ex.Message}");
+    return 1;
+}
+finally
+{
+    Console.CancelKeyPress -= cancelHandler;
+}
+
+static void WriteUtf8File(string path, string content)
+{
+    string fullPath = Path.GetFullPath(path.Trim());
+    string? directory = Path.GetDirectoryName(fullPath);
+    if (!string.IsNullOrEmpty(directory))
+    {
+        Directory.CreateDirectory(directory);
+    }
+
+    File.WriteAllText(fullPath, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+}

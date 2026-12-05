@@ -1,6 +1,8 @@
 param(
-    [ValidateSet('Build', 'Test', 'TestUi', 'Publish', 'Pack')]
-    [string]$Task = 'Build'
+    [ValidateSet('Build', 'Test', 'TestUi', 'Bench', 'Publish', 'Pack')]
+    [string]$Task = 'Build',
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$BenchArgs = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,6 +26,9 @@ try {
         }
         'TestUi' {
             Invoke-DotNet test tests/SubFloat.App.Tests --filter 'FullyQualifiedName~.UiSmoke.' --logger trx
+        }
+        'Bench' {
+            Invoke-DotNet run --project tools/SubFloat.Bench -c Release -- @BenchArgs
         }
         'Publish' {
             Write-Output 'Publish is added in LC-42.'
