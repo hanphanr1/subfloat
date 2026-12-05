@@ -54,7 +54,7 @@ public sealed class LatencyTrackerAllocationTests
     }
 
     [Fact]
-    public void Snapshot_computation_reuses_scratch_buffer_and_stays_within_allocation_budget()
+    public void Snapshot_computation_uses_pooled_buffers_and_stays_within_allocation_budget()
     {
         var clock = new ManualMetricsTimeProvider();
         var tracker = new LatencyTracker(clock);
