@@ -91,7 +91,7 @@ public sealed class ModelDownloaderTests
         Task<string> downloadTask = downloader.DownloadAsync(entry, cancellationToken: TestContext.Current.CancellationToken);
 
         // Wait for the retry backoff timer after attempt 1 is interrupted, then advance fake clock.
-        await clock.WaitForActiveTimersAsync(1, TestContext.Current.CancellationToken);
+        await clock.WaitForActiveTimerWithDelayAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
         clock.Advance(TimeSpan.FromSeconds(1));
 
         string installedPath = await downloadTask;
@@ -304,26 +304,29 @@ public sealed class ModelDownloaderTests
         var progressGotBytes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var progress = new DelegateProgress(p =>
         {
-            if (p.BytesDownloaded >= 81_920)
+            if (p.Phase == ModelDownloadPhase.Downloading && p.BytesDownloaded > 0)
             {
                 progressGotBytes.TrySetResult();
             }
         });
 
+        using var testTimeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        testTimeout.CancelAfter(TimeSpan.FromSeconds(15));
+
         Task<string> firstDownload = downloader.DownloadAsync(entry, progress, cts.Token);
-        await firstChunkSent.Task.WaitAsync(TestContext.Current.CancellationToken);
-        await progressGotBytes.Task.WaitAsync(TestContext.Current.CancellationToken);
+        await firstChunkSent.Task.WaitAsync(testTimeout.Token);
+        await progressGotBytes.Task.WaitAsync(testTimeout.Token);
 
         await cts.CancelAsync();
-        releaseSecondChunk.TrySetResult();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => firstDownload);
+        releaseSecondChunk.TrySetResult();
 
         // Partial file must remain on disk, must NOT be reported installed, and must be resumable.
         ModelInstallInfo partialInfo = store.GetInstallInfo(entry);
         Assert.Equal(ModelInstallState.Partial, partialInfo.State);
         Assert.False(partialInfo.IsInstalled);
-        Assert.True(partialInfo.PartialBytes >= 81_920);
+        Assert.InRange(partialInfo.PartialBytes, 1, payload.Length - 1);
         Assert.False(File.Exists(store.GetModelPath(entry)));
 
         // Second call resumes from the saved .part offset and completes.
@@ -467,11 +470,11 @@ public sealed class ModelDownloaderTests
         Task<string> task = downloader.DownloadAsync(entry, cancellationToken: TestContext.Current.CancellationToken);
 
         // First backoff: 2s
-        await clock.WaitForActiveTimersAsync(1, TestContext.Current.CancellationToken);
+        await clock.WaitForActiveTimerWithDelayAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         clock.Advance(TimeSpan.FromSeconds(2));
 
         // Second backoff: 4s
-        await clock.WaitForActiveTimersAsync(1, TestContext.Current.CancellationToken);
+        await clock.WaitForActiveTimerWithDelayAsync(TimeSpan.FromSeconds(4), TestContext.Current.CancellationToken);
         clock.Advance(TimeSpan.FromSeconds(4));
 
         string installedPath = await task;
@@ -650,7 +653,7 @@ public sealed class ModelDownloaderTests
         Assert.Equal(HttpStatusCode.NotFound, ex.StatusCode);
         Assert.Single(server.Requests);
         Assert.Equal(0, clock.ActiveTimerCount);
-        Assert.Empty(clock.ScheduledDelays);
+        Assert.All(clock.ScheduledDelays, delay => Assert.Equal(new ModelDownloaderOptions().ReadTimeout, delay));
     }
 
     [Fact]
@@ -700,7 +703,7 @@ public sealed class ModelDownloaderTests
 
         Task<string> task = downloader.DownloadAsync(entry, cancellationToken: TestContext.Current.CancellationToken);
 
-        await clock.WaitForActiveTimersAsync(1, TestContext.Current.CancellationToken);
+        await clock.WaitForActiveTimerWithDelayAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         // Retry-After was 60s, clamped to MaxRetryDelay = 10s.
         Assert.Contains(TimeSpan.FromSeconds(10), clock.ScheduledDelays);
         clock.Advance(TimeSpan.FromSeconds(10));
@@ -757,6 +760,83 @@ public sealed class ModelDownloaderTests
         Assert.Equal(60_000L, rangeStart);
     }
 
+    [Fact]
+    public async Task Stalled_read_times_out_via_injected_TimeProvider_and_surfaces_Timeout()
+    {
+        byte[] payload = CreatePayload(16_384);
+        using var handler = new StalledHandler();
+
+        using var dir = new TempDirectory();
+        var store = new ModelStore(dir.Path);
+        var clock = new CatalogTimeProvider();
+        var options = new ModelDownloaderOptions
+        {
+            ReadTimeout = TimeSpan.FromSeconds(5),
+            MaxRetries = 0,
+            DiskSpaceMarginBytes = 0,
+        };
+
+        using var downloader = new ModelDownloader(
+            store,
+            handler,
+            disposeHandler: false,
+            options: options,
+            timeProvider: clock,
+            diskSpaceProvider: new FixedDiskSpaceProvider(payload.Length));
+
+        ModelCatalogEntry entry = CreateEntry(
+            "timeout-model",
+            "timeout.bin",
+            "https://example.com/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/timeout.bin",
+            payload);
+
+        Task<string> task = downloader.DownloadAsync(entry, cancellationToken: TestContext.Current.CancellationToken);
+
+        await clock.WaitForActiveTimerWithDelayAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        clock.Advance(TimeSpan.FromSeconds(5));
+
+        var ex = await Assert.ThrowsAsync<ModelDownloadException>(() => task);
+        Assert.Equal(ModelDownloadErrorKind.Timeout, ex.Kind);
+        Assert.Equal(0, clock.ActiveTimerCount);
+    }
+
+    [Fact]
+    public async Task Corrupt_existing_part_and_final_files_are_replaced_cleanly_using_injected_HttpClient()
+    {
+        byte[] payload = CreatePayload(64_000);
+        await using var server = new LoopbackModelServer((req, stream, ct) =>
+            LoopbackModelServer.ServeBytesWithRangeAsync(req, stream, payload, supportRange: true, cancellationToken: ct));
+
+        using var dir = new TempDirectory();
+        var store = new ModelStore(dir.Path);
+        ModelCatalogEntry entry = CreateEntry("recover-corrupt", "recover.bin", server.HttpsUrl(), payload);
+
+        string finalPath = store.GetModelPath(entry);
+        string partPath = store.GetPartialPath(entry);
+        Directory.CreateDirectory(Path.GetDirectoryName(finalPath)!);
+
+        // Seed corrupt final file (wrong bytes) AND corrupt exact-size .part file.
+        byte[] corrupt = (byte[])payload.Clone();
+        corrupt[0] ^= 0xFF;
+        await File.WriteAllBytesAsync(finalPath, corrupt, TestContext.Current.CancellationToken);
+        await File.WriteAllBytesAsync(partPath, corrupt, TestContext.Current.CancellationToken);
+
+        using var httpClient = new HttpClient(server.CreateClientHandler(), disposeHandler: true);
+        using (var downloader = new ModelDownloader(
+            store,
+            httpClient,
+            timeProvider: new CatalogTimeProvider(),
+            diskSpaceProvider: new FixedDiskSpaceProvider(payload.Length + 64 * 1024 * 1024)))
+        {
+            string installed = await downloader.DownloadAsync(entry, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.Equal(payload, await File.ReadAllBytesAsync(installed, TestContext.Current.CancellationToken));
+            Assert.False(File.Exists(partPath));
+        }
+
+        // Caller-owned HttpClient must remain usable after ModelDownloader.Dispose().
+        Assert.NotEqual(Timeout.InfiniteTimeSpan, httpClient.Timeout);
+    }
+
     private static byte[] CreatePayload(int length)
     {
         var data = new byte[length];
@@ -792,6 +872,16 @@ public sealed class ModelDownloaderTests
     private sealed class DelegateProgress(Action<ModelDownloadProgress> callback) : IProgress<ModelDownloadProgress>
     {
         public void Report(ModelDownloadProgress value) => callback(value);
+    }
+
+    private sealed class StalledHandler : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var tcs = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using CancellationTokenRegistration reg = cancellationToken.Register(() => tcs.TrySetCanceled(cancellationToken));
+            return await tcs.Task.ConfigureAwait(false);
+        }
     }
 
     private sealed class DowngradedUriResponseHandler(byte[] payload) : HttpMessageHandler

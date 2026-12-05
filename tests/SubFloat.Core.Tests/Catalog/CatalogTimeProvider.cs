@@ -72,15 +72,18 @@ internal sealed class CatalogTimeProvider : TimeProvider
         return timer;
     }
 
-    /// <summary>Waits until at least <paramref name="count"/> active timers are scheduled.</summary>
-    public async Task WaitForActiveTimersAsync(int count, CancellationToken cancellationToken = default)
+    /// <summary>Waits until an active timer with the exact <paramref name="expectedDueTime"/> is armed.</summary>
+    public async Task WaitForActiveTimerWithDelayAsync(TimeSpan expectedDueTime, CancellationToken cancellationToken = default)
     {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(15));
+
         while (true)
         {
             Task waitTask;
             lock (_gate)
             {
-                if (_timers.Count(t => t.DueAt is not null) >= count)
+                if (_timers.Any(t => t.DueAt is not null && t.LastDueTime == expectedDueTime))
                 {
                     return;
                 }
@@ -89,14 +92,14 @@ internal sealed class CatalogTimeProvider : TimeProvider
                 waitTask = _timerRegistered.Task;
             }
 
-            await waitTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await waitTask.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
         }
     }
 
     /// <summary>Advances virtual time by <paramref name="duration"/> and fires all due timers in chronological order.</summary>
     public void Advance(TimeSpan duration)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(duration);
+        ArgumentOutOfRangeException.ThrowIfLessThan(duration, TimeSpan.Zero);
 
         DateTimeOffset target;
         lock (_gate)
@@ -148,12 +151,15 @@ internal sealed class CatalogTimeProvider : TimeProvider
     {
         public DateTimeOffset? DueAt { get; set; }
 
+        public TimeSpan LastDueTime { get; private set; } = Timeout.InfiniteTimeSpan;
+
         public TimeSpan Period { get; private set; } = Timeout.InfiniteTimeSpan;
 
         public bool Change(TimeSpan dueTime, TimeSpan period)
         {
             lock (owner._gate)
             {
+                LastDueTime = dueTime;
                 DueAt = dueTime == Timeout.InfiniteTimeSpan ? null : owner._now + dueTime;
                 Period = period;
             }
