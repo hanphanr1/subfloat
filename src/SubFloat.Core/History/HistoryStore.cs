@@ -1,0 +1,899 @@
+using System.Buffers;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.Json;
+using SubFloat.Core.Settings;
+
+namespace SubFloat.Core.History;
+
+/// <summary>
+/// Local JSON Lines transcript history store (SPEC §4.8, §4.9, AC12).
+/// Each recording session is stored in a single owner-only <c>.jsonl</c> file with one open writer per active
+/// session (no per-entry open/close churn) and crash-safe flush per appended entry.
+/// </summary>
+/// <remarks>
+/// Memory bounds:
+/// <list type="bullet">
+/// <item><description>Write line buffer is capped at <see cref="MaxLineBytes"/> (1 MiB) and trimmed back to 1 KiB whenever a single large entry expands it beyond 64 KiB.</description></item>
+/// <item><description>Streaming reads rent a 16 KiB chunk buffer from <see cref="ArrayPool{T}.Shared"/> and cap per-line accumulation at <see cref="MaxLineBytes"/> (1 MiB); longer lines are skipped without buffering past the limit.</description></item>
+/// <item><description>No background timers or polling threads are created.</description></item>
+/// </list>
+/// </remarks>
+public sealed class HistoryStore
+{
+    /// <summary>Maximum UTF-8 byte length of a single JSONL line (1 MiB) on both write and read.</summary>
+    public const int MaxLineBytes = 1 << 20;
+
+    /// <summary>Fixed chunk size (16 KiB) rented per streaming reader.</summary>
+    internal const int ReadChunkBytes = 16 * 1024;
+
+    internal const UnixFileMode OwnerReadWrite = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+    private const string SessionTimestampFormat = "yyyyMMdd'T'HHmmssfff'Z'";
+    private static readonly byte[] Utf8Bom = [0xEF, 0xBB, 0xBF];
+
+    private readonly TimeProvider _timeProvider;
+    private readonly Lock _gate = new();
+    private readonly List<HistorySessionWriter> _activeWriters = [];
+    private bool _enabled;
+
+    /// <param name="directoryPath">Folder storing per-session <c>.jsonl</c> files.</param>
+    /// <param name="timeProvider">Clock used for session timestamps, entry wall times, and retention cutoffs.</param>
+    /// <param name="enabled">When <c>false</c>, no directory or file is created and no writes occur.</param>
+    public HistoryStore(string directoryPath, TimeProvider? timeProvider = null, bool enabled = true)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(directoryPath);
+        DirectoryPath = Path.GetFullPath(directoryPath);
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _enabled = enabled;
+    }
+
+    /// <summary>Creates a store using <see cref="AppPaths.HistoryDirectory"/> and <see cref="HistorySettings"/>.</summary>
+    public HistoryStore(AppPaths paths, HistorySettings settings, TimeProvider? timeProvider = null)
+        : this(
+            (paths ?? throw new ArgumentNullException(nameof(paths))).HistoryDirectory,
+            timeProvider,
+            (settings ?? throw new ArgumentNullException(nameof(settings))).Enabled)
+    {
+    }
+
+    public string DirectoryPath { get; }
+
+    /// <summary>
+    /// Controls whether history writes are permitted. When <c>false</c>, <see cref="StartSession"/> creates no files
+    /// and any open <see cref="HistorySessionWriter"/> skips further disk writes.
+    /// </summary>
+    public bool IsEnabled
+    {
+        get => Volatile.Read(ref _enabled);
+        set => Volatile.Write(ref _enabled, value);
+    }
+
+    /// <summary>Applies <see cref="HistorySettings.Enabled"/> from settings.</summary>
+    public void ApplySettings(HistorySettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        IsEnabled = settings.Enabled;
+    }
+
+    /// <summary>
+    /// Starts a new recording session. When <see cref="IsEnabled"/> is <c>false</c>, returns a non-recording writer
+    /// without creating the history directory or touching the filesystem.
+    /// </summary>
+    public HistorySessionWriter StartSession(
+        string? title = null,
+        string? sourceLanguage = null,
+        string? targetLanguage = null)
+    {
+        DateTimeOffset startedAt = _timeProvider.GetUtcNow();
+        string normalizedTitle = string.IsNullOrWhiteSpace(title) ? string.Empty : title.Trim();
+        string? optionalTitle = normalizedTitle.Length == 0 ? null : normalizedTitle;
+
+        if (optionalTitle is not null && optionalTitle.Length > MaxLineBytes)
+        {
+            throw new InvalidOperationException($"History line exceeds the {MaxLineBytes}-byte limit.");
+        }
+
+        if (!IsEnabled)
+        {
+            var disabledSession = new HistorySession(
+                Id: GenerateSessionId(startedAt),
+                StartedAt: startedAt,
+                Title: optionalTitle,
+                SourceLanguage: NormalizeOptionalCode(sourceLanguage),
+                TargetLanguage: NormalizeOptionalCode(targetLanguage));
+            return new HistorySessionWriter(this, disabledSession, stream: null);
+        }
+
+        Directory.CreateDirectory(DirectoryPath);
+
+        FileStream? stream = null;
+        string? createdPath = null;
+        HistorySession? session = null;
+
+        try
+        {
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                string id = GenerateSessionId(startedAt);
+                string path = HistoryFileName.ResolveSessionPath(DirectoryPath, id);
+                try
+                {
+                    stream = OpenNewSessionStream(path);
+                    createdPath = path;
+                    session = new HistorySession(
+                        Id: id,
+                        StartedAt: startedAt,
+                        Title: optionalTitle,
+                        SourceLanguage: NormalizeOptionalCode(sourceLanguage),
+                        TargetLanguage: NormalizeOptionalCode(targetLanguage));
+                    break;
+                }
+                catch (IOException) when (File.Exists(path) && attempt < 7)
+                {
+                }
+            }
+
+            if (stream is null || session is null)
+            {
+                throw new IOException("Could not allocate a unique history session file.");
+            }
+
+            var writer = new HistorySessionWriter(this, session, stream);
+            stream = null; // Ownership transferred to writer.
+
+            try
+            {
+                writer.WriteSessionHeader();
+            }
+            catch
+            {
+                writer.Dispose();
+                throw;
+            }
+
+            lock (_gate)
+            {
+                _activeWriters.Add(writer);
+            }
+
+            return writer;
+        }
+        catch
+        {
+            stream?.Dispose();
+            if (createdPath is not null)
+            {
+                TryDeleteFile(createdPath);
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Lists recorded sessions sorted newest first. Reads only the first line of each session file.
+    /// Does not create <see cref="DirectoryPath"/> if it does not exist.
+    /// </summary>
+    public IReadOnlyList<HistorySession> ListSessions()
+    {
+        if (!Directory.Exists(DirectoryPath))
+        {
+            return [];
+        }
+
+        var sessions = new List<HistorySession>();
+        foreach (string filePath in Directory.EnumerateFiles(DirectoryPath, "*.jsonl", SearchOption.TopDirectoryOnly))
+        {
+            string stem = Path.GetFileNameWithoutExtension(filePath);
+            if (!HistoryFileName.IsValidSessionId(stem))
+            {
+                continue;
+            }
+
+            if (TryReadSessionMetadata(filePath, stem, out HistorySession? session) && session is not null)
+            {
+                sessions.Add(session);
+            }
+        }
+
+        sessions.Sort(static (left, right) =>
+        {
+            int byTime = right.StartedAt.CompareTo(left.StartedAt);
+            return byTime != 0 ? byTime : string.CompareOrdinal(right.Id, left.Id);
+        });
+
+        return sessions;
+    }
+
+    /// <summary>Returns metadata for a single session, or <c>null</c> when it does not exist.</summary>
+    public HistorySession? GetSession(string sessionId)
+    {
+        string path = HistoryFileName.ResolveSessionPath(DirectoryPath, sessionId);
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        return TryReadSessionMetadata(path, sessionId, out HistorySession? session) ? session : null;
+    }
+
+    /// <summary>
+    /// Lazily streams entries from a session file without loading the whole transcript into memory.
+    /// Lines longer than <see cref="MaxLineBytes"/> (1 MiB) and truncated/malformed lines are skipped cleanly.
+    /// Returns an empty sequence if the session file does not exist.
+    /// </summary>
+    public IEnumerable<HistoryEntry> ReadEntries(string sessionId)
+    {
+        string path = HistoryFileName.ResolveSessionPath(DirectoryPath, sessionId);
+        return ReadEntriesCore(path);
+    }
+
+    /// <summary>
+    /// Deletes a single session file. If an active writer in this store owns the session, it is detached and closed
+    /// first so deletion succeeds cleanly on Windows as well as Linux.
+    /// </summary>
+    public bool DeleteSession(string sessionId)
+    {
+        string path = HistoryFileName.ResolveSessionPath(DirectoryPath, sessionId);
+
+        List<HistorySessionWriter>? toDetach = null;
+        lock (_gate)
+        {
+            for (int i = _activeWriters.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(_activeWriters[i].Session.Id, sessionId, StringComparison.Ordinal))
+                {
+                    toDetach ??= [];
+                    toDetach.Add(_activeWriters[i]);
+                    _activeWriters.RemoveAt(i);
+                }
+            }
+        }
+
+        if (toDetach is not null)
+        {
+            foreach (HistorySessionWriter writer in toDetach)
+            {
+                writer.DetachAndClose();
+            }
+        }
+
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            File.Delete(path);
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Deletes all session <c>.jsonl</c> files in <see cref="DirectoryPath"/>, detaching any active writers owned by
+    /// this store. Does not create <see cref="DirectoryPath"/> if absent.
+    /// </summary>
+    /// <returns>The number of session files deleted.</returns>
+    public int DeleteAll()
+    {
+        HistorySessionWriter[] toDetach;
+        lock (_gate)
+        {
+            toDetach = [.. _activeWriters];
+            _activeWriters.Clear();
+        }
+
+        foreach (HistorySessionWriter writer in toDetach)
+        {
+            writer.DetachAndClose();
+        }
+
+        if (!Directory.Exists(DirectoryPath))
+        {
+            return 0;
+        }
+
+        int deleted = 0;
+        foreach (string filePath in Directory.EnumerateFiles(DirectoryPath, "*.jsonl", SearchOption.TopDirectoryOnly))
+        {
+            try
+            {
+                File.Delete(filePath);
+                deleted++;
+            }
+            catch (FileNotFoundException)
+            {
+            }
+        }
+
+        return deleted;
+    }
+
+    /// <summary>
+    /// Removes only whole sessions whose start timestamp is strictly older than <paramref name="retentionDays"/> days
+    /// before the injected <see cref="TimeProvider"/> UTC clock. Active sessions currently open in this store and
+    /// unrelated non-<c>.jsonl</c> files are never removed.
+    /// </summary>
+    /// <returns>The number of expired session files deleted.</returns>
+    public int PurgeExpiredSessions(int retentionDays)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(retentionDays, SettingsLimits.MinRetentionDays);
+
+        if (!Directory.Exists(DirectoryPath))
+        {
+            return 0;
+        }
+
+        DateTimeOffset cutoff = _timeProvider.GetUtcNow() - TimeSpan.FromDays(retentionDays);
+        HashSet<string> activeIds = SnapshotActiveSessionIds();
+
+        int removed = 0;
+        foreach (string filePath in Directory.EnumerateFiles(DirectoryPath, "*.jsonl", SearchOption.TopDirectoryOnly))
+        {
+            string stem = Path.GetFileNameWithoutExtension(filePath);
+            if (!HistoryFileName.IsValidSessionId(stem) || activeIds.Contains(stem))
+            {
+                continue;
+            }
+
+            if (TryReadSessionMetadata(filePath, stem, out HistorySession? session)
+                && session is not null
+                && session.StartedAt < cutoff)
+            {
+                try
+                {
+                    File.Delete(filePath);
+                    removed++;
+                }
+                catch (FileNotFoundException)
+                {
+                }
+            }
+        }
+
+        return removed;
+    }
+
+    /// <summary>Removes expired sessions using <see cref="HistorySettings.RetentionDays"/>.</summary>
+    public int PurgeExpiredSessions(HistorySettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        return PurgeExpiredSessions(settings.RetentionDays);
+    }
+
+    internal DateTimeOffset GetUtcNow() => _timeProvider.GetUtcNow();
+
+    internal void Unregister(HistorySessionWriter writer)
+    {
+        lock (_gate)
+        {
+            _activeWriters.Remove(writer);
+        }
+    }
+
+    private HashSet<string> SnapshotActiveSessionIds()
+    {
+        lock (_gate)
+        {
+            var ids = new HashSet<string>(_activeWriters.Count, StringComparer.Ordinal);
+            foreach (HistorySessionWriter writer in _activeWriters)
+            {
+                ids.Add(writer.Session.Id);
+            }
+
+            return ids;
+        }
+    }
+
+    private static IEnumerable<HistoryEntry> ReadEntriesCore(string path)
+    {
+        FileStream? stream;
+        try
+        {
+            stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 0);
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            yield break;
+        }
+
+        using (stream)
+        using (var reader = new BoundedUtf8LineReader(stream, MaxLineBytes))
+        {
+            bool isFirstLine = true;
+            while (reader.TryReadLine(out ReadOnlyMemory<byte> line, out bool oversized))
+            {
+                bool first = isFirstLine;
+                isFirstLine = false;
+
+                if (oversized || line.IsEmpty)
+                {
+                    continue;
+                }
+
+                ReadOnlySpan<byte> span = TrimLine(line.Span, stripBom: first);
+                if (span.IsEmpty)
+                {
+                    continue;
+                }
+
+                if (HistoryJson.TryReadEntry(span, out HistoryEntry? entry) && entry is not null)
+                {
+                    yield return entry;
+                }
+            }
+        }
+    }
+
+    private static bool TryReadSessionMetadata(string filePath, string canonicalSessionId, out HistorySession? session)
+    {
+        session = null;
+        try
+        {
+            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 0);
+            using var reader = new BoundedUtf8LineReader(stream, MaxLineBytes);
+
+            if (reader.TryReadLine(out ReadOnlyMemory<byte> firstLine, out bool oversized) && !oversized && !firstLine.IsEmpty)
+            {
+                ReadOnlySpan<byte> span = TrimLine(firstLine.Span, stripBom: true);
+                if (!span.IsEmpty && HistoryJson.TryReadSessionHeader(span, canonicalSessionId, out session) && session is not null)
+                {
+                    return true;
+                }
+            }
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+
+        if (TryParseTimestampFromSessionId(canonicalSessionId, out DateTimeOffset parsedTimestamp))
+        {
+            session = new HistorySession(canonicalSessionId, parsedTimestamp);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static ReadOnlySpan<byte> TrimLine(ReadOnlySpan<byte> span, bool stripBom)
+    {
+        if (stripBom && span.StartsWith(Utf8Bom))
+        {
+            span = span[Utf8Bom.Length..];
+        }
+
+        if (span.Length > 0 && span[^1] == (byte)'\r')
+        {
+            span = span[..^1];
+        }
+
+        int start = 0;
+        while (start < span.Length && IsAsciiWhitespace(span[start]))
+        {
+            start++;
+        }
+
+        int end = span.Length;
+        while (end > start && IsAsciiWhitespace(span[end - 1]))
+        {
+            end--;
+        }
+
+        return span[start..end];
+    }
+
+    private static bool IsAsciiWhitespace(byte b) => b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n';
+
+    private static string GenerateSessionId(DateTimeOffset startedAt)
+    {
+        Span<byte> randomBytes = stackalloc byte[4];
+        RandomNumberGenerator.Fill(randomBytes);
+        string stamp = startedAt.UtcDateTime.ToString(SessionTimestampFormat, CultureInfo.InvariantCulture);
+        return $"{stamp}-{Convert.ToHexStringLower(randomBytes)}";
+    }
+
+    private static bool TryParseTimestampFromSessionId(string sessionId, out DateTimeOffset timestamp)
+    {
+        const int stampLength = 19; // yyyyMMddTHHmmssfffZ
+        if (sessionId.Length >= stampLength
+            && DateTimeOffset.TryParseExact(
+                sessionId.AsSpan(0, stampLength),
+                SessionTimestampFormat,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out timestamp))
+        {
+            return true;
+        }
+
+        timestamp = default;
+        return false;
+    }
+
+    private static FileStream OpenNewSessionStream(string path)
+    {
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.Read | FileShare.Delete,
+            BufferSize = 0,
+        };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = OwnerReadWrite;
+        }
+
+        return new FileStream(path, options);
+    }
+
+    private static string? NormalizeOptionalCode(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        return value.Trim();
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    /// <summary>
+    /// Streaming UTF-8 line reader backed by a pooled 16 KiB read chunk and a line buffer strictly capped at
+    /// <c>maxLineBytes</c>. Lines exceeding the cap are drained to the next newline without allocating further memory.
+    /// </summary>
+    private sealed class BoundedUtf8LineReader : IDisposable
+    {
+        private const int InitialLineCapacity = 1024;
+        private const int TrimLineCapacityThreshold = 64 * 1024;
+
+        private readonly FileStream _stream;
+        private readonly int _maxLineBytes;
+        private byte[] _chunk;
+        private int _chunkOffset;
+        private int _chunkCount;
+        private byte[] _lineBuffer;
+        private bool _eof;
+
+        public BoundedUtf8LineReader(FileStream stream, int maxLineBytes)
+        {
+            _stream = stream;
+            _maxLineBytes = maxLineBytes;
+            _chunk = ArrayPool<byte>.Shared.Rent(ReadChunkBytes);
+            _lineBuffer = new byte[InitialLineCapacity];
+        }
+
+        public bool TryReadLine(out ReadOnlyMemory<byte> line, out bool oversized)
+        {
+            line = ReadOnlyMemory<byte>.Empty;
+            oversized = false;
+
+            if (_lineBuffer.Length > TrimLineCapacityThreshold)
+            {
+                _lineBuffer = new byte[InitialLineCapacity];
+            }
+
+            int lineLength = 0;
+            bool sawAnyByte = false;
+
+            while (true)
+            {
+                if (_chunkOffset == _chunkCount)
+                {
+                    if (_eof)
+                    {
+                        break;
+                    }
+
+                    int read = _stream.Read(_chunk, 0, ReadChunkBytes);
+                    _chunkOffset = 0;
+                    _chunkCount = read;
+                    if (read == 0)
+                    {
+                        _eof = true;
+                        break;
+                    }
+                }
+
+                sawAnyByte = true;
+                ReadOnlySpan<byte> available = _chunk.AsSpan(_chunkOffset, _chunkCount - _chunkOffset);
+                int newlineIndex = available.IndexOf((byte)'\n');
+                ReadOnlySpan<byte> segment = newlineIndex >= 0 ? available[..newlineIndex] : available;
+
+                if (!oversized)
+                {
+                    int newLength = lineLength + segment.Length;
+                    if (newLength > _maxLineBytes)
+                    {
+                        oversized = true;
+                        lineLength = 0;
+                    }
+                    else if (segment.Length > 0)
+                    {
+                        EnsureCapacity(newLength);
+                        segment.CopyTo(_lineBuffer.AsSpan(lineLength));
+                        lineLength = newLength;
+                    }
+                }
+
+                if (newlineIndex >= 0)
+                {
+                    _chunkOffset += newlineIndex + 1;
+                    line = oversized ? ReadOnlyMemory<byte>.Empty : _lineBuffer.AsMemory(0, lineLength);
+                    return true;
+                }
+
+                _chunkOffset = _chunkCount;
+            }
+
+            if (!sawAnyByte)
+            {
+                return false;
+            }
+
+            line = oversized ? ReadOnlyMemory<byte>.Empty : _lineBuffer.AsMemory(0, lineLength);
+            return true;
+        }
+
+        public void Dispose()
+        {
+            byte[] chunk = Interlocked.Exchange(ref _chunk, []);
+            if (chunk.Length > 0)
+            {
+                ArrayPool<byte>.Shared.Return(chunk);
+            }
+        }
+
+        private void EnsureCapacity(int required)
+        {
+            if (required <= _lineBuffer.Length)
+            {
+                return;
+            }
+
+            int nextCapacity = _lineBuffer.Length;
+            while (nextCapacity < required)
+            {
+                nextCapacity = Math.Min(_maxLineBytes, nextCapacity * 2);
+            }
+
+            Array.Resize(ref _lineBuffer, nextCapacity);
+        }
+    }
+}
+
+/// <summary>
+/// Active session writer that keeps a single open file handle for the duration of a recording session and flushes
+/// each appended JSONL entry to disk. Dispose when the session ends to release the handle and write buffer.
+/// </summary>
+public sealed class HistorySessionWriter : IDisposable
+{
+    private const int InitialBufferBytes = 1024;
+    private const int TrimBufferThresholdBytes = 64 * 1024;
+
+    private readonly HistoryStore _store;
+    private readonly Lock _writeGate = new();
+    private FileStream? _stream;
+    private ArrayBufferWriter<byte>? _buffer;
+    private Utf8JsonWriter? _jsonWriter;
+    private bool _detached;
+    private bool _disposed;
+
+    internal HistorySessionWriter(HistoryStore store, HistorySession session, FileStream? stream)
+    {
+        _store = store;
+        Session = session;
+        _stream = stream;
+        if (stream is not null)
+        {
+            _buffer = new ArrayBufferWriter<byte>(InitialBufferBytes);
+            _jsonWriter = new Utf8JsonWriter(_buffer, HistoryJson.WriterOptions);
+        }
+    }
+
+    public HistorySession Session { get; }
+
+    /// <summary><c>true</c> while this writer is open, attached, and history recording is enabled.</summary>
+    public bool IsRecording
+    {
+        get
+        {
+            lock (_writeGate)
+            {
+                return !_disposed && !_detached && _stream is not null && _store.IsEnabled;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Creates an entry stamped with the store's <see cref="TimeProvider"/> UTC wall clock and appends it to disk
+    /// (when recording is enabled).
+    /// </summary>
+    public HistoryEntry Append(
+        TimeSpan startOffset,
+        TimeSpan endOffset,
+        string sourceText,
+        string? sourceLanguage = null,
+        string? translationText = null,
+        string? targetLanguage = null)
+    {
+        ArgumentNullException.ThrowIfNull(sourceText);
+        ValidateOffsets(startOffset, endOffset);
+
+        var entry = new HistoryEntry(
+            StartOffset: startOffset,
+            EndOffset: endOffset,
+            RecordedAt: _store.GetUtcNow(),
+            SourceText: sourceText,
+            SourceLanguage: sourceLanguage,
+            TranslationText: translationText,
+            TargetLanguage: targetLanguage);
+
+        Append(entry);
+        return entry;
+    }
+
+    /// <summary>Appends a pre-constructed <see cref="HistoryEntry"/> and flushes it to disk.</summary>
+    public void Append(HistoryEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        ArgumentNullException.ThrowIfNull(entry.SourceText);
+        ValidateOffsets(entry.StartOffset, entry.EndOffset);
+
+        if ((long)entry.SourceText.Length + (entry.TranslationText?.Length ?? 0) > HistoryStore.MaxLineBytes)
+        {
+            throw new InvalidOperationException($"History line exceeds the {HistoryStore.MaxLineBytes}-byte limit.");
+        }
+
+        lock (_writeGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_detached || _stream is null || !_store.IsEnabled)
+            {
+                return;
+            }
+
+            WriteLineLocked(static (writer, state) => HistoryJson.WriteEntry(writer, state), entry);
+        }
+    }
+
+    /// <summary>Flushes any buffered data to disk.</summary>
+    public void Flush()
+    {
+        lock (_writeGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_detached && _stream is not null)
+            {
+                _stream.Flush(flushToDisk: true);
+            }
+        }
+    }
+
+    /// <summary>Closes the underlying session file handle and releases buffers. Safe to call multiple times.</summary>
+    public void Dispose()
+    {
+        bool shouldUnregister;
+        lock (_writeGate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            shouldUnregister = _stream is not null && !_detached;
+            CloseResourcesLocked();
+        }
+
+        if (shouldUnregister)
+        {
+            _store.Unregister(this);
+        }
+    }
+
+    internal void WriteSessionHeader()
+    {
+        lock (_writeGate)
+        {
+            if (_stream is null)
+            {
+                return;
+            }
+
+            WriteLineLocked(static (writer, state) => HistoryJson.WriteSessionHeader(writer, state), Session);
+        }
+    }
+
+    internal void DetachAndClose()
+    {
+        lock (_writeGate)
+        {
+            _detached = true;
+            CloseResourcesLocked();
+        }
+    }
+
+    private void WriteLineLocked<TState>(Action<Utf8JsonWriter, TState> writePayload, TState state)
+    {
+        ArrayBufferWriter<byte> buffer = _buffer!;
+        Utf8JsonWriter jsonWriter = _jsonWriter!;
+        FileStream stream = _stream!;
+
+        buffer.ResetWrittenCount();
+        jsonWriter.Reset(buffer);
+        writePayload(jsonWriter, state);
+        jsonWriter.Flush();
+
+        if (buffer.WrittenCount > HistoryStore.MaxLineBytes)
+        {
+            ResetOrTrimBufferLocked();
+            throw new InvalidOperationException($"History line exceeds the {HistoryStore.MaxLineBytes}-byte limit.");
+        }
+
+        Span<byte> newline = buffer.GetSpan(1);
+        newline[0] = (byte)'\n';
+        buffer.Advance(1);
+
+        stream.Write(buffer.WrittenSpan);
+        stream.Flush(flushToDisk: true);
+        ResetOrTrimBufferLocked();
+    }
+
+    private void ResetOrTrimBufferLocked()
+    {
+        if (_buffer is null)
+        {
+            return;
+        }
+
+        if (_buffer.Capacity > TrimBufferThresholdBytes)
+        {
+            _buffer = new ArrayBufferWriter<byte>(InitialBufferBytes);
+            _jsonWriter?.Reset(_buffer);
+        }
+        else
+        {
+            _buffer.ResetWrittenCount();
+        }
+    }
+
+    private void CloseResourcesLocked()
+    {
+        _jsonWriter?.Dispose();
+        _jsonWriter = null;
+        _stream?.Dispose();
+        _stream = null;
+        _buffer = null;
+    }
+
+    private static void ValidateOffsets(TimeSpan startOffset, TimeSpan endOffset)
+    {
+        if (startOffset < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(startOffset), "Start offset cannot be negative.");
+        }
+
+        if (endOffset < startOffset)
+        {
+            throw new ArgumentOutOfRangeException(nameof(endOffset), "End offset cannot precede start offset.");
+        }
+    }
+}
