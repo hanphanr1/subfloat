@@ -166,6 +166,37 @@ public sealed class HallucinationFilterTests
         Assert.Equal(HallucinationDropReason.NgramLoop, zhTokenResult.Reason);
     }
 
+    [Theory]
+    [InlineData("Cảm ơn các bạn đã xem video.", "vi", 4)]
+    [InlineData("Hãy subscribe cho kênh", "vi", 4)]
+    [InlineData("Hãy subscribe cho kênh", "vi", 3)]
+    [InlineData("我不知道", "zh", 4)]
+    public void Evaluate_LongWholeSegmentNgramLoopsDropAtNormalEnergy(string phrase, string language, int repeats)
+    {
+        string separator = TextUnits.IsCharacterLanguage(language) ? "" : " ";
+        string input = string.Join(separator, Enumerable.Repeat(phrase, repeats));
+
+        var result = filter.Evaluate(input, language, isLowEnergy: false);
+
+        Assert.Equal(HallucinationDropReason.NgramLoop, result.Reason);
+        Assert.True(result.IsHallucination);
+        Assert.Empty(result.CleanedText);
+    }
+
+    [Theory]
+    [InlineData("Xin chào các bạn các bạn các bạn các bạn các bạn các bạn các bạn", "vi", "Xin chào các bạn")]
+    [InlineData("thank you thank you thank you thank you thank you thank you", "en", "thank you")]
+    [InlineData("啊啊啊啊啊啊啊啊啊", "zh", "啊")]
+    [InlineData("今天天气很好谢谢谢谢谢谢谢谢谢谢谢谢谢谢谢谢", "zh", "今天天气很好")]
+    public void Evaluate_TrimsLoopsBelowWholeDropThresholdOrAfterSpeech(string input, string language, string expected)
+    {
+        var result = filter.Evaluate(input, language, isLowEnergy: false);
+
+        Assert.True(result.IsKept);
+        Assert.Equal(HallucinationDropReason.None, result.Reason);
+        Assert.Equal(expected, result.CleanedText);
+    }
+
     [Fact]
     public void Evaluate_TrailingRunawayLoopAfterRealSpeech_CutsLoopKeepingOneOccurrence()
     {
