@@ -1,4 +1,5 @@
-cmake_minimum_required(VERSION 3.21)
+# Matches the pinned CTranslate2 v4.9.2, which needs 3.24.
+cmake_minimum_required(VERSION 3.24)
 
 # Use the static MSVC runtime in every subproject so the DLL needs no redistributable.
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)

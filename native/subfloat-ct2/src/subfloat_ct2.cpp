@@ -6,6 +6,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <string>
 #include <utility>
@@ -17,6 +18,10 @@
 
 #if defined(__GLIBC__) || defined(_WIN32)
 #  include <malloc.h>
+#endif
+
+#if defined(_MSC_VER)
+#  include <intrin.h>
 #endif
 
 struct sf_ct2_model {
@@ -40,8 +45,9 @@ public:
         : _directory(std::move(directory)) {
     }
 
+    // Only the pack directory name: CTranslate2 quotes the model id in its errors, and the full path holds the user name.
     std::string get_model_id() const override {
-        return _directory.u8string();
+        return _directory.filename().u8string();
     }
 
     std::unique_ptr<std::istream> get_file(const std::string& filename, const bool binary) override {
@@ -87,8 +93,31 @@ void set_error(char* error, int32_t capacity, const char* message) noexcept {
     error[length] = '\0';
 }
 
+// The managed side raises the flag from another thread; read it atomically (relaxed: it guards no other data).
 bool is_cancelled(const int32_t* flag) noexcept {
-    return flag != nullptr && *static_cast<const volatile int32_t*>(flag) != 0;
+    if (flag == nullptr) {
+        return false;
+    }
+
+#if defined(_MSC_VER)
+    return __iso_volatile_load32(reinterpret_cast<const volatile int*>(flag)) != 0;
+#else
+    return __atomic_load_n(flag, __ATOMIC_RELAXED) != 0;
+#endif
+}
+
+// glibc raises its mmap threshold (up to 32 MiB) after the first large block is freed. From then on model weights and
+// Ruy scratch buffers land in per-thread malloc arenas, which malloc_trim cannot shrink, and every load/unload cycle
+// strands ~32 MB. Pinning the threshold keeps blocks >= 128 KiB on mmap, so unloading hands them straight back to the OS.
+// Process-wide and set once; 128 KiB is glibc's own starting value, so small allocations are unaffected.
+void pin_mmap_threshold() noexcept {
+#if defined(__GLIBC__)
+    static std::once_flag once;
+    try {
+        std::call_once(once, [] { mallopt(M_MMAP_THRESHOLD, 128 * 1024); });
+    } catch (...) {
+    }
+#endif
 }
 
 void release_heap() noexcept {
@@ -160,6 +189,7 @@ SF_CT2_API int32_t sf_ct2_load(
         return SF_CT2_E_INVALID_ARGUMENT;
     }
 
+    pin_mmap_threshold();
     try {
         const std::filesystem::path directory = utf8_path(model_dir);
         auto model = std::make_unique<sf_ct2_model>();

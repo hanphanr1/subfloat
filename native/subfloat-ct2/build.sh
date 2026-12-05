@@ -6,7 +6,7 @@
 #   --work-dir  holds the upstream checkouts and the CMake build tree (default: native/subfloat-ct2/out/work)
 #   --out-dir   receives the built library (default: native/subfloat-ct2/out/<rid>)
 #   --jobs      parallel compile jobs (default: 2, keeps peak RAM low)
-# Requires git, cmake >= 3.21, and a C++17 compiler (GCC/Clang on Linux, MSVC on Windows).
+# Requires git, cmake >= 3.24, and a C++17 compiler (GCC/Clang on Linux, MSVC on Windows).
 set -euo pipefail
 
 CT2_REPO=https://github.com/OpenNMT/CTranslate2.git
