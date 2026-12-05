@@ -1,20 +1,38 @@
 using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Text;
 using SubFloat.Core.Text;
 
 namespace SubFloat.Core.Translation.Primitives;
 
 /// <summary>
-/// Normalised lookup key for <see cref="TranslationCache"/> (NFC + collapsed whitespace + invariant lowercase source,
-/// language pair, and glossary hash). <see cref="ToString"/> omits source text.
+/// Normalised lookup key for <see cref="TranslationCache"/> (NFC + collapsed whitespace source preserving case,
+/// language pair, and glossary hash). Construct via <see cref="Create(string, string, string, string?)"/> or
+/// <see cref="FromRequest"/>. <see cref="ToString"/> omits source text.
 /// </summary>
-public readonly record struct TranslationCacheKey(
-    string NormalizedSource,
-    string SourceLanguage,
-    string TargetLanguage,
-    string GlossaryHash)
+public readonly record struct TranslationCacheKey
 {
+    private TranslationCacheKey(
+        string normalizedSource,
+        string sourceLanguage,
+        string targetLanguage,
+        string glossaryHash)
+    {
+        NormalizedSource = normalizedSource;
+        SourceLanguage = sourceLanguage;
+        TargetLanguage = targetLanguage;
+        GlossaryHash = glossaryHash;
+    }
+
+    public string NormalizedSource { get; }
+
+    public string SourceLanguage { get; }
+
+    public string TargetLanguage { get; }
+
+    public string GlossaryHash { get; }
+
     public static TranslationCacheKey Create(
         string sourceText,
         string sourceLanguage,
@@ -25,7 +43,10 @@ public readonly record struct TranslationCacheKey(
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceLanguage);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetLanguage);
 
-        string normalizedSource = NormalizeSourceForKey(sourceText);
+        // Check length before normalising so oversized inputs that Set will reject skip normalisation work.
+        string normalizedSource = sourceText.Length > TranslationCache.MaxKeySourceChars
+            ? sourceText
+            : NormalizeSourceForKey(sourceText);
         string normalizedSourceLang = sourceLanguage.Trim().ToLowerInvariant();
         string normalizedTargetLang = targetLanguage.Trim().ToLowerInvariant();
         string hash = string.IsNullOrEmpty(glossaryHash) ? Glossary.Empty.Hash : glossaryHash;
@@ -77,7 +98,7 @@ public readonly record struct TranslationCacheKey(
 
             foreach (Rune rune in nfc.EnumerateRunes())
             {
-                if (Rune.IsWhiteSpace(rune) || rune.Value is 0x200B or 0xFEFF)
+                if (Rune.IsWhiteSpace(rune))
                 {
                     if (hasContent)
                     {
@@ -87,14 +108,22 @@ public readonly record struct TranslationCacheKey(
                     continue;
                 }
 
+                int v = rune.Value;
+                if (v is not (0x200C or 0x200D)
+                    && ((v is >= 0xE0000 and <= 0xE007F)
+                        || Rune.IsControl(rune)
+                        || Rune.GetUnicodeCategory(rune) == UnicodeCategory.Format))
+                {
+                    continue;
+                }
+
                 if (pendingSpace)
                 {
                     buffer[written++] = ' ';
                     pendingSpace = false;
                 }
 
-                Rune lower = Rune.ToLowerInvariant(rune);
-                written += lower.EncodeToUtf16(buffer.Slice(written));
+                written += rune.EncodeToUtf16(buffer.Slice(written));
                 hasContent = true;
             }
 
@@ -171,6 +200,21 @@ public sealed class TranslationCache
 
     public bool TryGet(TranslationCacheKey key, [NotNullWhen(true)] out string? translation)
     {
+        if (string.IsNullOrEmpty(key.NormalizedSource)
+            || key.NormalizedSource.Length > MaxKeySourceChars
+            || string.IsNullOrEmpty(key.SourceLanguage)
+            || string.IsNullOrEmpty(key.TargetLanguage)
+            || string.IsNullOrEmpty(key.GlossaryHash))
+        {
+            lock (_gate)
+            {
+                _misses++;
+            }
+
+            translation = null;
+            return false;
+        }
+
         lock (_gate)
         {
             if (_index is not null && _index.TryGetValue(key, out int slotIndex))
@@ -191,6 +235,9 @@ public sealed class TranslationCache
     {
         if (string.IsNullOrEmpty(key.NormalizedSource)
             || key.NormalizedSource.Length > MaxKeySourceChars
+            || string.IsNullOrEmpty(key.SourceLanguage)
+            || string.IsNullOrEmpty(key.TargetLanguage)
+            || string.IsNullOrEmpty(key.GlossaryHash)
             || string.IsNullOrWhiteSpace(translation)
             || translation.Length > MaxValueChars)
         {

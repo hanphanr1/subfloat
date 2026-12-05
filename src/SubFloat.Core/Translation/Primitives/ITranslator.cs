@@ -24,7 +24,11 @@ public enum TranslationStatus
     /// <summary>The translator could not fulfil the request (not loaded, unreachable, or error).</summary>
     Unavailable,
 
-    /// <summary>The translation request was cancelled.</summary>
+    /// <summary>
+    /// The translation request was cancelled. Reserved for non-throwing state and diagnostic records
+    /// (e.g. scheduler state or <see cref="FakeTranslatorCall"/>); <see cref="ITranslator.TranslateAsync"/>
+    /// itself signals cancellation by throwing <see cref="OperationCanceledException"/>.
+    /// </summary>
     Cancelled,
 }
 
@@ -193,7 +197,9 @@ public interface ITranslator
     TranslatorCapabilities Capabilities { get; }
 
     /// <summary>
-    /// Translates the request asynchronously. Throws <see cref="OperationCanceledException"/> when <paramref name="cancellationToken"/> is cancelled.
+    /// Translates the request asynchronously. Implementations must signal cancellation by throwing
+    /// <see cref="OperationCanceledException"/> when <paramref name="cancellationToken"/> is cancelled,
+    /// rather than returning <see cref="TranslationStatus.Cancelled"/> (which is reserved for diagnostic/state records).
     /// </summary>
     ValueTask<TranslationResult> TranslateAsync(TranslationRequest request, CancellationToken cancellationToken = default);
 }

@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.Text;
 using SubFloat.Core.Languages;
 using SubFloat.Core.Text;
@@ -104,7 +105,8 @@ public sealed class PromptBuilder
 
     /// <summary>
     /// Estimates approximate BPE token count for <paramref name="text"/> without allocating.
-    /// Uses conservative quarter-token weights: ASCII = 0.25, narrow non-ASCII (e.g. Vietnamese diacritics) = 0.50,
+    /// Uses fast heuristic quarter-token weights (budget approximation, not an exact tokenizer ceiling):
+    /// ASCII = 0.25, narrow non-ASCII (e.g. Vietnamese diacritics) = 0.50,
     /// East Asian Wide (CJK/Hangul) = 1.50 tokens per scalar value.
     /// </summary>
     public static int EstimateTokens(string? text)
@@ -159,9 +161,10 @@ public sealed class PromptBuilder
         // Pre-bound raw source chars before sanitizing so 100 kB inputs never allocate 100 kB buffers.
         int maxSourceScanChars = Math.Max(256, (availablePayloadTokens * 6) + 64);
         bool sourcePreClipped = request.SourceText.Length > maxSourceScanChars;
-        string sanitizedSource = sourcePreClipped
-            ? SanitizeUntrustedInline(SliceAtRuneBoundary(request.SourceText.AsSpan(), maxSourceScanChars))
-            : SanitizeUntrustedInline(request.SourceText);
+        string boundedRawSource = sourcePreClipped
+            ? SliceAtRuneBoundary(request.SourceText.AsSpan(), maxSourceScanChars).ToString()
+            : request.SourceText;
+        string sanitizedSource = SanitizeUntrustedInline(boundedRawSource);
         int sourceTokens = EstimateTokens(sanitizedSource.AsSpan());
 
         // Always reserve room for the transcript so glossary/context cannot crowd it out.
@@ -178,7 +181,7 @@ public sealed class PromptBuilder
             includedGlossaryCount = AppendGlossarySection(
                 systemBuilder,
                 request.Glossary,
-                sanitizedSource,
+                boundedRawSource,
                 glossaryBudget,
                 ref wasTruncated);
         }
@@ -279,9 +282,7 @@ public sealed class PromptBuilder
         sb.Append("You are a live subtitle translator.\n");
         if (source.IsSourceOnly)
         {
-            sb.Append("Translate from the detected source language (");
-            sb.Append(source.EnglishName);
-            sb.Append(") to ");
+            sb.Append("Translate from the detected source language to ");
             sb.Append(target.EnglishName);
             sb.Append(".\n");
         }
@@ -521,8 +522,11 @@ public sealed class PromptBuilder
                 continue;
             }
 
-            // Strip control characters, zero-width spaces, and BiDi override controls.
-            if (v < 0x20 || v == 0x7F || v is 0x200B or 0xFEFF or (>= 0x202A and <= 0x202E) or (>= 0x2066 and <= 0x2069))
+            // Strip control characters, Unicode tag characters (U+E0000-E007F), and format chars (Cf) except ZWNJ/ZWJ.
+            if (v is not (0x200C or 0x200D)
+                && ((v is >= 0xE0000 and <= 0xE007F)
+                    || Rune.IsControl(rune)
+                    || Rune.GetUnicodeCategory(rune) == UnicodeCategory.Format))
             {
                 continue;
             }
@@ -533,7 +537,11 @@ public sealed class PromptBuilder
                 pendingSpace = false;
             }
 
-            if (v == '<')
+            if (v == '&')
+            {
+                sb.Append("&amp;");
+            }
+            else if (v == '<')
             {
                 sb.Append("&lt;");
             }
@@ -588,17 +596,20 @@ public sealed class PromptBuilder
             return string.Empty;
         }
 
-        // Avoid cutting in the middle of an escaped "&lt;" or "&gt;" entity.
+        // Avoid cutting in the middle of an escaped "&amp;", "&lt;", or "&gt;" entity.
         ReadOnlySpan<char> result = text.AsSpan(0, lastSafeBoundary).TrimEnd();
         int lastAmp = result.LastIndexOf('&');
-        if (lastAmp >= 0 && lastAmp >= result.Length - 3)
+        if (lastAmp >= 0 && lastAmp >= result.Length - 4)
         {
             ReadOnlySpan<char> tail = result.Slice(lastAmp);
             if (tail.Equals("&", StringComparison.Ordinal)
                 || tail.Equals("&l", StringComparison.Ordinal)
                 || tail.Equals("&lt", StringComparison.Ordinal)
                 || tail.Equals("&g", StringComparison.Ordinal)
-                || tail.Equals("&gt", StringComparison.Ordinal))
+                || tail.Equals("&gt", StringComparison.Ordinal)
+                || tail.Equals("&a", StringComparison.Ordinal)
+                || tail.Equals("&am", StringComparison.Ordinal)
+                || tail.Equals("&amp", StringComparison.Ordinal))
             {
                 result = result.Slice(0, lastAmp).TrimEnd();
             }

@@ -37,7 +37,8 @@ public sealed class Glossary
         Array.Empty<GlossaryTerm>(),
         ComputeHash(Array.Empty<IndexedTerm>()),
         asciiBuckets: null,
-        nonAsciiBuckets: null);
+        nonAsciiBuckets: null,
+        droppedEntries: 0);
 
     private readonly GlossaryTerm[] _entries;
     private readonly IndexedTerm[]?[]? _asciiBuckets;
@@ -47,12 +48,14 @@ public sealed class Glossary
         GlossaryTerm[] entries,
         string hash,
         IndexedTerm[]?[]? asciiBuckets,
-        Dictionary<char, IndexedTerm[]>? nonAsciiBuckets)
+        Dictionary<char, IndexedTerm[]>? nonAsciiBuckets,
+        int droppedEntries)
     {
         _entries = entries;
         Hash = hash;
         _asciiBuckets = asciiBuckets;
         _nonAsciiBuckets = nonAsciiBuckets;
+        DroppedEntries = droppedEntries;
     }
 
     public IReadOnlyList<GlossaryTerm> Entries => _entries;
@@ -62,7 +65,7 @@ public sealed class Glossary
     public bool IsEmpty => _entries.Length == 0;
 
     /// <summary>Number of non-blank input entries dropped because the glossary exceeded <see cref="MaxEntries"/>.</summary>
-    public int DroppedEntries => 0;
+    public int DroppedEntries { get; }
 
     /// <summary>True when one or more non-blank input entries were dropped due to <see cref="MaxEntries"/>.</summary>
     public bool Truncated => DroppedEntries > 0;
@@ -127,17 +130,19 @@ public sealed class Glossary
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var entries = new List<GlossaryTerm>();
         var indexed = new List<IndexedTerm>();
+        int droppedEntries = 0;
 
         foreach (T item in items)
         {
-            if (entries.Count >= MaxEntries)
-            {
-                break;
-            }
-
             (string? rawSource, string? rawTarget) = selector(item);
             if (string.IsNullOrWhiteSpace(rawSource) || string.IsNullOrWhiteSpace(rawTarget))
             {
+                continue;
+            }
+
+            if (entries.Count >= MaxEntries)
+            {
+                droppedEntries++;
                 continue;
             }
 
@@ -229,7 +234,7 @@ public sealed class Glossary
             }
         }
 
-        return new Glossary(entries.ToArray(), hash, asciiBuckets, nonAsciiBuckets);
+        return new Glossary(entries.ToArray(), hash, asciiBuckets, nonAsciiBuckets, droppedEntries);
     }
 
     private GlossaryApplyResult Scan(string nfc, bool applyReplacement)
@@ -519,7 +524,7 @@ public sealed class Glossary
         return !IsNoBoundaryScript(rune.Value);
     }
 
-    private static bool IsNoBoundaryScript(int value)
+    internal static bool IsNoBoundaryScript(int value)
     {
         return value is
             (>= 0x1100 and <= 0x11FF) or   // Hangul Jamo
