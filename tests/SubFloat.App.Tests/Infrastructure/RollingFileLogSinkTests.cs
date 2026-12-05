@@ -20,7 +20,7 @@ public sealed class RollingFileLogSinkTests : IDisposable
 
         sink.Write("first line");
 
-        Assert.Equal(["first line"], File.ReadAllLines(Path.Combine(LogDir, RollingFileLogSink.FileName)));
+        Assert.Equal(["first line"], ReadAllLinesShared(Path.Combine(LogDir, RollingFileLogSink.FileName)));
     }
 
     [Fact]
@@ -64,7 +64,7 @@ public sealed class RollingFileLogSinkTests : IDisposable
 
         sink.Write("second " + new string('y', 40));
 
-        Assert.Contains("second", File.ReadAllText(Path.Combine(LogDir, RollingFileLogSink.FileName)), StringComparison.Ordinal);
+        Assert.Contains("second", ReadAllTextShared(Path.Combine(LogDir, RollingFileLogSink.FileName)), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -116,4 +116,24 @@ public sealed class RollingFileLogSinkTests : IDisposable
     [InlineData(1024, 0)]
     public void Limits_must_be_positive(int bytes, int files) =>
         Assert.Throws<ArgumentOutOfRangeException>(() => new RollingFileLogSink(LogDir, bytes, files));
+
+    // File.ReadAll* asks for FileShare.Read, which Windows refuses while the sink still holds its write handle.
+    private static string ReadAllTextShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    private static List<string> ReadAllLinesShared(string path)
+    {
+        var lines = new List<string>();
+        using var reader = new StringReader(ReadAllTextShared(path));
+        while (reader.ReadLine() is { } line)
+        {
+            lines.Add(line);
+        }
+
+        return lines;
+    }
 }
