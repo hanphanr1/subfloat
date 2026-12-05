@@ -13,7 +13,12 @@ namespace SubFloat.Core.Captions.Presentation;
 /// <para>
 /// Memory bounds: tracks at most 32 recent segments in a fixed ring and delegates layout to two bounded
 /// <see cref="CaptionLineLayouter"/> instances (2 visible lines, at most <c>max(8, ceil(512 / cellsPerLine) + 2)</c>
-/// buffered lines per track; 15 lines at default width 42, hard cap 514 at width 1).
+/// buffered lines per track; 15 lines at default width 42, hard cap 514 at width 1). Overflow above 512 cells drops
+/// the oldest buffered lines to keep memory bounded.
+/// </para>
+/// <para>
+/// Segment ID contract: segment IDs must increase for the lifetime of a <see cref="CaptionPresenter"/> instance
+/// (including across <see cref="Reset"/> and expiry); IDs at or below the finalized/seen watermark are ignored as stale.
 /// </para>
 /// <para>
 /// CPU / Timers: uses a single one-shot <see cref="ITimer"/> from the required <see cref="TimeProvider"/>,
@@ -278,7 +283,10 @@ public sealed class CaptionPresenter : IDisposable
             return PublishSnapshotLocked(CaptionTrackTransition.None, CaptionTrackTransition.None, 0, 0);
         });
 
-    /// <summary>Immediately clears all visible captions and disarms caption timers.</summary>
+    /// <summary>
+    /// Immediately clears all visible captions and disarms caption timers.
+    /// Does not reset the monotonic segment-ID watermark; segment IDs must continue increasing for the presenter's lifetime.
+    /// </summary>
     public CaptionPresentationSnapshot Reset() =>
         Mutate(_ =>
         {
@@ -489,11 +497,15 @@ public sealed class CaptionPresenter : IDisposable
         long srcSeg0 = _source.DisplayedLines[0].SegmentId;
         long srcSeg1 = _source.DisplayedLines[1].SegmentId;
         bool hadDisplayedSource = HasAnyContent(_source.DisplayedLines);
+        int srcPendingChars = _source.CountTrailingPendingChars();
+        DateTimeOffset srcPreservedShownAt = _source.GetLatestShownAt();
 
         long prevTransTop = _translation.TopLineId;
         long trSeg0 = _translation.DisplayedLines[0].SegmentId;
         long trSeg1 = _translation.DisplayedLines[1].SegmentId;
         bool hadDisplayedTranslation = HasAnyContent(_translation.DisplayedLines);
+        int trPendingChars = _translation.CountTrailingPendingChars();
+        DateTimeOffset trPreservedShownAt = _translation.GetLatestShownAt();
 
         long srcHighest = _source.Layouter.HighestSegmentIdSeen;
         long srcFinalized = _source.Layouter.LastFinalizedSegmentId;
@@ -556,8 +568,8 @@ public sealed class CaptionPresenter : IDisposable
         _translation.Layouter.RestoreWatermark(trHighest, trFinalized);
         _highestTranslatedSegmentId = Math.Max(_highestTranslatedSegmentId, savedHighestTranslated);
 
-        _source.SyncDisplay(now, _options.MinDisplayDuration, out _, out _, out _);
-        _translation.SyncDisplay(now, _options.MinDisplayDuration, out _, out _, out _);
+        _source.SyncAfterResize(now, _options.MinDisplayDuration, srcPendingChars, srcPreservedShownAt);
+        _translation.SyncAfterResize(now, _options.MinDisplayDuration, trPendingChars, trPreservedShownAt);
     }
 
     private CaptionTrackTransition ClearStaleTranslationIfAllSourceSameLanguageLocked()
@@ -926,6 +938,16 @@ public sealed class CaptionPresenter : IDisposable
             long curSlot1LineId = !DisplayedLines[1].IsEmpty ? DisplayedLines[1].LineId : 0;
             DateTimeOffset curSlot1ShownAt = _slot1ShownAt;
 
+            if (hadSlot0 && Layouter.LineGrewSince(DisplayedLines[0]))
+            {
+                curSlot0ShownAt = now;
+            }
+
+            if (curSlot1LineId != 0 && Layouter.LineGrewSince(DisplayedLines[1]))
+            {
+                curSlot1ShownAt = now;
+            }
+
             if (desiredTop <= TopLineId || minDisplayDuration <= TimeSpan.Zero)
             {
                 TopLineId = desiredTop;
@@ -1017,6 +1039,60 @@ public sealed class CaptionPresenter : IDisposable
                 ? CaptionTrackTransition.LineScrolled
                 : (newMaxDisplayed > prevMaxDisplayed ? CaptionTrackTransition.LineAdded : CaptionTrackTransition.Updated);
             displayChanged = true;
+        }
+
+        internal int CountTrailingPendingChars()
+        {
+            CaptionLine lastDisplayed = !DisplayedLines[1].IsEmpty ? DisplayedLines[1] : DisplayedLines[0];
+            return lastDisplayed.IsEmpty ? 0 : Layouter.CountNonSpaceCharsAfterLine(lastDisplayed.LineId);
+        }
+
+        internal DateTimeOffset GetLatestShownAt() =>
+            _slot0ShownAt > _slot1ShownAt ? _slot0ShownAt : _slot1ShownAt;
+
+        internal void SyncAfterResize(
+            DateTimeOffset now,
+            TimeSpan minDisplayDuration,
+            int trailingPendingChars,
+            DateTimeOffset preservedShownAt)
+        {
+            if (Layouter.WorkingCount == 0)
+            {
+                return;
+            }
+
+            long firstId = Layouter.WorkingFirstLineId;
+            long tipId = Layouter.WorkingTipLineId;
+            long desiredTop = tipId >= firstId + CaptionLineLayouter.MaxVisibleLines - 1
+                ? tipId - CaptionLineLayouter.MaxVisibleLines + 1
+                : firstId;
+
+            long anchorLineId = Layouter.FindLineIdBeforeTrailingChars(trailingPendingChars, out bool absorbedTrailingChars);
+            TopLineId = minDisplayDuration <= TimeSpan.Zero
+                ? desiredTop
+                : Math.Clamp(anchorLineId - 1, firstId, desiredTop);
+
+            CaptionLine slot0 = Layouter.BuildLine(TopLineId, DisplayedLines);
+            CaptionLine slot1 = Layouter.BuildLine(TopLineId + 1, DisplayedLines);
+
+            DateTimeOffset baseShownAt = preservedShownAt != default ? preservedShownAt : now;
+            _slot0ShownAt = slot0.IsEmpty ? default : (absorbedTrailingChars && slot0.LineId == anchorLineId ? now : baseShownAt);
+            _slot1ShownAt = slot1.IsEmpty ? default : (absorbedTrailingChars && slot1.LineId == anchorLineId ? now : baseShownAt);
+
+            if (!slot0.IsEmpty)
+            {
+                Layouter.RecordSlot0(slot0.LineId);
+            }
+
+            if (TopLineId > firstId)
+            {
+                Layouter.TrimCheckpointBefore(TopLineId);
+            }
+
+            _maxDisplayedLineId = Math.Max(slot0.LineId, slot1.LineId);
+            DisplayedLines = ImmutableCollectionsMarshal.AsImmutableArray([slot0, slot1]);
+            HasPendingScroll = minDisplayDuration > TimeSpan.Zero && desiredTop > TopLineId;
+            ScrollReadyAtUtc = HasPendingScroll ? _slot0ShownAt + minDisplayDuration : default;
         }
 
         internal void Reset(bool trimOversized, bool resetWatermark = false)

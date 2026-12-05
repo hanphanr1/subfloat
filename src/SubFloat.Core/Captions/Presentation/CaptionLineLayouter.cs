@@ -9,7 +9,7 @@ namespace SubFloat.Core.Captions.Presentation;
 /// <summary>
 /// Cell-based, allocation-light greedy line layouter with bounded buffering for 2 visible caption lines.
 /// Buffer capacity scales with cell width as <c>max(8, ceil(512 / cellsPerLine) + 2)</c> (hard ceiling 514 at width 1)
-/// so long segments at narrow widths never drop undisplayed lines.
+/// to cover segments up to 512 cells; overflow above that bound drops the oldest buffered lines to keep memory bounded.
 /// </summary>
 internal sealed class CaptionLineLayouter : IDisposable
 {
@@ -207,6 +207,83 @@ internal sealed class CaptionLineLayouter : IDisposable
             line.CellWidth,
             line.SegmentId,
             IsSourceFallback: false);
+    }
+
+    internal bool LineGrewSince(CaptionLine displayed)
+    {
+        if (displayed.IsEmpty)
+        {
+            return false;
+        }
+
+        int index = FindBufferIndex(_working, _workingCount, displayed.LineId);
+        if (index < 0)
+        {
+            return false;
+        }
+
+        ref LineBuffer line = ref _working[index];
+        ReadOnlySpan<char> current = line.AsSpan();
+        ReadOnlySpan<char> previous = displayed.Text.AsSpan();
+        if (current.Length > previous.Length && current.StartsWith(previous, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        int committedLen = Math.Clamp(line.CommittedLength, 0, current.Length);
+        return committedLen > displayed.CommittedSpan.Length
+            && !previous.StartsWith(current[..committedLen], StringComparison.Ordinal);
+    }
+
+    internal int CountNonSpaceCharsAfterLine(long lineId)
+    {
+        if (lineId <= 0 || _workingCount == 0 || lineId >= _working[_workingCount - 1].LineId)
+        {
+            return 0;
+        }
+
+        int index = FindBufferIndex(_working, _workingCount, lineId);
+        if (index < 0)
+        {
+            return 0;
+        }
+
+        int count = 0;
+        for (int i = index + 1; i < _workingCount; i++)
+        {
+            count += CountNonSpaceChars(_working[i].AsSpan());
+        }
+
+        return count;
+    }
+
+    internal long FindLineIdBeforeTrailingChars(int trailingNonSpaceChars, out bool absorbedTrailingChars)
+    {
+        absorbedTrailingChars = false;
+        if (_workingCount == 0)
+        {
+            return 0;
+        }
+
+        int remaining = trailingNonSpaceChars;
+        for (int i = _workingCount - 1; i >= 0; i--)
+        {
+            if (remaining <= 0)
+            {
+                return _working[i].LineId;
+            }
+
+            int lineChars = CountNonSpaceChars(_working[i].AsSpan());
+            if (lineChars > remaining)
+            {
+                absorbedTrailingChars = true;
+                return _working[i].LineId;
+            }
+
+            remaining -= lineChars;
+        }
+
+        return _working[0].LineId;
     }
 
     internal void RecordSlot0(long lineId)
@@ -552,6 +629,20 @@ internal sealed class CaptionLineLayouter : IDisposable
         }
 
         return new string(candidate);
+    }
+
+    private static int CountNonSpaceChars(ReadOnlySpan<char> span)
+    {
+        int count = 0;
+        for (int i = 0; i < span.Length; i++)
+        {
+            if (span[i] != ' ')
+            {
+                count++;
+            }
+        }
+
+        return count;
     }
 
     private static int FindBufferIndex(LineBuffer[] buffers, int count, long lineId)
