@@ -1,0 +1,120 @@
+using System.Globalization;
+using System.Net;
+
+namespace SubFloat.Engines.Translation.Remote;
+
+/// <summary>Categorised failure modes for an OpenAI-compatible translation endpoint.</summary>
+public enum RemoteTranslationErrorKind
+{
+    None = 0,
+    InvalidConfiguration,
+    InsecureEndpoint,
+    RedirectRefused,
+    KeyRejected,
+    RateLimited,
+    ServerError,
+    ClientError,
+    Timeout,
+    MalformedResponse,
+    ResponseTooLarge,
+    NetworkError,
+}
+
+/// <summary>
+/// Typed failure raised by <see cref="OpenAiCompatibleTranslator"/>.
+/// Messages and <see cref="ToString"/> never include API keys, headers, raw response bodies, or transcript text.
+/// </summary>
+public sealed class RemoteTranslationException : Exception
+{
+    public RemoteTranslationException(
+        RemoteTranslationErrorKind errorKind,
+        string message,
+        HttpStatusCode? statusCode = null)
+        : base(message)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(message);
+        ErrorKind = errorKind;
+        StatusCode = statusCode;
+    }
+
+    public RemoteTranslationErrorKind ErrorKind { get; }
+
+    public HttpStatusCode? StatusCode { get; }
+
+    public override string ToString()
+    {
+        string status = StatusCode is { } code ? ((int)code).ToString(CultureInfo.InvariantCulture) : "none";
+        return $"RemoteTranslationException(ErrorKind={ErrorKind}, StatusCode={status}): {Message}";
+    }
+}
+
+/// <summary>
+/// Outcome of <see cref="OpenAiCompatibleTranslator.TestConnectionAsync"/>.
+/// <see cref="ToString"/> contains only safe diagnostic metadata.
+/// </summary>
+public sealed record RemoteConnectionTestResult
+{
+    public RemoteConnectionTestResult(
+        bool isSuccess,
+        RemoteTranslationErrorKind errorKind,
+        HttpStatusCode? statusCode,
+        TimeSpan latency,
+        string message)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(message);
+        IsSuccess = isSuccess;
+        ErrorKind = errorKind;
+        StatusCode = statusCode;
+        Latency = latency < TimeSpan.Zero ? TimeSpan.Zero : latency;
+        Message = message;
+    }
+
+    public bool IsSuccess { get; }
+
+    public RemoteTranslationErrorKind ErrorKind { get; }
+
+    public HttpStatusCode? StatusCode { get; }
+
+    public TimeSpan Latency { get; }
+
+    public string Message { get; }
+
+    public static RemoteConnectionTestResult Succeeded(TimeSpan latency) =>
+        new(true, RemoteTranslationErrorKind.None, HttpStatusCode.OK, latency, "Connection to translation endpoint succeeded.");
+
+    public static RemoteConnectionTestResult Failed(
+        RemoteTranslationErrorKind errorKind,
+        string message,
+        TimeSpan latency,
+        HttpStatusCode? statusCode = null) =>
+        new(false, errorKind, statusCode, latency, message);
+
+    public override string ToString()
+    {
+        string status = StatusCode is { } code ? ((int)code).ToString(CultureInfo.InvariantCulture) : "none";
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"RemoteConnectionTestResult(IsSuccess={IsSuccess}, ErrorKind={ErrorKind}, StatusCode={status}, LatencyMs={Latency.TotalMilliseconds:F0})");
+    }
+}
+
+/// <summary>Severity for lightweight remote translator diagnostic log entries.</summary>
+public enum RemoteTranslatorLogLevel
+{
+    Debug,
+    Information,
+    Warning,
+    Error,
+}
+
+/// <summary>
+/// Safe structured log entry emitted by <see cref="OpenAiCompatibleTranslator"/>.
+/// Never contains API keys, authorization headers, raw endpoint payloads, or transcript text.
+/// </summary>
+public readonly record struct RemoteTranslatorLogEntry(
+    RemoteTranslatorLogLevel Level,
+    string EventName,
+    string Message)
+{
+    public override string ToString() => $"[{Level}] {EventName}: {Message}";
+}
