@@ -21,6 +21,9 @@ public enum ModelInstallState
 
     /// <summary>Final model file exists but has the wrong byte length or failed SHA-256 verification.</summary>
     Corrupt,
+
+    /// <summary>The catalog entry is marked unpublished and cannot be installed yet.</summary>
+    NotPublished,
 }
 
 /// <summary>Snapshot of a model's on-disk paths and installation state.</summary>
@@ -48,6 +51,15 @@ public sealed class ModelStore
 
     /// <summary>File suffix reserved exclusively for in-progress resumable downloads.</summary>
     public const string PartialFileSuffix = ".part";
+
+    /// <summary>Manifest file written last inside a published multi-file pack directory.</summary>
+    public const string ManifestFileName = ".subfloat-manifest.json";
+
+    /// <summary>Suffix used for per-model staging directories (<c>.&lt;id&gt;.staging</c>) under <see cref="RootDirectory"/>.</summary>
+    public const string StagingDirectorySuffix = ".staging";
+
+    /// <summary>Maximum allowed byte size of an installed pack manifest file (64 KiB).</summary>
+    public const int MaxManifestBytes = 64 * 1024;
 
     private readonly string _rootWithSeparator;
 
@@ -102,6 +114,38 @@ public sealed class ModelStore
 
         string candidate = Path.GetFullPath(Path.Combine(RootDirectory, entry.Id));
         EnsureContainedIn(candidate, _rootWithSeparator, entry.Id);
+        return candidate;
+    }
+
+    /// <summary>Returns the canonical staging directory (<c>&lt;root&gt;/.&lt;id&gt;.staging</c>) for a multi-file pack.</summary>
+    public string GetStagingDirectory(ModelCatalogEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (!ModelCatalogValidator.IsValidModelId(entry.Id))
+        {
+            throw new ModelCatalogValidationException([$"Unsafe model id '{entry.Id}'."]);
+        }
+
+        string candidate = Path.GetFullPath(Path.Combine(RootDirectory, "." + entry.Id + StagingDirectorySuffix));
+        EnsureContainedIn(candidate, _rootWithSeparator, entry.Id);
+        return candidate;
+    }
+
+    /// <summary>Returns the canonical manifest path (<c>&lt;root&gt;/&lt;id&gt;/.subfloat-manifest.json</c>) for a multi-file pack.</summary>
+    public string GetManifestPath(ModelCatalogEntry entry) => Path.Combine(GetModelDirectory(entry), ManifestFileName);
+
+    /// <summary>Returns the canonical path for <paramref name="fileName"/> inside the model directory of <paramref name="entry"/>.</summary>
+    public string GetPackFilePath(ModelCatalogEntry entry, string fileName)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (!ModelCatalogValidator.IsValidFileName(fileName))
+        {
+            throw new ModelCatalogValidationException([$"Unsafe file name '{fileName}' for model '{entry.Id}'."]);
+        }
+
+        string modelDir = GetModelDirectory(entry);
+        string candidate = Path.GetFullPath(Path.Combine(modelDir, fileName));
+        EnsureContainedIn(candidate, EnsureTrailingSeparator(modelDir), entry.Id);
         return candidate;
     }
 

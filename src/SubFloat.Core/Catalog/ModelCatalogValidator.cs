@@ -16,6 +16,15 @@ public static partial class ModelCatalogValidator
     /// <summary>Exact required length of a SHA-256 hex digest (64 ASCII hex characters).</summary>
     public const int Sha256HexLength = 64;
 
+    /// <summary>Maximum number of files permitted in a single multi-file model pack (64).</summary>
+    public const int MaxFilesPerPack = 64;
+
+    /// <summary>Maximum permitted byte size for a single model file (16 GiB).</summary>
+    public const long MaxFileBytes = 16L * 1024 * 1024 * 1024;
+
+    /// <summary>Maximum permitted aggregate byte size for a multi-file model pack (32 GiB).</summary>
+    public const long MaxPackBytes = 32L * 1024 * 1024 * 1024;
+
     private static readonly SearchValues<char> DisallowedUrlChars = SearchValues.Create("\\\r\n#");
 
     private static readonly HashSet<string> ApprovedSpdxLicences = new(StringComparer.Ordinal)

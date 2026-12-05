@@ -13,6 +13,8 @@ internal sealed class FakeFileOperations : IModelFileOperations
 
     private int _moveFailuresLeft = -1;
     private int _moveAttempts;
+    private int _directoryMoveFailuresLeft = -1;
+    private int _directoryMoveAttempts;
 
     /// <summary>Number of leading <see cref="Move"/> calls that fail with a sharing-violation <see cref="IOException"/>.</summary>
     public int MoveFailures
@@ -21,10 +23,19 @@ internal sealed class FakeFileOperations : IModelFileOperations
         init => _moveFailuresLeft = value;
     }
 
+    /// <summary>Number of leading <see cref="MoveDirectory"/> calls that fail with a sharing-violation <see cref="IOException"/>.</summary>
+    public int DirectoryMoveFailures
+    {
+        get => _directoryMoveFailuresLeft;
+        init => _directoryMoveFailuresLeft = value;
+    }
+
     /// <summary>When set, a part-file write fails with the platform's disk-full error once this many bytes are written.</summary>
     public long? DiskFullAfterBytes { get; init; }
 
     public int MoveAttempts => Volatile.Read(ref _moveAttempts);
+
+    public int DirectoryMoveAttempts => Volatile.Read(ref _directoryMoveAttempts);
 
     public ConcurrentQueue<string> Calls { get; } = new();
 
@@ -55,6 +66,20 @@ internal sealed class FakeFileOperations : IModelFileOperations
         }
 
         ModelFileOperations.Instance.Move(sourcePath, destinationPath);
+    }
+
+    public void MoveDirectory(string sourceDirectory, string destinationDirectory)
+    {
+        Interlocked.Increment(ref _directoryMoveAttempts);
+        Calls.Enqueue("movedir:" + Path.GetFileName(sourceDirectory));
+        if (Interlocked.Decrement(ref _directoryMoveFailuresLeft) >= 0)
+        {
+            throw new IOException(
+                "The process cannot access the directory because it is being used by another process.",
+                SharingViolationHResult);
+        }
+
+        ModelFileOperations.Instance.MoveDirectory(sourceDirectory, destinationDirectory);
     }
 
     private sealed class DiskFullStream(Stream inner, long limit) : Stream

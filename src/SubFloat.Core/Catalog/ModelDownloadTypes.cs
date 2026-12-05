@@ -54,6 +54,9 @@ public enum ModelDownloadErrorKind
 
     /// <summary>A local file-system operation (create, read, write, delete) failed for a reason other than a full disk.</summary>
     FileSystemError,
+
+    /// <summary>The catalog entry is explicitly marked unpublished and has no hosted files to download yet.</summary>
+    NotPublished,
 }
 
 /// <summary>Typed exception describing why a model download could not complete.</summary>

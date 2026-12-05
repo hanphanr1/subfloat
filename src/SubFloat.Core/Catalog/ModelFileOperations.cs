@@ -14,6 +14,9 @@ internal interface IModelFileOperations
 
     /// <summary>Atomically renames <paramref name="sourcePath"/> over <paramref name="destinationPath"/>.</summary>
     void Move(string sourcePath, string destinationPath);
+
+    /// <summary>Atomically publishes staged directory <paramref name="sourceDirectory"/> to <paramref name="destinationDirectory"/>.</summary>
+    void MoveDirectory(string sourceDirectory, string destinationDirectory);
 }
 
 internal sealed class ModelFileOperations : IModelFileOperations
@@ -58,4 +61,7 @@ internal sealed class ModelFileOperations : IModelFileOperations
 
     public void Move(string sourcePath, string destinationPath) =>
         File.Move(sourcePath, destinationPath, overwrite: true);
+
+    public void MoveDirectory(string sourceDirectory, string destinationDirectory) =>
+        Directory.Move(sourceDirectory, destinationDirectory);
 }
