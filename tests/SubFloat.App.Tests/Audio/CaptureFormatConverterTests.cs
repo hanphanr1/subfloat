@@ -132,5 +132,7 @@ public sealed class CaptureFormatConverterTests
         Assert.Throws<AudioFormatNotSupportedException>(() => WaveFormatMapper.FromNaudio(WaveFormat.CreateMuLawFormat(8_000, 1)));
         Assert.Throws<AudioFormatNotSupportedException>(() => WaveFormatMapper.FromNaudio(new WaveFormat(48_000, 16, 10)));
         Assert.Throws<AudioFormatNotSupportedException>(() => WaveFormatMapper.FromNaudio(new WaveFormat(500_000, 16, 2)));
+        Assert.Throws<AudioFormatNotSupportedException>(() => WaveFormatMapper.FromNaudio(
+            WaveFormat.CreateCustomFormat(WaveFormatEncoding.Pcm, 48_000, 2, 48_000 * 8, blockAlign: 8, bitsPerSample: 16)));
     }
 }

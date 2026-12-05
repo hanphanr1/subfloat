@@ -188,6 +188,8 @@ internal sealed class FakeCaptureClient(string deviceId, CaptureWaveFormat forma
 
     public Exception? StartException { get; set; }
 
+    public ManualResetEventSlim? DisposeBlocker { get; set; }
+
     public Task Started => startedSignal.Task;
 
     public void StartCapture()
@@ -224,6 +226,7 @@ internal sealed class FakeCaptureClient(string deviceId, CaptureWaveFormat forma
 
     public void Dispose()
     {
+        DisposeBlocker?.Wait();
         Interlocked.Increment(ref disposeCalls);
     }
 }
@@ -262,10 +265,45 @@ internal sealed class FakeCaptureBackend : IAudioCaptureBackend
     private readonly Dictionary<string, FakeEndpoint> endpoints = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<FakeCaptureClient> createdClients = [];
     private readonly List<FakeDeviceNotificationSource> createdNotifications = [];
+    private readonly Queue<Exception> transientOpenFailures = new();
+    private readonly List<SynchronizationContext?> observedOpenContexts = [];
+    private readonly List<SynchronizationContext?> observedNotificationContexts = [];
     private string? defaultRenderId;
     private string? defaultCaptureId;
 
     public Exception? OpenException { get; set; }
+
+    public Action<string?>? OnOpening { get; set; }
+
+    public IReadOnlyList<SynchronizationContext?> ObservedOpenContexts
+    {
+        get
+        {
+            lock (gate)
+            {
+                return [.. observedOpenContexts];
+            }
+        }
+    }
+
+    public IReadOnlyList<SynchronizationContext?> ObservedNotificationContexts
+    {
+        get
+        {
+            lock (gate)
+            {
+                return [.. observedNotificationContexts];
+            }
+        }
+    }
+
+    public void EnqueueOpenFailure(Exception failure)
+    {
+        lock (gate)
+        {
+            transientOpenFailures.Enqueue(failure);
+        }
+    }
 
     public FakeDeviceNotificationSource? LatestNotificationSource
     {
@@ -429,6 +467,7 @@ internal sealed class FakeCaptureBackend : IAudioCaptureBackend
         var notifications = new FakeDeviceNotificationSource();
         lock (gate)
         {
+            observedNotificationContexts.Add(SynchronizationContext.Current);
             createdNotifications.Add(notifications);
         }
 
@@ -437,6 +476,13 @@ internal sealed class FakeCaptureBackend : IAudioCaptureBackend
 
     private FakeCaptureClient Open(AudioDeviceFlow flow, string? deviceId)
     {
+        lock (gate)
+        {
+            observedOpenContexts.Add(SynchronizationContext.Current);
+        }
+
+        OnOpening?.Invoke(deviceId);
+
         if (OpenException is { } failure)
         {
             throw WindowsAudioErrorMapper.Map(failure, "Open test endpoint");
@@ -444,6 +490,11 @@ internal sealed class FakeCaptureBackend : IAudioCaptureBackend
 
         lock (gate)
         {
+            if (transientOpenFailures.Count > 0)
+            {
+                throw WindowsAudioErrorMapper.Map(transientOpenFailures.Dequeue(), "Open test endpoint");
+            }
+
             string? resolvedId = string.IsNullOrWhiteSpace(deviceId)
                 ? (flow == AudioDeviceFlow.Render ? defaultRenderId : defaultCaptureId)
                 : deviceId;
