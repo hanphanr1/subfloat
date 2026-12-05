@@ -1,0 +1,159 @@
+using SubFloat.Core.Translation.Primitives;
+using Xunit;
+
+namespace SubFloat.Core.Tests.Translation.Scheduling;
+
+public sealed class TranslationSchedulerStabilityTests
+{
+    [Fact]
+    public async Task Randomised_concurrent_ingress_and_provider_failures_keep_every_final_and_serialise_events()
+    {
+        const int count = 112;
+        var random = new Random(62813);
+        var jobs = Enumerable.Range(1, count)
+            .Select(id => new Job(id, random.Next(1, 6), random.Next(7) == 0))
+            .ToArray();
+        random.Shuffle(jobs.AsSpan());
+        var scripts = jobs.ToDictionary(job => job.Source);
+        int inFlight = 0;
+        int providerOverlaps = 0;
+        int publishing = 0;
+        int eventOverlaps = 0;
+        var ingress = SchedulerProbe.Gate();
+
+        await using var probe = new SchedulerProbe(TranslatorKind.Remote, partials: false, gate: async (request, token) =>
+        {
+            if (Interlocked.Increment(ref inFlight) > 2)
+            {
+                Interlocked.Increment(ref providerOverlaps);
+            }
+
+            try
+            {
+                if (scripts.TryGetValue(request.SourceText, out var job))
+                {
+                    await Task.Delay(job.Delay, token);
+                    if (job.Fail)
+                    {
+                        throw new InvalidOperationException("scripted provider failure");
+                    }
+                }
+            }
+            finally
+            {
+                Interlocked.Decrement(ref inFlight);
+            }
+        });
+        probe.Scheduler.TranslationUpdated += _ => ObserveEvent();
+        probe.Scheduler.TranslationUnavailable += _ => ObserveEvent();
+
+        void ObserveEvent()
+        {
+            if (Interlocked.Increment(ref publishing) > 1)
+            {
+                Interlocked.Increment(ref eventOverlaps);
+            }
+
+            Thread.Yield();
+            Interlocked.Decrement(ref publishing);
+        }
+
+        var producers = jobs.Chunk(28).Select(chunk => Task.Run(async () =>
+        {
+            await ingress.Task;
+            foreach (var job in chunk)
+            {
+                probe.Partial(job.Id, $"partial words {job.Id}");
+                Thread.Yield();
+                probe.Final(job.Id, job.Source);
+            }
+        }, TestContext.Current.CancellationToken)).ToArray();
+
+        ingress.SetResult();
+        var finished = new HashSet<int>();
+        var failures = new HashSet<int>();
+        while (finished.Count < count)
+        {
+            var notice = await probe.Next();
+            if (notice.IsFinal || notice.Reason is not null)
+            {
+                Assert.True(finished.Add(notice.Id), $"Duplicate final outcome for segment {notice.Id}");
+                if (notice.Reason.HasValue)
+                {
+                    failures.Add(notice.Id);
+                }
+            }
+            else
+            {
+                Assert.DoesNotContain(notice.Id, finished);
+            }
+
+            Assert.InRange(probe.Clock.ActiveTimers, 0, 1);
+            probe.Clock.Advance(2_700);
+        }
+
+        await SchedulerProbe.Within(Task.WhenAll(producers));
+        await SchedulerProbe.Within(probe.Scheduler.StopAsync());
+        Assert.Equal(jobs.Select(job => job.Id).Order(), finished.Order());
+        Assert.Equal(jobs.Where(job => job.Fail).Select(job => job.Id).Order(), failures.Order());
+        Assert.Equal(0, Volatile.Read(ref providerOverlaps));
+        Assert.Equal(0, Volatile.Read(ref eventOverlaps));
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+        Assert.False(probe.HasNotice);
+    }
+
+    [Fact]
+    public async Task Two_hours_of_unique_finals_keep_the_cache_bounded_and_leave_timers_idle()
+    {
+        const int count = 2 * 60 * 60 / 5;
+        await using var probe = new SchedulerProbe();
+        for (int id = 1; id <= count; id++)
+        {
+            probe.Clock.Advance(5_000);
+            probe.Final(id, $"caption {id}");
+            Assert.Equal(id, (await probe.Next()).Id);
+        }
+
+        int oldestRetained = count - TranslationCache.DefaultCapacity + 1;
+        probe.Final(count + 1, $"caption {oldestRetained}");
+        Assert.Equal(count + 1, (await probe.Next()).Id);
+        Assert.Equal(count, probe.Translator.CallCount);
+
+        probe.Final(count + 2, $"caption {oldestRetained - 1}");
+        Assert.Equal(count + 2, (await probe.Next()).Id);
+        Assert.Equal(count + 1, probe.Translator.CallCount);
+        Assert.All(probe.Translator.Calls, call => Assert.InRange(call.Request.ContextFinals.Count, 0, 2));
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+    }
+
+    [Fact]
+    public async Task Warm_partial_ingress_has_zero_managed_allocations()
+    {
+        await using var probe = new SchedulerProbe();
+        for (int i = 0; i < 256; i++)
+        {
+            SendPair();
+        }
+
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 10_000; i++)
+        {
+            SendPair();
+        }
+
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - start);
+        Assert.Equal(1, probe.Clock.ActiveTimers);
+        Assert.Equal(0, probe.Translator.CallCount);
+
+        void SendPair()
+        {
+            probe.Partial(1, "one two three");
+            probe.Partial(1, "one two four");
+        }
+    }
+
+    private readonly record struct Job(int Id, int Delay, bool Fail)
+    {
+        public string Source => $"final {Id}";
+    }
+}
