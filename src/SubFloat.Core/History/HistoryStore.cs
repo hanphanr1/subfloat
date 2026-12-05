@@ -42,6 +42,9 @@ public sealed class HistoryStore
 
     internal const UnixFileMode OwnerReadWrite = UnixFileMode.UserRead | UnixFileMode.UserWrite;
 
+    /// <summary>Reported in a failed-file list when the history folder itself could not be listed.</summary>
+    public const string UnlistableFolderMarker = "*.jsonl";
+
     private const string SessionTimestampFormat = "yyyyMMdd'T'HHmmssfff'Z'";
     private static readonly byte[] Utf8Bom = [0xEF, 0xBB, 0xBF];
 
@@ -81,6 +84,9 @@ public sealed class HistoryStore
         get => Volatile.Read(ref _enabled);
         set => Volatile.Write(ref _enabled, value);
     }
+
+    /// <summary>Test seam: deletes one session file. Defaults to <see cref="File.Delete(string)"/>.</summary>
+    internal Action<string> DeleteFileAction { get; set; } = File.Delete;
 
     /// <summary>Applies <see cref="HistorySettings.Enabled"/> from settings.</summary>
     public void ApplySettings(HistorySettings settings)
@@ -255,11 +261,18 @@ public sealed class HistoryStore
 
     /// <summary>
     /// Deletes a single session file. If an active writer in this store owns the session, it is detached and closed
-    /// first so deletion succeeds cleanly on Windows as well as Linux.
+    /// first so deletion succeeds cleanly on Windows as well as Linux. Never throws for an undeletable file.
     /// </summary>
-    public bool DeleteSession(string sessionId)
+    /// <returns><c>true</c> when the file was deleted; <c>false</c> when it did not exist or could not be deleted.</returns>
+    public bool DeleteSession(string sessionId) => DeleteSession(sessionId, out _);
+
+    /// <summary>Same as <see cref="DeleteSession(string)"/>, also reporting the file name when it could not be deleted.</summary>
+    /// <param name="sessionId">Session to delete.</param>
+    /// <param name="failedFileNames">File name (no folder, no transcript text) of the session file if it could not be deleted; otherwise empty.</param>
+    public bool DeleteSession(string sessionId, out IReadOnlyList<string> failedFileNames)
     {
         string path = HistoryFileName.ResolveSessionPath(DirectoryPath, sessionId);
+        failedFileNames = [];
 
         List<HistorySessionWriter>? toDetach = null;
         lock (_gate)
@@ -288,24 +301,28 @@ public sealed class HistoryStore
             return false;
         }
 
-        try
-        {
-            File.Delete(path);
-            return true;
-        }
-        catch (FileNotFoundException)
-        {
-            return false;
-        }
+        List<string>? failed = null;
+        bool deleted = TryDeleteSessionFile(path, ref failed);
+        failedFileNames = failed ?? (IReadOnlyList<string>)[];
+        return deleted;
     }
 
     /// <summary>
     /// Deletes all session <c>.jsonl</c> files in <see cref="DirectoryPath"/>, detaching any active writers owned by
-    /// this store. Does not create <see cref="DirectoryPath"/> if absent.
+    /// this store. Does not create <see cref="DirectoryPath"/> if absent. A file that cannot be deleted (read-only,
+    /// locked by another program) is skipped and the remaining files are still deleted; nothing is thrown for it.
     /// </summary>
     /// <returns>The number of session files deleted.</returns>
-    public int DeleteAll()
+    public int DeleteAll() => DeleteAll(out _);
+
+    /// <summary>Same as <see cref="DeleteAll()"/>, also reporting the files that could not be deleted.</summary>
+    /// <param name="failedFileNames">
+    /// File names (no folder, no transcript text) that could not be deleted, or <see cref="UnlistableFolderMarker"/>
+    /// if the folder could not be listed; empty when everything was deleted.
+    /// </param>
+    public int DeleteAll(out IReadOnlyList<string> failedFileNames)
     {
+        failedFileNames = [];
         HistorySessionWriter[] toDetach;
         lock (_gate)
         {
@@ -324,18 +341,23 @@ public sealed class HistoryStore
         }
 
         int deleted = 0;
-        foreach (string filePath in Directory.EnumerateFiles(DirectoryPath, "*.jsonl", SearchOption.TopDirectoryOnly))
+        List<string>? failed = null;
+        try
         {
-            try
+            foreach (string filePath in Directory.EnumerateFiles(DirectoryPath, "*.jsonl", SearchOption.TopDirectoryOnly))
             {
-                File.Delete(filePath);
-                deleted++;
-            }
-            catch (FileNotFoundException)
-            {
+                if (TryDeleteSessionFile(filePath, ref failed))
+                {
+                    deleted++;
+                }
             }
         }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            (failed ??= []).Add(UnlistableFolderMarker);
+        }
 
+        failedFileNames = failed ?? (IReadOnlyList<string>)[];
         return deleted;
     }
 
@@ -344,10 +366,20 @@ public sealed class HistoryStore
     /// before the injected <see cref="TimeProvider"/> UTC clock. Active sessions currently open in this store and
     /// unrelated non-<c>.jsonl</c> files are never removed.
     /// </summary>
+    /// <remarks>An expired file that cannot be deleted is skipped; the purge continues with the other files.</remarks>
     /// <returns>The number of expired session files deleted.</returns>
-    public int PurgeExpiredSessions(int retentionDays)
+    public int PurgeExpiredSessions(int retentionDays) => PurgeExpiredSessions(retentionDays, out _);
+
+    /// <summary>Same as <see cref="PurgeExpiredSessions(int)"/>, also reporting expired files that could not be deleted.</summary>
+    /// <param name="retentionDays">Sessions strictly older than this many days are removed.</param>
+    /// <param name="failedFileNames">
+    /// File names (no folder, no transcript text) that could not be deleted, or <see cref="UnlistableFolderMarker"/>
+    /// if the folder could not be listed; empty when every expired file was deleted.
+    /// </param>
+    public int PurgeExpiredSessions(int retentionDays, out IReadOnlyList<string> failedFileNames)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(retentionDays, SettingsLimits.MinRetentionDays);
+        failedFileNames = [];
 
         if (!Directory.Exists(DirectoryPath))
         {
@@ -358,37 +390,43 @@ public sealed class HistoryStore
         HashSet<string> activeIds = SnapshotActiveSessionIds();
 
         int removed = 0;
-        foreach (string filePath in Directory.EnumerateFiles(DirectoryPath, "*.jsonl", SearchOption.TopDirectoryOnly))
+        List<string>? failed = null;
+        try
         {
-            string stem = Path.GetFileNameWithoutExtension(filePath);
-            if (!HistoryFileName.IsValidSessionId(stem) || activeIds.Contains(stem))
+            foreach (string filePath in Directory.EnumerateFiles(DirectoryPath, "*.jsonl", SearchOption.TopDirectoryOnly))
             {
-                continue;
-            }
-
-            if (TryReadSessionMetadata(filePath, stem, out HistorySession? session)
-                && session is not null
-                && session.StartedAt < cutoff)
-            {
-                try
+                string stem = Path.GetFileNameWithoutExtension(filePath);
+                if (!HistoryFileName.IsValidSessionId(stem) || activeIds.Contains(stem))
                 {
-                    File.Delete(filePath);
-                    removed++;
+                    continue;
                 }
-                catch (FileNotFoundException)
+
+                if (TryReadSessionMetadata(filePath, stem, out HistorySession? session)
+                    && session is not null
+                    && session.StartedAt < cutoff
+                    && TryDeleteSessionFile(filePath, ref failed))
                 {
+                    removed++;
                 }
             }
         }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            (failed ??= []).Add(UnlistableFolderMarker);
+        }
 
+        failedFileNames = failed ?? (IReadOnlyList<string>)[];
         return removed;
     }
 
     /// <summary>Removes expired sessions using <see cref="HistorySettings.RetentionDays"/>.</summary>
-    public int PurgeExpiredSessions(HistorySettings settings)
+    public int PurgeExpiredSessions(HistorySettings settings) => PurgeExpiredSessions(settings, out _);
+
+    /// <summary>Removes expired sessions using <see cref="HistorySettings.RetentionDays"/>, reporting undeletable files.</summary>
+    public int PurgeExpiredSessions(HistorySettings settings, out IReadOnlyList<string> failedFileNames)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        return PurgeExpiredSessions(settings.RetentionDays);
+        return PurgeExpiredSessions(settings.RetentionDays, out failedFileNames);
     }
 
     internal DateTimeOffset GetUtcNow() => _timeProvider.GetUtcNow();
@@ -398,6 +436,28 @@ public sealed class HistoryStore
         lock (_gate)
         {
             _activeWriters.Remove(writer);
+        }
+    }
+
+    /// <summary>
+    /// Deletes one session file. A vanished file counts as not deleted; a read-only or locked file is recorded in
+    /// <paramref name="failed"/> by file name only and never throws.
+    /// </summary>
+    private bool TryDeleteSessionFile(string path, ref List<string>? failed)
+    {
+        try
+        {
+            DeleteFileAction(path);
+            return true;
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            (failed ??= []).Add(Path.GetFileName(path));
+            return false;
         }
     }
 

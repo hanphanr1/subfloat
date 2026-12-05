@@ -36,7 +36,7 @@ public sealed class HistoryDeleteRobustnessTests
         int deleted = store.DeleteAll(out IReadOnlyList<string> failed);
 
         Assert.Equal(2, deleted);
-        Assert.Equal([lockedName, readOnlyName], failed.Order(StringComparer.Ordinal));
+        Assert.Equal(new[] { lockedName, readOnlyName }.Order(StringComparer.Ordinal), failed.Order(StringComparer.Ordinal));
         Assert.False(File.Exists(dir.Combine(ids[0] + ".jsonl")));
         Assert.False(File.Exists(dir.Combine(ids[3] + ".jsonl")));
         Assert.True(File.Exists(dir.Combine(readOnlyName)));
