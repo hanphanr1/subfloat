@@ -1,4 +1,6 @@
 using System.Net;
+using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using SubFloat.Core.Settings;
@@ -16,10 +18,7 @@ public sealed class OpenAiCompatibleTranslatorTests
     [Fact]
     public void Capabilities_report_remote_partials_allowed_and_max_concurrency_two()
     {
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
         using var translator = new OpenAiCompatibleTranslator(
-            httpClient,
             new OpenAiCompatibleTranslatorOptions("http://127.0.0.1:11434/v1", "test-model"));
 
         Assert.Equal(TranslatorKind.Remote, translator.Capabilities.Kind);
@@ -66,10 +65,7 @@ public sealed class OpenAiCompatibleTranslatorTests
             glossary: glossary);
         TranslationPrompt expectedPrompt = PromptBuilder.Default.Build(request);
 
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
         using var translator = new OpenAiCompatibleTranslator(
-            httpClient,
             new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "qwen-remote"));
 
         TranslationResult result = await translator.TranslateAsync(request, TestContext.Current.CancellationToken);
@@ -104,10 +100,7 @@ public sealed class OpenAiCompatibleTranslatorTests
             Task.FromResult(OkCompletion("Xin chào thế giới.")));
 
         var secretStore = new InMemorySecretStore();
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
         using var translator = new OpenAiCompatibleTranslator(
-            httpClient,
             new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model"),
             secretStore);
 
@@ -138,10 +131,7 @@ public sealed class OpenAiCompatibleTranslatorTests
         await using var server = new LoopbackTestServer((_, _) =>
             Task.FromResult(OkCompletion("unused")));
 
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
         using var translator = new OpenAiCompatibleTranslator(
-            httpClient,
             new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model"));
 
         TranslationResult result = await translator.TranslateAsync(
@@ -158,10 +148,7 @@ public sealed class OpenAiCompatibleTranslatorTests
         await using var server = new LoopbackTestServer((_, _) =>
             Task.FromResult(OkCompletion("<think>reasoning</think>\nTranslation: \"Xin chào các bạn.\"")));
 
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
         using var translator = new OpenAiCompatibleTranslator(
-            httpClient,
             new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model"));
 
         TranslationResult result = await translator.TranslateAsync(
@@ -183,10 +170,7 @@ public sealed class OpenAiCompatibleTranslatorTests
         });
 
         var time = new FakeTimeProvider();
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
         using var translator = new OpenAiCompatibleTranslator(
-            httpClient,
             new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model"),
             timeProvider: time);
 
@@ -228,10 +212,7 @@ public sealed class OpenAiCompatibleTranslatorTests
         });
 
         var time = new FakeTimeProvider();
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
         using var translator = new OpenAiCompatibleTranslator(
-            httpClient,
             new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model"),
             timeProvider: time);
 
@@ -262,10 +243,7 @@ public sealed class OpenAiCompatibleTranslatorTests
         });
 
         var time = new FakeTimeProvider();
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
         using var translator = new OpenAiCompatibleTranslator(
-            httpClient,
             new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model"),
             timeProvider: time);
 
@@ -290,7 +268,7 @@ public sealed class OpenAiCompatibleTranslatorTests
     [InlineData(503, RemoteTranslationErrorKind.ServerError, 3)]
     [InlineData(401, RemoteTranslationErrorKind.KeyRejected, 1)]
     [InlineData(400, RemoteTranslationErrorKind.ClientError, 1)]
-    [InlineData(403, RemoteTranslationErrorKind.ClientError, 1)]
+    [InlineData(403, RemoteTranslationErrorKind.AccessDenied, 1)]
     [InlineData(404, RemoteTranslationErrorKind.ClientError, 1)]
     public async Task TranslateAsync_retries_twice_on_429_and_5xx_and_zero_times_on_4xx(
         int statusCode,
@@ -304,15 +282,13 @@ public sealed class OpenAiCompatibleTranslatorTests
         double[] jitterSamples = [0.5, 0.25];
         int jitterIndex = 0;
 
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
         var options = new OpenAiCompatibleTranslatorOptions(
             server.BaseUrl,
             "test-model",
             baseRetryDelay: TimeSpan.FromMilliseconds(200),
             jitterSample: () => jitterSamples[jitterIndex++]);
 
-        using var translator = new OpenAiCompatibleTranslator(httpClient, options, timeProvider: time);
+        using var translator = new OpenAiCompatibleTranslator(options, timeProvider: time);
         Task<TranslationResult> call = translator
             .TranslateAsync(new TranslationRequest("Hello world.", "en", "vi"), TestContext.Current.CancellationToken)
             .AsTask();
@@ -362,15 +338,13 @@ public sealed class OpenAiCompatibleTranslatorTests
         });
 
         var time = new FakeTimeProvider();
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
         var options = new OpenAiCompatibleTranslatorOptions(
             server.BaseUrl,
             "test-model",
             maxRetryAfterDelay: TimeSpan.FromSeconds(5),
             jitterSample: () => 0.0);
 
-        using var translator = new OpenAiCompatibleTranslator(httpClient, options, timeProvider: time);
+        using var translator = new OpenAiCompatibleTranslator(options, timeProvider: time);
         Task<TranslationResult> call = translator
             .TranslateAsync(new TranslationRequest("Hello world.", "en", "vi"), TestContext.Current.CancellationToken)
             .AsTask();
@@ -412,10 +386,7 @@ public sealed class OpenAiCompatibleTranslatorTests
                 : Task.FromResult(OkCompletion("Xin chào thế giới."));
         });
 
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
         using var translator = new OpenAiCompatibleTranslator(
-            httpClient,
             new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model", jitterSample: () => 0.0),
             timeProvider: time);
 
@@ -441,15 +412,15 @@ public sealed class OpenAiCompatibleTranslatorTests
     [InlineData("""{"choices":[{"message":{}}]}""")]
     [InlineData("""{"choices":[{"message":{"content":123}}]}""")]
     [InlineData("""{"choices":[{"message":{"content":null}}]}""")]
+    [InlineData("""{"choices":[{"message":{"content":"\ud800"}}]}""")]
+    [InlineData("""{"choices":[{"message":{"content":"\udc00 tail"}}]}""")]
+    [InlineData("""{"choices":[{"message":{"content":"ok \ud800\u0041"}}]}""")]
     public async Task TranslateAsync_rejects_malformed_json_with_typed_error_and_no_retry(string payload)
     {
         await using var server = new LoopbackTestServer((_, _) =>
             Task.FromResult(new TestHttpResponse(200, "OK", payload)));
 
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
         using var translator = new OpenAiCompatibleTranslator(
-            httpClient,
             new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model"));
 
         RemoteTranslationException ex = await Assert.ThrowsAsync<RemoteTranslationException>(
@@ -472,10 +443,7 @@ public sealed class OpenAiCompatibleTranslatorTests
         await using var server = new LoopbackTestServer((_, _) =>
             Task.FromResult(new TestHttpResponse(200, "OK", payload, OmitContentLength: omitContentLength)));
 
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
         using var translator = new OpenAiCompatibleTranslator(
-            httpClient,
             new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model"));
 
         RemoteTranslationException ex = await Assert.ThrowsAsync<RemoteTranslationException>(
@@ -487,67 +455,137 @@ public sealed class OpenAiCompatibleTranslatorTests
         Assert.Equal(1, server.RequestCount);
     }
 
-    [Fact]
-    public async Task TranslateAsync_refuses_redirect_to_another_host_without_contacting_target()
+    [Theory]
+    [InlineData(301)]
+    [InlineData(302)]
+    [InlineData(303)]
+    [InlineData(307)]
+    [InlineData(308)]
+    public async Task TranslateAsync_refuses_cross_host_redirect_and_target_receives_no_request(int status)
     {
         await using var targetServer = new LoopbackTestServer((_, _) =>
             Task.FromResult(OkCompletion("should never be reached")));
 
         await using var primaryServer = new LoopbackTestServer((_, _) =>
             Task.FromResult(new TestHttpResponse(
-                302,
-                "Found",
+                status,
+                "Redirect",
                 "",
                 Headers: new Dictionary<string, string>
                 {
                     ["Location"] = $"{targetServer.BaseUrl}/chat/completions",
                 })));
 
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
+        var secretStore = new InMemorySecretStore();
+        secretStore.Set(SecretNames.TranslationApiKey, new Secret(SecretCanary));
         using var translator = new OpenAiCompatibleTranslator(
-            httpClient,
-            new OpenAiCompatibleTranslatorOptions(primaryServer.BaseUrl, "test-model"));
+            new OpenAiCompatibleTranslatorOptions(primaryServer.BaseUrl, "test-model"),
+            secretStore);
 
         RemoteTranslationException ex = await Assert.ThrowsAsync<RemoteTranslationException>(
             async () => await translator.TranslateAsync(
-                new TranslationRequest("Hello world.", "en", "vi"),
+                new TranslationRequest(TranscriptCanary, "en", "vi"),
                 TestContext.Current.CancellationToken));
 
         Assert.Equal(RemoteTranslationErrorKind.RedirectRefused, ex.ErrorKind);
-        Assert.Equal(HttpStatusCode.Found, ex.StatusCode);
-        Assert.Equal(1, primaryServer.RequestCount);
+        Assert.Equal((HttpStatusCode)status, ex.StatusCode);
+
+        // The configured (consented) endpoint received the request ...
+        RecordedHttpRequest sent = Assert.Single(primaryServer.Requests);
+        Assert.Contains(TranscriptCanary, sent.Body, StringComparison.Ordinal);
+        Assert.Equal($"Bearer {SecretCanary}", sent.Headers["Authorization"]);
+
+        // ... and the redirect target received nothing: no transcript, no key, no request at all.
         Assert.Equal(0, targetServer.RequestCount);
     }
 
     [Fact]
-    public async Task TranslateAsync_rejects_cross_origin_redirect_even_if_caller_client_auto_follows()
+    public void Public_api_offers_no_way_to_supply_a_redirect_following_http_client_or_handler()
     {
-        await using var targetServer = new LoopbackTestServer((_, _) =>
-            Task.FromResult(OkCompletion("Xin chào.")));
+        // The .NET default transport follows redirects (and re-POSTs the body on 307/308). Such a transport
+        // must not be injectable into the translator through any public constructor, method, or property.
+        using var followingHandler = new SocketsHttpHandler { AllowAutoRedirect = true };
+        using var followingClient = new HttpClient(followingHandler, disposeHandler: false);
+        Assert.True(followingHandler.AllowAutoRedirect);
 
-        await using var primaryServer = new LoopbackTestServer((_, _) =>
-            Task.FromResult(new TestHttpResponse(
-                307,
-                "Temporary Redirect",
-                "",
-                Headers: new Dictionary<string, string>
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+        foreach (Type type in new[] { typeof(OpenAiCompatibleTranslator), typeof(OpenAiCompatibleTranslatorOptions) })
+        {
+            IEnumerable<MethodBase> members = type.GetConstructors(flags).Cast<MethodBase>().Concat(type.GetMethods(flags));
+            foreach (MethodBase member in members)
+            {
+                foreach (ParameterInfo parameter in member.GetParameters())
                 {
-                    ["Location"] = $"{targetServer.BaseUrl}/chat/completions",
-                })));
+                    Type parameterType = parameter.ParameterType;
+                    bool acceptsTransport = parameterType != typeof(object)
+                        && (parameterType.IsInstanceOfType(followingHandler) || parameterType.IsInstanceOfType(followingClient));
+                    Assert.False(acceptsTransport, $"{type.Name}.{member.Name} accepts a caller-supplied transport ({parameterType.Name}).");
+                }
 
-        // Caller supplied a raw HttpClient with default AllowAutoRedirect = true.
-        using var httpClient = new HttpClient();
+                if (member is MethodInfo method)
+                {
+                    Assert.False(
+                        typeof(HttpMessageHandler).IsAssignableFrom(method.ReturnType)
+                            || typeof(HttpMessageInvoker).IsAssignableFrom(method.ReturnType),
+                        $"{type.Name}.{method.Name} exposes a transport.");
+                }
+            }
+
+            foreach (PropertyInfo property in type.GetProperties(flags))
+            {
+                Assert.False(
+                    typeof(HttpMessageHandler).IsAssignableFrom(property.PropertyType)
+                        || typeof(HttpMessageInvoker).IsAssignableFrom(property.PropertyType),
+                    $"{type.Name}.{property.Name} exposes a transport.");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("http://127.0.0.1:11434/v1", false)]
+    [InlineData("http://192.168.1.10:1234/v1", false)]
+    [InlineData("https://api.example.com/v1", true)]
+    public void Owned_transport_never_follows_redirects_and_bypasses_proxies_for_plaintext_endpoints(
+        string baseUrl,
+        bool expectProxy)
+    {
+        var options = new OpenAiCompatibleTranslatorOptions(baseUrl, "test-model");
+        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler(options);
+
+        Assert.False(handler.AllowAutoRedirect);
+        Assert.False(handler.UseCookies);
+        Assert.Equal(DecompressionMethods.None, handler.AutomaticDecompression);
+        Assert.Equal(expectProxy, handler.UseProxy);
+        Assert.Equal(options.RequestTimeout, handler.ConnectTimeout);
+        Assert.NotNull(handler.ConnectCallback);
+    }
+
+    [Fact]
+    public async Task TranslateAsync_bounds_hanging_dns_resolution_by_the_eight_second_timeout()
+    {
+        var resolverEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hangingResolver = new HangingAddressResolver(resolverEntered);
+        var time = new FakeTimeProvider();
         using var translator = new OpenAiCompatibleTranslator(
-            httpClient,
-            new OpenAiCompatibleTranslatorOptions(primaryServer.BaseUrl, "test-model"));
+            new OpenAiCompatibleTranslatorOptions(
+                "http://llm.lan:1234/v1",
+                "test-model",
+                maxRetries: 0,
+                addressResolver: hangingResolver),
+            timeProvider: time);
 
-        RemoteTranslationException ex = await Assert.ThrowsAsync<RemoteTranslationException>(
-            async () => await translator.TranslateAsync(
-                new TranslationRequest("Hello world.", "en", "vi"),
-                TestContext.Current.CancellationToken));
+        Task<TranslationResult> call = translator
+            .TranslateAsync(new TranslationRequest("Hello world.", "en", "vi"), TestContext.Current.CancellationToken)
+            .AsTask();
 
-        Assert.Equal(RemoteTranslationErrorKind.RedirectRefused, ex.ErrorKind);
+        using var safety = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await resolverEntered.Task.WaitAsync(safety.Token);
+        await time.WaitForActiveTimerAsync(d => d == TimeSpan.FromSeconds(8), safety.Token);
+        time.Advance(TimeSpan.FromSeconds(8));
+
+        RemoteTranslationException ex = await Assert.ThrowsAsync<RemoteTranslationException>(() => call.WaitAsync(safety.Token));
+        Assert.Equal(RemoteTranslationErrorKind.Timeout, ex.ErrorKind);
+        Assert.Equal(0, time.ActiveTimerCount);
     }
 
     [Fact]
@@ -567,10 +605,7 @@ public sealed class OpenAiCompatibleTranslatorTests
             };
         });
 
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
         using var translator = new OpenAiCompatibleTranslator(
-            httpClient,
             new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model"),
             timeProvider: time);
 
@@ -624,8 +659,6 @@ public sealed class OpenAiCompatibleTranslatorTests
         secretStore.Set(SecretNames.TranslationApiKey, new Secret(SecretCanary));
 
         var time = new FakeTimeProvider();
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
         var options = new OpenAiCompatibleTranslatorOptions(
             server.BaseUrl,
             "test-model",
@@ -638,7 +671,7 @@ public sealed class OpenAiCompatibleTranslatorTests
                 }
             });
 
-        using var translator = new OpenAiCompatibleTranslator(httpClient, options, secretStore, time);
+        using var translator = new OpenAiCompatibleTranslator(options, secretStore, time);
         var request = new TranslationRequest(TranscriptCanary, "en", "vi");
 
         var observedText = new List<string>
@@ -688,18 +721,12 @@ public sealed class OpenAiCompatibleTranslatorTests
     }
 
     [Fact]
-    public async Task Dispose_respects_http_client_ownership_and_guards_subsequent_calls()
+    public async Task Dispose_is_idempotent_and_guards_subsequent_calls()
     {
-        await using var server = new LoopbackTestServer((_, _) =>
-            Task.FromResult(OkCompletion("Xin chào.")));
-
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var callerClient = new HttpClient(handler);
         var translator = new OpenAiCompatibleTranslator(
-            callerClient,
-            new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model"),
-            disposeHttpClient: false);
+            new OpenAiCompatibleTranslatorOptions("http://127.0.0.1:11434/v1", "test-model"));
 
+        translator.Dispose();
         translator.Dispose();
 
         await Assert.ThrowsAsync<ObjectDisposedException>(
@@ -709,12 +736,34 @@ public sealed class OpenAiCompatibleTranslatorTests
 
         await Assert.ThrowsAsync<ObjectDisposedException>(
             async () => await translator.TestConnectionAsync(TestContext.Current.CancellationToken));
+    }
 
-        // Caller-owned HttpClient must still be usable after translator disposal.
-        using HttpResponseMessage response = await callerClient.GetAsync(
-            $"{server.BaseUrl}/health",
-            TestContext.Current.CancellationToken);
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    [Fact]
+    public async Task Dispose_during_in_flight_request_surfaces_object_disposed_not_timeout()
+    {
+        var releaseServer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new LoopbackTestServer(async (_, ct) =>
+        {
+            await releaseServer.Task.WaitAsync(ct).ConfigureAwait(false);
+            return OkCompletion("too late");
+        });
+
+        var time = new FakeTimeProvider();
+        var translator = new OpenAiCompatibleTranslator(
+            new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model"),
+            timeProvider: time);
+
+        Task<TranslationResult> call = translator
+            .TranslateAsync(new TranslationRequest("Hello world.", "en", "vi"), TestContext.Current.CancellationToken)
+            .AsTask();
+
+        using var safety = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await server.WaitForRequestCountAsync(1, safety.Token);
+        translator.Dispose();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => call.WaitAsync(safety.Token));
+        Assert.Equal(0, time.ActiveTimerCount);
+        releaseServer.TrySetResult();
     }
 
     [Fact]
@@ -727,10 +776,7 @@ public sealed class OpenAiCompatibleTranslatorTests
         await using var server = new LoopbackTestServer((_, _) =>
             Task.FromResult(new TestHttpResponse(200, "OK", RawBody: combined)));
 
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
         using var translator = new OpenAiCompatibleTranslator(
-            httpClient,
             new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model"));
 
         TranslationResult result = await translator.TranslateAsync(
@@ -765,10 +811,7 @@ public sealed class OpenAiCompatibleTranslatorTests
                 OmitContentLength: true));
         });
 
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
         using var translator = new OpenAiCompatibleTranslator(
-            httpClient,
             new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model", maxResponseBytes: limit));
 
         TranslationResult ok = await translator.TranslateAsync(
@@ -790,10 +833,7 @@ public sealed class OpenAiCompatibleTranslatorTests
         await using var server = new LoopbackTestServer((_, _) =>
             Task.FromResult(OkCompletion("This is an English sentence.")));
 
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler();
-        using var httpClient = new HttpClient(handler);
         using var translator = new OpenAiCompatibleTranslator(
-            httpClient,
             new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model"));
 
         TranslationResult result = await translator.TranslateAsync(
@@ -810,10 +850,7 @@ public sealed class OpenAiCompatibleTranslatorTests
         var publicResolver = new EndpointAddressPolicyTests.ScriptedAddressResolver(
             _ => [IPAddress.Parse("93.184.216.34")]);
 
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler(publicResolver);
-        using var httpClient = new HttpClient(handler);
         using var translator = new OpenAiCompatibleTranslator(
-            httpClient,
             new OpenAiCompatibleTranslatorOptions("http://example.com/v1", "test-model", addressResolver: publicResolver));
 
         RemoteConnectionTestResult policyResult = await translator.TestConnectionAsync(TestContext.Current.CancellationToken);
@@ -826,18 +863,219 @@ public sealed class OpenAiCompatibleTranslatorTests
     }
 
     [Fact]
-    public async Task Dispose_disposes_owned_http_client_when_configured()
+    public async Task TestConnectionAsync_probes_once_without_retry_backoff()
     {
-        var ownedClient = new HttpClient(OpenAiCompatibleTranslator.CreateHttpHandler());
-        var translator = new OpenAiCompatibleTranslator(
-            ownedClient,
-            new OpenAiCompatibleTranslatorOptions("http://127.0.0.1:11434/v1", "test-model"),
-            disposeHttpClient: true);
+        await using var server = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(503, "Service Unavailable", "{}")));
 
-        translator.Dispose();
+        var time = new FakeTimeProvider();
+        using var translator = new OpenAiCompatibleTranslator(
+            new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model"),
+            timeProvider: time);
 
-        await Assert.ThrowsAsync<ObjectDisposedException>(
-            () => ownedClient.GetAsync("http://127.0.0.1:1/", TestContext.Current.CancellationToken));
+        using var safety = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        RemoteConnectionTestResult result = await translator
+            .TestConnectionAsync(TestContext.Current.CancellationToken)
+            .WaitAsync(safety.Token);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(RemoteTranslationErrorKind.ServerError, result.ErrorKind);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, result.StatusCode);
+        Assert.Equal(1, server.RequestCount);
+        Assert.Equal(0, time.ActiveTimerCount);
+    }
+
+    [Fact]
+    public async Task TestConnectionAsync_maps_lone_surrogate_content_to_malformed_response()
+    {
+        await using var server = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(200, "OK", """{"choices":[{"message":{"content":"\ud800"}}]}""")));
+
+        using var translator = new OpenAiCompatibleTranslator(
+            new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model"));
+
+        RemoteConnectionTestResult result = await translator.TestConnectionAsync(TestContext.Current.CancellationToken);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(RemoteTranslationErrorKind.MalformedResponse, result.ErrorKind);
+    }
+
+    [Fact]
+    public async Task Secret_store_failure_maps_to_typed_configuration_error_without_contacting_endpoint()
+    {
+        await using var server = new LoopbackTestServer((_, _) =>
+            Task.FromResult(OkCompletion("Xin chào.")));
+
+        using var translator = new OpenAiCompatibleTranslator(
+            new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model"),
+            new ThrowingSecretStore());
+
+        RemoteTranslationException ex = await Assert.ThrowsAsync<RemoteTranslationException>(
+            async () => await translator.TranslateAsync(
+                new TranslationRequest("Hello world.", "en", "vi"),
+                TestContext.Current.CancellationToken));
+        Assert.Equal(RemoteTranslationErrorKind.InvalidConfiguration, ex.ErrorKind);
+        Assert.DoesNotContain(SecretCanary, ex.ToString(), StringComparison.Ordinal);
+
+        RemoteConnectionTestResult probe = await translator.TestConnectionAsync(TestContext.Current.CancellationToken);
+        Assert.False(probe.IsSuccess);
+        Assert.Equal(RemoteTranslationErrorKind.InvalidConfiguration, probe.ErrorKind);
+        Assert.DoesNotContain(SecretCanary, probe.Message, StringComparison.Ordinal);
+
+        Assert.Equal(0, server.RequestCount);
+    }
+
+    [Fact]
+    public async Task TranslateAsync_sends_non_ascii_transcript_as_raw_utf8()
+    {
+        const string source = "Chào các bạn thân mến";
+        await using var server = new LoopbackTestServer((_, _) =>
+            Task.FromResult(OkCompletion("Hello, dear friends.")));
+
+        using var translator = new OpenAiCompatibleTranslator(
+            new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model"));
+
+        await translator.TranslateAsync(
+            new TranslationRequest(source, "vi", "en"),
+            TestContext.Current.CancellationToken);
+
+        RecordedHttpRequest recorded = Assert.Single(server.Requests);
+        Assert.Contains(source, recorded.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Hostile_server_responses_never_escape_as_untyped_exceptions()
+    {
+        var secretStore = new InMemorySecretStore();
+        secretStore.Set(SecretNames.TranslationApiKey, new Secret(SecretCanary));
+
+        foreach ((string name, byte[] rawResponse) in HostileResponses())
+        {
+            await using var server = new LoopbackTestServer(async (_, stream, ct) =>
+            {
+                await stream.WriteAsync(rawResponse, ct).ConfigureAwait(false);
+                await stream.FlushAsync(ct).ConfigureAwait(false);
+                return null;
+            });
+
+            var time = new FakeTimeProvider();
+            using var translator = new OpenAiCompatibleTranslator(
+                new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "test-model", maxRetries: 0),
+                secretStore,
+                time);
+
+            using var safety = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+            Exception? translateError = null;
+            try
+            {
+                await translator
+                    .TranslateAsync(new TranslationRequest(TranscriptCanary, "en", "vi"), TestContext.Current.CancellationToken)
+                    .AsTask()
+                    .WaitAsync(safety.Token);
+            }
+            catch (Exception ex)
+            {
+                translateError = ex;
+            }
+
+            Assert.True(
+                translateError is null or RemoteTranslationException,
+                $"Case '{name}': TranslateAsync leaked {translateError?.GetType().FullName}.");
+            if (translateError is not null)
+            {
+                Assert.DoesNotContain(SecretCanary, translateError.ToString(), StringComparison.Ordinal);
+                Assert.DoesNotContain(TranscriptCanary, translateError.ToString(), StringComparison.Ordinal);
+            }
+
+            RemoteConnectionTestResult probe;
+            try
+            {
+                probe = await translator
+                    .TestConnectionAsync(TestContext.Current.CancellationToken)
+                    .WaitAsync(safety.Token);
+            }
+            catch (Exception ex)
+            {
+                Assert.Fail($"Case '{name}': TestConnectionAsync leaked {ex.GetType().FullName}.");
+                throw;
+            }
+
+            Assert.DoesNotContain(SecretCanary, probe.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain(TranscriptCanary, probe.Message, StringComparison.Ordinal);
+        }
+    }
+
+    private static IEnumerable<(string Name, byte[] RawResponse)> HostileResponses()
+    {
+        static byte[] Http(string head, byte[] body) => [.. Encoding.ASCII.GetBytes(head), .. body];
+
+        static byte[] Ok(string contentType, byte[] body) => Http(
+            $"HTTP/1.1 200 OK\r\nContent-Type: {contentType}\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n",
+            body);
+
+        static byte[] Json(string json) => Ok("application/json", Encoding.UTF8.GetBytes(json));
+
+        yield return ("lone high surrogate", Json("""{"choices":[{"message":{"content":"\ud800"}}]}"""));
+        yield return ("lone low surrogate", Json("""{"choices":[{"message":{"content":"\udc00"}}]}"""));
+        yield return ("reversed surrogate pair", Json("""{"choices":[{"message":{"content":"\udc00\ud800"}}]}"""));
+        yield return ("control characters", Json("""{"choices":[{"message":{"content":"\u0000\u0001\u001b[31m"}}]}"""));
+        yield return ("invalid utf-8 in string", Ok("application/json", [.. "{\"choices\":[{\"message\":{\"content\":\""u8, 0xC3, 0x28, 0xFF, .. "\"}}]}"u8]));
+        yield return ("deep nesting", Json("{\"choices\":" + new string('[', 500) + new string(']', 500) + "}"));
+        yield return ("huge number", Json("""{"choices":[{"message":{"content":"x"}}],"n":1e999999999}"""));
+        yield return ("html content type", Ok("text/html", "<html><body>gateway error</body></html>"u8.ToArray()));
+        yield return ("gzip claimed, garbage body", Http(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: 6\r\nConnection: close\r\n\r\n",
+            [0x1F, 0x8B, 0x08, 0x00, 0xFF, 0xFF]));
+        yield return ("empty 200", Ok("application/json", []));
+        yield return ("bom only", Ok("application/json", [0xEF, 0xBB, 0xBF]));
+        yield return ("204 no content", Http("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n", []));
+        yield return ("truncated body", Http(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 500\r\nConnection: close\r\n\r\n",
+            "{\"choices\":["u8.ToArray()));
+        yield return ("bad chunk size", Http(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            "ZZZ\r\n{}\r\n0\r\n\r\n"u8.ToArray()));
+        yield return ("not http", "NOT-HTTP AT ALL\r\n\r\n"u8.ToArray());
+        yield return ("bad content-length", Http("HTTP/1.1 200 OK\r\nContent-Length: abc\r\nConnection: close\r\n\r\n", "{}"u8.ToArray()));
+        yield return ("unknown status", Http("HTTP/1.1 999 Weird\r\nContent-Length: 2\r\nConnection: close\r\n\r\n", "{}"u8.ToArray()));
+        yield return ("hostile retry-after", Http(
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: -99999999999999999999\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            []));
+        yield return ("redirect without location", Http("HTTP/1.1 307 Temporary Redirect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", []));
+        yield return ("oversized body", Json("{\"choices\":[{\"message\":{\"content\":\"" + new string('a', 300_000) + "\"}}]}"));
+
+        // Fixed seed so every run exercises the same random inputs.
+        var random = new Random(20_261_205);
+        for (int i = 0; i < 8; i++)
+        {
+            byte[] blob = new byte[random.Next(1, 512)];
+            random.NextBytes(blob);
+            yield return ($"random raw response #{i}", blob);
+            yield return ($"random 200 body #{i}", Ok("application/json", blob));
+        }
+    }
+
+    private sealed class HangingAddressResolver(TaskCompletionSource entered) : IEndpointAddressResolver
+    {
+        public async ValueTask<IPAddress[]> ResolveAsync(string host, CancellationToken cancellationToken = default)
+        {
+            entered.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            return [];
+        }
+    }
+
+    private sealed class ThrowingSecretStore : ISecretStore
+    {
+        public bool TryGet(string name, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Secret? secret) =>
+            throw new CryptographicException($"Protected blob for {SecretCanary} could not be decrypted.");
+
+        public void Set(string name, Secret secret) => throw new NotSupportedException();
+
+        public bool Remove(string name) => throw new NotSupportedException();
+
+        public bool Contains(string name) => throw new NotSupportedException();
     }
 
     private static TestHttpResponse OkCompletion(string content)

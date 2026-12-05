@@ -104,32 +104,40 @@ public sealed class EndpointAddressPolicyTests
     }
 
     [Fact]
-    public async Task CreateHttpHandler_blocks_dns_rebinding_from_loopback_to_public_ip_at_connect_time()
+    public async Task Owned_transport_revalidates_every_new_connection_and_blocks_dns_rebinding_to_public_ip()
     {
+        await using var server = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(200, "OK", """{"choices":[{"message":{"content":"Xin chào thế giới."}}]}""")));
+
         int lookupCount = 0;
         var rebindingResolver = new ScriptedAddressResolver(_ =>
-        {
-            int call = Interlocked.Increment(ref lookupCount);
-            return call == 1
+            Interlocked.Increment(ref lookupCount) == 1
                 ? [IPAddress.Loopback]
-                : [IPAddress.Parse("93.184.216.34")];
-        });
+                : [IPAddress.Parse("93.184.216.34")]);
 
-        using SocketsHttpHandler handler = OpenAiCompatibleTranslator.CreateHttpHandler(rebindingResolver);
-        using var httpClient = new HttpClient(handler);
-        var options = new OpenAiCompatibleTranslatorOptions(
-            baseUrl: "http://rebind.test:11434/v1",
-            model: "test-model",
-            addressResolver: rebindingResolver);
-
-        using var translator = new OpenAiCompatibleTranslator(httpClient, options);
+        using var translator = new OpenAiCompatibleTranslator(
+            new OpenAiCompatibleTranslatorOptions(
+                baseUrl: $"http://rebind.test:{server.Port}/v1",
+                model: "test-model",
+                maxRetries: 0,
+                addressResolver: rebindingResolver));
         var request = new TranslationRequest("Hello world", "en", "vi");
 
+        // First connection: the name resolves to loopback once, and the socket connects to exactly that checked
+        // address (the system resolver cannot resolve "rebind.test", so a second lookup would fail).
+        TranslationResult first = await translator.TranslateAsync(request, TestContext.Current.CancellationToken);
+        Assert.Equal(TranslationStatus.Success, first.Status);
+        Assert.Equal(1, server.RequestCount);
+        Assert.Equal(1, lookupCount);
+
+        // The test server closes every connection, so the next request opens a new one; the name now rebinds to a
+        // public address and the connect-time check refuses it before any byte is sent.
         RemoteTranslationException ex = await Assert.ThrowsAsync<RemoteTranslationException>(
             async () => await translator.TranslateAsync(request, TestContext.Current.CancellationToken));
 
         Assert.Equal(RemoteTranslationErrorKind.InsecureEndpoint, ex.ErrorKind);
-        Assert.True(lookupCount >= 2, "Expected connect callback to re-validate the resolved IP.");
+        Assert.Equal(1, server.RequestCount);
+        Assert.Equal(2, lookupCount);
     }
 
     internal sealed class ScriptedAddressResolver(Func<string, IPAddress[]> resolve) : IEndpointAddressResolver
