@@ -221,6 +221,156 @@ public sealed class WhisperTranscriberIntegrationTests
     }
 
     [Fact]
+    public async Task Cancel_mid_encoder_unwinds_safely_and_leaves_instance_reusable()
+    {
+        using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        overallCts.CancelAfter(TimeSpan.FromSeconds(60));
+
+        string modelPath = await _models.EnsureTinyModelAsync(overallCts.Token);
+
+        // Single thread makes a 10.5 s utterance's encoder pass take ~1.5-3.5 s so cancelling at 250 ms lands mid-encoder.
+        await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
+        {
+            ModelPath = modelPath,
+            Threads = 1,
+        });
+
+        await transcriber.LoadAsync(overallCts.Token);
+
+        float[] longSamples = SpeechFixtureLoader.ReadSamples("en_weather_forecast.wav");
+        // Warm up once on a short slice so JIT and native caches are warm before timing mid-encoder cancellation.
+        _ = await transcriber.TranscribeAsync(
+            longSamples.AsMemory(0, AudioFormat.CaptionSampleRate),
+            new TranscriptionOptions(Language: "en"),
+            overallCts.Token);
+
+        const int CancelOffsetMs = 250;
+        using var cancelCts = CancellationTokenSource.CreateLinkedTokenSource(overallCts.Token);
+        cancelCts.CancelAfter(TimeSpan.FromMilliseconds(CancelOffsetMs));
+
+        var sw = Stopwatch.StartNew();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => transcriber.TranscribeAsync(longSamples, new TranscriptionOptions(Language: "en"), cancelCts.Token));
+        sw.Stop();
+
+        double unwindMs = Math.Max(0, sw.Elapsed.TotalMilliseconds - CancelOffsetMs);
+        _output.WriteLine(
+            $"[tiny/cancel-mid-encoder] cancelAt={CancelOffsetMs} ms, total={sw.ElapsedMilliseconds} ms, unwind={unwindMs:F0} ms");
+
+        // Whisper.cpp checks abort_callback between decoder tokens and before encoder_begin, so mid-encoder
+        // cancel completes after the active encoder pass (~1-4 s on 1 thread, bounded generously for CI load).
+        Assert.True(
+            sw.Elapsed < TimeSpan.FromSeconds(15),
+            $"Mid-encoder cancel took too long to unwind: {sw.ElapsedMilliseconds} ms.");
+
+        float[] shortWindow = longSamples[..Math.Min(longSamples.Length, AudioFormat.CaptionSampleRate * 3)];
+        TranscriptionResult followUp = await transcriber.TranscribeAsync(
+            shortWindow,
+            new TranscriptionOptions(Language: "en"),
+            overallCts.Token);
+        Assert.False(string.IsNullOrWhiteSpace(followUp.Text));
+        _output.WriteLine($"[tiny/cancel-mid-encoder] follow-up decode succeeded: \"{followUp.Text}\"");
+    }
+
+    [Fact]
+    public async Task UnloadAsync_with_cancel_in_flight_cancels_active_decode_and_releases_model()
+    {
+        using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        overallCts.CancelAfter(TimeSpan.FromSeconds(60));
+
+        string modelPath = await _models.EnsureTinyModelAsync(overallCts.Token);
+        float[] longSamples = SpeechFixtureLoader.ReadSamples("en_weather_forecast.wav");
+
+        await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
+        {
+            ModelPath = modelPath,
+            Threads = 1,
+            LazyLoad = true,
+        });
+
+        await transcriber.LoadAsync(overallCts.Token);
+        Assert.True(transcriber.IsLoaded);
+
+        Task<TranscriptionResult> inFlight = transcriber.TranscribeAsync(
+            longSamples,
+            new TranscriptionOptions(Language: "en"),
+            overallCts.Token);
+        await Task.Delay(30, overallCts.Token);
+
+        var sw = Stopwatch.StartNew();
+        await transcriber.UnloadAsync(cancelInFlight: true, overallCts.Token);
+        sw.Stop();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => inFlight);
+        Assert.False(transcriber.IsLoaded);
+        Assert.Null(transcriber.LoadedModelPath);
+        _output.WriteLine($"[tiny/unload-cancel] UnloadAsync(cancelInFlight: true) completed in {sw.ElapsedMilliseconds} ms");
+
+        // Lazy reload still works cleanly after an interrupting unload.
+        TranscriptionResult reloaded = await transcriber.TranscribeAsync(
+            longSamples.AsMemory(0, AudioFormat.CaptionSampleRate * 3),
+            new TranscriptionOptions(Language: "en"),
+            overallCts.Token);
+        Assert.True(transcriber.IsLoaded);
+        Assert.False(string.IsNullOrWhiteSpace(reloaded.Text));
+    }
+
+    [Fact]
+    public async Task ValidateModelFile_passes_on_real_tiny_model_and_LoadAsync_rejects_crafted_crash_headers()
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        cts.CancelAfter(TimeSpan.FromSeconds(30));
+
+        string modelPath = await _models.EnsureTinyModelAsync(cts.Token);
+        var sw = Stopwatch.StartNew();
+        WhisperTranscriber.ValidateModelFile(modelPath);
+        sw.Stop();
+        _output.WriteLine($"[tiny/validate] real ggml-tiny.bin validated in {sw.ElapsedMilliseconds} ms");
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"subfloat-crafted-load-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            (string Name, Action<string> Write)[] craftedCases =
+            [
+                ("audio-state-intmax", p => SyntheticGgmlBuilder.WriteModel(p, SyntheticGgmlBuilder.TinyHeader with { NAudioState = int.MaxValue })),
+                ("ftype-9999", p => SyntheticGgmlBuilder.WriteModel(p, SyntheticGgmlBuilder.TinyHeader with { FType = 9_999 })),
+                ("vocab-intmax", p => SyntheticGgmlBuilder.WriteModel(p, SyntheticGgmlBuilder.TinyHeader with { NVocab = int.MaxValue })),
+                ("audio-layer-100000", p => SyntheticGgmlBuilder.WriteModel(p, SyntheticGgmlBuilder.TinyHeader with { NAudioLayer = 100_000 })),
+                ("second-tensor-ndims-intmax", p => SyntheticGgmlBuilder.WriteModel(p, tensors:
+                [
+                    SyntheticGgmlBuilder.DefaultTwoTensors[0],
+                    new("encoder.conv1.weight", TensorType: 1, Dimensions: [4, 2], OverrideNDims: int.MaxValue),
+                ])),
+                ("second-tensor-namelen-intmax", p => SyntheticGgmlBuilder.WriteModel(p, tensors:
+                [
+                    SyntheticGgmlBuilder.DefaultTwoTensors[0],
+                    new("encoder.conv1.weight", TensorType: 1, Dimensions: [4, 2], OverrideNameLen: int.MaxValue),
+                ])),
+            ];
+
+            await using var transcriber = new WhisperTranscriber();
+            foreach ((string name, Action<string> write) in craftedCases)
+            {
+                string badPath = Path.Combine(tempDir, $"{name}.bin");
+                write(badPath);
+
+                WhisperTranscriptionException ex = await Assert.ThrowsAsync<WhisperTranscriptionException>(
+                    () => transcriber.LoadAsync(badPath, cts.Token));
+                Assert.Equal(WhisperTranscriptionErrorKind.ModelLoadFailed, ex.ErrorKind);
+                Assert.False(transcriber.IsLoaded);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
     public async Task Truncated_real_model_fails_with_typed_error()
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -404,6 +554,11 @@ public sealed class WhisperTranscriberIntegrationTests
         cts.CancelAfter(TimeSpan.FromSeconds(120));
 
         string modelPath = await _models.EnsureBaseModelAsync(cts.Token);
+        var validateSw = Stopwatch.StartNew();
+        WhisperTranscriber.ValidateModelFile(modelPath);
+        validateSw.Stop();
+        _output.WriteLine($"[base/validate] real ggml-base.bin validated in {validateSw.ElapsedMilliseconds} ms");
+
         SpeechFixtureManifest manifest = SpeechFixtureLoader.LoadManifest();
         List<SpeechFixtureEntry> viFixtures = manifest.Fixtures
             .Where(static f => string.Equals(f.Language, "vi", StringComparison.Ordinal))

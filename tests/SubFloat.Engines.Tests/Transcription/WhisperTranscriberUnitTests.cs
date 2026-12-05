@@ -1,5 +1,6 @@
 using SubFloat.Core.Audio;
 using SubFloat.Core.Transcription;
+using SubFloat.Engines.Tests.Support;
 using SubFloat.Engines.Transcription;
 using Whisper.net.LibraryLoader;
 using Xunit;
@@ -23,8 +24,37 @@ public sealed class WhisperTranscriberUnitTests
         Assert.True(options.FilterNoSpeechSegments);
         Assert.True(options.SuppressNonSpeechAnnotations);
         Assert.Equal(
+            Math.Clamp(Environment.ProcessorCount / 2, 1, 4),
+            options.ResolveEffectiveThreads());
+        Assert.Equal(
             [RuntimeLibrary.Cpu, RuntimeLibrary.CpuNoAvx],
             WhisperRuntimeConfigurator.GetEffectiveOrder(options.RuntimeLibraryOrder));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(6)]
+    public void Options_explicit_threads_overrides_cpu_light_default(int threads)
+    {
+        var options = new WhisperTranscriberOptions { Threads = threads };
+        Assert.Equal(threads, options.ResolveEffectiveThreads());
+    }
+
+    [Fact]
+    public void RuntimeConfigurator_applies_cpu_first_order_before_native_load_and_reports_status()
+    {
+        if (WhisperRuntimeConfigurator.LoadedLibrary is null)
+        {
+            Assert.Equal(
+                [RuntimeLibrary.Cpu, RuntimeLibrary.CpuNoAvx],
+                RuntimeOptions.RuntimeLibraryOrder);
+            Assert.True(WhisperRuntimeConfigurator.ConfigureBeforeFirstLoad());
+        }
+        else
+        {
+            Assert.False(WhisperRuntimeConfigurator.ConfigureBeforeFirstLoad());
+        }
     }
 
     [Theory]
@@ -145,6 +175,207 @@ public sealed class WhisperTranscriberUnitTests
     public void NormalizeLanguage_maps_auto_to_null_and_normalizes_codes(string? input, string? expected)
     {
         Assert.Equal(expected, WhisperTranscriber.NormalizeLanguageCode(input));
+    }
+
+    [Theory]
+    [InlineData("xx")]
+    [InlineData("zz-ZZ")]
+    [InlineData("klingon")]
+    [InlineData("123")]
+    public void NormalizeLanguage_rejects_unknown_language_codes_with_typed_error(string invalidLanguage)
+    {
+        WhisperTranscriptionException ex = Assert.Throws<WhisperTranscriptionException>(
+            () => WhisperTranscriber.NormalizeLanguageCode(invalidLanguage));
+
+        Assert.Equal(WhisperTranscriptionErrorKind.InvalidConfiguration, ex.ErrorKind);
+    }
+
+    [Fact]
+    public async Task TranscribeAsync_rejects_unknown_language_before_loading_model()
+    {
+        await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
+        {
+            LazyLoad = true,
+        });
+
+        WhisperTranscriptionException ex = await Assert.ThrowsAsync<WhisperTranscriptionException>(
+            () => transcriber.TranscribeAsync(
+                new float[320],
+                new TranscriptionOptions(Language: "klingon"),
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal(WhisperTranscriptionErrorKind.InvalidConfiguration, ex.ErrorKind);
+        Assert.False(transcriber.IsLoaded);
+    }
+
+    [Fact]
+    public async Task UnloadAsync_with_cancel_in_flight_is_safe_when_unloaded()
+    {
+        await using var transcriber = new WhisperTranscriber();
+        await transcriber.UnloadAsync(cancelInFlight: true, TestContext.Current.CancellationToken);
+        Assert.False(transcriber.IsLoaded);
+    }
+
+    [Fact]
+    public void ValidateModelFile_accepts_synthetic_tiny_small_q5_1_and_large_v3_turbo_q5_0_headers()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"subfloat-ggml-valid-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string tinyPath = Path.Combine(tempDir, "tiny.bin");
+            SyntheticGgmlBuilder.WriteModel(tinyPath, SyntheticGgmlBuilder.TinyHeader, tensors: SyntheticGgmlBuilder.DefaultTwoTensors);
+
+            string smallQ5Path = Path.Combine(tempDir, "small-q5_1.bin");
+            SyntheticGgmlBuilder.WriteModel(smallQ5Path, SyntheticGgmlBuilder.SmallQ5_1Header, tensors: SyntheticGgmlBuilder.SmallQ5_1Tensors);
+
+            string turboQ5Path = Path.Combine(tempDir, "large-v3-turbo-q5_0.bin");
+            SyntheticGgmlBuilder.WriteModel(turboQ5Path, SyntheticGgmlBuilder.LargeV3TurboQ5_0Header, tensors: SyntheticGgmlBuilder.LargeV3TurboQ5_0Tensors);
+
+            WhisperTranscriber.ValidateModelFile(tinyPath);
+            WhisperTranscriber.ValidateModelFile(smallQ5Path);
+            WhisperTranscriber.ValidateModelFile(turboQ5Path);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("audio-state-intmax")]
+    [InlineData("ftype-9999")]
+    [InlineData("ftype-unknown-raw-5")]
+    [InlineData("ftype-bad-qnt-version")]
+    [InlineData("vocab-intmax")]
+    [InlineData("audio-layer-100000")]
+    [InlineData("text-layer-100000")]
+    [InlineData("audio-ctx-overflow")]
+    [InlineData("text-ctx-overflow")]
+    [InlineData("mels-invalid")]
+    [InlineData("mels-mismatch")]
+    [InlineData("mel-fft-invalid")]
+    [InlineData("audio-state-not-divisible-by-head")]
+    [InlineData("text-state-not-divisible-by-head")]
+    [InlineData("second-tensor-ndims-intmax")]
+    [InlineData("second-tensor-namelen-intmax")]
+    [InlineData("second-tensor-unknown-ttype")]
+    [InlineData("second-tensor-unaligned-quant")]
+    [InlineData("second-tensor-truncated-payload")]
+    [InlineData("trailing-garbage")]
+    public void ValidateModelFile_rejects_corrupted_and_crafted_ggml_files_with_model_load_failed(string scenario)
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"subfloat-ggml-bad-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string path = Path.Combine(tempDir, $"{scenario}.bin");
+            WriteCraftedInvalidModel(path, scenario);
+
+            WhisperTranscriptionException ex = Assert.Throws<WhisperTranscriptionException>(
+                () => WhisperTranscriber.ValidateModelFile(path));
+
+            Assert.Equal(WhisperTranscriptionErrorKind.ModelLoadFailed, ex.ErrorKind);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    private static void WriteCraftedInvalidModel(string path, string scenario)
+    {
+        switch (scenario)
+        {
+            case "audio-state-intmax":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NAudioState = int.MaxValue });
+                break;
+            case "ftype-9999":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { FType = 9_999 });
+                break;
+            case "ftype-unknown-raw-5":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { FType = 5 });
+                break;
+            case "ftype-bad-qnt-version":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { FType = 3_001 });
+                break;
+            case "vocab-intmax":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NVocab = int.MaxValue });
+                break;
+            case "audio-layer-100000":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NAudioLayer = 100_000 });
+                break;
+            case "text-layer-100000":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NTextLayer = 100_000 });
+                break;
+            case "audio-ctx-overflow":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NAudioCtx = 2_000 });
+                break;
+            case "text-ctx-overflow":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NTextCtx = 1_000 });
+                break;
+            case "mels-invalid":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NMels = 96 });
+                break;
+            case "mels-mismatch":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader, melRowsOverride: 128);
+                break;
+            case "mel-fft-invalid":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader, melFft: 128);
+                break;
+            case "audio-state-not-divisible-by-head":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NAudioHead = 7 });
+                break;
+            case "text-state-not-divisible-by-head":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NTextHead = 7 });
+                break;
+            case "second-tensor-ndims-intmax":
+                SyntheticGgmlBuilder.WriteModel(path, tensors:
+                [
+                    SyntheticGgmlBuilder.DefaultTwoTensors[0],
+                    new("encoder.conv1.weight", TensorType: 1, Dimensions: [4, 2], OverrideNDims: int.MaxValue),
+                ]);
+                break;
+            case "second-tensor-namelen-intmax":
+                SyntheticGgmlBuilder.WriteModel(path, tensors:
+                [
+                    SyntheticGgmlBuilder.DefaultTwoTensors[0],
+                    new("encoder.conv1.weight", TensorType: 1, Dimensions: [4, 2], OverrideNameLen: int.MaxValue),
+                ]);
+                break;
+            case "second-tensor-unknown-ttype":
+                SyntheticGgmlBuilder.WriteModel(path, tensors:
+                [
+                    SyntheticGgmlBuilder.DefaultTwoTensors[0],
+                    new("encoder.conv1.weight", TensorType: 99, Dimensions: [4, 2]),
+                ]);
+                break;
+            case "second-tensor-unaligned-quant":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.SmallQ5_1Header, tensors:
+                [
+                    SyntheticGgmlBuilder.SmallQ5_1Tensors[0],
+                    new("encoder.blocks.0.attn.query.weight", TensorType: 7 /* Q5_1 */, Dimensions: [30, 2], OverridePayloadBytes: 24),
+                ]);
+                break;
+            case "second-tensor-truncated-payload":
+                SyntheticGgmlBuilder.WriteModel(path, tensors:
+                [
+                    SyntheticGgmlBuilder.DefaultTwoTensors[0],
+                    new("encoder.conv1.weight", TensorType: 1, Dimensions: [16, 4], OverridePayloadBytes: 16),
+                ]);
+                break;
+            case "trailing-garbage":
+                SyntheticGgmlBuilder.WriteModel(path, trailingGarbageBytes: 16);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null);
+        }
     }
 
     [Fact]
