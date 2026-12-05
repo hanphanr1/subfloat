@@ -197,6 +197,9 @@ public sealed class TranslationSchedulerStabilityTests
         var outcomes = new Dictionary<int, SchedulerProbe.Notice>();
         int submitted = 0;
         int steps = 0;
+        Task<SchedulerProbe.Notice>? nextNotice = null;
+        Task<bool>? timerSignal = null;
+        Task? schedulerTimerSignal = null;
         while (outcomes.Count < count)
         {
             Assert.True(++steps < 20_000, $"No progress: {outcomes.Count}/{count} finals resolved.");
@@ -211,11 +214,11 @@ public sealed class TranslationSchedulerStabilityTests
                 }
             }
 
-            bool progressed = false;
-            while (probe.HasNotice)
+            nextNotice ??= probe.Next();
+            while (nextNotice.IsCompleted)
             {
-                progressed = true;
-                var notice = await probe.Next();
+                var notice = await nextNotice;
+                nextNotice = null;
                 if (notice.IsFinal)
                 {
                     Assert.True(outcomes.TryAdd(notice.Id, notice), $"Duplicate final outcome for segment {notice.Id}");
@@ -226,18 +229,41 @@ public sealed class TranslationSchedulerStabilityTests
                 {
                     Assert.DoesNotContain(notice.Id, outcomes.Keys);
                 }
+
+                if (outcomes.Count == count)
+                {
+                    break;
+                }
+
+                nextNotice = probe.Next();
             }
 
             Assert.InRange(Volatile.Read(ref peak), 0, concurrency);
-            if (!progressed && submitted == count)
+            if (outcomes.Count == count)
             {
-                await Task.Delay(1, TestContext.Current.CancellationToken);
-            }
-            else
-            {
-                await Task.Yield();
+                break;
             }
 
+            if (submitted == count && providerClock.ActiveTimers == 0 && probe.Clock.CurrentDue is null)
+            {
+                timerSignal ??= providerClock.WaitForTimerAsync();
+                schedulerTimerSignal ??= probe.Clock.WaitForTimerAtMostAsync(TimeSpan.MaxValue);
+                await SchedulerProbe.Within(Task.WhenAny(nextNotice!, timerSignal, schedulerTimerSignal));
+                if (timerSignal.IsCompleted)
+                {
+                    providerClock.DrainSignal();
+                    timerSignal = null;
+                }
+
+                if (schedulerTimerSignal.IsCompleted)
+                {
+                    schedulerTimerSignal = null;
+                }
+
+                continue;
+            }
+
+            await Task.Yield();
             int step = random.Next(1, 120);
             providerClock.Advance(step);
             probe.Clock.Advance(step);
