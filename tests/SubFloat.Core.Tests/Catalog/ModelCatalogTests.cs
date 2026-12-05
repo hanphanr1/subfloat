@@ -153,6 +153,8 @@ public sealed partial class ModelCatalogTests
     [InlineData("con")]
     [InlineData("nul.bin")]
     [InlineData("com1")]
+    [InlineData("whisper\n")]
+    [InlineData("whisper\r\n")]
     public void Validator_rejects_path_traversal_and_unsafe_model_ids(string badId)
     {
         ModelCatalogEntry entry = CreateValidEntry() with { Id = badId };
@@ -171,6 +173,8 @@ public sealed partial class ModelCatalogTests
     [InlineData("trailing.")]
     [InlineData("aux.bin")]
     [InlineData("")]
+    [InlineData("model.bin\n")]
+    [InlineData("model.bin\r\n")]
     public void Validator_rejects_unsafe_file_names(string badFileName)
     {
         ModelCatalogEntry entry = CreateValidEntry() with { FileName = badFileName };

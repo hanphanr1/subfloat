@@ -377,6 +377,110 @@ public sealed class ModelDownloaderRobustnessTests
         Assert.Empty(server.Requests);
     }
 
+    [Fact(Timeout = 15_000)]
+    public async Task ReadTimeout_timer_callback_firing_after_dispose_does_not_throw_ObjectDisposedException()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        byte[] payload = CreatePayload(120_000);
+        await using LoopbackModelServer server = CreateRangeServer(payload);
+        using var dir = new TempDirectory();
+        var store = new ModelStore(dir.Path);
+        var lateTimerClock = new PostDisposeCallbackTimeProvider();
+
+        using var downloader = new ModelDownloader(
+            store,
+            server.CreateClientHandler(),
+            disposeHandler: true,
+            options: new ModelDownloaderOptions { ReadTimeout = TimeSpan.FromSeconds(5) },
+            timeProvider: lateTimerClock,
+            diskSpaceProvider: new FixedDiskSpaceProvider(long.MaxValue));
+
+        ModelCatalogEntry entry = CreateEntry("late-timer", "late.bin", server.HttpsUrl(), payload);
+
+        string installed = await downloader.DownloadAsync(entry, cancellationToken: ct).WaitAsync(Bound, ct);
+        Assert.Equal(payload, await File.ReadAllBytesAsync(installed, ct));
+        Assert.True(lateTimerClock.CapturedTimerCount > 0);
+
+        // Simulate a ThreadPool timer callback dispatched just as StreamResponseToPartAsync disposed readCts.
+        Exception? callbackException = Record.Exception(() => lateTimerClock.FireAllCapturedCallbacks());
+        Assert.Null(callbackException);
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task Late_single_flight_joiner_during_completed_callback_still_receives_Completed_event()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        byte[] payload = CreatePayload(100_000);
+        await using LoopbackModelServer server = CreateRangeServer(payload);
+        using var dir = new TempDirectory();
+        var store = new ModelStore(dir.Path);
+        using ModelDownloader downloader = CreateDownloader(store, server, new CatalogTimeProvider(), files: null);
+        ModelCatalogEntry entry = CreateEntry("late-joiner", "join.bin", server.HttpsUrl(), payload);
+
+        var firstCompletedReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirstCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = new BlockingCompletedProgress(firstCompletedReached, releaseFirstCompleted);
+        var second = new QueueProgress();
+
+        Task<string> t1 = downloader.DownloadAsync(entry, first, ct);
+        await firstCompletedReached.Task.WaitAsync(Bound, ct);
+
+        // Caller 2 joins synchronously under _inFlightGate while caller 1 is inside its Completed callback
+        // (before RunFlightAsync's finally removes the flight from _inFlight).
+        Task<string> t2 = downloader.DownloadAsync(entry, second, ct);
+
+        releaseFirstCompleted.TrySetResult();
+
+        string[] paths = await Task.WhenAll(t1, t2).WaitAsync(Bound, ct);
+        Assert.Equal(paths[0], paths[1]);
+        Assert.Single(server.Requests);
+        Assert.Contains(second.Events, e => e.Phase == ModelDownloadPhase.Completed && e.BytesDownloaded == payload.Length);
+        Assert.Equal(0, downloader.InFlightCount);
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task Dispose_cancels_in_flight_backoff_transfer_without_ObjectDisposedException()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        byte[] payload = CreatePayload(60_000);
+        await using var server = new LoopbackModelServer((req, stream, serverCt) =>
+            LoopbackModelServer.WriteResponseAsync(
+                stream,
+                503,
+                "Service Unavailable",
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Content-Length"] = "0" },
+                ReadOnlyMemory<byte>.Empty,
+                cancellationToken: serverCt));
+
+        using var dir = new TempDirectory();
+        var store = new ModelStore(dir.Path);
+        var clock = new CatalogTimeProvider();
+        var downloader = new ModelDownloader(
+            store,
+            server.CreateClientHandler(),
+            disposeHandler: true,
+            options: new ModelDownloaderOptions
+            {
+                InitialRetryDelay = TimeSpan.FromSeconds(1),
+                MaxRetries = 3,
+            },
+            timeProvider: clock,
+            diskSpaceProvider: new FixedDiskSpaceProvider(long.MaxValue));
+
+        ModelCatalogEntry entry = CreateEntry("dispose-backoff", "backoff.bin", server.HttpsUrl(), payload);
+        Task<string> downloadTask = downloader.DownloadAsync(entry, cancellationToken: ct);
+
+        await clock.WaitForActiveTimerWithDelayAsync(TimeSpan.FromSeconds(1), ct, downloadTask);
+
+        downloader.Dispose();
+
+        Exception ex = await Assert.ThrowsAnyAsync<Exception>(() => downloadTask.WaitAsync(Bound, ct));
+        Assert.IsAssignableFrom<OperationCanceledException>(ex);
+        Assert.IsNotType<ObjectDisposedException>(ex);
+        Assert.Equal(0, clock.ActiveTimerCount);
+        Assert.Equal(0, downloader.InFlightCount);
+    }
+
     private static async Task AdvanceThroughInstallRetriesAsync(CatalogTimeProvider clock, Task observed, CancellationToken ct)
     {
         foreach (int delayMs in ModelDownloader.InstallRetryDelaysMs)
@@ -455,5 +559,51 @@ public sealed class ModelDownloaderRobustnessTests
         public ConcurrentQueue<ModelDownloadProgress> Events { get; } = new();
 
         public void Report(ModelDownloadProgress value) => Events.Enqueue(value);
+    }
+
+    private sealed class BlockingCompletedProgress(
+        TaskCompletionSource completedReached,
+        TaskCompletionSource releaseCompleted) : IProgress<ModelDownloadProgress>
+    {
+        public void Report(ModelDownloadProgress value)
+        {
+            if (value.Phase == ModelDownloadPhase.Completed)
+            {
+                completedReached.TrySetResult();
+                releaseCompleted.Task.Wait(TimeSpan.FromSeconds(5));
+            }
+        }
+    }
+
+    private sealed class PostDisposeCallbackTimeProvider : TimeProvider
+    {
+        private readonly ConcurrentQueue<(TimerCallback Callback, object? State)> _captured = new();
+
+        public int CapturedTimerCount => _captured.Count;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            _captured.Enqueue((callback, state));
+            return new NoOpTimer();
+        }
+
+        public void FireAllCapturedCallbacks()
+        {
+            foreach ((TimerCallback callback, object? state) in _captured)
+            {
+                callback(state);
+            }
+        }
+
+        private sealed class NoOpTimer : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+
+            public void Dispose()
+            {
+            }
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
     }
 }

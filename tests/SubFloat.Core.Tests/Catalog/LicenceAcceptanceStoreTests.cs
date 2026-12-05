@@ -113,4 +113,40 @@ public sealed class LicenceAcceptanceStoreTests
         Assert.Equal(entries.Length, settings.LicenceAcceptances.Count);
         Assert.All(entries, e => Assert.True(store.HasAccepted(e)));
     }
+
+    [Fact]
+    public void Null_elements_in_LicenceAcceptances_are_ignored_without_throwing()
+    {
+        ModelCatalogEntry tiny = ModelCatalog.LoadDefault().GetRequired("whisper-tiny");
+        ModelCatalogEntry baseModel = ModelCatalog.LoadDefault().GetRequired("whisper-base");
+        var settings = new AppSettings
+        {
+            LicenceAcceptances =
+            [
+                null!,
+                new LicenceAcceptance
+                {
+                    ModelId = tiny.Id,
+                    Licence = tiny.Licence,
+                    LicenceUrl = tiny.LicenceUrl,
+                    AcceptedAt = new DateTimeOffset(2026, 12, 5, 12, 0, 0, TimeSpan.Zero),
+                },
+                null!,
+            ],
+        };
+
+        var store = new LicenceAcceptanceStore(settings, new CatalogTimeProvider());
+
+        Assert.True(store.HasAccepted(tiny));
+        Assert.False(store.HasAccepted(baseModel));
+
+        IReadOnlyList<LicenceAcceptance> snapshot = store.GetAcceptances();
+        Assert.Single(snapshot);
+        Assert.Equal(tiny.Id, snapshot[0].ModelId);
+
+        store.RecordAcceptance(baseModel);
+        Assert.Equal(2, settings.LicenceAcceptances.Count);
+        Assert.DoesNotContain(settings.LicenceAcceptances, item => item is null);
+        Assert.True(store.HasAccepted(baseModel));
+    }
 }
