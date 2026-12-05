@@ -32,13 +32,31 @@ public sealed class TextNormalizerTests
         Assert.Equal(expected, actual);
     }
 
-    [Fact]
-    public void Normalize_PreservesMeaningfulParentheticalOrBracketlessText()
+    [Theory]
+    [InlineData("Call me (John) tomorrow at 5")]
+    [InlineData("Open the (window) now")]
+    [InlineData("He met (Isabella) yesterday")]
+    [InlineData("Tôi thích (tiếng Việt) lắm")]
+    [InlineData("Và (cuối cùng) là xong")]
+    [InlineData("the (foreign minister) said")]
+    [InlineData("(Thornton) agreed")]
+    public void Normalize_PreservesMeaningfulParentheticalOrBracketlessText(string input)
     {
-        const string input = "Call me (John) tomorrow at 5";
         string actual = TextNormalizer.Normalize(input);
 
-        Assert.Equal("Call me (John) tomorrow at 5", actual);
+        Assert.Equal(input, actual);
+    }
+
+    [Theory]
+    [InlineData("(music) Hello", "Hello")]
+    [InlineData("[Applause] Hello", "Hello")]
+    [InlineData("(cười) Hay quá", "Hay quá")]
+    [InlineData("(speaking foreign language) Next", "Next")]
+    public void Normalize_WholeTermNonSpeechTags_AreRemoved(string input, string expected)
+    {
+        string actual = TextNormalizer.Normalize(input);
+
+        Assert.Equal(expected, actual);
     }
 
     [Fact]

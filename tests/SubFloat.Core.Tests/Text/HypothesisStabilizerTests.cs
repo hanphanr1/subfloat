@@ -37,6 +37,7 @@ public sealed class HypothesisStabilizerTests
             for (int step = 0; step < steps; step++)
             {
                 string hypothesis = BuildRandomHypothesis(rng, baseSequence, vocab, isCharLang, step);
+                int inputUnitCount = TextUnits.Tokenize(TextNormalizer.Normalize(hypothesis), language).Count;
                 StabilizationResult result = stabilizer.Update(hypothesis);
 
                 Assert.True(
@@ -48,10 +49,140 @@ public sealed class HypothesisStabilizerTests
                 Assert.True(
                     result.CommittedUnits.Count >= prevUnitCount,
                     $"Seq {sequence} step {step} ({language}): committed unit count shrank from {prevUnitCount} to {result.CommittedUnits.Count}.");
+                Assert.Equal(
+                    Math.Max(0, inputUnitCount - result.CommittedUnits.Count),
+                    result.TailUnits.Count);
 
                 prevCommitted = result.Committed;
                 prevUnitCount = result.CommittedUnits.Count;
             }
+        }
+    }
+
+    [Fact]
+    public void Update_RevisedCommittedWordThatPersists_StillCommitsLaterWordsAndNeverDuplicates()
+    {
+        var stabilizer = new HypothesisStabilizer("en");
+
+        var r1 = stabilizer.Update("the cat sat");
+        Assert.Equal(string.Empty, r1.Committed);
+        Assert.Equal("the cat sat", r1.Tail);
+
+        var r2 = stabilizer.Update("the cat sat on");
+        Assert.Equal("the cat sat", r2.Committed);
+        Assert.Equal("on", r2.Tail);
+
+        // Word 1 ("cat") is revised to "cap" and persists; "on" still agrees after committed prefix.
+        var r3 = stabilizer.Update("the cap sat on the");
+        Assert.Equal("the cat sat on", r3.Committed);
+        Assert.Equal("the", r3.Tail);
+        Assert.Equal("the cat sat on the", $"{r3.Committed} {r3.Tail}");
+
+        // Later words continue committing while the revision persists.
+        var r4 = stabilizer.Update("the cap sat on the mat today");
+        Assert.Equal("the cat sat on the", r4.Committed);
+        Assert.Equal("mat today", r4.Tail);
+        Assert.Equal("the cat sat on the mat today", $"{r4.Committed} {r4.Tail}");
+    }
+
+    [Fact]
+    public void Update_RevisedCommittedWordWithUnstableTailChange_StillAdvancesOnNextAgreement()
+    {
+        var stabilizer = new HypothesisStabilizer("en");
+
+        stabilizer.Update("the cat sat");
+        var r2 = stabilizer.Update("the cat sat on");
+        Assert.Equal("the cat sat", r2.Committed);
+        Assert.Equal("on", r2.Tail);
+
+        // Revision inside committed prefix AND tail word changes ("on" -> "in").
+        var r3 = stabilizer.Update("the cap sat in the");
+        Assert.Equal("the cat sat", r3.Committed);
+        Assert.Equal("in the", r3.Tail);
+
+        // Tail stabilizes while the earlier revision persists.
+        var r4 = stabilizer.Update("the cap sat in the box");
+        Assert.Equal("the cat sat in the", r4.Committed);
+        Assert.Equal("box", r4.Tail);
+    }
+
+    [Fact]
+    public void Update_VietnameseRevisedCommittedWord_NeverDuplicatesAndContinuesCommitting()
+    {
+        var stabilizer = new HypothesisStabilizer("vi");
+
+        stabilizer.Update("Tôi đã đi");
+        var r2 = stabilizer.Update("Tôi đã đi học");
+        Assert.Equal("Tôi đã đi", r2.Committed);
+        Assert.Equal("học", r2.Tail);
+
+        // First committed word "Tôi" is revised to "Tối" in the partial hypothesis.
+        var r3 = stabilizer.Update("Tối đã đi học về");
+        Assert.Equal("Tôi đã đi học", r3.Committed);
+        Assert.Equal("về", r3.Tail);
+        Assert.Equal("Tôi đã đi học về", $"{r3.Committed} {r3.Tail}");
+
+        var r4 = stabilizer.Update("Tối đã đi học về nhà");
+        Assert.Equal("Tôi đã đi học về", r4.Committed);
+        Assert.Equal("nhà", r4.Tail);
+    }
+
+    [Fact]
+    public void Update_SeededSequencesWithMidPrefixRevisions_NeverShrinkDuplicateOrStall()
+    {
+        var rng = new Random(20261206);
+        string[] languages = { "en", "vi", "ja", "zh" };
+        string[][] vocabularies =
+        {
+            new[] { "the", "cat", "cap", "sat", "on", "mat", "under", "warm", "sun", "today", "now", "here" },
+            new[] { "Tôi", "Tối", "đã", "đi", "học", "về", "nhà", "rồi", "hôm", "nay", "sớm", "quá" },
+            new[] { "今", "日", "は", "い", "い", "天", "気", "で", "す", "ね", "本", "当" },
+            new[] { "今", "天", "天", "气", "真", "好", "我", "们", "去", "公", "园", "吧" },
+        };
+
+        for (int sequence = 0; sequence < 200; sequence++)
+        {
+            int langIndex = sequence % languages.Length;
+            string language = languages[langIndex];
+            string[] vocab = vocabularies[langIndex];
+            string separator = TextUnits.IsCharacterLanguage(language) ? string.Empty : " ";
+
+            var stabilizer = new HypothesisStabilizer(language);
+            var words = Enumerable.Range(0, 8)
+                .Select(i => vocab[(sequence + i) % vocab.Length])
+                .ToList();
+
+            // Commit the first 3 units cleanly.
+            stabilizer.Update(string.Join(separator, words.Take(3)));
+            var afterInitial = stabilizer.Update(string.Join(separator, words.Take(4)));
+            int committedAtRevision = afterInitial.CommittedUnits.Count;
+            Assert.True(committedAtRevision >= 3);
+
+            // Mutate an already-committed unit and keep extending the hypothesis.
+            int mutatePos = rng.Next(0, committedAtRevision);
+            words[mutatePos] = vocab[(Array.IndexOf(vocab, words[mutatePos]) + 1) % vocab.Length];
+
+            string prevCommitted = afterInitial.Committed;
+            int prevUnitCount = afterInitial.CommittedUnits.Count;
+
+            for (int len = 5; len <= words.Count; len++)
+            {
+                string hyp = string.Join(separator, words.Take(len));
+                int inputUnits = TextUnits.Tokenize(TextNormalizer.Normalize(hyp), language).Count;
+                var result = stabilizer.Update(hyp);
+
+                Assert.StartsWith(prevCommitted, result.Committed, StringComparison.Ordinal);
+                Assert.True(result.CommittedUnits.Count >= prevUnitCount);
+                Assert.Equal(Math.Max(0, inputUnits - result.CommittedUnits.Count), result.TailUnits.Count);
+
+                prevCommitted = result.Committed;
+                prevUnitCount = result.CommittedUnits.Count;
+            }
+
+            // Despite the persisted earlier revision, later agreed units must have committed.
+            Assert.True(
+                prevUnitCount > committedAtRevision,
+                $"Seq {sequence} ({language}): committed stalled at {prevUnitCount} after mid-prefix revision.");
         }
     }
 

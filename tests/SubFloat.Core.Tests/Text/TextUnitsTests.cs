@@ -134,4 +134,40 @@ public sealed class TextUnitsTests
         Assert.Contains("\uFFFD", normalized, StringComparison.Ordinal);
         Assert.True(normalized.IsNormalized(NormalizationForm.FormC));
     }
+
+    [Fact]
+    public void Tokenize_ZwjAndZwnj_DoNotSplitWordsOrEmojiSequences()
+    {
+        const string familyEmoji = "\U0001F468\u200D\U0001F469\u200D\U0001F467";
+        var enUnits = TextUnits.Tokenize($"hi {familyEmoji} there", "en");
+        Assert.Equal(new[] { "hi", familyEmoji, "there" }, enUnits.Select(u => u.Text).ToArray());
+
+        var jaUnits = TextUnits.Tokenize($"あ{familyEmoji}い", "ja");
+        Assert.Equal(new[] { "あ", familyEmoji, "い" }, jaUnits.Select(u => u.Text).ToArray());
+
+        const string persianWithZwnj = "می\u200Cخواهم";
+        var faUnits = TextUnits.Tokenize(persianWithZwnj, "fa");
+        Assert.Equal(new[] { persianWithZwnj }, faUnits.Select(u => u.Text).ToArray());
+
+        // Verify HypothesisStabilizer preserves ZWJ inside committed text.
+        var stabilizer = new HypothesisStabilizer("en");
+        stabilizer.Update($"hi {familyEmoji}");
+        var committed = stabilizer.Update($"hi {familyEmoji} there");
+        Assert.Equal($"hi {familyEmoji}", committed.Committed);
+        Assert.Equal("there", committed.Tail);
+    }
+
+    [Fact]
+    public void Runtime_InvariantGlobalizationIsDisabledAndNfcNormalizationWorks()
+    {
+        bool isInvariant = AppContext.TryGetSwitch("System.Globalization.Invariant", out bool enabled) && enabled;
+        Assert.False(
+            isInvariant,
+            "InvariantGlobalization must be disabled for SubFloat.Core.Text because Unicode NFC/NFD normalization requires ICU/NLS.");
+
+        string composed = TextUnits.NormalizeNfc("e\u0301");
+        Assert.True(
+            string.Equals(composed, "\u00E9", StringComparison.Ordinal),
+            "Unicode NFC normalization failed to compose 'e' + U+0301 into U+00E9. Verify InvariantGlobalization is disabled and ICU/NLS is active.");
+    }
 }
