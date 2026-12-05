@@ -1,8 +1,4 @@
-using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
-using System.Text;
-using SubFloat.Core.Text;
 
 namespace SubFloat.Core.Translation.Primitives;
 
@@ -13,11 +9,7 @@ namespace SubFloat.Core.Translation.Primitives;
 /// </summary>
 public readonly record struct TranslationCacheKey
 {
-    private TranslationCacheKey(
-        string normalizedSource,
-        string sourceLanguage,
-        string targetLanguage,
-        string glossaryHash)
+    private TranslationCacheKey(string normalizedSource, string sourceLanguage, string targetLanguage, string glossaryHash)
     {
         NormalizedSource = normalizedSource;
         SourceLanguage = sourceLanguage;
@@ -26,11 +18,8 @@ public readonly record struct TranslationCacheKey
     }
 
     public string NormalizedSource { get; }
-
     public string SourceLanguage { get; }
-
     public string TargetLanguage { get; }
-
     public string GlossaryHash { get; }
 
     public static TranslationCacheKey Create(
@@ -46,22 +35,17 @@ public readonly record struct TranslationCacheKey
         // Check length before normalising so oversized inputs that Set will reject skip normalisation work.
         string normalizedSource = sourceText.Length > TranslationCache.MaxKeySourceChars
             ? sourceText
-            : NormalizeSourceForKey(sourceText);
-        string normalizedSourceLang = sourceLanguage.Trim().ToLowerInvariant();
-        string normalizedTargetLang = targetLanguage.Trim().ToLowerInvariant();
-        string hash = string.IsNullOrEmpty(glossaryHash) ? Glossary.Empty.Hash : glossaryHash;
+            : TranslationText.NormalizeInline(sourceText);
 
-        return new TranslationCacheKey(normalizedSource, normalizedSourceLang, normalizedTargetLang, hash);
+        return new TranslationCacheKey(
+            normalizedSource,
+            sourceLanguage.Trim().ToLowerInvariant(),
+            targetLanguage.Trim().ToLowerInvariant(),
+            string.IsNullOrEmpty(glossaryHash) ? Glossary.Empty.Hash : glossaryHash);
     }
 
-    public static TranslationCacheKey Create(
-        string sourceText,
-        string sourceLanguage,
-        string targetLanguage,
-        Glossary? glossary)
-    {
-        return Create(sourceText, sourceLanguage, targetLanguage, glossary?.Hash);
-    }
+    public static TranslationCacheKey Create(string sourceText, string sourceLanguage, string targetLanguage, Glossary? glossary) =>
+        Create(sourceText, sourceLanguage, targetLanguage, glossary?.Hash);
 
     public static TranslationCacheKey FromRequest(TranslationRequest request)
     {
@@ -71,88 +55,15 @@ public readonly record struct TranslationCacheKey
 
     public override string ToString() =>
         $"TranslationCacheKey({SourceLanguage}->{TargetLanguage}, SourceChars={NormalizedSource?.Length ?? 0}, GlossaryHash={GlossaryHash ?? string.Empty})";
-
-    private static string NormalizeSourceForKey(string sourceText)
-    {
-        if (string.IsNullOrWhiteSpace(sourceText))
-        {
-            return string.Empty;
-        }
-
-        string nfc = TextUnits.NormalizeNfc(sourceText);
-        if (nfc.Length == 0)
-        {
-            return string.Empty;
-        }
-
-        char[]? rented = null;
-        Span<char> buffer = nfc.Length <= 256
-            ? stackalloc char[nfc.Length]
-            : (rented = ArrayPool<char>.Shared.Rent(nfc.Length)).AsSpan(0, nfc.Length);
-
-        try
-        {
-            int written = 0;
-            bool pendingSpace = false;
-            bool hasContent = false;
-
-            foreach (Rune rune in nfc.EnumerateRunes())
-            {
-                if (Rune.IsWhiteSpace(rune))
-                {
-                    if (hasContent)
-                    {
-                        pendingSpace = true;
-                    }
-
-                    continue;
-                }
-
-                int v = rune.Value;
-                if (v is not (0x200C or 0x200D)
-                    && ((v is >= 0xE0000 and <= 0xE007F)
-                        || Rune.IsControl(rune)
-                        || Rune.GetUnicodeCategory(rune) == UnicodeCategory.Format))
-                {
-                    continue;
-                }
-
-                if (pendingSpace)
-                {
-                    buffer[written++] = ' ';
-                    pendingSpace = false;
-                }
-
-                written += rune.EncodeToUtf16(buffer.Slice(written));
-                hasContent = true;
-            }
-
-            return written == 0 ? string.Empty : new string(buffer.Slice(0, written));
-        }
-        finally
-        {
-            if (rented is not null)
-            {
-                ArrayPool<char>.Shared.Return(rented);
-            }
-        }
-    }
 }
 
 /// <summary>Point-in-time counters for <see cref="TranslationCache"/>.</summary>
-public readonly record struct TranslationCacheStats(
-    int Count,
-    int Capacity,
-    long Hits,
-    long Misses,
-    long Evictions);
+public readonly record struct TranslationCacheStats(int Count, int Capacity, long Hits, long Misses, long Evictions);
 
 /// <summary>
 /// Thread-safe, O(1), bounded LRU cache storing only normalised translation keys and translation strings.
 /// Uses an intrusive slot-array doubly-linked list grown lazily up to <see cref="Capacity"/> so hits and evictions
 /// allocate zero list nodes and require no timers or background threads.
-/// Default hard capacity is <see cref="DefaultCapacity"/> (512 entries); maximum allowed capacity is <see cref="MaxCapacity"/>.
-/// Entries with source length &gt; <see cref="MaxKeySourceChars"/> or value length &gt; <see cref="MaxValueChars"/> are not stored.
 /// </summary>
 public sealed class TranslationCache
 {
@@ -177,40 +88,19 @@ public sealed class TranslationCache
 
     public TranslationCache(int capacity = DefaultCapacity)
     {
-        if (capacity < 1 || capacity > MaxCapacity)
-        {
-            throw new ArgumentOutOfRangeException(nameof(capacity), capacity, $"Capacity must be between 1 and {MaxCapacity}.");
-        }
-
+        ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(capacity, MaxCapacity);
         Capacity = capacity;
     }
 
     public int Capacity { get; }
-
-    public int Count
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _count;
-            }
-        }
-    }
+    public int Count { get { lock (_gate) { return _count; } } }
 
     public bool TryGet(TranslationCacheKey key, [NotNullWhen(true)] out string? translation)
     {
-        if (string.IsNullOrEmpty(key.NormalizedSource)
-            || key.NormalizedSource.Length > MaxKeySourceChars
-            || string.IsNullOrEmpty(key.SourceLanguage)
-            || string.IsNullOrEmpty(key.TargetLanguage)
-            || string.IsNullOrEmpty(key.GlossaryHash))
+        if (!IsValidKey(key))
         {
-            lock (_gate)
-            {
-                _misses++;
-            }
-
+            lock (_gate) { _misses++; }
             translation = null;
             return false;
         }
@@ -233,13 +123,7 @@ public sealed class TranslationCache
 
     public bool Set(TranslationCacheKey key, string translation)
     {
-        if (string.IsNullOrEmpty(key.NormalizedSource)
-            || key.NormalizedSource.Length > MaxKeySourceChars
-            || string.IsNullOrEmpty(key.SourceLanguage)
-            || string.IsNullOrEmpty(key.TargetLanguage)
-            || string.IsNullOrEmpty(key.GlossaryHash)
-            || string.IsNullOrWhiteSpace(translation)
-            || translation.Length > MaxValueChars)
+        if (!IsValidKey(key) || string.IsNullOrWhiteSpace(translation) || translation.Length > MaxValueChars)
         {
             return false;
         }
@@ -268,7 +152,6 @@ public sealed class TranslationCache
             }
             else
             {
-                // Cache is full: evict LRU tail in-place with zero allocations.
                 slotIndex = _tail;
                 _index.Remove(_slots![slotIndex].Key);
                 Detach(slotIndex);
@@ -310,20 +193,19 @@ public sealed class TranslationCache
             }
 
             _allocatedSlots = 0;
-            _head = None;
-            _tail = None;
-            _freeHead = None;
+            _head = _tail = _freeHead = None;
             _count = 0;
         }
     }
 
-    public TranslationCacheStats GetStats()
-    {
-        lock (_gate)
-        {
-            return new TranslationCacheStats(_count, Capacity, _hits, _misses, _evictions);
-        }
-    }
+    public TranslationCacheStats GetStats() { lock (_gate) { return new(_count, Capacity, _hits, _misses, _evictions); } }
+
+    private static bool IsValidKey(TranslationCacheKey key) =>
+        !string.IsNullOrEmpty(key.NormalizedSource)
+        && key.NormalizedSource.Length <= MaxKeySourceChars
+        && !string.IsNullOrEmpty(key.SourceLanguage)
+        && !string.IsNullOrEmpty(key.TargetLanguage)
+        && !string.IsNullOrEmpty(key.GlossaryHash);
 
     private int AcquireSlot()
     {
@@ -336,8 +218,7 @@ public sealed class TranslationCache
 
         if (_allocatedSlots == _slots!.Length)
         {
-            int nextLength = Math.Min(Capacity, _slots.Length * 2);
-            Array.Resize(ref _slots, nextLength);
+            Array.Resize(ref _slots, Math.Min(Capacity, _slots.Length * 2));
         }
 
         return _allocatedSlots++;
@@ -345,13 +226,11 @@ public sealed class TranslationCache
 
     private void MoveToHead(int slotIndex)
     {
-        if (slotIndex == _head)
+        if (slotIndex != _head)
         {
-            return;
+            Detach(slotIndex);
+            AttachAtHead(slotIndex);
         }
-
-        Detach(slotIndex);
-        AttachAtHead(slotIndex);
     }
 
     private void AttachAtHead(int slotIndex)
@@ -378,26 +257,10 @@ public sealed class TranslationCache
         int prev = slot.Prev;
         int next = slot.Next;
 
-        if (prev != None)
-        {
-            _slots[prev].Next = next;
-        }
-        else
-        {
-            _head = next;
-        }
+        if (prev != None) { _slots[prev].Next = next; } else { _head = next; }
+        if (next != None) { _slots[next].Prev = prev; } else { _tail = prev; }
 
-        if (next != None)
-        {
-            _slots[next].Prev = prev;
-        }
-        else
-        {
-            _tail = prev;
-        }
-
-        slot.Prev = None;
-        slot.Next = None;
+        slot.Prev = slot.Next = None;
     }
 
     private struct Slot(TranslationCacheKey key, string value, int prev, int next)

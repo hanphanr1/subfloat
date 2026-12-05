@@ -1,5 +1,5 @@
 using System.Buffers;
-using System.Globalization;
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using SubFloat.Core.Settings;
@@ -33,12 +33,7 @@ public sealed class Glossary
 
     private const int StackAllocLimit = 256;
 
-    public static Glossary Empty { get; } = new(
-        Array.Empty<GlossaryTerm>(),
-        ComputeHash(Array.Empty<IndexedTerm>()),
-        asciiBuckets: null,
-        nonAsciiBuckets: null,
-        droppedEntries: 0);
+    public static Glossary Empty { get; } = new(Array.Empty<GlossaryTerm>(), ComputeHash(Array.Empty<IndexedTerm>()), null, null, 0);
 
     private readonly GlossaryTerm[] _entries;
     private readonly IndexedTerm[]?[]? _asciiBuckets;
@@ -59,9 +54,7 @@ public sealed class Glossary
     }
 
     public IReadOnlyList<GlossaryTerm> Entries => _entries;
-
     public int Count => _entries.Length;
-
     public bool IsEmpty => _entries.Length == 0;
 
     /// <summary>Number of non-blank input entries dropped because the glossary exceeded <see cref="MaxEntries"/>.</summary>
@@ -73,25 +66,11 @@ public sealed class Glossary
     /// <summary>Deterministic 64-character lowercase SHA-256 hex digest over canonical entries.</summary>
     public string Hash { get; }
 
-    public static Glossary Create(IEnumerable<GlossaryTerm>? terms)
-    {
-        if (terms is null)
-        {
-            return Empty;
-        }
+    public static Glossary Create(IEnumerable<GlossaryTerm>? terms) =>
+        terms is null ? Empty : CreateCore(terms, static term => (term?.Source, term?.Target));
 
-        return CreateCore(terms, static term => (term?.Source, term?.Target));
-    }
-
-    public static Glossary Create(IEnumerable<GlossaryEntry>? entries)
-    {
-        if (entries is null)
-        {
-            return Empty;
-        }
-
-        return CreateCore(entries, static entry => (entry?.Source, entry?.Target));
-    }
+    public static Glossary Create(IEnumerable<GlossaryEntry>? entries) =>
+        entries is null ? Empty : CreateCore(entries, static entry => (entry?.Source, entry?.Target));
 
     public GlossaryApplyResult Apply(string? text)
     {
@@ -101,15 +80,12 @@ public sealed class Glossary
         }
 
         string nfc = TextUnits.NormalizeNfc(text);
-        if (IsEmpty || nfc.Length == 0)
-        {
-            return new GlossaryApplyResult(nfc, Array.Empty<GlossaryMatch>());
-        }
-
-        return Scan(nfc, applyReplacement: true);
+        return IsEmpty || nfc.Length == 0
+            ? new GlossaryApplyResult(nfc, Array.Empty<GlossaryMatch>())
+            : Scan(nfc, applyReplacement: true);
     }
 
-    public IReadOnlyList<GlossaryMatch> FindMatches(string? text)
+    internal IReadOnlyList<GlossaryMatch> FindMatches(string? text)
     {
         if (IsEmpty || string.IsNullOrEmpty(text))
         {
@@ -117,12 +93,7 @@ public sealed class Glossary
         }
 
         string nfc = TextUnits.NormalizeNfc(text);
-        if (nfc.Length == 0)
-        {
-            return Array.Empty<GlossaryMatch>();
-        }
-
-        return Scan(nfc, applyReplacement: false).Matches;
+        return nfc.Length == 0 ? Array.Empty<GlossaryMatch>() : Scan(nfc, applyReplacement: false).Matches;
     }
 
     private static Glossary CreateCore<T>(IEnumerable<T> items, Func<T, (string? Source, string? Target)> selector)
@@ -159,19 +130,13 @@ public sealed class Glossary
                 continue;
             }
 
-            int entryIndex = entries.Count;
             var term = new GlossaryTerm(source, target);
+            int entryIndex = entries.Count;
             entries.Add(term);
 
             Rune.DecodeFromUtf16(normalizedSource.AsSpan(), out Rune firstRune, out _);
             Rune.DecodeLastFromUtf16(normalizedSource.AsSpan(), out Rune lastRune, out _);
-
-            indexed.Add(new IndexedTerm(
-                entryIndex,
-                term,
-                normalizedSource,
-                RequireStartBoundary: IsWordBoundaryRune(firstRune),
-                RequireEndBoundary: IsWordBoundaryRune(lastRune)));
+            indexed.Add(new IndexedTerm(entryIndex, term, normalizedSource, IsWordBoundaryRune(firstRune), IsWordBoundaryRune(lastRune)));
         }
 
         if (entries.Count == 0)
@@ -180,8 +145,15 @@ public sealed class Glossary
         }
 
         IndexedTerm[] indexedArray = indexed.ToArray();
-        string hash = ComputeHash(indexedArray);
+        BuildBuckets(indexedArray, out IndexedTerm[]?[]? asciiBuckets, out Dictionary<char, IndexedTerm[]>? nonAsciiBuckets);
+        return new Glossary(entries.ToArray(), ComputeHash(indexedArray), asciiBuckets, nonAsciiBuckets, droppedEntries);
+    }
 
+    private static void BuildBuckets(
+        IndexedTerm[] indexedArray,
+        out IndexedTerm[]?[]? asciiBuckets,
+        out Dictionary<char, IndexedTerm[]>? nonAsciiBuckets)
+    {
         var asciiLists = new List<IndexedTerm>?[128];
         bool hasAscii = false;
         Dictionary<char, List<IndexedTerm>>? nonAsciiLists = null;
@@ -193,48 +165,50 @@ public sealed class Glossary
             if (firstChar < 128)
             {
                 hasAscii = true;
-                List<IndexedTerm> bucket = asciiLists[firstChar] ??= [];
-                bucket.Add(entry);
+                (asciiLists[firstChar] ??= []).Add(entry);
             }
             else
             {
                 nonAsciiLists ??= [];
                 if (!nonAsciiLists.TryGetValue(firstChar, out List<IndexedTerm>? bucket))
                 {
-                    bucket = [];
-                    nonAsciiLists[firstChar] = bucket;
+                    nonAsciiLists[firstChar] = bucket = [];
                 }
 
                 bucket.Add(entry);
             }
         }
 
-        IndexedTerm[]?[]? asciiBuckets = null;
-        if (hasAscii)
+        asciiBuckets = hasAscii ? new IndexedTerm[128][] : null;
+        if (asciiBuckets is not null)
         {
-            asciiBuckets = new IndexedTerm[128][];
             for (int c = 0; c < 128; c++)
             {
                 if (asciiLists[c] is List<IndexedTerm> list)
                 {
-                    list.Sort(CompareBucketOrder);
-                    asciiBuckets[c] = list.ToArray();
+                    asciiBuckets[c] = FreezeBucket(list);
                 }
             }
         }
 
-        Dictionary<char, IndexedTerm[]>? nonAsciiBuckets = null;
-        if (nonAsciiLists is not null)
+        nonAsciiBuckets = nonAsciiLists is null ? null : new Dictionary<char, IndexedTerm[]>(nonAsciiLists.Count);
+        if (nonAsciiBuckets is not null)
         {
-            nonAsciiBuckets = new Dictionary<char, IndexedTerm[]>(nonAsciiLists.Count);
-            foreach (KeyValuePair<char, List<IndexedTerm>> pair in nonAsciiLists)
+            foreach (KeyValuePair<char, List<IndexedTerm>> pair in nonAsciiLists!)
             {
-                pair.Value.Sort(CompareBucketOrder);
-                nonAsciiBuckets[pair.Key] = pair.Value.ToArray();
+                nonAsciiBuckets[pair.Key] = FreezeBucket(pair.Value);
             }
         }
+    }
 
-        return new Glossary(entries.ToArray(), hash, asciiBuckets, nonAsciiBuckets, droppedEntries);
+    private static IndexedTerm[] FreezeBucket(List<IndexedTerm> list)
+    {
+        list.Sort(static (left, right) =>
+        {
+            int byLength = right.NormalizedSource.Length.CompareTo(left.NormalizedSource.Length);
+            return byLength != 0 ? byLength : left.EntryIndex.CompareTo(right.EntryIndex);
+        });
+        return list.ToArray();
     }
 
     private GlossaryApplyResult Scan(string nfc, bool applyReplacement)
@@ -247,7 +221,6 @@ public sealed class Glossary
         try
         {
             ToInvariantLowerInto(nfc.AsSpan(), lowerBuffer);
-
             ReadOnlySpan<char> lower = lowerBuffer;
             StringBuilder? sb = null;
             int[]? counts = null;
@@ -261,13 +234,10 @@ public sealed class Glossary
                 if (bucket is not null && TryMatchBucket(lower, pos, bucket, out IndexedTerm matched))
                 {
                     counts ??= new int[_entries.Length];
-                    if (counts[matched.EntryIndex] == 0)
+                    if (counts[matched.EntryIndex]++ == 0)
                     {
-                        matchOrder ??= [];
-                        matchOrder.Add(matched.EntryIndex);
+                        (matchOrder ??= []).Add(matched.EntryIndex);
                     }
-
-                    counts[matched.EntryIndex]++;
 
                     if (applyReplacement)
                     {
@@ -285,9 +255,7 @@ public sealed class Glossary
                     continue;
                 }
 
-                pos += char.IsHighSurrogate(lower[pos]) && pos + 1 < lower.Length && char.IsLowSurrogate(lower[pos + 1])
-                    ? 2
-                    : 1;
+                pos += char.IsHighSurrogate(lower[pos]) && pos + 1 < lower.Length && char.IsLowSurrogate(lower[pos + 1]) ? 2 : 1;
             }
 
             if (matchOrder is null)
@@ -298,8 +266,8 @@ public sealed class Glossary
             var matches = new GlossaryMatch[matchOrder.Count];
             for (int i = 0; i < matchOrder.Count; i++)
             {
-                int entryIdx = matchOrder[i];
-                matches[i] = new GlossaryMatch(_entries[entryIdx], counts![entryIdx]);
+                int idx = matchOrder[i];
+                matches[i] = new GlossaryMatch(_entries[idx], counts![idx]);
             }
 
             if (!applyReplacement)
@@ -323,58 +291,39 @@ public sealed class Glossary
         }
     }
 
-    private IndexedTerm[]? GetBucket(char firstLowerChar)
-    {
-        if (firstLowerChar < 128)
-        {
-            return _asciiBuckets?[firstLowerChar];
-        }
+    private IndexedTerm[]? GetBucket(char firstLowerChar) =>
+        firstLowerChar < 128
+            ? _asciiBuckets?[firstLowerChar]
+            : _nonAsciiBuckets is not null && _nonAsciiBuckets.TryGetValue(firstLowerChar, out IndexedTerm[]? bucket)
+                ? bucket
+                : null;
 
-        if (_nonAsciiBuckets is not null && _nonAsciiBuckets.TryGetValue(firstLowerChar, out IndexedTerm[]? bucket))
-        {
-            return bucket;
-        }
-
-        return null;
-    }
-
-    private static bool TryMatchBucket(
-        ReadOnlySpan<char> lower,
-        int pos,
-        IndexedTerm[] bucket,
-        out IndexedTerm matched)
+    private static bool TryMatchBucket(ReadOnlySpan<char> lower, int pos, IndexedTerm[] bucket, out IndexedTerm matched)
     {
         for (int i = 0; i < bucket.Length; i++)
         {
             IndexedTerm candidate = bucket[i];
             int len = candidate.NormalizedSource.Length;
-            if (pos + len > lower.Length)
+            if (pos + len > lower.Length || !lower.Slice(pos, len).SequenceEqual(candidate.NormalizedSource.AsSpan()))
             {
                 continue;
             }
 
-            if (!lower.Slice(pos, len).SequenceEqual(candidate.NormalizedSource.AsSpan()))
+            if (candidate.RequireStartBoundary
+                && pos > 0
+                && Rune.DecodeLastFromUtf16(lower.Slice(0, pos), out Rune prevRune, out _) == OperationStatus.Done
+                && IsWordBoundaryRune(prevRune))
             {
                 continue;
-            }
-
-            if (candidate.RequireStartBoundary && pos > 0)
-            {
-                if (Rune.DecodeLastFromUtf16(lower.Slice(0, pos), out Rune prevRune, out _) == OperationStatus.Done
-                    && IsWordBoundaryRune(prevRune))
-                {
-                    continue;
-                }
             }
 
             int end = pos + len;
-            if (candidate.RequireEndBoundary && end < lower.Length)
+            if (candidate.RequireEndBoundary
+                && end < lower.Length
+                && Rune.DecodeFromUtf16(lower.Slice(end), out Rune nextRune, out _) == OperationStatus.Done
+                && IsWordBoundaryRune(nextRune))
             {
-                if (Rune.DecodeFromUtf16(lower.Slice(end), out Rune nextRune, out _) == OperationStatus.Done
-                    && IsWordBoundaryRune(nextRune))
-                {
-                    continue;
-                }
+                continue;
             }
 
             matched = candidate;
@@ -385,19 +334,12 @@ public sealed class Glossary
         return false;
     }
 
-    private static int CompareBucketOrder(IndexedTerm left, IndexedTerm right)
-    {
-        int byLength = right.NormalizedSource.Length.CompareTo(left.NormalizedSource.Length);
-        return byLength != 0 ? byLength : left.EntryIndex.CompareTo(right.EntryIndex);
-    }
-
     private static string ComputeHash(IndexedTerm[] indexed)
     {
         using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         if (indexed.Length > 0)
         {
-            IndexedTerm[] sorted = new IndexedTerm[indexed.Length];
-            Array.Copy(indexed, sorted, indexed.Length);
+            IndexedTerm[] sorted = [.. indexed];
             Array.Sort(sorted, static (a, b) =>
             {
                 int cmp = string.CompareOrdinal(a.NormalizedSource, b.NormalizedSource);
@@ -428,11 +370,7 @@ public sealed class Glossary
         return Convert.ToHexStringLower(digest);
     }
 
-    private static void AppendLengthPrefixedUtf8(
-        IncrementalHash hasher,
-        string value,
-        Span<byte> lenBuf,
-        ref byte[]? rentedBytes)
+    private static void AppendLengthPrefixedUtf8(IncrementalHash hasher, string value, Span<byte> lenBuf, ref byte[]? rentedBytes)
     {
         int maxBytes = Encoding.UTF8.GetMaxByteCount(value.Length);
         if (rentedBytes is null || rentedBytes.Length < maxBytes)
@@ -446,11 +384,7 @@ public sealed class Glossary
         }
 
         int written = Encoding.UTF8.GetBytes(value.AsSpan(), rentedBytes.AsSpan());
-        lenBuf[0] = (byte)(written >> 24);
-        lenBuf[1] = (byte)(written >> 16);
-        lenBuf[2] = (byte)(written >> 8);
-        lenBuf[3] = (byte)written;
-
+        BinaryPrimitives.WriteInt32BigEndian(lenBuf, written);
         hasher.AppendData(lenBuf);
         hasher.AppendData(rentedBytes.AsSpan(0, written));
     }
@@ -489,44 +423,27 @@ public sealed class Glossary
             char c = source[i];
             if (!char.IsSurrogate(c))
             {
-                destination[i] = char.ToLowerInvariant(c);
-                i++;
+                destination[i++] = char.ToLowerInvariant(c);
                 continue;
             }
 
-            OperationStatus status = Rune.DecodeFromUtf16(source.Slice(i), out Rune rune, out int consumed);
-            if (status == OperationStatus.Done)
+            if (Rune.DecodeFromUtf16(source.Slice(i), out Rune rune, out int consumed) == OperationStatus.Done)
             {
-                Rune lower = Rune.ToLowerInvariant(rune);
-                lower.EncodeToUtf16(destination.Slice(i));
+                Rune.ToLowerInvariant(rune).EncodeToUtf16(destination.Slice(i));
                 i += consumed;
             }
             else
             {
-                destination[i] = c;
-                i++;
+                destination[i++] = c;
             }
         }
     }
 
-    private static bool IsWordBoundaryRune(Rune rune)
-    {
-        if (rune.Value == '_')
-        {
-            return true;
-        }
+    private static bool IsWordBoundaryRune(Rune rune) =>
+        rune.Value == '_' || (Rune.IsLetterOrDigit(rune) && !IsNoBoundaryScript(rune.Value));
 
-        if (!Rune.IsLetterOrDigit(rune))
-        {
-            return false;
-        }
-
-        return !IsNoBoundaryScript(rune.Value);
-    }
-
-    internal static bool IsNoBoundaryScript(int value)
-    {
-        return value is
+    internal static bool IsNoBoundaryScript(int value) =>
+        value is
             (>= 0x1100 and <= 0x11FF) or   // Hangul Jamo
             (>= 0x2E80 and <= 0x2FDF) or   // CJK Radicals
             (>= 0x3040 and <= 0x31FF) or   // Hiragana, Katakana, Bopomofo, Hangul Compat
@@ -537,7 +454,6 @@ public sealed class Glossary
             (>= 0xF900 and <= 0xFAFF) or   // CJK Compatibility Ideographs
             (>= 0xFF65 and <= 0xFF9F) or   // Halfwidth Katakana
             (>= 0x20000 and <= 0x3FFFD);   // SIP/TIP CJK Ideographs
-    }
 
     private readonly record struct IndexedTerm(
         int EntryIndex,

@@ -23,9 +23,6 @@ public sealed class FakeTranslator : ITranslator
     private readonly Queue<Func<TranslationRequest, TranslationResult>> _queuedOutcomes = new();
     private readonly Queue<FakeTranslatorCall> _calls = new();
 
-    private TranslatorCapabilities _capabilities;
-    private Func<TranslationRequest, CancellationToken, ValueTask<TranslationResult>>? _handler;
-    private Func<TranslationRequest, TranslationResult>? _defaultFactory;
     private TimeSpan _delay;
     private Func<TranslationRequest, CancellationToken, Task>? _delayGate;
     private int _callSequence;
@@ -35,50 +32,17 @@ public sealed class FakeTranslator : ITranslator
         TimeProvider? timeProvider = null,
         int maxRecordedCalls = DefaultMaxRecordedCalls)
     {
-        if (maxRecordedCalls < 1)
-        {
-            throw new ArgumentOutOfRangeException(nameof(maxRecordedCalls), maxRecordedCalls, "Must be at least 1.");
-        }
-
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxRecordedCalls, 1);
         MaxRecordedCalls = maxRecordedCalls;
-        _capabilities = capabilities ?? new TranslatorCapabilities(TranslatorKind.Local, canAffordPartials: true, maxConcurrency: 1);
+        Capabilities = capabilities ?? new TranslatorCapabilities(TranslatorKind.Local, canAffordPartials: true, maxConcurrency: 1);
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public int MaxRecordedCalls { get; }
+    public TranslatorCapabilities Capabilities { get; }
 
-    public TranslatorCapabilities Capabilities
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _capabilities;
-            }
-        }
-    }
-
-    public int CallCount
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _callSequence;
-            }
-        }
-    }
-
-    public IReadOnlyList<FakeTranslatorCall> Calls
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _calls.ToArray();
-            }
-        }
-    }
+    public int CallCount { get { lock (_gate) { return _callSequence; } } }
+    public IReadOnlyList<FakeTranslatorCall> Calls { get { lock (_gate) { return _calls.ToArray(); } } }
 
     public FakeTranslator WhenSource(string sourceText, string translation)
     {
@@ -90,12 +54,7 @@ public sealed class FakeTranslator : ITranslator
     {
         ArgumentNullException.ThrowIfNull(sourceText);
         ArgumentNullException.ThrowIfNull(result);
-
-        lock (_gate)
-        {
-            _sourceRules[sourceText] = _ => result;
-        }
-
+        lock (_gate) { _sourceRules[sourceText] = _ => result; }
         return this;
     }
 
@@ -103,103 +62,35 @@ public sealed class FakeTranslator : ITranslator
     {
         ArgumentNullException.ThrowIfNull(sourceText);
         ArgumentNullException.ThrowIfNull(exception);
-
-        lock (_gate)
-        {
-            _sourceRules[sourceText] = _ => throw exception;
-        }
-
+        lock (_gate) { _sourceRules[sourceText] = _ => throw exception; }
         return this;
     }
 
     public FakeTranslator EnqueueResult(TranslationResult result)
     {
         ArgumentNullException.ThrowIfNull(result);
-
-        lock (_gate)
-        {
-            _queuedOutcomes.Enqueue(_ => result);
-        }
-
+        lock (_gate) { _queuedOutcomes.Enqueue(_ => result); }
         return this;
     }
 
     public FakeTranslator EnqueueException(Exception exception)
     {
         ArgumentNullException.ThrowIfNull(exception);
-
-        lock (_gate)
-        {
-            _queuedOutcomes.Enqueue(_ => throw exception);
-        }
-
-        return this;
-    }
-
-    public FakeTranslator SetHandler(Func<TranslationRequest, CancellationToken, ValueTask<TranslationResult>>? handler)
-    {
-        lock (_gate)
-        {
-            _handler = handler;
-        }
-
-        return this;
-    }
-
-    public FakeTranslator SetDefaultFactory(Func<TranslationRequest, TranslationResult>? factory)
-    {
-        lock (_gate)
-        {
-            _defaultFactory = factory;
-        }
-
+        lock (_gate) { _queuedOutcomes.Enqueue(_ => throw exception); }
         return this;
     }
 
     public FakeTranslator SetDelay(TimeSpan delay)
     {
-        if (delay < TimeSpan.Zero)
-        {
-            throw new ArgumentOutOfRangeException(nameof(delay), delay, "Delay must be non-negative.");
-        }
-
-        lock (_gate)
-        {
-            _delay = delay;
-        }
-
+        ArgumentOutOfRangeException.ThrowIfLessThan(delay, TimeSpan.Zero);
+        lock (_gate) { _delay = delay; }
         return this;
     }
 
     public FakeTranslator SetDelayGate(Func<TranslationRequest, CancellationToken, Task>? delayGate)
     {
-        lock (_gate)
-        {
-            _delayGate = delayGate;
-        }
-
+        lock (_gate) { _delayGate = delayGate; }
         return this;
-    }
-
-    public FakeTranslator UpdateCapabilities(TranslatorCapabilities capabilities)
-    {
-        ArgumentNullException.ThrowIfNull(capabilities);
-
-        lock (_gate)
-        {
-            _capabilities = capabilities;
-        }
-
-        return this;
-    }
-
-    public void ResetCalls()
-    {
-        lock (_gate)
-        {
-            _calls.Clear();
-            _callSequence = 0;
-        }
     }
 
     public ValueTask<TranslationResult> TranslateAsync(TranslationRequest request, CancellationToken cancellationToken = default)
@@ -209,19 +100,15 @@ public sealed class FakeTranslator : ITranslator
         int sequence;
         TimeSpan delay;
         Func<TranslationRequest, CancellationToken, Task>? delayGate;
-        Func<TranslationRequest, CancellationToken, ValueTask<TranslationResult>>? handler;
-
         lock (_gate)
         {
             sequence = ++_callSequence;
             delay = _delay;
             delayGate = _delayGate;
-            handler = _handler;
         }
 
         DateTimeOffset timestamp = _timeProvider.GetUtcNow();
-
-        if (delay == TimeSpan.Zero && delayGate is null && handler is null)
+        if (delay == TimeSpan.Zero && delayGate is null)
         {
             if (cancellationToken.IsCancellationRequested)
             {
@@ -232,7 +119,7 @@ public sealed class FakeTranslator : ITranslator
             return ValueTask.FromResult(EvaluateScriptedOutcome(sequence, request, timestamp));
         }
 
-        return ExecuteAsynchronously(sequence, request, timestamp, delay, delayGate, handler, cancellationToken);
+        return ExecuteAsynchronously(sequence, request, timestamp, delay, delayGate, cancellationToken);
     }
 
     private async ValueTask<TranslationResult> ExecuteAsynchronously(
@@ -241,13 +128,11 @@ public sealed class FakeTranslator : ITranslator
         DateTimeOffset timestamp,
         TimeSpan delay,
         Func<TranslationRequest, CancellationToken, Task>? delayGate,
-        Func<TranslationRequest, CancellationToken, ValueTask<TranslationResult>>? handler,
         CancellationToken cancellationToken)
     {
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-
             if (delay > TimeSpan.Zero)
             {
                 await Task.Delay(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
@@ -259,13 +144,6 @@ public sealed class FakeTranslator : ITranslator
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-
-            if (handler is not null)
-            {
-                TranslationResult handlerResult = await handler(request, cancellationToken).ConfigureAwait(false);
-                RecordCall(sequence, request, timestamp, handlerResult.Status, wasCancelled: false);
-                return handlerResult;
-            }
         }
         catch (OperationCanceledException)
         {
@@ -281,14 +159,9 @@ public sealed class FakeTranslator : ITranslator
         return EvaluateScriptedOutcome(sequence, request, timestamp);
     }
 
-    private TranslationResult EvaluateScriptedOutcome(
-        int sequence,
-        TranslationRequest request,
-        DateTimeOffset timestamp)
+    private TranslationResult EvaluateScriptedOutcome(int sequence, TranslationRequest request, DateTimeOffset timestamp)
     {
         Func<TranslationRequest, TranslationResult>? resolver = null;
-        Func<TranslationRequest, TranslationResult>? fallback = null;
-
         lock (_gate)
         {
             if (_sourceRules.TryGetValue(request.SourceText, out Func<TranslationRequest, TranslationResult>? rule))
@@ -299,31 +172,15 @@ public sealed class FakeTranslator : ITranslator
             {
                 resolver = _queuedOutcomes.Dequeue();
             }
-            else
-            {
-                fallback = _defaultFactory;
-            }
         }
 
         try
         {
-            TranslationResult result;
-            if (resolver is not null)
-            {
-                result = resolver(request);
-            }
-            else if (IsSameLanguage(request))
-            {
-                result = TranslationResult.Skipped("Source and target languages are identical.");
-            }
-            else if (fallback is not null)
-            {
-                result = fallback(request);
-            }
-            else
-            {
-                result = TranslationResult.Succeeded($"[{request.TargetLanguage}] {request.SourceText}");
-            }
+            TranslationResult result = resolver is not null
+                ? resolver(request)
+                : IsSameLanguage(request)
+                    ? TranslationResult.Skipped("Source and target languages are identical.")
+                    : TranslationResult.Succeeded($"[{request.TargetLanguage}] {request.SourceText}");
 
             RecordCall(sequence, request, timestamp, result.Status, wasCancelled: false);
             return result;
