@@ -16,13 +16,18 @@ public interface ILicenceAcceptanceStore
 }
 
 /// <summary>
-/// Thread-safe licence acceptance store backed by <see cref="AppSettings.LicenceAcceptances"/> (or any list).
+/// Thread-safe licence acceptance store backed by <see cref="AppSettings.LicenceAcceptances"/>.
 /// Deduplicates entries by model id so the list stays bounded by the number of distinct models, newest last.
+/// <para>
+/// Copy-on-write: a change builds a new list and publishes it by replacing <see cref="AppSettings.LicenceAcceptances"/>,
+/// so a settings serializer running on another thread (e.g. from <c>onChanged</c>) never sees a list being modified.
+/// Published lists must be treated as read-only by everyone else.
+/// </para>
 /// </summary>
 public sealed class LicenceAcceptanceStore : ILicenceAcceptanceStore
 {
     private readonly Lock _gate = new();
-    private readonly IList<LicenceAcceptance> _acceptances;
+    private readonly AppSettings _settings;
     private readonly TimeProvider _timeProvider;
     private readonly Action? _onChanged;
 
@@ -30,17 +35,9 @@ public sealed class LicenceAcceptanceStore : ILicenceAcceptanceStore
         AppSettings settings,
         TimeProvider? timeProvider = null,
         Action? onChanged = null)
-        : this((settings ?? throw new ArgumentNullException(nameof(settings))).LicenceAcceptances, timeProvider, onChanged)
     {
-    }
-
-    public LicenceAcceptanceStore(
-        IList<LicenceAcceptance> acceptances,
-        TimeProvider? timeProvider = null,
-        Action? onChanged = null)
-    {
-        ArgumentNullException.ThrowIfNull(acceptances);
-        _acceptances = acceptances;
+        ArgumentNullException.ThrowIfNull(settings);
+        _settings = settings;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _onChanged = onChanged;
     }
@@ -48,20 +45,18 @@ public sealed class LicenceAcceptanceStore : ILicenceAcceptanceStore
     public bool HasAccepted(ModelCatalogEntry entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        lock (_gate)
+        List<LicenceAcceptance> acceptances = Current();
+        for (int i = acceptances.Count - 1; i >= 0; i--)
         {
-            for (int i = _acceptances.Count - 1; i >= 0; i--)
+            LicenceAcceptance record = acceptances[i];
+            if (string.Equals(record.ModelId, entry.Id, StringComparison.OrdinalIgnoreCase))
             {
-                LicenceAcceptance record = _acceptances[i];
-                if (string.Equals(record.ModelId, entry.Id, StringComparison.OrdinalIgnoreCase))
-                {
-                    return string.Equals(record.Licence, entry.Licence, StringComparison.Ordinal)
-                        && string.Equals(record.LicenceUrl, entry.LicenceUrl, StringComparison.Ordinal);
-                }
+                return string.Equals(record.Licence, entry.Licence, StringComparison.Ordinal)
+                    && string.Equals(record.LicenceUrl, entry.LicenceUrl, StringComparison.Ordinal);
             }
-
-            return false;
         }
+
+        return false;
     }
 
     public LicenceAcceptance RecordAcceptance(ModelCatalogEntry entry)
@@ -79,15 +74,18 @@ public sealed class LicenceAcceptanceStore : ILicenceAcceptanceStore
 
         lock (_gate)
         {
-            for (int i = _acceptances.Count - 1; i >= 0; i--)
+            List<LicenceAcceptance> current = _settings.LicenceAcceptances ?? [];
+            var next = new List<LicenceAcceptance>(current.Count + 1);
+            foreach (LicenceAcceptance existing in current)
             {
-                if (string.Equals(_acceptances[i].ModelId, entry.Id, StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(existing.ModelId, entry.Id, StringComparison.OrdinalIgnoreCase))
                 {
-                    _acceptances.RemoveAt(i);
+                    next.Add(existing);
                 }
             }
 
-            _acceptances.Add(record);
+            next.Add(record);
+            _settings.LicenceAcceptances = next;
         }
 
         // Raise callback outside lock (RULES-LIGHT stability rule).
@@ -97,22 +95,28 @@ public sealed class LicenceAcceptanceStore : ILicenceAcceptanceStore
 
     public IReadOnlyList<LicenceAcceptance> GetAcceptances()
     {
+        List<LicenceAcceptance> acceptances = Current();
+        var copy = new LicenceAcceptance[acceptances.Count];
+        for (int i = 0; i < acceptances.Count; i++)
+        {
+            LicenceAcceptance item = acceptances[i];
+            copy[i] = new LicenceAcceptance
+            {
+                ModelId = item.ModelId,
+                Licence = item.Licence,
+                LicenceUrl = item.LicenceUrl,
+                AcceptedAt = item.AcceptedAt,
+            };
+        }
+
+        return copy;
+    }
+
+    private List<LicenceAcceptance> Current()
+    {
         lock (_gate)
         {
-            var copy = new LicenceAcceptance[_acceptances.Count];
-            for (int i = 0; i < _acceptances.Count; i++)
-            {
-                LicenceAcceptance item = _acceptances[i];
-                copy[i] = new LicenceAcceptance
-                {
-                    ModelId = item.ModelId,
-                    Licence = item.Licence,
-                    LicenceUrl = item.LicenceUrl,
-                    AcceptedAt = item.AcceptedAt,
-                };
-            }
-
-            return copy;
+            return _settings.LicenceAcceptances ?? [];
         }
     }
 }
