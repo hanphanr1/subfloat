@@ -1,0 +1,272 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+  <!--
+    SubFloat Operate-mode control styles over WPF-UI (SPEC §5.1, §5.4).
+    All theme brushes use DynamicResource for live Dark/Light/High-Contrast switching.
+    Every interactive control provides a >= 24 px hit target and a visible 2 px accent focus ring.
+    Zero layout-property animations and zero polling timers.
+  -->
+
+  <!-- Visible 2 px focus ring in accent (SPEC §5.4 gate item 9). -->
+  <Style x:Key="FocusVisual.Accent">
+    <Setter Property="Control.Template">
+      <Setter.Value>
+        <ControlTemplate>
+          <Border BorderBrush="{DynamicResource Brush.Accent}"
+                  BorderThickness="{StaticResource Border.Thickness.Focus}"
+                  CornerRadius="{StaticResource Radius.Control}"
+                  SnapsToDevicePixels="True" />
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- Primary CTA button: the single amber accent action per view. -->
+  <Style x:Key="SubFloat.Button.Primary" TargetType="Button">
+    <Setter Property="FontFamily" Value="{StaticResource Font.Chrome}" />
+    <Setter Property="FontSize" Value="{StaticResource Type.Size.Sm}" />
+    <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.AccentForeground}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Accent}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Transparent}" />
+    <Setter Property="BorderThickness" Value="{StaticResource Border.Thickness.Hairline}" />
+    <Setter Property="Padding" Value="{StaticResource Padding.Button}" />
+    <Setter Property="MinHeight" Value="{StaticResource Space.32}" />
+    <Setter Property="MinWidth" Value="{StaticResource Layout.MinHitTarget}" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusVisual.Accent}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="RootBorder"
+                  Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}"
+                  CornerRadius="{StaticResource Radius.Control}"
+                  Padding="{TemplateBinding Padding}"
+                  SnapsToDevicePixels="True">
+            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                              RecognizesAccessKey="True" />
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="RootBorder" Property="Background" Value="{DynamicResource Brush.Accent.Hover}" />
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+              <Setter TargetName="RootBorder" Property="Background" Value="{DynamicResource Brush.Accent.Pressed}" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="RootBorder" Property="Opacity" Value="0.45" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- Secondary neutral button. -->
+  <Style x:Key="SubFloat.Button.Secondary" TargetType="Button">
+    <Setter Property="FontFamily" Value="{StaticResource Font.Chrome}" />
+    <Setter Property="FontSize" Value="{StaticResource Type.Size.Sm}" />
+    <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Foreground}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Elevated}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+    <Setter Property="BorderThickness" Value="{StaticResource Border.Thickness.Hairline}" />
+    <Setter Property="Padding" Value="{StaticResource Padding.Button}" />
+    <Setter Property="MinHeight" Value="{StaticResource Space.32}" />
+    <Setter Property="MinWidth" Value="{StaticResource Layout.MinHitTarget}" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusVisual.Accent}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="RootBorder"
+                  Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}"
+                  CornerRadius="{StaticResource Radius.Control}"
+                  Padding="{TemplateBinding Padding}"
+                  SnapsToDevicePixels="True">
+            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                              RecognizesAccessKey="True" />
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="RootBorder" Property="Background" Value="{DynamicResource Brush.Popover}" />
+              <Setter TargetName="RootBorder" Property="BorderBrush" Value="{DynamicResource Brush.Input}" />
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+              <Setter TargetName="RootBorder" Property="Background" Value="{DynamicResource Brush.Surface}" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="RootBorder" Property="Opacity" Value="0.45" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- Ghost / toolbar button: quiet until hovered or focused. -->
+  <Style x:Key="SubFloat.Button.Ghost" TargetType="Button" BasedOn="{StaticResource SubFloat.Button.Secondary}">
+    <Setter Property="Background" Value="{DynamicResource Brush.Transparent}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Transparent}" />
+  </Style>
+
+  <!-- Destructive action button: stays quiet (outline + label) until hovered or focused. -->
+  <Style x:Key="SubFloat.Button.Destructive" TargetType="Button" BasedOn="{StaticResource SubFloat.Button.Secondary}">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Destructive}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Transparent}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Destructive}" />
+  </Style>
+
+  <!-- Flat surface containers (elevation by surface lightness, no heavy shadows). -->
+  <Style x:Key="SubFloat.Border.Card" TargetType="Border">
+    <Setter Property="Background" Value="{DynamicResource Brush.Surface}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+    <Setter Property="BorderThickness" Value="{StaticResource Border.Thickness.Hairline}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Radius.Card}" />
+    <Setter Property="Padding" Value="{StaticResource Padding.Card}" />
+    <Setter Property="SnapsToDevicePixels" Value="True" />
+  </Style>
+
+  <Style x:Key="SubFloat.Border.Elevated" TargetType="Border" BasedOn="{StaticResource SubFloat.Border.Card}">
+    <Setter Property="Background" Value="{DynamicResource Brush.Elevated}" />
+  </Style>
+
+  <Style x:Key="SubFloat.Border.Popover" TargetType="Border" BasedOn="{StaticResource SubFloat.Border.Card}">
+    <Setter Property="Background" Value="{DynamicResource Brush.Popover}" />
+    <Setter Property="Padding" Value="{StaticResource Padding.8}" />
+  </Style>
+
+  <Style x:Key="SubFloat.Border.Dialog" TargetType="Border" BasedOn="{StaticResource SubFloat.Border.Card}">
+    <Setter Property="Background" Value="{DynamicResource Brush.Popover}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Radius.Dialog}" />
+    <Setter Property="Padding" Value="{StaticResource Padding.Dialog}" />
+  </Style>
+
+  <Style x:Key="SubFloat.Border.Chip" TargetType="Border">
+    <Setter Property="Background" Value="{DynamicResource Brush.Elevated}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+    <Setter Property="BorderThickness" Value="{StaticResource Border.Thickness.Hairline}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Radius.Chip}" />
+    <Setter Property="Padding" Value="{StaticResource Padding.Chip}" />
+    <Setter Property="SnapsToDevicePixels" Value="True" />
+  </Style>
+
+  <Style x:Key="SubFloat.Border.StatusPill" TargetType="Border" BasedOn="{StaticResource SubFloat.Border.Chip}">
+    <Setter Property="Background" Value="{DynamicResource Brush.Popover}" />
+  </Style>
+
+  <Style x:Key="SubFloat.Border.CaptionPlate" TargetType="Border">
+    <Setter Property="Background" Value="{DynamicResource Brush.Overlay.Plate}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Radius.Card}" />
+    <Setter Property="Padding" Value="{StaticResource Padding.OverlayPlate}" />
+    <Setter Property="SnapsToDevicePixels" Value="True" />
+  </Style>
+
+  <!-- Text input with 8 px radius, hairline input border, and 2 px accent focus ring. -->
+  <Style x:Key="SubFloat.TextBox" TargetType="TextBox">
+    <Setter Property="FontFamily" Value="{StaticResource Font.Chrome}" />
+    <Setter Property="FontSize" Value="{StaticResource Type.Size.Sm}" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Foreground}" />
+    <Setter Property="CaretBrush" Value="{DynamicResource Brush.Accent}" />
+    <Setter Property="SelectionBrush" Value="{DynamicResource Brush.Accent}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Surface}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Input}" />
+    <Setter Property="BorderThickness" Value="{StaticResource Border.Thickness.Hairline}" />
+    <Setter Property="Padding" Value="{StaticResource Padding.Input}" />
+    <Setter Property="MinHeight" Value="{StaticResource Space.32}" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="TextBox">
+          <Border x:Name="FieldBorder"
+                  Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}"
+                  CornerRadius="{StaticResource Radius.Control}"
+                  SnapsToDevicePixels="True">
+            <ScrollViewer x:Name="PART_ContentHost"
+                          Margin="{TemplateBinding Padding}"
+                          VerticalAlignment="Center"
+                          Focusable="False" />
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="FieldBorder" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+              <Setter TargetName="FieldBorder" Property="BorderThickness" Value="{StaticResource Border.Thickness.Focus}" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="FieldBorder" Property="Opacity" Value="0.45" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- Standard 40 px settings/history row and 240 px nav rail item. -->
+  <Style x:Key="SubFloat.ListBoxItem.Row" TargetType="ListBoxItem">
+    <Setter Property="FontFamily" Value="{StaticResource Font.Chrome}" />
+    <Setter Property="FontSize" Value="{StaticResource Type.Size.Sm}" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Foreground}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Transparent}" />
+    <Setter Property="Padding" Value="{StaticResource Padding.Row}" />
+    <Setter Property="MinHeight" Value="{StaticResource Layout.RowHeight}" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusVisual.Accent}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ListBoxItem">
+          <Border x:Name="RowBorder"
+                  Background="{TemplateBinding Background}"
+                  CornerRadius="{StaticResource Radius.Control}"
+                  Padding="{TemplateBinding Padding}"
+                  SnapsToDevicePixels="True">
+            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource Brush.Elevated}" />
+            </Trigger>
+            <Trigger Property="IsSelected" Value="True">
+              <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource Brush.Elevated}" />
+              <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <Style x:Key="SubFloat.ListBoxItem.Nav" TargetType="ListBoxItem" BasedOn="{StaticResource SubFloat.ListBoxItem.Row}">
+    <Setter Property="Padding" Value="{StaticResource Padding.NavItem}" />
+    <Setter Property="FontWeight" Value="Medium" />
+  </Style>
+
+  <!-- Hairline separator, used only where grouping requires a visual boundary. -->
+  <Style x:Key="SubFloat.Separator" TargetType="Separator">
+    <Setter Property="Background" Value="{DynamicResource Brush.Border}" />
+    <Setter Property="Height" Value="1" />
+    <Setter Property="Margin" Value="{StaticResource Margin.None}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Separator">
+          <Border Background="{TemplateBinding Background}" Height="{TemplateBinding Height}" SnapsToDevicePixels="True" />
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+</ResourceDictionary>

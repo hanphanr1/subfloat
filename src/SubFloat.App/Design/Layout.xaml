@@ -1,0 +1,87 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=System.Runtime">
+
+  <!-- SPEC §5.1 Spacing scale: strictly 4 px base (0, 4, 8, 12, 16, 20, 24, 32, 40, 48, 64). -->
+  <sys:Double x:Key="Space.0">0</sys:Double>
+  <sys:Double x:Key="Space.4">4</sys:Double>
+  <sys:Double x:Key="Space.8">8</sys:Double>
+  <sys:Double x:Key="Space.12">12</sys:Double>
+  <sys:Double x:Key="Space.16">16</sys:Double>
+  <sys:Double x:Key="Space.20">20</sys:Double>
+  <sys:Double x:Key="Space.24">24</sys:Double>
+  <sys:Double x:Key="Space.32">32</sys:Double>
+  <sys:Double x:Key="Space.40">40</sys:Double>
+  <sys:Double x:Key="Space.48">48</sys:Double>
+  <sys:Double x:Key="Space.64">64</sys:Double>
+
+  <!-- SPEC §5.1 Corner radii: strictly {6, 8, 10, 16}. -->
+  <CornerRadius x:Key="Radius.Chip">6</CornerRadius>
+  <CornerRadius x:Key="Radius.Control">8</CornerRadius>
+  <CornerRadius x:Key="Radius.Card">10</CornerRadius>
+  <CornerRadius x:Key="Radius.Dialog">16</CornerRadius>
+
+  <!-- WPF-UI corner-radius bridge (stays strictly inside {6, 8, 10, 16}). -->
+  <CornerRadius x:Key="ControlCornerRadius">8</CornerRadius>
+  <CornerRadius x:Key="OverlayCornerRadius">10</CornerRadius>
+  <CornerRadius x:Key="DialogOverlayCornerRadius">16</CornerRadius>
+
+  <!-- SPEC §5.1 Layout proportions and accessibility floor. -->
+  <sys:Double x:Key="Layout.RowHeight">40</sys:Double>
+  <sys:Double x:Key="Layout.NavWidth">240</sys:Double>
+  <sys:Double x:Key="Layout.MinHitTarget">24</sys:Double>
+  <sys:Double x:Key="Layout.FocusRingThickness">2</sys:Double>
+  <sys:Double x:Key="Layout.ItemGap">8</sys:Double>
+  <sys:Double x:Key="Layout.GroupGap">24</sys:Double>
+  <sys:Double x:Key="Layout.IconSize.Sm">16</sys:Double>
+  <sys:Double x:Key="Layout.IconSize.Md">20</sys:Double>
+  <sys:Double x:Key="Layout.IconSize.Lg">24</sys:Double>
+
+  <!-- Border and focus thicknesses. -->
+  <Thickness x:Key="Border.Thickness.None">0</Thickness>
+  <Thickness x:Key="Border.Thickness.Hairline">1</Thickness>
+  <Thickness x:Key="Border.Thickness.Focus">2</Thickness>
+
+  <!-- Reusable spacing Thickness tokens (all components on the 4 px scale). -->
+  <Thickness x:Key="Padding.0">0</Thickness>
+  <Thickness x:Key="Padding.4">4</Thickness>
+  <Thickness x:Key="Padding.8">8</Thickness>
+  <Thickness x:Key="Padding.12">12</Thickness>
+  <Thickness x:Key="Padding.16">16</Thickness>
+  <Thickness x:Key="Padding.20">20</Thickness>
+  <Thickness x:Key="Padding.24">24</Thickness>
+
+  <Thickness x:Key="Padding.Chip">8,4</Thickness>
+  <Thickness x:Key="Padding.Button">16,8</Thickness>
+  <Thickness x:Key="Padding.Input">12,8</Thickness>
+  <Thickness x:Key="Padding.Card">16</Thickness>
+  <Thickness x:Key="Padding.Dialog">24</Thickness>
+  <Thickness x:Key="Padding.NavItem">12,8</Thickness>
+  <Thickness x:Key="Padding.Row">12,8</Thickness>
+  <Thickness x:Key="Padding.OverlayPlate">16,12</Thickness>
+
+  <Thickness x:Key="Margin.None">0</Thickness>
+  <Thickness x:Key="Margin.Bottom.4">0,0,0,4</Thickness>
+  <Thickness x:Key="Margin.Bottom.8">0,0,0,8</Thickness>
+  <Thickness x:Key="Margin.Bottom.12">0,0,0,12</Thickness>
+  <Thickness x:Key="Margin.Bottom.16">0,0,0,16</Thickness>
+  <Thickness x:Key="Margin.Bottom.24">0,0,0,24</Thickness>
+  <Thickness x:Key="Margin.Right.4">0,0,4,0</Thickness>
+  <Thickness x:Key="Margin.Right.8">0,0,8,0</Thickness>
+  <Thickness x:Key="Margin.Right.12">0,0,12,0</Thickness>
+  <Thickness x:Key="Margin.Top.12">0,12,0,0</Thickness>
+  <Thickness x:Key="Margin.Top.16">0,16,0,0</Thickness>
+  <Thickness x:Key="Margin.Top.24">0,24,0,0</Thickness>
+
+  <!-- SPEC §5.2 Overlay readability geometry and opacity contract. -->
+  <sys:Double x:Key="Overlay.PlateOpacity.Default">0.72</sys:Double>
+  <sys:Double x:Key="Overlay.PlateOpacity.ForcedOutlineThreshold">0.70</sys:Double>
+  <sys:Double x:Key="Overlay.FontSize.Default">28</sys:Double>
+  <sys:Double x:Key="Overlay.FontSize.Min">16</sys:Double>
+  <sys:Double x:Key="Overlay.FontSize.Max">64</sys:Double>
+  <sys:Double x:Key="Overlay.SourceFontScale">0.8</sys:Double>
+  <sys:Double x:Key="Overlay.OutlineThickness.Default">2</sys:Double>
+  <sys:Double x:Key="Overlay.SnapDistance">8</sys:Double>
+  <sys:Double x:Key="Overlay.UnstableTailOpacity">0.60</sys:Double>
+  <Thickness x:Key="Overlay.UnlockedBorderThickness">1</Thickness>
+</ResourceDictionary>

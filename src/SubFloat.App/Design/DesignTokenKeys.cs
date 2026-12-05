@@ -1,0 +1,116 @@
+namespace SubFloat.App.Design;
+
+/// <summary>
+/// Canonical WPF resource keys defined under <c>Design/*.xaml</c>.
+/// Feature XAML and code reference these keys instead of raw literals (SPEC §5.1, §5.4).
+/// </summary>
+public static class DesignTokenKeys
+{
+    public static class Colors
+    {
+        public const string Background = "Color.Background";
+        public const string Surface = "Color.Surface";
+        public const string Elevated = "Color.Elevated";
+        public const string Popover = "Color.Popover";
+        public const string Foreground = "Color.Foreground";
+        public const string MutedForeground = "Color.MutedForeground";
+        public const string Border = "Color.Border";
+        public const string Input = "Color.Input";
+        public const string Accent = "Color.Accent";
+        public const string AccentForeground = "Color.AccentForeground";
+        public const string Success = "Color.Success";
+        public const string Warning = "Color.Warning";
+        public const string Destructive = "Color.Destructive";
+
+        public const string OverlayTranslation = "Color.Overlay.Translation";
+        public const string OverlaySource = "Color.Overlay.Source";
+        public const string OverlayPlate = "Color.Overlay.Plate";
+        public const string OverlayOutline = "Color.Overlay.Outline";
+
+        public static readonly string[] CoreSemanticKeys =
+        [
+            Background,
+            Surface,
+            Elevated,
+            Popover,
+            Foreground,
+            MutedForeground,
+            Border,
+            Input,
+            Accent,
+            AccentForeground,
+            Success,
+            Warning,
+            Destructive,
+        ];
+    }
+
+    public static class Brushes
+    {
+        public const string Background = "Brush.Background";
+        public const string Surface = "Brush.Surface";
+        public const string Elevated = "Brush.Elevated";
+        public const string Popover = "Brush.Popover";
+        public const string Foreground = "Brush.Foreground";
+        public const string MutedForeground = "Brush.MutedForeground";
+        public const string Border = "Brush.Border";
+        public const string Input = "Brush.Input";
+        public const string Accent = "Brush.Accent";
+        public const string AccentHover = "Brush.Accent.Hover";
+        public const string AccentPressed = "Brush.Accent.Pressed";
+        public const string AccentForeground = "Brush.AccentForeground";
+        public const string Success = "Brush.Success";
+        public const string Warning = "Brush.Warning";
+        public const string Destructive = "Brush.Destructive";
+        public const string Transparent = "Brush.Transparent";
+
+        public const string OverlayTranslation = "Brush.Overlay.Translation";
+        public const string OverlaySource = "Brush.Overlay.Source";
+        public const string OverlayPlate = "Brush.Overlay.Plate";
+        public const string OverlayOutline = "Brush.Overlay.Outline";
+
+        public static readonly string[] CoreSemanticKeys =
+        [
+            Background,
+            Surface,
+            Elevated,
+            Popover,
+            Foreground,
+            MutedForeground,
+            Border,
+            Input,
+            Accent,
+            AccentForeground,
+            Success,
+            Warning,
+            Destructive,
+            Transparent,
+        ];
+    }
+
+    public static class Fonts
+    {
+        public const string Chrome = "Font.Chrome";
+        public const string Caption = "Font.Caption";
+        public const string CaptionFallback = "Font.CaptionFallback";
+    }
+
+    public static class Radii
+    {
+        public const string Chip = "Radius.Chip";
+        public const string Control = "Radius.Control";
+        public const string Card = "Radius.Card";
+        public const string Dialog = "Radius.Dialog";
+    }
+
+    public static class Icons
+    {
+        public const string App = "Icon.App";
+        public const string TrayIdle = "Icon.Tray.Idle";
+        public const string TrayListening = "Icon.Tray.Listening";
+        public const string TrayPaused = "Icon.Tray.Paused";
+        public const string TrayLoading = "Icon.Tray.Loading";
+        public const string TrayWarning = "Icon.Tray.Warning";
+        public const string TrayError = "Icon.Tray.Error";
+    }
+}

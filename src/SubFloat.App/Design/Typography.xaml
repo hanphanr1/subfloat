@@ -1,0 +1,101 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=System.Runtime">
+
+  <!-- SPEC §5.1 Font families: Windows 11 -> 10 chrome stack and bundled Be Vietnam Pro caption stack. -->
+  <FontFamily x:Key="Font.Chrome">Segoe UI Variable Text, Segoe UI</FontFamily>
+  <FontFamily x:Key="Font.Caption">/SubFloat;component/Assets/Fonts/#Be Vietnam Pro, Segoe UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI</FontFamily>
+  <FontFamily x:Key="Font.CaptionFallback">Segoe UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI</FontFamily>
+
+  <!-- SPEC §5.1 Type scale: 12/18, 14/21 (body), 16/24, 20/28, 28/34. -->
+  <sys:Double x:Key="Type.Size.Xs">12</sys:Double>
+  <sys:Double x:Key="Type.LineHeight.Xs">18</sys:Double>
+
+  <sys:Double x:Key="Type.Size.Sm">14</sys:Double>
+  <sys:Double x:Key="Type.LineHeight.Sm">21</sys:Double>
+
+  <sys:Double x:Key="Type.Size.Md">16</sys:Double>
+  <sys:Double x:Key="Type.LineHeight.Md">24</sys:Double>
+
+  <sys:Double x:Key="Type.Size.Lg">20</sys:Double>
+  <sys:Double x:Key="Type.LineHeight.Lg">28</sys:Double>
+
+  <sys:Double x:Key="Type.Size.Xl">28</sys:Double>
+  <sys:Double x:Key="Type.LineHeight.Xl">34</sys:Double>
+
+  <!-- Base TextBlock styles: crisp Vietnamese stacked-diacritic line heights and tabular numerals for live stats. -->
+  <Style x:Key="Text.Base" TargetType="TextBlock">
+    <Setter Property="FontFamily" Value="{StaticResource Font.Chrome}" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Foreground}" />
+    <Setter Property="TextOptions.TextFormattingMode" Value="Ideal" />
+    <Setter Property="TextOptions.TextRenderingMode" Value="Auto" />
+    <Setter Property="LineStackingStrategy" Value="BlockLineHeight" />
+  </Style>
+
+  <Style x:Key="Text.Caption" TargetType="TextBlock" BasedOn="{StaticResource Text.Base}">
+    <Setter Property="FontSize" Value="{StaticResource Type.Size.Xs}" />
+    <Setter Property="LineHeight" Value="{StaticResource Type.LineHeight.Xs}" />
+    <Setter Property="FontWeight" Value="Normal" />
+  </Style>
+
+  <Style x:Key="Text.CaptionMuted" TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.MutedForeground}" />
+  </Style>
+
+  <Style x:Key="Text.Body" TargetType="TextBlock" BasedOn="{StaticResource Text.Base}">
+    <Setter Property="FontSize" Value="{StaticResource Type.Size.Sm}" />
+    <Setter Property="LineHeight" Value="{StaticResource Type.LineHeight.Sm}" />
+    <Setter Property="FontWeight" Value="Normal" />
+  </Style>
+
+  <Style x:Key="Text.BodyStrong" TargetType="TextBlock" BasedOn="{StaticResource Text.Body}">
+    <Setter Property="FontWeight" Value="Medium" />
+  </Style>
+
+  <Style x:Key="Text.Muted" TargetType="TextBlock" BasedOn="{StaticResource Text.Body}">
+    <Setter Property="Foreground" Value="{DynamicResource Brush.MutedForeground}" />
+  </Style>
+
+  <Style x:Key="Text.Tabular" TargetType="TextBlock" BasedOn="{StaticResource Text.Body}">
+    <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
+  </Style>
+
+  <Style x:Key="Text.TabularMuted" TargetType="TextBlock" BasedOn="{StaticResource Text.Muted}">
+    <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
+  </Style>
+
+  <Style x:Key="Text.Subtitle" TargetType="TextBlock" BasedOn="{StaticResource Text.Base}">
+    <Setter Property="FontSize" Value="{StaticResource Type.Size.Md}" />
+    <Setter Property="LineHeight" Value="{StaticResource Type.LineHeight.Md}" />
+    <Setter Property="FontWeight" Value="Medium" />
+  </Style>
+
+  <Style x:Key="Text.Title" TargetType="TextBlock" BasedOn="{StaticResource Text.Base}">
+    <Setter Property="FontSize" Value="{StaticResource Type.Size.Lg}" />
+    <Setter Property="LineHeight" Value="{StaticResource Type.LineHeight.Lg}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+
+  <Style x:Key="Text.Display" TargetType="TextBlock" BasedOn="{StaticResource Text.Base}">
+    <Setter Property="FontSize" Value="{StaticResource Type.Size.Xl}" />
+    <Setter Property="LineHeight" Value="{StaticResource Type.LineHeight.Xl}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+
+  <!-- SPEC §5.2 Caption line styles (Be Vietnam Pro SemiBold primary / Medium secondary). -->
+  <Style x:Key="Text.Caption.Translation" TargetType="TextBlock">
+    <Setter Property="FontFamily" Value="{StaticResource Font.Caption}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Overlay.Translation}" />
+    <Setter Property="TextWrapping" Value="NoWrap" />
+    <Setter Property="TextOptions.TextFormattingMode" Value="Ideal" />
+  </Style>
+
+  <Style x:Key="Text.Caption.Source" TargetType="TextBlock">
+    <Setter Property="FontFamily" Value="{StaticResource Font.Caption}" />
+    <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Overlay.Source}" />
+    <Setter Property="TextWrapping" Value="NoWrap" />
+    <Setter Property="TextOptions.TextFormattingMode" Value="Ideal" />
+  </Style>
+</ResourceDictionary>

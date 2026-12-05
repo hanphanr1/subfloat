@@ -1,0 +1,41 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+                    xmlns:po="http://schemas.microsoft.com/winfx/2006/xaml/presentation/options"
+                    xmlns:sys="clr-namespace:System;assembly=System.Runtime"
+                    mc:Ignorable="po">
+
+  <!--
+    SPEC §5.1 / §5.4 gate item 10 Motion tokens.
+    Every animation duration is <= 300 ms, exit is slightly faster than enter,
+    and animations target Opacity and RenderTransform only with no From values.
+  -->
+  <Duration x:Key="Motion.Duration.Instant">0:0:0</Duration>
+  <Duration x:Key="Motion.Duration.ReducedFade">0:0:0.08</Duration>
+  <Duration x:Key="Motion.Duration.Press">0:0:0.12</Duration>
+  <Duration x:Key="Motion.Duration.PopoverEnter">0:0:0.16</Duration>
+  <Duration x:Key="Motion.Duration.PopoverExit">0:0:0.12</Duration>
+  <Duration x:Key="Motion.Duration.PageEnter">0:0:0.24</Duration>
+  <Duration x:Key="Motion.Duration.PageExit">0:0:0.18</Duration>
+  <Duration x:Key="Motion.Duration.DialogEnter">0:0:0.26</Duration>
+  <Duration x:Key="Motion.Duration.DialogExit">0:0:0.20</Duration>
+
+  <!-- Caption line-level transitions only (in-line text updates never animate). -->
+  <Duration x:Key="Motion.Duration.CaptionEnter">0:0:0.15</Duration>
+  <Duration x:Key="Motion.Duration.CaptionPromote">0:0:0.15</Duration>
+  <Duration x:Key="Motion.Duration.CaptionExit">0:0:0.12</Duration>
+  <Duration x:Key="Motion.Duration.CaptionTailSettle">0:0:0.12</Duration>
+
+  <!-- Loading spinner visibility thresholds (SPEC §5.3: 200 ms delay, 400 ms minimum visible). -->
+  <sys:TimeSpan x:Key="Motion.Spinner.Delay">0:0:0.20</sys:TimeSpan>
+  <sys:TimeSpan x:Key="Motion.Spinner.MinVisible">0:0:0.40</sys:TimeSpan>
+
+  <!-- Frozen KeySpline easing curves (SPEC §5.1: no bounce). -->
+  <KeySpline x:Key="Motion.Spline.Enter" ControlPoint1="0.23,1" ControlPoint2="0.32,1" po:Freeze="True" />
+  <KeySpline x:Key="Motion.Spline.Move" ControlPoint1="0.77,0" ControlPoint2="0.175,1" po:Freeze="True" />
+
+  <!-- Transform parameters. -->
+  <sys:Double x:Key="Motion.Offset.CaptionEnterY">6</sys:Double>
+  <sys:Double x:Key="Motion.Scale.Press">0.97</sys:Double>
+  <sys:Double x:Key="Motion.Scale.PopoverEnter">0.96</sys:Double>
+</ResourceDictionary>
