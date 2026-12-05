@@ -132,7 +132,14 @@ internal static class WaveFormatMapper
                 $"Unsupported wave encoding '{waveFormat.Encoding}' ({waveFormat.BitsPerSample}-bit).");
         }
 
-        return new CaptureWaveFormat(waveFormat.SampleRate, waveFormat.Channels, encoding, mask);
+        var result = new CaptureWaveFormat(waveFormat.SampleRate, waveFormat.Channels, encoding, mask);
+        if (waveFormat.BlockAlign != result.BlockAlign)
+        {
+            throw new AudioFormatNotSupportedException(
+                $"Unsupported padded block alignment {waveFormat.BlockAlign} (expected {result.BlockAlign} for {result.Channels} channels of {result.Encoding}).");
+        }
+
+        return result;
     }
 
     private static CaptureSampleEncoding MapPcmBitDepth(int bitsPerSample) => bitsPerSample switch

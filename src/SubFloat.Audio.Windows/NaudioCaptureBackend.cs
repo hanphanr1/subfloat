@@ -210,6 +210,8 @@ internal sealed class NaudioCaptureBackend : IAudioCaptureBackend
                 .WithDevice(device)
                 .WithSharedMode();
 
+            // NAudio's WasapiRecorderBuilder uses event-driven sync by default for both loopback and microphone
+            // on Windows 10/11 (real hardware loopback verified in the manual checklist).
             if (flow == AudioDeviceFlow.Render)
             {
                 builder = builder
@@ -223,7 +225,25 @@ internal sealed class NaudioCaptureBackend : IAudioCaptureBackend
                     .WithBufferLength(MicrophoneBufferMilliseconds);
             }
 
-            recorder = builder.Build();
+            // Clear SynchronizationContext around Build() so WasapiRecorder never captures a UI Dispatcher
+            // context for RecordingStopped callbacks.
+            SynchronizationContext? previousContext = SynchronizationContext.Current;
+            if (previousContext is not null)
+            {
+                SynchronizationContext.SetSynchronizationContext(null);
+            }
+
+            try
+            {
+                recorder = builder.Build();
+            }
+            finally
+            {
+                if (previousContext is not null)
+                {
+                    SynchronizationContext.SetSynchronizationContext(previousContext);
+                }
+            }
             CaptureWaveFormat format = WaveFormatMapper.FromNaudio(recorder.WaveFormat);
             var client = new NaudioCaptureClient(device, recorder, resolvedId, format);
             device = null;
@@ -373,7 +393,9 @@ internal sealed class NaudioCaptureBackend : IAudioCaptureBackend
                 return;
             }
 
-            // Zero-copy span straight from WASAPI IAudioCaptureClient::GetBuffer.
+            // Zero-copy span straight from WASAPI IAudioCaptureClient::GetBuffer. Forward Silent so PCM8
+            // receives unsigned 0x80 silence instead of 0x00 (-1.0 DC), and forward DataDiscontinuity/QPC
+            // capture timestamps for stall-accurate timeline alignment.
             AudioPacketFlags packetFlags = AudioPacketFlags.None;
             if ((flags & AudioClientBufferFlags.Silent) != 0)
             {

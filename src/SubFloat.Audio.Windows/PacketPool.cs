@@ -2,8 +2,15 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace SubFloat.Audio.Windows;
 
-/// <summary>Raw capture chunk passed from the WASAPI callback to the resampling loop without heap allocation.</summary>
-internal readonly record struct CapturedPacket(byte[] Buffer, int ByteCount, long Timestamp);
+/// <summary>
+/// Raw capture chunk passed from the WASAPI callback to the resampling loop without heap allocation.
+/// <see cref="RelativeEndTicks"/> is the chunk's end time in 100-ns ticks relative to the run's clock origin.
+/// </summary>
+internal readonly record struct CapturedPacket(
+    byte[] Buffer,
+    int ByteCount,
+    long RelativeEndTicks,
+    bool IsDiscontinuity);
 
 /// <summary>
 /// Fixed-capacity pre-allocated byte-buffer pool for a single WASAPI capture session.
