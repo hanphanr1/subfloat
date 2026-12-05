@@ -77,6 +77,77 @@ public sealed class AppHostTests : IDisposable
     }
 
     [Fact]
+    public async Task A_service_that_blocks_in_a_synchronous_dispose_cannot_block_shutdown_past_the_timeout()
+    {
+        var blocker = new SyncBlockingDisposable(failWhenReleased: false);
+        AppHost host = AppHost.Build(Context(), [], s => s.AddSingleton(_ => blocker));
+        _ = host.Services.GetRequiredService<SyncBlockingDisposable>();
+        await host.StartAsync(TestContext.Current.CancellationToken);
+
+        try
+        {
+            // The blocking Dispose runs inside StopAsync's own call chain, so the bounded wait guards against a hang.
+            Task<bool> stop = Task.Run(() => host.StopAsync(TimeSpan.FromMilliseconds(200)), TestContext.Current.CancellationToken);
+            Task first = await Task.WhenAny(stop, Task.Delay(Bound, TestContext.Current.CancellationToken));
+
+            Assert.Same(stop, first);
+            Assert.False(await stop);
+            Assert.True(blocker.Entered.IsSet);
+        }
+        finally
+        {
+            blocker.Release();
+        }
+    }
+
+    [Fact]
+    public async Task A_dispose_that_fails_after_the_timeout_is_not_left_unobserved()
+    {
+        string marker = "late dispose failure " + Guid.NewGuid().ToString("N");
+        int unobserved = 0;
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs e)
+        {
+            if (e.Exception.Flatten().InnerExceptions.Any(x => x.Message == marker))
+            {
+                Interlocked.Increment(ref unobserved);
+            }
+        }
+
+        var blocker = new SyncBlockingDisposable(failWhenReleased: true, marker);
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            await StopWithLateFailureAsync(blocker);
+            blocker.Release();
+            Assert.True(blocker.Exited.Wait(Bound, TestContext.Current.CancellationToken));
+
+            // The disposal task faults just after Exited is set; give it time to finish, then let the finalizer run.
+            for (int i = 0; i < 20 && Volatile.Read(ref unobserved) == 0; i++)
+            {
+                await Task.Delay(25, TestContext.Current.CancellationToken);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+
+            Assert.Equal(0, Volatile.Read(ref unobserved));
+        }
+        finally
+        {
+            blocker.Release();
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+    }
+
+    private async Task StopWithLateFailureAsync(SyncBlockingDisposable blocker)
+    {
+        AppHost host = AppHost.Build(Context(), [], s => s.AddSingleton(_ => blocker));
+        _ = host.Services.GetRequiredService<SyncBlockingDisposable>();
+        Task<bool> stop = Task.Run(() => host.StopAsync(TimeSpan.FromMilliseconds(100)), TestContext.Current.CancellationToken);
+        Assert.Same(stop, await Task.WhenAny(stop, Task.Delay(Bound, TestContext.Current.CancellationToken)));
+        Assert.False(await stop);
+    }
+
+    [Fact]
     public async Task A_throwing_hosted_service_stop_still_disposes_the_container()
     {
         AppHost host = AppHost.Build(Context(), [new DiscoverableTestModule()], s => s.AddSingleton<IHostedService, ThrowingOnStopService>());
@@ -145,6 +216,29 @@ public sealed class AppHostTests : IDisposable
     private sealed class HangingDisposable(Task gate) : IAsyncDisposable
     {
         public async ValueTask DisposeAsync() => await gate.ConfigureAwait(false);
+    }
+
+    /// <summary>A native wrapper whose synchronous <see cref="IDisposable.Dispose"/> blocks (e.g. a stuck audio device).</summary>
+    private sealed class SyncBlockingDisposable(bool failWhenReleased, string message = "") : IDisposable
+    {
+        private readonly ManualResetEventSlim _release = new();
+
+        public ManualResetEventSlim Entered { get; } = new();
+
+        public ManualResetEventSlim Exited { get; } = new();
+
+        public void Release() => _release.Set();
+
+        public void Dispose()
+        {
+            Entered.Set();
+            _release.Wait();
+            Exited.Set();
+            if (failWhenReleased)
+            {
+                throw new InvalidOperationException(message);
+            }
+        }
     }
 
     private sealed class NeedsMissingDependency(IComparable<Guid> missing)

@@ -119,15 +119,20 @@ public sealed class AppHost : IAsyncDisposable
             log?.LogWarning(ex, "A service failed to stop cleanly.");
         }
 
+        // On the thread pool even when asynchronous: the container calls a plain IDisposable.Dispose inline, so a
+        // blocking one would otherwise hold this method before the time budget is applied.
+        Task dispose = _host is IAsyncDisposable asyncHost
+            ? Task.Run(() => asyncHost.DisposeAsync().AsTask())
+            : Task.Run(_host.Dispose);
         try
         {
-            Task dispose = _host is IAsyncDisposable asyncHost
-                ? asyncHost.DisposeAsync().AsTask()
-                : Task.Run(_host.Dispose);
             await dispose.WaitAsync(budget.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
+            // Nobody awaits a disposal that finishes late; observe its failure so it is not reported as unobserved.
+            _ = dispose.ContinueWith(
+                static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             clean = false;
             log?.LogWarning("Shutdown did not finish within {TimeoutMs} ms; exiting anyway.", (int)timeout.TotalMilliseconds);
         }
