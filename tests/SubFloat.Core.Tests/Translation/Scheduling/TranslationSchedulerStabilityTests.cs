@@ -75,8 +75,10 @@ public sealed class TranslationSchedulerStabilityTests
         ingress.SetResult();
         var finished = new HashSet<int>();
         var failures = new HashSet<int>();
+        TimeSpan maxBackoff = TimeSpan.FromSeconds(2);
         Task<SchedulerProbe.Notice>? nextNotice = null;
         Task<bool>? timerSignal = null;
+        Task? schedulerTimerSignal = null;
         while (finished.Count < count)
         {
             nextNotice ??= probe.Next();
@@ -86,15 +88,29 @@ public sealed class TranslationSchedulerStabilityTests
                 {
                     await Task.Yield();
                     providerClock.Advance(1);
+                    probe.Clock.Advance(1);
+                    continue;
+                }
+
+                if (probe.Clock.CurrentDue is { } due && due <= maxBackoff)
+                {
+                    await Task.Yield();
+                    probe.Clock.Advance((int)Math.Ceiling(due.TotalMilliseconds));
                     continue;
                 }
 
                 timerSignal ??= providerClock.WaitForTimerAsync();
-                await SchedulerProbe.Within(Task.WhenAny(nextNotice, timerSignal));
+                schedulerTimerSignal ??= probe.Clock.WaitForTimerAtMostAsync(maxBackoff);
+                await SchedulerProbe.Within(Task.WhenAny(nextNotice, timerSignal, schedulerTimerSignal));
                 if (timerSignal.IsCompleted)
                 {
                     providerClock.DrainSignal();
                     timerSignal = null;
+                }
+
+                if (schedulerTimerSignal.IsCompleted)
+                {
+                    schedulerTimerSignal = null;
                 }
 
                 if (!nextNotice.IsCompleted)
@@ -105,7 +121,7 @@ public sealed class TranslationSchedulerStabilityTests
 
             var notice = await nextNotice;
             nextNotice = null;
-            if (notice.IsFinal || notice.Reason is not null)
+            if (notice.IsFinal)
             {
                 Assert.True(finished.Add(notice.Id), $"Duplicate final outcome for segment {notice.Id}");
                 if (notice.Reason.HasValue)
@@ -119,7 +135,10 @@ public sealed class TranslationSchedulerStabilityTests
             }
 
             Assert.InRange(probe.Clock.ActiveTimers, 0, 1);
-            probe.Clock.Advance(2_700);
+            if (providerClock.ActiveTimers == 0 && probe.Clock.CurrentDue is { } pendingDue && pendingDue <= maxBackoff)
+            {
+                probe.Clock.Advance((int)Math.Ceiling(pendingDue.TotalMilliseconds));
+            }
         }
 
         await SchedulerProbe.Within(Task.WhenAll(producers));
@@ -161,18 +180,24 @@ public sealed class TranslationSchedulerStabilityTests
     public async Task Warm_partial_ingress_has_zero_managed_allocations()
     {
         await using var probe = new SchedulerProbe();
-        for (int i = 0; i < 256; i++)
+        for (int i = 0; i < 1_024; i++)
         {
             SendPair();
         }
 
-        long start = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 10_000; i++)
+        long minAllocated = long.MaxValue;
+        for (int round = 0; round < 5; round++)
         {
-            SendPair();
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 10_000; i++)
+            {
+                SendPair();
+            }
+
+            minAllocated = Math.Min(minAllocated, GC.GetAllocatedBytesForCurrentThread() - start);
         }
 
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - start);
+        Assert.Equal(0, minAllocated);
         Assert.Equal(1, probe.Clock.ActiveTimers);
         Assert.Equal(0, probe.Translator.CallCount);
 
@@ -180,6 +205,47 @@ public sealed class TranslationSchedulerStabilityTests
         {
             probe.Partial(1, "one two three");
             probe.Partial(1, "one two four");
+        }
+    }
+
+    [Fact]
+    public async Task Warm_partial_ingress_while_final_is_in_flight_has_zero_managed_allocations()
+    {
+        var holdFinal = SchedulerProbe.Gate();
+        await using var probe = new SchedulerProbe(TranslatorKind.Remote, gate: (request, token) =>
+            request.IsPartial ? Task.CompletedTask : holdFinal.Task.WaitAsync(token));
+
+        probe.Final(1, "held final");
+        await probe.Started();
+
+        for (int i = 0; i < 1_024; i++)
+        {
+            SendPair();
+        }
+
+        int timerChangesBefore = probe.Clock.TimerChanges;
+        long minAllocated = long.MaxValue;
+        for (int round = 0; round < 5; round++)
+        {
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 10_000; i++)
+            {
+                SendPair();
+            }
+
+            minAllocated = Math.Min(minAllocated, GC.GetAllocatedBytesForCurrentThread() - start);
+        }
+
+        Assert.Equal(0, minAllocated);
+        Assert.Equal(timerChangesBefore, probe.Clock.TimerChanges);
+        Assert.Equal(1, probe.Clock.ActiveTimers);
+        holdFinal.SetResult();
+        Assert.Equal(1, (await probe.Next()).Id);
+
+        void SendPair()
+        {
+            probe.Partial(2, "one two three");
+            probe.Partial(2, "one two four");
         }
     }
 

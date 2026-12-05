@@ -72,9 +72,11 @@ public sealed class TranslationSchedulerTests
 
         probe.Final(1, "first final");
         Assert.False((await probe.Started()).IsPartial);
+        int timerChangesBeforePartial = probe.Clock.TimerChanges;
         probe.Partial(2, "one two three");
+        Assert.Equal(timerChangesBeforePartial, probe.Clock.TimerChanges);
         probe.Clock.Advance(700);
-        Assert.Equal(0, probe.Clock.ActiveTimers);
+        Assert.Equal(1, probe.Clock.ActiveTimers);
         Assert.Equal(1, probe.Translator.CallCount);
         Assert.False(probe.HasNotice);
         releaseFinal.SetResult();
@@ -86,6 +88,7 @@ public sealed class TranslationSchedulerTests
         var partial = await probe.Next();
         Assert.Equal(2, partial.Id);
         Assert.False(partial.IsFinal);
+        Assert.Equal(0, probe.Clock.ActiveTimers);
     }
 
     [Fact]
@@ -108,7 +111,7 @@ public sealed class TranslationSchedulerTests
         Assert.Equal("held final", (await probe.Started()).SourceText);
         probe.Partial(3, "cached three words");
         probe.Clock.Advance(700);
-        Assert.Equal(0, probe.Clock.ActiveTimers);
+        Assert.Equal(1, probe.Clock.ActiveTimers);
         Assert.False(probe.HasNotice);
         releaseSecondFinal.SetResult();
 
@@ -127,7 +130,7 @@ public sealed class TranslationSchedulerTests
         releaseEarlyFinal.SetResult();
 
         Assert.Equal(4, (await probe.Next()).Id);
-        await SchedulerProbe.Within(probe.Clock.TimerArmed);
+        await SchedulerProbe.Within(probe.Clock.WaitForTimerDueAsync(TimeSpan.FromMilliseconds(400)));
         probe.Clock.Advance(399);
         Assert.Equal(3, probe.Translator.CallCount);
         probe.Clock.Advance(1);
@@ -135,6 +138,7 @@ public sealed class TranslationSchedulerTests
         var delayedPartial = await probe.Next();
         Assert.Equal(5, delayedPartial.Id);
         Assert.False(delayedPartial.IsFinal);
+        Assert.Equal(0, probe.Clock.ActiveTimers);
     }
 
     [Fact]
@@ -375,7 +379,7 @@ public sealed class TranslationSchedulerTests
         probe.Final(1, "failure");
 
         var failure = await probe.Next();
-        Assert.Equal(new SchedulerProbe.Notice(1, null, false, TranslationUnavailableReason.ProviderError), failure);
+        Assert.Equal(new SchedulerProbe.Notice(1, null, true, TranslationUnavailableReason.ProviderError), failure);
         probe.Partial(2, "one two three");
         probe.Clock.Advance(4_000);
         Assert.Equal(1, probe.Translator.CallCount);
@@ -383,9 +387,10 @@ public sealed class TranslationSchedulerTests
 
         probe.Translator.EnqueueResult(TranslationResult.Unavailable("untrusted provider details"));
         probe.Final(2, "fails again");
-        Assert.Equal(TranslationUnavailableReason.ProviderError, (await probe.Next()).Reason);
+        var secondFailure = await probe.Next();
+        Assert.Equal(new SchedulerProbe.Notice(2, null, true, TranslationUnavailableReason.ProviderError), secondFailure);
         probe.Final(3, "recovers");
-        await SchedulerProbe.Within(probe.Clock.TimerArmed);
+        await SchedulerProbe.Within(probe.Clock.WaitForTimerDueAsync(TimeSpan.FromMilliseconds(500)));
         probe.Clock.Advance(499);
         Assert.Equal(2, probe.Translator.CallCount);
         probe.Clock.Advance(1);
@@ -399,20 +404,88 @@ public sealed class TranslationSchedulerTests
     }
 
     [Fact]
-    public async Task In_flight_partial_success_does_not_clear_a_concurrent_provider_failure()
+    public async Task Partial_only_provider_failure_publishes_partial_unavailable_then_final_succeeds()
+    {
+        await using var probe = new SchedulerProbe(TranslatorKind.Remote, gate: (request, _) =>
+            request.IsPartial ? throw new InvalidOperationException("partial failure") : Task.CompletedTask);
+
+        probe.Partial(1, "one two three");
+        probe.Clock.Advance(700);
+        var partialUnavailable = await probe.Next();
+        Assert.Equal(new SchedulerProbe.Notice(1, null, false, TranslationUnavailableReason.ProviderError),
+            partialUnavailable);
+
+        probe.Final(1, "one two three");
+        await SchedulerProbe.Within(probe.Clock.WaitForTimerDueAsync(TimeSpan.FromMilliseconds(250)));
+        probe.Clock.Advance(250);
+        var finalTranslation = await probe.Next();
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two three", true, null), finalTranslation);
+        Assert.False(probe.HasNotice);
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+    }
+
+    [Fact]
+    public async Task Final_provider_failure_publishes_final_unavailable_once_and_retries_only_on_next_final()
+    {
+        await using var probe = new SchedulerProbe();
+        probe.Translator.WhenSource("fails once", new InvalidOperationException("boom"));
+
+        probe.Final(1, "fails once");
+        var unavailable = await probe.Next();
+        Assert.Equal(new SchedulerProbe.Notice(1, null, true, TranslationUnavailableReason.ProviderError), unavailable);
+
+        probe.Clock.Advance(5_000);
+        Assert.Equal(1, probe.Translator.CallCount);
+        Assert.False(probe.HasNotice);
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+
+        probe.Final(2, "next final succeeds");
+        var recovered = await probe.Next();
+        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] next final succeeds", true, null), recovered);
+        Assert.Equal(2, probe.Translator.CallCount);
+        Assert.False(probe.HasNotice);
+    }
+
+    [Fact]
+    public async Task Earlier_in_flight_final_success_does_not_clear_a_newer_provider_failure()
+    {
+        var holdEarlier = SchedulerProbe.Gate();
+        await using var probe = new SchedulerProbe(TranslatorKind.Remote, gate: (request, token) =>
+            request.SourceText == "earlier final" ? holdEarlier.Task.WaitAsync(token) : Task.CompletedTask);
+        probe.Translator.WhenSource("fails", new InvalidOperationException("provider down"));
+
+        probe.Final(1, "earlier final");
+        Assert.Equal("earlier final", (await probe.Started()).SourceText);
+        probe.Final(2, "fails");
+        Assert.Equal(new SchedulerProbe.Notice(2, null, true, TranslationUnavailableReason.ProviderError),
+            await probe.Next());
+
+        holdEarlier.SetResult();
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] earlier final", true, null), await probe.Next());
+
+        probe.Partial(3, "one two three");
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+        probe.Clock.Advance(700);
+        Assert.Equal(2, probe.Translator.CallCount);
+    }
+
+    [Fact]
+    public async Task Suppressed_partial_returning_late_does_not_clear_a_concurrent_provider_failure()
     {
         var hold = SchedulerProbe.Gate();
-        await using var probe = new SchedulerProbe(TranslatorKind.Remote, gate: (request, token) =>
-            request.IsPartial ? hold.Task.WaitAsync(token) : Task.CompletedTask);
+        await using var probe = new SchedulerProbe(TranslatorKind.Remote, gate: (request, _) =>
+            request.IsPartial ? hold.Task : Task.CompletedTask);
         probe.Translator.WhenSource("fails", new InvalidOperationException("provider down"));
 
         probe.Partial(10, "one two three");
         probe.Clock.Advance(700);
         Assert.True((await probe.Started()).IsPartial);
         probe.Final(9, "fails");
-        Assert.Equal(TranslationUnavailableReason.ProviderError, (await probe.Next()).Reason);
+        Assert.Equal(new SchedulerProbe.Notice(9, null, true, TranslationUnavailableReason.ProviderError),
+            await probe.Next());
         hold.SetResult();
-        Assert.False((await probe.Next()).IsFinal);
+        await SchedulerProbe.Within(probe.Clock.WaitForDisarmedAsync());
+        Assert.False(probe.HasNotice);
 
         probe.Partial(10, "one two three four five six");
         Assert.Equal(0, probe.Clock.ActiveTimers);
@@ -443,13 +516,19 @@ public sealed class TranslationSchedulerTests
     {
         await using var probe = new SchedulerProbe();
         probe.Translator.EnqueueResult(new TranslationResult(TranslationStatus.Success, " \t "));
-        probe.Final(1, "translate me");
+        probe.Partial(1, "one two three");
+        probe.Clock.Advance(700);
         Assert.Equal(new SchedulerProbe.Notice(1, null, false, TranslationUnavailableReason.InvalidOutput),
+            await probe.Next());
+
+        probe.Translator.EnqueueResult(new TranslationResult(TranslationStatus.Success, " \t "));
+        probe.Final(1, "translate me");
+        Assert.Equal(new SchedulerProbe.Notice(1, null, true, TranslationUnavailableReason.InvalidOutput),
             await probe.Next());
 
         probe.Final(2, "translate me");
         Assert.Equal(new SchedulerProbe.Notice(2, "[vi] translate me", true, null), await probe.Next());
-        Assert.Equal(2, probe.Translator.CallCount);
+        Assert.Equal(3, probe.Translator.CallCount);
     }
 
     [Fact]
@@ -598,6 +677,438 @@ public sealed class TranslationSchedulerTests
         await SchedulerProbe.Within(probe.Scheduler.StopAsync());
 
         Assert.Contains(probe.Translator.Calls, call => call.WasCancelled && call.Request.SourceText == "held");
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(-1000)]
+    public void Invalid_request_deadline_is_rejected(int milliseconds)
+    {
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new TranslationScheduler(new FakeTranslator(), "vi", requestDeadline: TimeSpan.FromMilliseconds(milliseconds)));
+        Assert.Equal("requestDeadline", exception.ParamName);
+    }
+
+    [Fact]
+    public async Task Hung_final_times_out_after_deadline_and_later_finals_continue()
+    {
+        var hung = SchedulerProbe.Gate();
+        await using var probe = new SchedulerProbe(gate: (request, _) =>
+            request.SourceText == "hung final" ? hung.Task : Task.CompletedTask);
+
+        probe.Final(1, "hung final");
+        Assert.Equal("hung final", (await probe.Started()).SourceText);
+        Assert.Equal(1, probe.Clock.ActiveTimers);
+
+        probe.Clock.Advance((int)TranslationScheduler.DefaultRequestDeadline.TotalMilliseconds - 1);
+        Assert.False(probe.HasNotice);
+        Assert.Equal(1, probe.Clock.ActiveTimers);
+
+        probe.Clock.Advance(1);
+        var timedOut = await probe.Next();
+        Assert.Equal(new SchedulerProbe.Notice(1, null, true, TranslationUnavailableReason.Timeout), timedOut);
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+
+        probe.Final(2, "later final");
+        await SchedulerProbe.Within(probe.Clock.WaitForTimerDueAsync(TimeSpan.FromMilliseconds(250)));
+        probe.Clock.Advance(249);
+        Assert.Equal(1, probe.Translator.CallCount);
+        probe.Clock.Advance(1);
+
+        var recovered = await probe.Next();
+        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] later final", true, null), recovered);
+        Assert.Equal(2, probe.Translator.CallCount);
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+
+        hung.SetResult();
+    }
+
+    [Fact]
+    public async Task Custom_request_deadline_is_enforced_for_hung_partial_and_recovers_on_next_final()
+    {
+        var hungPartial = SchedulerProbe.Gate();
+        await using var probe = new SchedulerProbe(
+            gate: (request, _) => request.SourceText == "one two three" ? hungPartial.Task : Task.CompletedTask,
+            requestDeadline: TimeSpan.FromSeconds(2));
+
+        probe.Partial(1, "one two three");
+        probe.Clock.Advance(700);
+        Assert.Equal("one two three", (await probe.Started()).SourceText);
+
+        probe.Clock.Advance(1_999);
+        Assert.False(probe.HasNotice);
+        probe.Clock.Advance(1);
+        Assert.Equal(new SchedulerProbe.Notice(1, null, false, TranslationUnavailableReason.Timeout),
+            await probe.Next());
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+
+        probe.Final(1, "final one");
+        await SchedulerProbe.Within(probe.Clock.WaitForTimerDueAsync(TimeSpan.FromMilliseconds(250)));
+        probe.Clock.Advance(250);
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] final one", true, null), await probe.Next());
+
+        probe.Partial(2, "four five six");
+        probe.Clock.Advance(700);
+        var nextPartial = await probe.Next();
+        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] four five six", false, null), nextPartial);
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+
+        hungPartial.SetResult();
+    }
+
+    [Theory]
+    [InlineData(TranslatorKind.Local)]
+    [InlineData(TranslatorKind.Remote)]
+    public async Task Cancelled_hung_partial_is_abandoned_at_deadline_and_unblocks_next_partial(TranslatorKind kind)
+    {
+        var hungPartial = SchedulerProbe.Gate();
+        await using var probe = new SchedulerProbe(kind,
+            gate: (request, _) => request.SourceText == "one two three" ? hungPartial.Task : Task.CompletedTask,
+            requestDeadline: TimeSpan.FromSeconds(2));
+
+        probe.Partial(1, "one two three");
+        probe.Clock.Advance(700);
+        Assert.Equal("one two three", (await probe.Started()).SourceText);
+
+        probe.Clock.Advance(500);
+        probe.Partial(2, "four five six");
+        probe.Clock.Advance(700);
+        Assert.Equal(1, probe.Translator.CallCount);
+        Assert.False(probe.HasNotice);
+
+        probe.Clock.Advance(799);
+        Assert.Equal(1, probe.Translator.CallCount);
+        Assert.False(probe.HasNotice);
+
+        probe.Clock.Advance(1);
+        Assert.Equal("four five six", (await probe.Started()).SourceText);
+        var notice = await probe.Next();
+        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] four five six", false, null), notice);
+        Assert.False(probe.HasNotice);
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+
+        hungPartial.SetResult();
+    }
+
+    [Fact]
+    public async Task Late_result_after_deadline_is_discarded_and_never_cached()
+    {
+        var hung = SchedulerProbe.Gate();
+        int call = 0;
+        await using var probe = new SchedulerProbe(
+            gate: (_, _) => Interlocked.Increment(ref call) == 1 ? hung.Task : Task.CompletedTask,
+            requestDeadline: TimeSpan.FromSeconds(2));
+
+        probe.Final(1, "same text");
+        await probe.Started();
+        probe.Clock.Advance(2_000);
+        Assert.Equal(new SchedulerProbe.Notice(1, null, true, TranslationUnavailableReason.Timeout),
+            await probe.Next());
+
+        hung.SetResult();
+        probe.Clock.Advance(250);
+        probe.Final(2, "same text");
+        var second = await probe.Next();
+        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] same text", true, null), second);
+        Assert.Equal(2, probe.Translator.CallCount);
+        Assert.False(probe.HasNotice);
+    }
+
+    [Fact]
+    public async Task Token_honouring_provider_is_cancelled_promptly_on_deadline_and_does_not_exhaust_abandoned_bound()
+    {
+        int totalTimeouts = TranslationScheduler.MaxAbandonedFlights + 2;
+        CancellationToken lastToken = default;
+        var cancelledSignal = new SemaphoreSlim(0);
+        await using var probe = new SchedulerProbe(
+            gate: async (request, token) =>
+            {
+                if (!request.SourceText.StartsWith("hang ", StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                lastToken = token;
+                try
+                {
+                    await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, token);
+                }
+                finally
+                {
+                    cancelledSignal.Release();
+                }
+            },
+            requestDeadline: TimeSpan.FromSeconds(1));
+
+        for (int i = 1; i <= totalTimeouts; i++)
+        {
+            probe.Final(i, $"hang {i}");
+            if (i > 1)
+            {
+                int backoffMs = 250 << Math.Min(i - 2, 3);
+                await SchedulerProbe.Within(probe.Clock.WaitForTimerDueAsync(TimeSpan.FromMilliseconds(backoffMs)));
+                probe.Clock.Advance(backoffMs);
+            }
+
+            await probe.Started();
+            probe.Clock.Advance(1_000);
+            Assert.Equal(new SchedulerProbe.Notice(i, null, true, TranslationUnavailableReason.Timeout),
+                await probe.Next());
+            await SchedulerProbe.Within(cancelledSignal.WaitAsync(TestContext.Current.CancellationToken));
+            Assert.True(lastToken.IsCancellationRequested);
+        }
+
+        probe.Final(totalTimeouts + 1, "healthy final");
+        await SchedulerProbe.Within(probe.Clock.WaitForTimerDueAsync(TimeSpan.FromMilliseconds(2_000)));
+        probe.Clock.Advance(2_000);
+        var recovered = await probe.Next();
+        Assert.Equal(new SchedulerProbe.Notice(totalTimeouts + 1, "[vi] healthy final", true, null), recovered);
+        Assert.Equal(totalTimeouts + 1, probe.Translator.CallCount);
+        Assert.Equal(totalTimeouts, probe.Translator.Calls.Count(c => c.WasCancelled));
+    }
+
+    [Theory]
+    [InlineData(TranslatorKind.Local)]
+    [InlineData(TranslatorKind.Remote)]
+    public async Task Abandoned_flight_bound_refuses_new_work_and_recovers_when_an_abandoned_call_returns(TranslatorKind kind)
+    {
+        var gates = new List<TaskCompletionSource>();
+        var firstAbandonedDone = SchedulerProbe.Gate();
+        await using var probe = new SchedulerProbe(kind,
+            gate: async (request, _) =>
+            {
+                if (!request.SourceText.StartsWith("hang ", StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                var gate = SchedulerProbe.Gate();
+                int index;
+                lock (gates)
+                {
+                    index = gates.Count;
+                    gates.Add(gate);
+                }
+
+                await gate.Task;
+                if (index == 0)
+                {
+                    firstAbandonedDone.TrySetResult();
+                }
+            },
+            requestDeadline: TimeSpan.FromSeconds(1));
+
+        for (int i = 1; i <= TranslationScheduler.MaxAbandonedFlights; i++)
+        {
+            probe.Final(i, $"hang {i}");
+            if (i > 1)
+            {
+                int backoffMs = 250 << Math.Min(i - 2, 3);
+                await SchedulerProbe.Within(probe.Clock.WaitForTimerDueAsync(TimeSpan.FromMilliseconds(backoffMs)));
+                probe.Clock.Advance(backoffMs);
+            }
+
+            await probe.Started();
+            probe.Clock.Advance(1_000);
+            Assert.Equal(new SchedulerProbe.Notice(i, null, true, TranslationUnavailableReason.Timeout),
+                await probe.Next());
+        }
+
+        int refusedId = TranslationScheduler.MaxAbandonedFlights + 1;
+        probe.Final(refusedId, "refused while bound reached");
+        var refused = await probe.Next();
+        Assert.Equal(new SchedulerProbe.Notice(refusedId, null, true, TranslationUnavailableReason.ProviderError),
+            refused);
+        Assert.Equal(TranslationScheduler.MaxAbandonedFlights, probe.Translator.CallCount);
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+
+        probe.Partial(refusedId + 1, "one two three");
+        probe.Clock.Advance(700);
+        Assert.Equal(TranslationScheduler.MaxAbandonedFlights, probe.Translator.CallCount);
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+
+        gates[0].SetResult();
+        await SchedulerProbe.Within(firstAbandonedDone.Task);
+        // Allow abandoned flight cleanup to decrement the bound, then submit a final after backoff.
+        probe.Clock.Advance(2_000);
+        int recoveryId = refusedId + 2;
+        bool recovered = false;
+        for (int attempt = 0; attempt < 50 && !recovered; attempt++)
+        {
+            probe.Final(recoveryId + attempt, $"recover {attempt}");
+            var notice = await probe.Next();
+            if (notice.Text is not null)
+            {
+                Assert.True(notice.IsFinal);
+                recovered = true;
+            }
+            else
+            {
+                await Task.Yield();
+            }
+        }
+
+        Assert.True(recovered);
+        foreach (var gate in gates.Skip(1))
+        {
+            gate.SetResult();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stop_or_dispose_with_abandoned_flights_finishes_promptly_with_no_unobserved_exceptions(bool dispose)
+    {
+        var hungNever = SchedulerProbe.Gate();
+        var hungFaultLate = SchedulerProbe.Gate();
+        var unobserved = new List<Exception>();
+        void OnUnobserved(object? _, UnobservedTaskExceptionEventArgs args)
+        {
+            lock (unobserved)
+            {
+                unobserved.Add(args.Exception);
+            }
+        }
+
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            var probe = new SchedulerProbe(TranslatorKind.Remote,
+                gate: async (request, token) =>
+                {
+                    token.Register(() => throw new InvalidOperationException("callback boom"));
+                    if (request.SourceText == "hang forever")
+                    {
+                        await hungNever.Task;
+                    }
+                    else
+                    {
+                        await hungFaultLate.Task;
+                        throw new InvalidOperationException("late provider boom");
+                    }
+                },
+                requestDeadline: TimeSpan.FromSeconds(1));
+
+            probe.Final(1, "hang forever");
+            await probe.Started();
+            probe.Final(2, "hang then fault");
+            await probe.Started();
+
+            probe.Clock.Advance(1_000);
+            var first = await probe.Next();
+            var second = await probe.Next();
+            Assert.Equal(TranslationUnavailableReason.Timeout, first.Reason);
+            Assert.Equal(TranslationUnavailableReason.Timeout, second.Reason);
+
+            // Stop or dispose must complete promptly without releasing either abandoned gate.
+            if (dispose)
+            {
+                await SchedulerProbe.Within(probe.Scheduler.DisposeAsync().AsTask());
+            }
+            else
+            {
+                await SchedulerProbe.Within(probe.Scheduler.StopAsync());
+            }
+
+            Assert.Equal(0, probe.Clock.ActiveTimers);
+
+            // Release the late-faulting flight after stop; its exception must be observed and discarded.
+            hungFaultLate.SetResult();
+            await Task.Yield();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            Assert.Empty(unobserved);
+            Assert.False(probe.HasNotice);
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+            hungNever.TrySetResult();
+        }
+    }
+
+    [Theory]
+    [InlineData(TranslatorKind.Local, true)]
+    [InlineData(TranslatorKind.Local, false)]
+    [InlineData(TranslatorKind.Remote, true)]
+    [InlineData(TranslatorKind.Remote, false)]
+    public async Task Late_final_cancels_in_flight_higher_segment_partial_and_publishes_final_before_partial(
+        TranslatorKind kind, bool honourToken)
+    {
+        var holdPartial = SchedulerProbe.Gate();
+        int partialCalls = 0;
+        CancellationToken partialToken = default;
+        await using var probe = new SchedulerProbe(kind, gate: (request, token) =>
+        {
+            if (!request.IsPartial || Interlocked.Increment(ref partialCalls) > 1)
+            {
+                return Task.CompletedTask;
+            }
+
+            partialToken = token;
+            return honourToken ? holdPartial.Task.WaitAsync(token) : holdPartial.Task;
+        });
+
+        probe.Partial(2, "partial two words");
+        probe.Clock.Advance(700);
+        Assert.Equal("partial two words", (await probe.Started()).SourceText);
+
+        probe.Final(1, "late final one");
+        Assert.True(partialToken.IsCancellationRequested);
+        if (!honourToken)
+        {
+            holdPartial.SetResult();
+        }
+
+        var firstNotice = await probe.Next();
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] late final one", true, null), firstNotice);
+        Assert.False(probe.HasNotice);
+
+        probe.Partial(2, "partial two words");
+        probe.Clock.Advance(700);
+        var secondNotice = await probe.Next();
+        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] partial two words", false, null), secondNotice);
+    }
+
+    [Fact]
+    public async Task Late_final_clears_queued_higher_segment_partial()
+    {
+        await using var probe = new SchedulerProbe();
+        probe.Partial(2, "one two three");
+        probe.Final(1, "late final one");
+
+        var notice = await probe.Next();
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] late final one", true, null), notice);
+
+        probe.Clock.Advance(1_000);
+        Assert.Equal(1, probe.Translator.CallCount);
+        Assert.False(probe.HasNotice);
+        Assert.Equal(0, probe.Clock.ActiveTimers);
+    }
+
+    [Fact]
+    public async Task Advancing_segment_while_cancelled_partial_unwinds_still_delivers_queued_final()
+    {
+        var holdPartial = SchedulerProbe.Gate();
+        await using var probe = new SchedulerProbe(gate: (request, _) =>
+            request.IsPartial ? holdPartial.Task : Task.CompletedTask);
+
+        probe.Partial(1, "one two three");
+        probe.Clock.Advance(700);
+        Assert.True((await probe.Started()).IsPartial);
+
+        probe.Final(1, "final one");
+        probe.Partial(2, "hi");
+        holdPartial.SetResult();
+
+        var notice = await probe.Next();
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] final one", true, null), notice);
+        Assert.False(probe.HasNotice);
         Assert.Equal(0, probe.Clock.ActiveTimers);
     }
 
