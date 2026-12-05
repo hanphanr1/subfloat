@@ -1,0 +1,165 @@
+using SubFloat.Core.Audio;
+using SubFloat.Core.Pipeline;
+using SubFloat.Core.Vad;
+using Xunit;
+
+namespace SubFloat.Core.Tests.Pipeline;
+
+public sealed class AudioPathTests
+{
+    private const int FrameSize = AudioFormat.CaptionFrameSize;
+
+    [Fact]
+    public void Overflow_drops_the_oldest_frames_and_returns_them_to_the_pool()
+    {
+        var pool = new AudioFramePool(6);
+        var segmenter = new SpeechSegmenter();
+        var path = new AudioPath(pool, segmenter, capacity: 4);
+        int started = 0;
+        segmenter.SpeechStarted += _ => started++;
+
+        // Six silent frames, then four speech frames: only the newest four (all speech) may survive.
+        for (int i = 0; i < 6; i++)
+        {
+            path.Write(new AudioFrame(AudioFormat.Caption, Speech.Silence(20), i * FrameSize));
+        }
+
+        for (int i = 6; i < 10; i++)
+        {
+            path.Write(new AudioFrame(AudioFormat.Caption, Speech.Tone(20), i * FrameSize));
+        }
+
+        Assert.Equal(6, path.Dropped);
+        Assert.Equal(4, path.Queued);
+        Assert.InRange(pool.Created, 1, 6);
+
+        while (path.ProcessNext())
+        {
+        }
+
+        Assert.Equal(4, path.Processed);
+        Assert.Equal(1, started);
+    }
+
+    [Fact]
+    public void Random_overload_keeps_the_queue_and_the_pool_bounded_and_accounts_for_every_frame()
+    {
+        const int capacity = 16;
+        var pool = new AudioFramePool(capacity + 2);
+        var path = new AudioPath(pool, new SpeechSegmenter(), capacity);
+        var random = new Random(4_242);
+        float[] block = Speech.Tone(40 * 20, Speech.Loud);
+        long written = 0;
+
+        for (int step = 0; step < 5_000; step++)
+        {
+            if (random.Next(3) != 0)
+            {
+                int frames = random.Next(1, 40);
+                path.Write(new AudioFrame(AudioFormat.Caption, block.AsMemory(0, frames * FrameSize), 0));
+                written += frames;
+            }
+            else
+            {
+                for (int frames = random.Next(1, 20); frames > 0 && path.ProcessNext(); frames--)
+                {
+                }
+            }
+
+            Assert.InRange(path.Queued, 0, capacity);
+            Assert.InRange(pool.Created, 0, capacity + 2);
+            Assert.Equal(written, path.Processed + path.Dropped + path.Queued);
+        }
+
+        Assert.True(path.Dropped > 0);
+    }
+
+    [Fact]
+    public async Task Completing_pads_the_last_partial_frame_and_ends_the_reader()
+    {
+        var pool = new AudioFramePool(AudioPath.DefaultCapacity + 2);
+        var path = new AudioPath(pool, new SpeechSegmenter());
+
+        path.Write(new AudioFrame(AudioFormat.Caption, new float[FrameSize + 100], 0));
+        Assert.Equal(1, path.Queued);
+        path.Complete();
+        Assert.Equal(2, path.Queued);
+
+        Assert.True(await path.WaitToReadAsync());
+        while (path.ProcessNext())
+        {
+        }
+
+        Assert.False(await path.WaitToReadAsync());
+        Assert.Equal(2, path.Processed);
+    }
+
+    [Fact]
+    public void Aborting_returns_every_buffer_and_rejects_later_frames()
+    {
+        var pool = new AudioFramePool(AudioPath.DefaultCapacity + 2);
+        var path = new AudioPath(pool, new SpeechSegmenter());
+        path.Write(new AudioFrame(AudioFormat.Caption, new float[FrameSize * 3 + 7], 0));
+
+        path.Abort();
+        path.Write(new AudioFrame(AudioFormat.Caption, new float[FrameSize * 2], 0));
+        path.ReleasePending();
+        path.Discard();
+
+        Assert.Equal(0, path.Queued);
+        Assert.Equal(0, path.Processed);
+        Assert.Equal(pool.Created, pool.Available);
+    }
+
+    [Theory]
+    [InlineData(16_000, 1)]
+    [InlineData(48_000, 2)]
+    [InlineData(44_100, 6)]
+    public void The_per_frame_path_allocates_nothing_after_warm_up(int sampleRate, int channels)
+    {
+        var pool = new AudioFramePool(AudioPath.DefaultCapacity + 2);
+        var segmenter = new SpeechSegmenter();
+        var path = new AudioPath(pool, segmenter);
+        int segments = 0;
+        segmenter.SpeechEnded += _ => segments++;
+        var format = new AudioFormat(sampleRate, channels);
+        var tone = new AudioFrame(format, Speech.Tone(20, Speech.Quiet, sampleRate, channels), 0);
+        var silence = new AudioFrame(format, Speech.Silence(20, sampleRate, channels), 0);
+
+        Utterance(path, tone, silence);
+        Utterance(path, tone, silence);
+        long minimum = long.MaxValue;
+        for (int round = 0; round < 5; round++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            Utterance(path, tone, silence);
+            minimum = Math.Min(minimum, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+
+        Assert.Equal(0, minimum);
+        Assert.Equal(7, segments);
+        Assert.Equal(0, path.Dropped);
+    }
+
+    private static void Utterance(AudioPath path, AudioFrame tone, AudioFrame silence)
+    {
+        for (int i = 0; i < 50; i++)
+        {
+            path.Write(tone);
+            Drain(path);
+        }
+
+        for (int i = 0; i < 30; i++)
+        {
+            path.Write(silence);
+            Drain(path);
+        }
+    }
+
+    private static void Drain(AudioPath path)
+    {
+        while (path.ProcessNext())
+        {
+        }
+    }
+}
