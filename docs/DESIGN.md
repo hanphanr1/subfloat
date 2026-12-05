@@ -42,14 +42,14 @@ Dark theme is the default. Light theme and Windows high-contrast mode are suppor
 - **Font stack:** `Segoe UI Variable Text` → `Segoe UI` (system fonts, Windows 11 → Windows 10).
 - **Tabular figures:** mandatory for file sizes, percentages, latency read-outs, and timestamps so live numbers never jitter horizontally.
 
-| Role | Size / line height | Weight |
+| Size / line height | Weight | Note |
 |---|---|---|
-| Micro / helper / timestamp | `12/18` | Regular |
-| Body | `14/21` | Regular |
-| Body emphasis / label | `14/21` | Medium |
-| Section heading | `16/24` | Medium |
-| Page title | `20/28` | SemiBold |
-| Display / primary figure | `28/34` | SemiBold |
+| `12/18` | Default | — |
+| `14/21` | Default | body |
+| `14/21` | Medium | — |
+| `16/24` | Medium | — |
+| `20/28` | SemiBold | — |
+| `28/34` | SemiBold | — |
 
 ### Caption typography
 
@@ -105,7 +105,7 @@ Motion serves orientation and restraint while keeping CPU and rendering overhead
 
 | Interaction | Duration | Rule |
 |---|---|---|
-| Press feedback | 120 ms | subtle scale/opacity response |
+| Press | 120 ms | `Opacity` / `RenderTransform` only |
 | Popover / menu | 160 ms | exit slightly faster than enter |
 | Page / dialog transition | ≤ 280 ms | exit slightly faster than enter |
 | Loading spinner | 200 ms delay, 400 ms minimum visible | avoids flash on fast model loads |
@@ -118,7 +118,6 @@ Motion serves orientation and restraint while keeping CPU and rendering overhead
   - Line 2 promotes to line 1: slide over 150 ms.
   - Line expires: fade out over 120 ms.
   - Unstable tail settles: sits at 60 % opacity and settles to 100 % over 120 ms.
-- **Geometry caching:** caption outline/text geometry is cached per line so updates do not rebuild unchanged lines on every frame.
 
 ### Hotkey actions and reduced motion
 
@@ -218,10 +217,10 @@ Vietnamese copy is plain everyday Vietnamese (no slang, no machine-translated ph
 | Endpoint check button | `Kiểm tra kết nối` | `Test connection` |
 | Hotkey conflict fix | `Đổi phím tắt` | `Change hotkey` |
 | Error diagnostic button | `Sao chép chi tiết` | `Copy details` |
-| Verification step | `Đang kiểm tra toàn vẹn tệp…` | `Verifying file integrity…` |
-| Remote endpoint indicator | `Văn bản được gửi ra ngoài thiết bị này` | `Text leaves this device` |
+| Verification step | `Đang kiểm tra tính toàn vẹn của tệp…` | `Verifying file integrity…` |
+| Remote endpoint indicator | `Văn bản được gửi ra khỏi thiết bị này` | `Text leaves this device` |
 | Error example (no audio device) | `Không tìm thấy thiết bị âm thanh. Hãy kiểm tra loa hoặc tai nghe mặc định rồi thử lại.` | `No audio device found. Check your default playback device and try again.` |
-| Error example (hotkey taken) | `Phím tắt Ctrl+Alt+C đang được ứng dụng khác dùng.` | `Shortcut Ctrl+Alt+C is already in use by another app.` |
+| Error example (hotkey taken) | `Phím tắt Ctrl+Alt+C đang được một ứng dụng khác sử dụng.` | `Hotkey Ctrl+Alt+C is already used by another app.` |
 
 ---
 

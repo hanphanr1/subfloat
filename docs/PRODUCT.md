@@ -81,14 +81,14 @@ A tray application that runs alongside browsers, video players, and games must s
 ### Principle 3 — Vietnamese-first, bilingual by design
 
 - Vietnamese is the default UI language and default translation target.
-- The bundled caption typeface (`Be Vietnam Pro`) and system chrome font (`Segoe UI Variable Text` / `Segoe UI`) are verified to cover all 134 precomposed Vietnamese uppercase and lowercase letters with every tone mark, with clean fallback for Japanese, Korean, and Chinese scripts.
+- The bundled caption typeface (`Be Vietnam Pro`) and `Segoe UI` are verified to cover all 134 precomposed Vietnamese uppercase and lowercase letters with every tone mark, with clean fallback for Japanese, Korean, and Chinese scripts.
 - Every UI string ships in both Vietnamese and English with automated parity checks — no missing keys and no untranslated English left in the Vietnamese interface.
 
 ### Principle 4 — Local-first and private by default
 
 - Once models are downloaded, default operation opens zero outbound network connections, listens on no sockets, and requires no elevation.
 - Models are never bundled in the repository; downloads happen only after the user reviews and accepts the model's licence, with streamed SHA-256 verification and resumable transfers.
-- Optional remote translation uses an **OpenAI-compatible API** only when the user configures their own endpoint and key. API keys are stored encrypted with Windows DPAPI (CurrentUser) in a separate secret store — never inside `settings.json` and never written to logs. Non-loopback endpoints require `https`, explicit one-time user consent, and display a persistent indicator in the main window and tray tooltip that text leaves the device.
+- Optional remote translation uses an **OpenAI-compatible API** only when the user configures their own endpoint and key. API keys are stored encrypted with Windows DPAPI (CurrentUser) in a separate secret store — never inside `settings.json` and never written to logs. Remote endpoints require `https` unless the host is loopback or on a private network. Any non-loopback endpoint needs one-time user consent and shows a persistent indicator in the main window and tray tooltip that text leaves the device.
 - Rolling log files never include audio or transcript text by default (opt-in bug-report toggle, off by default). Caption history is local-only, defaults to 30-day retention, and provides both a delete-all control and an off switch.
 
 ### Principle 5 — Honest numbers and transparent limits
@@ -114,9 +114,9 @@ SubFloat is neither:
 
 SubFloat intentionally refuses to become:
 
-- **A background resource hog:** Never holds multi-gigabyte model weights in RAM when captions are off, never polls in idle loops, and does not bundle multi-hundred-megabyte GPU toolkits or heavy embedded browser runtimes.
+- **A background resource hog:** Never holds multi-gigabyte model weights in RAM when captions are off, never polls in idle loops, and does not bundle multi-hundred-megabyte GPU toolkits.
 - **A cloud wrapper or telemetry collector:** No user accounts, no cloud sync, no bundled API keys, no analytics or telemetry of any kind, and no silent background update pings in v0.1.
 - **A sprawling productivity suite (out of scope for v0.1):** No meeting notes or summaries, no voice interpreting (speech output), no screen OCR, no speaker diarisation, no caption editing, and no subtitle-file playback.
 - **A fragile system hook:** No exclusive-fullscreen game injection, no administrator elevation, and no macOS/Linux desktop GUI or ARM64 build in v0.1.
-- **A restrictive-licence catalogue:** No non-commercial or territory-restricted models are shipped or listed as default catalogue entries.
+- **A restrictive-licence catalogue:** No non-commercial or territory-restricted models are offered as the default or as any catalogue entry.
 - **Noisy or vague UI copy:** No emoji in chrome or strings, no `"OK"` / `"Submit"` buttons, no colour-only status indicators, and no dead-end error dialogs without a clear fix action.
