@@ -2,7 +2,8 @@ namespace SubFloat.Audio.Windows.Process;
 
 /// <summary>
 /// Thrown when per-application process loopback capture is started on an OS build older than
-/// Windows 10 build 20348 (or on a non-Windows platform).
+/// Windows 10 version 2004 (build 19041), on a non-Windows platform, or when the Windows audio
+/// engine rejects process-loopback activation as unsupported.
 /// </summary>
 public sealed class ProcessLoopbackUnsupportedException : WindowsAudioException
 {
@@ -13,7 +14,7 @@ public sealed class ProcessLoopbackUnsupportedException : WindowsAudioException
         : base(
             WindowsAudioErrorKind.DeviceFailure,
             capability?.UnsupportedReason
-                ?? $"Per-application audio capture requires Windows 10 build {ProcessLoopbackCapabilities.MinimumSupportedBuild} or later.",
+                ?? $"Per-application audio capture requires Windows 10 version 2004 (build {ProcessLoopbackCapabilities.MinimumSupportedBuild}) or later.",
             innerException)
     {
         ArgumentNullException.ThrowIfNull(capability);

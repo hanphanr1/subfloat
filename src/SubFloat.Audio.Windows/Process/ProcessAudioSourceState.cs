@@ -12,7 +12,7 @@ public enum ProcessAudioSourceState
     /// <summary>The target process exited; remaining audio was drained and the stream ended cleanly.</summary>
     SourceEnded,
 
-    /// <summary>The host OS build does not support process loopback capture (requires Windows 10 build 20348+).</summary>
+    /// <summary>The host OS build or audio engine does not support process loopback capture (requires Windows 10 version 2004 / build 19041+).</summary>
     Unsupported,
 
     /// <summary>Capture was refused because the target process runs with elevated/protected permissions.</summary>

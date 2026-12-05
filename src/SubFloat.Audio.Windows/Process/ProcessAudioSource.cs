@@ -11,7 +11,7 @@ namespace SubFloat.Audio.Windows.Process;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Requires Windows 10 build 20348 or later. Use <see cref="ProcessLoopbackCapabilities.Current"/> or
+/// Requires Windows 10 version 2004 (build 19041) or later. Use <see cref="ProcessLoopbackCapabilities.Current"/> or
 /// <see cref="TryCreate(int, string?, TimeProvider?, WindowsAudioSourceOptions?)"/> to obtain a typed
 /// unsupported result without throwing on older OS builds.
 /// </para>
@@ -107,7 +107,11 @@ public sealed class ProcessAudioSource : IAudioSource
 
     public long SynthesizedSilenceFrames => Interlocked.Read(ref synthesizedSilenceFrames);
 
-    /// <summary>Raised outside internal locks whenever <see cref="State"/> transitions.</summary>
+    /// <summary>
+    /// Raised outside internal locks whenever <see cref="State"/> transitions. Because callbacks run
+    /// outside the state lock, concurrent transitions may arrive out of order; handlers should read
+    /// <see cref="State"/> to observe the authoritative current state.
+    /// </summary>
     public event Action<ProcessAudioSourceState>? StateChanged;
 
     /// <summary>
@@ -243,6 +247,7 @@ public sealed class ProcessAudioSource : IAudioSource
             // 3. Open and start WASAPI process loopback capture (with SynchronizationContext cleared).
             long clockOrigin = timeProvider.GetTimestamp();
             CaptureSession? session = await OpenAndStartSessionAsync(
+                capability,
                 exitMonitor,
                 wakeSignal,
                 clockOrigin,
@@ -488,6 +493,16 @@ public sealed class ProcessAudioSource : IAudioSource
                     if (stopped)
                     {
                         await DisposeActiveSessionAsync(session).ConfigureAwait(false);
+
+                        // Re-check exit synchronously after stopping in case NAudio's RecordingStopped
+                        // arrived slightly ahead of the target process handle signaling exit.
+                        if (exitMonitor.HasExited || HasPendingProcessExit())
+                        {
+                            CleanupNonBlockingResources();
+                            SetState(ProcessAudioSourceState.SourceEnded);
+                            yield break;
+                        }
+
                         if (stoppedError is not null && WindowsAudioErrorMapper.IsAccessDenied(stoppedError))
                         {
                             SetState(ProcessAudioSourceState.ElevatedTarget);
@@ -629,6 +644,7 @@ public sealed class ProcessAudioSource : IAudioSource
     internal void IncrementDroppedPackets() => Interlocked.Increment(ref droppedPackets);
 
     private async Task<CaptureSession?> OpenAndStartSessionAsync(
+        ProcessLoopbackCapability capability,
         IProcessExitMonitor exitMonitor,
         Channel<byte> wakeSignal,
         long clockOrigin,
@@ -692,6 +708,34 @@ public sealed class ProcessAudioSource : IAudioSource
             client?.Dispose();
             SetState(ProcessAudioSourceState.ElevatedTarget);
             throw CreateElevatedException(ex);
+        }
+        catch (ProcessLoopbackUnsupportedException ex)
+        {
+            session?.Dispose();
+            client?.Dispose();
+
+            if (exitMonitor.HasExited && ex.HResult == WindowsAudioErrorMapper.EInvalidArg)
+            {
+                return null;
+            }
+
+            SetState(ProcessAudioSourceState.Unsupported);
+            throw;
+        }
+        catch (Exception ex) when (ProcessLoopbackCapabilities.IsActivationUnsupported(ex))
+        {
+            session?.Dispose();
+            client?.Dispose();
+
+            if (exitMonitor.HasExited && ex.HResult == WindowsAudioErrorMapper.EInvalidArg)
+            {
+                return null;
+            }
+
+            SetState(ProcessAudioSourceState.Unsupported);
+            throw new ProcessLoopbackUnsupportedException(
+                ProcessLoopbackCapabilities.CreateRuntimeUnsupported(capability.DetectedOsVersion, ex.HResult),
+                innerException: ex);
         }
         catch (Exception ex)
         {
@@ -792,6 +836,14 @@ public sealed class ProcessAudioSource : IAudioSource
         }
 
         return targetExited || stopped;
+    }
+
+    private bool HasPendingProcessExit()
+    {
+        lock (controlGate)
+        {
+            return processExited;
+        }
     }
 
     private void OnTargetProcessExited()

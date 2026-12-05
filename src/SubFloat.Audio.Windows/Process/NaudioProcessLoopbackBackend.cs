@@ -42,7 +42,7 @@ internal sealed class NaudioProcessLoopbackBackend : IProcessLoopbackBackend, IP
                 try
                 {
                     AudioSessionManager manager = device.AudioSessionManager;
-                    // NAudio's AudioSessionManager.Dispose does not dispose SessionCollection, so dispose explicitly.
+                    // Dispose SessionCollection eagerly (idempotent with AudioSessionManager.Dispose in NAudio 3.3.0).
                     using SessionCollection sessions = manager.Sessions;
                     int count = sessions.Count;
                     for (int j = 0; j < count; j++)
@@ -61,9 +61,9 @@ internal sealed class NaudioProcessLoopbackBackend : IProcessLoopbackBackend, IP
                             string? displayName = control.DisplayName;
                             results.Add(new RawAudioSession((int)rawPid, displayName, state, isSystemSounds));
                         }
-                        catch (COMException)
+                        catch (Exception ex) when (ex is COMException or InvalidCastException or ObjectDisposedException)
                         {
-                            // A transient session vanished mid-enumeration; skip and continue.
+                            // A transient or non-standard session vanished or failed QI mid-enumeration; skip and continue.
                         }
                     }
                 }
@@ -96,9 +96,6 @@ internal sealed class NaudioProcessLoopbackBackend : IProcessLoopbackBackend, IP
         {
             using System.Diagnostics.Process process = System.Diagnostics.Process.GetProcessById(processId);
 
-            string? processName = SafeReadString(() => process.ProcessName);
-            string? windowTitle = SafeReadString(() => process.MainWindowTitle);
-
             bool accessDenied = false;
             bool isElevated = false;
             try
@@ -122,6 +119,9 @@ internal sealed class NaudioProcessLoopbackBackend : IProcessLoopbackBackend, IP
             {
                 return new ProcessMetadata(processId, Exists: false, null, null, IsElevated: false, AccessDenied: false);
             }
+
+            string? processName = SafeReadString(() => process.ProcessName);
+            string? windowTitle = SafeReadString(() => process.MainWindowTitle);
 
             if (!isElevated)
             {
@@ -244,6 +244,12 @@ internal sealed class NaudioProcessLoopbackBackend : IProcessLoopbackBackend, IP
             // recorder is deterministically disposed and any fault is observed.
             DisposeWhenCompleted(buildTask);
             throw;
+        }
+        catch (Exception ex) when (ProcessLoopbackCapabilities.IsActivationUnsupported(ex))
+        {
+            throw new ProcessLoopbackUnsupportedException(
+                ProcessLoopbackCapabilities.CreateRuntimeUnsupported(Environment.OSVersion.Version, ex.HResult),
+                innerException: ex);
         }
         catch (Exception ex) when (ex is not WindowsAudioException)
         {
@@ -427,7 +433,51 @@ internal sealed class NaudioProcessLoopbackBackend : IProcessLoopbackBackend, IP
             }
         }
 
-        public bool HasExited => Volatile.Read(ref hasExited) != 0;
+        public bool HasExited
+        {
+            get
+            {
+                if (Volatile.Read(ref hasExited) != 0)
+                {
+                    return true;
+                }
+
+                if (Volatile.Read(ref disposed) != 0)
+                {
+                    return false;
+                }
+
+                // Synchronously probe the OS kernel process handle with zero timeout so callers
+                // handling a concurrent capture-stop event observe target exit immediately even
+                // before the ThreadPool wait callback has been scheduled.
+                SafeWaitHandle handle = waitHandle.SafeWaitHandle;
+                bool addedRef = false;
+                try
+                {
+                    handle.DangerousAddRef(ref addedRef);
+                    if (!handle.IsInvalid
+                        && !handle.IsClosed
+                        && Win32Native.WaitForSingleObject(handle, 0) == Win32Native.WaitObject0)
+                    {
+                        Volatile.Write(ref hasExited, 1);
+                        return true;
+                    }
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Handle was closed concurrently during disposal.
+                }
+                finally
+                {
+                    if (addedRef)
+                    {
+                        handle.DangerousRelease();
+                    }
+                }
+
+                return Volatile.Read(ref hasExited) != 0;
+            }
+        }
 
         public event Action? ProcessExited;
 
