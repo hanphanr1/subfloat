@@ -13,6 +13,14 @@ namespace SubFloat.Core.Translation.Scheduling;
 /// Source text retained by pending requests and context is the caller's original string.
 /// The caller owns the translator. Target language and glossary apply for the scheduler's lifetime.
 /// </summary>
+/// <remarks>
+/// <see cref="ITranslator"/> implementations own output sanitisation (<see cref="OutputSanitizer"/>) and report
+/// rejected outputs via <see cref="TranslationStatus.ValidationFailed"/>, which this scheduler surfaces as
+/// <see cref="TranslationUnavailableReason.InvalidOutput"/> (along with empty or whitespace-only
+/// <see cref="TranslationStatus.Success"/> results). Callers should pass the detected source language rather than
+/// <c>"auto"</c> whenever known so <c>ja</c>/<c>zh</c> character-unit partial thresholds and same-language skipping
+/// apply accurately.
+/// </remarks>
 public sealed class TranslationScheduler : IAsyncDisposable
 {
     private const int QueueCapacity = 128;
@@ -64,9 +72,15 @@ public sealed class TranslationScheduler : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(translator);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetLanguage);
 
+        string target = targetLanguage.Trim();
+        if (string.Equals(target, "auto", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Target language cannot be 'auto'.", nameof(targetLanguage));
+        }
+
         _translator = translator;
         _capabilities = translator.Capabilities;
-        _target = targetLanguage.Trim();
+        _target = target;
         _glossary = glossary;
         _time = timeProvider ?? TimeProvider.System;
         _flights = _capabilities.Kind == TranslatorKind.Remote && _capabilities.MaxConcurrency >= 2
@@ -107,9 +121,24 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 _liveSegment = segmentId;
                 _startedWords = 0;
                 _partial = null;
+                bool cancelled = false;
+                foreach (Flight flight in _flights)
+                {
+                    if (flight.Cancellation is not null && !flight.Work.IsFinal &&
+                        flight.Work.SegmentId < _liveSegment)
+                    {
+                        CancelLocked(flight);
+                        cancelled = true;
+                    }
+                }
+
                 if (_finalCount == 0)
                 {
                     SetTimerLocked(Timeout.InfiniteTimeSpan);
+                }
+                else if (cancelled)
+                {
+                    WakeLocked();
                 }
             }
 
@@ -128,7 +157,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             _partial = new Work(segmentId, committedText, sourceLanguage, IsFinal: false);
             _pendingWords = words;
             _partialChangedAt = _time.GetTimestamp();
-            if (_finalCount == 0 && CanTranslatePartialLocked())
+            if (_finalCount == 0 && !HasInFlightFinalLocked() && CanTranslatePartialLocked())
             {
                 SetTimerLocked(Debounce);
             }
@@ -270,28 +299,60 @@ public sealed class TranslationScheduler : IAsyncDisposable
         notice = default;
         Flight? free = null;
         Flight? translatingPartial = null;
+        bool translatingFinal = false;
         foreach (Flight flight in _flights)
         {
             if (flight.Cancellation is null)
             {
                 free = flight;
             }
-            else if (!flight.Work.IsFinal)
+            else if (flight.Work.IsFinal)
+            {
+                translatingFinal = true;
+            }
+            else
             {
                 translatingPartial = flight;
             }
         }
 
-        Work work;
-        int finalIndex = -1;
-        if (_finalCount > 0 && free is not null)
+        if (_finalCount > 0)
         {
-            finalIndex = FinalIndex(_finalCount - 1);
-            work = _finals![finalIndex];
+            if (free is null)
+            {
+                SetTimerLocked(Timeout.InfiniteTimeSpan);
+                return false;
+            }
+
+            for (int offset = _finalCount - 1; offset >= 0; offset--)
+            {
+                Work candidate = _finals![FinalIndex(offset)];
+                if (TryPrepareWorkLocked(candidate, free, out launch, out notice, out bool blockedByDuplicate,
+                    out bool waitingForBackoff))
+                {
+                    SetTimerLocked(Timeout.InfiniteTimeSpan);
+                    RemoveFinalLocked(offset);
+                    return true;
+                }
+
+                if (waitingForBackoff)
+                {
+                    return false;
+                }
+
+                if (!blockedByDuplicate)
+                {
+                    break;
+                }
+            }
+
+            SetTimerLocked(Timeout.InfiniteTimeSpan);
+            return false;
         }
-        else if (_finalCount == 0 && _partial is { } pending && CanTranslatePartialLocked())
+
+        if (!translatingFinal && _partial is { } pending && CanTranslatePartialLocked())
         {
-            work = pending with { Earlier = _earlierFinal, Previous = _previousFinal };
+            Work work = pending with { Earlier = _earlierFinal, Previous = _previousFinal };
             if (WaitForDeadlineLocked(_partialChangedAt, Debounce))
             {
                 return false;
@@ -302,66 +363,108 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 CancelLocked(translatingPartial);
                 free = null;
             }
-        }
-        else
-        {
-            SetTimerLocked(Timeout.InfiniteTimeSpan);
-            return false;
-        }
 
-        if (free is null)
-        {
-            SetTimerLocked(Timeout.InfiniteTimeSpan);
-            return false;
-        }
-
-        bool sameLanguage = string.Equals(work.SourceLanguage, _target, StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(work.SourceLanguage, "auto", StringComparison.OrdinalIgnoreCase);
-        if (!sameLanguage)
-        {
-            var key = TranslationCacheKey.Create(work.Text, work.SourceLanguage, _target, _glossary);
-            if (_cache is not null && _cache.TryGet(key, out string? cached))
+            if (free is null)
             {
-                notice = new Notice(work.SegmentId, work.IsFinal, cached);
+                SetTimerLocked(Timeout.InfiniteTimeSpan);
+                return false;
             }
-            else
+
+            if (TryPrepareWorkLocked(work, free, out launch, out notice, out _, out bool waitingForBackoff))
             {
-                foreach (Flight flight in _flights)
-                {
-                    if (flight.Cancellation is not null && flight.Key == key)
-                    {
-                        // Keep the duplicate pending until the active result can populate the cache.
-                        SetTimerLocked(Timeout.InfiniteTimeSpan);
-                        return false;
-                    }
-                }
-
-                if (_failures != 0 && WaitForDeadlineLocked(_failedAt, TimeSpan.FromMilliseconds(250 << (_failures - 1))))
-                {
-                    return false;
-                }
-
-                free.Work = work;
-                free.Key = key;
-                free.Cancellation = new CancellationTokenSource();
-                free.FailureVersion = _failureVersion;
-                launch = free;
+                SetTimerLocked(Timeout.InfiniteTimeSpan);
+                _partial = null;
+                _startedWords = _pendingWords;
+                return true;
             }
+
+            if (!waitingForBackoff)
+            {
+                SetTimerLocked(Timeout.InfiniteTimeSpan);
+            }
+
+            return false;
         }
 
         SetTimerLocked(Timeout.InfiniteTimeSpan);
-        if (finalIndex >= 0)
+        return false;
+    }
+
+    private bool TryPrepareWorkLocked(Work work, Flight free, out Flight? launch, out Notice notice,
+        out bool blockedByDuplicate, out bool waitingForBackoff)
+    {
+        launch = null;
+        notice = default;
+        blockedByDuplicate = false;
+        waitingForBackoff = false;
+
+        bool sameLanguage = string.Equals(work.SourceLanguage, _target, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(work.SourceLanguage, "auto", StringComparison.OrdinalIgnoreCase);
+        if (sameLanguage)
         {
-            _finals![finalIndex] = default;
-            _finalCount--;
-        }
-        else
-        {
-            _partial = null;
-            _startedWords = _pendingWords;
+            return true;
         }
 
+        var key = TranslationCacheKey.Create(work.Text, work.SourceLanguage, _target, _glossary);
+        if (_cache is not null && _cache.TryGet(key, out string? cached))
+        {
+            notice = new Notice(work.SegmentId, work.IsFinal, cached);
+            return true;
+        }
+
+        foreach (Flight flight in _flights)
+        {
+            if (flight.Cancellation is not null && !flight.Suppressed && flight.Key == key)
+            {
+                // Keep the duplicate pending until the active result can populate the cache.
+                blockedByDuplicate = true;
+                return false;
+            }
+        }
+
+        if (_failures != 0 && WaitForDeadlineLocked(_failedAt, TimeSpan.FromMilliseconds(250 << (_failures - 1))))
+        {
+            waitingForBackoff = true;
+            return false;
+        }
+
+        free.Work = work;
+        free.Key = key;
+        free.Cancellation = new CancellationTokenSource();
+        free.FailureVersion = _failureVersion;
+        launch = free;
         return true;
+    }
+
+    private void RemoveFinalLocked(int offset)
+    {
+        if (offset == 0)
+        {
+            _finals![_oldestFinal] = default;
+            _oldestFinal = (_oldestFinal + 1) % QueueCapacity;
+            _finalCount--;
+            return;
+        }
+
+        for (int index = offset; index < _finalCount - 1; index++)
+        {
+            _finals![FinalIndex(index)] = _finals[FinalIndex(index + 1)];
+        }
+
+        _finals![FinalIndex(--_finalCount)] = default;
+    }
+
+    private bool HasInFlightFinalLocked()
+    {
+        foreach (Flight flight in _flights)
+        {
+            if (flight.Cancellation is not null && flight.Work.IsFinal)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private async Task TranslateAsync(Flight flight)
@@ -454,7 +557,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
     {
         Work work = flight.Work;
         TranslationResult? result = flight.Result;
-        if (result is { IsSuccess: true })
+        if (result is { IsSuccess: true } && !string.IsNullOrWhiteSpace(result.Text))
         {
             if (work.IsFinal && flight.FailureVersion == _failureVersion)
             {
