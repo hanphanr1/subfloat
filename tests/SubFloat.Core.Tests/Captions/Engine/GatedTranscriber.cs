@@ -9,9 +9,10 @@ internal sealed class GatedTranscriber : ITranscriber, IDisposable
     private readonly CancellationTokenSource cleanup = new();
     private int activeCalls;
     private int callCount;
+    private int overlap;
 
     public int CallCount => Volatile.Read(ref callCount);
-    public bool Overlapped { get; private set; }
+    public bool Overlapped => Volatile.Read(ref overlap) > 0;
 
     public Task<Request> NextAsync() => EngineTimeProvider.ReadAsync(requests.Reader);
 
@@ -20,7 +21,7 @@ internal sealed class GatedTranscriber : ITranscriber, IDisposable
     {
         if (Interlocked.Increment(ref activeCalls) > 1)
         {
-            Overlapped = true;
+            Volatile.Write(ref overlap, 1);
         }
 
         Interlocked.Increment(ref callCount);

@@ -212,6 +212,33 @@ public sealed class CaptionEngineTests
     }
 
     [Fact]
+    public async Task Fault_while_cancelling_an_ending_partial_reports_error_and_preserves_the_next_segment()
+    {
+        using var decoder = new GatedTranscriber();
+        await using var fixture = new Fixture(decoder);
+        await fixture.NextStateAsync();
+        fixture.Start(1);
+        fixture.Chunk(1, 0, 9_600);
+        var partial = await decoder.NextAsync();
+        fixture.End(1, 0, 9_600);
+        await partial.Cancelled.Task.WaitAsync(TestTimeout, TestContext.Current.CancellationToken);
+
+        fixture.Start(2, 9_600);
+        fixture.Chunk(2, 9_600, 320);
+        fixture.End(2, 9_600, 9_920);
+        var error = new InvalidOperationException("decoder failed during cancellation");
+        partial.Fail(error);
+
+        var next = await decoder.NextAsync();
+        Assert.Equal(320, next.Samples.Length);
+        Assert.Equal(new CaptionEngineStateChange(CaptionEngineState.Error, 1, error), await fixture.NextStateAsync());
+        Assert.Equal(CaptionEngineState.Listening, (await fixture.NextStateAsync()).State);
+        next.Complete("recovered");
+        Assert.Equal(2, (await fixture.NextFinalAsync()).SegmentId);
+        Assert.Equal([(2, "final")], fixture.CaptionOrder.ToArray());
+    }
+
+    [Fact]
     public async Task Stop_cancels_and_drains_a_decode_before_restarted_input_is_processed()
     {
         using var decoder = new GatedTranscriber();
@@ -386,7 +413,7 @@ public sealed class CaptionEngineTests
     private static Task RunOnThread(Action action)
     {
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        new Thread(() =>
+        var thread = new Thread(() =>
         {
             try
             {
@@ -397,7 +424,11 @@ public sealed class CaptionEngineTests
             {
                 completion.SetException(error);
             }
-        }) { IsBackground = true }.Start();
+        })
+        {
+            IsBackground = true,
+        };
+        thread.Start();
         return completion.Task;
     }
 
