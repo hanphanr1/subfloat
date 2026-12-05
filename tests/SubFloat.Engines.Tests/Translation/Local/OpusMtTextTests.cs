@@ -1,0 +1,103 @@
+using System.Text;
+using SubFloat.Engines.Translation.Local;
+using Xunit;
+
+namespace SubFloat.Engines.Tests.Translation.Local;
+
+public sealed class OpusMtTextTests
+{
+    [Fact]
+    public void Normalize_collapses_whitespace_and_strips_nul_and_controls()
+    {
+        Assert.Equal("Hello world again", OpusMtText.Normalize("  Hello\0 \t world\r\n\u0007again  "));
+    }
+
+    [Fact]
+    public void Normalize_composes_to_nfc()
+    {
+        string decomposed = "Vie\u0302\u0323t";
+        Assert.Equal("Việt", OpusMtText.Normalize(decomposed));
+    }
+
+    [Fact]
+    public void Normalize_of_whitespace_only_is_empty()
+    {
+        Assert.Equal(string.Empty, OpusMtText.Normalize(" \0\t\r\n "));
+    }
+
+    [Fact]
+    public void Segment_keeps_short_input_as_one_segment()
+    {
+        Assert.Equal(["Hello there. How are you?"], OpusMtText.Segment("Hello there. How are you?", maxSegmentChars: 400, maxSegments: 32));
+    }
+
+    [Fact]
+    public void Segment_splits_at_sentence_ends_when_text_exceeds_the_segment_limit()
+    {
+        string text = "The first sentence is here. The second one follows! Is this the third?";
+        IReadOnlyList<string> segments = OpusMtText.Segment(text, maxSegmentChars: 30, maxSegments: 32);
+        Assert.Equal(["The first sentence is here.", "The second one follows!", "Is this the third?"], segments);
+    }
+
+    [Fact]
+    public void Segment_splits_cjk_sentences_without_spaces()
+    {
+        IReadOnlyList<string> segments = OpusMtText.Segment("今日は晴れです。明日は雨です。", maxSegmentChars: 8, maxSegments: 32);
+        Assert.Equal(["今日は晴れです。", "明日は雨です。"], segments);
+    }
+
+    [Fact]
+    public void Segment_splits_overlong_sentences_at_whitespace_within_the_limit()
+    {
+        string sentence = string.Join(' ', Enumerable.Repeat("word", 50));
+        IReadOnlyList<string> segments = OpusMtText.Segment(sentence, maxSegmentChars: 40, maxSegments: 32);
+        Assert.All(segments, s => Assert.InRange(s.Length, 1, 40));
+        Assert.Equal(sentence, string.Join(' ', segments));
+    }
+
+    [Fact]
+    public void Segment_never_splits_a_surrogate_pair()
+    {
+        string text = string.Concat(Enumerable.Repeat("😀", 30));
+        IReadOnlyList<string> segments = OpusMtText.Segment(text, maxSegmentChars: 7, maxSegments: 64);
+        Assert.All(segments, s =>
+        {
+            Assert.False(char.IsLowSurrogate(s[0]));
+            Assert.False(char.IsHighSurrogate(s[^1]));
+            Assert.True(s.Length <= 7);
+        });
+        Assert.Equal(text, string.Concat(segments));
+    }
+
+    [Fact]
+    public void Segment_merges_many_short_sentences_to_stay_within_the_segment_count()
+    {
+        string text = string.Join(' ', Enumerable.Range(0, 200).Select(i => $"Go {i}."));
+        IReadOnlyList<string> segments = OpusMtText.Segment(text, maxSegmentChars: 100, maxSegments: 32);
+        Assert.InRange(segments.Count, 1, 32);
+        Assert.All(segments, s => Assert.InRange(s.Length, 1, 100));
+        Assert.Equal(text, string.Join(' ', segments));
+    }
+
+    [Fact]
+    public void Join_uses_spaces_for_latin_targets()
+    {
+        Assert.Equal("Xin chào. Tạm biệt.", OpusMtText.Join(["Xin chào.", " ", "Tạm biệt."], "vi"));
+    }
+
+    [Fact]
+    public void Utf8_packing_round_trips_mixed_scripts()
+    {
+        string[] lines = ["Tiếng Việt có dấu", "日本語の文", "한국어 문장", "emoji 😀 ok", string.Empty];
+        byte[] packed = OpusMtText.PackUtf8(lines, out int length);
+        Assert.Equal(lines.Sum(l => Encoding.UTF8.GetByteCount(l) + 1), length);
+        Assert.Equal(lines, OpusMtText.UnpackUtf8(packed, length, lines.Length));
+    }
+
+    [Fact]
+    public void Unpack_rejects_missing_terminators()
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes("abc");
+        Assert.Throws<OpusMtException>(() => OpusMtText.UnpackUtf8(bytes, bytes.Length, 1));
+    }
+}

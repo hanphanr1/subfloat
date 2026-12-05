@@ -1,0 +1,514 @@
+using System.Collections.Concurrent;
+using SubFloat.Core.Translation.Primitives;
+using SubFloat.Engines.Translation.Local;
+using Xunit;
+
+namespace SubFloat.Engines.Tests.Translation.Local;
+
+public sealed class OpusMtTranslatorTests : IDisposable
+{
+    private const string TranscriptCanary = "CONFIDENTIAL_TRANSCRIPT_PHRASE_42";
+
+    private readonly FakePackRoot _packs = FakePackRoot.All();
+    private readonly FakeOpusMtNative _native = new();
+    private readonly ConcurrentQueue<OpusMtLogEntry> _logs = new();
+
+    public void Dispose() => _packs.Dispose();
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private OpusMtTranslator Create(int intraThreads = 2, int maxSourceChars = OpusMtTranslatorOptions.DefaultMaxSourceChars, Func<IOpusMtNative>? factory = null) =>
+        new(
+            new OpusMtTranslatorOptions(_packs.Root, intraThreads: intraThreads, maxSourceChars: maxSourceChars, log: _logs.Enqueue),
+            factory ?? (() => _native));
+
+    private static TranslationRequest Request(string text, string source = "en", string target = "vi") => new(text, source, target);
+
+    [Fact]
+    public void Capabilities_are_local_with_concurrency_one_and_partials_allowed()
+    {
+        using OpusMtTranslator translator = Create();
+        Assert.Equal(TranslatorKind.Local, translator.Capabilities.Kind);
+        Assert.Equal(1, translator.Capabilities.MaxConcurrency);
+        Assert.True(translator.Capabilities.CanAffordPartials);
+    }
+
+    [Fact]
+    public void Construction_loads_nothing()
+    {
+        int created = 0;
+        using OpusMtTranslator translator = Create(factory: () =>
+        {
+            created++;
+            return _native;
+        });
+
+        Assert.Equal(0, created);
+        Assert.Empty(translator.LoadedPackIds);
+    }
+
+    [Fact]
+    public async Task Direct_translation_loads_only_the_needed_pack_with_lc50_settings()
+    {
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult result = await translator.TranslateAsync(Request("Hello world."), Ct);
+
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal(FakeOpusMtNative.Mangle("Hello world."), result.Text);
+        Assert.Equal(["opus-mt-en-vi"], translator.LoadedPackIds);
+        Assert.Equal([Path.Combine(_packs.Root, "opus-mt-en-vi")], _native.LoadedDirectories);
+
+        OpusMtNativeLoadOptions load = _native.LastLoadOptions!.Value;
+        Assert.Equal(2, load.IntraThreads);
+        Assert.Equal(1, load.InterThreads);
+        OpusMtNativeTranslateOptions decode = _native.LastTranslateOptions!.Value;
+        Assert.Equal(1, decode.BeamSize);
+        Assert.Equal(3, decode.NoRepeatNgramSize);
+        Assert.Equal(1.2f, decode.RepetitionPenalty);
+        Assert.InRange(decode.MaxDecodingLength, 16, 512);
+    }
+
+    [Fact]
+    public async Task Intra_threads_are_configurable()
+    {
+        using OpusMtTranslator translator = Create(intraThreads: 3);
+        await translator.TranslateAsync(Request("Hello."), Ct);
+        Assert.Equal(3, _native.LastLoadOptions!.Value.IntraThreads);
+    }
+
+    [Fact]
+    public async Task Pivot_feeds_the_english_leg_into_english_to_vietnamese()
+    {
+        _native.Transform = static (pack, line) => pack == "opus-mt-ja-en" ? "Good morning." : "Chào buổi sáng.";
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult result = await translator.TranslateAsync(Request("おはようございます。", "ja", "vi"), Ct);
+
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal("Chào buổi sáng.", result.Text);
+        Assert.Equal(["opus-mt-ja-en", "opus-mt-en-vi"], translator.LoadedPackIds);
+        var batches = _native.Batches.ToArray();
+        Assert.Equal(2, batches.Length);
+        Assert.Equal("opus-mt-ja-en", batches[0].Pack);
+        Assert.Equal(["おはようございます。"], batches[0].Lines);
+        Assert.Equal("opus-mt-en-vi", batches[1].Pack);
+        Assert.Equal(["Good morning."], batches[1].Lines);
+    }
+
+    [Fact]
+    public async Task Changing_route_releases_packs_that_are_no_longer_needed()
+    {
+        _native.Transform = static (pack, line) => pack == "opus-mt-ja-en" ? "Hello there." : "Xin chào bạn.";
+        using OpusMtTranslator translator = Create();
+
+        await translator.TranslateAsync(Request("こんにちは。", "ja", "vi"), Ct);
+        await translator.TranslateAsync(Request("Hello there.", "en", "vi"), Ct);
+
+        Assert.Equal(["opus-mt-en-vi"], translator.LoadedPackIds);
+        Assert.Equal(["opus-mt-ja-en"], _native.UnloadedDirectories);
+        Assert.Equal(1, _native.LiveModels);
+        Assert.Equal(2, _native.LoadedDirectories.Count);
+    }
+
+    [Fact]
+    public async Task Same_language_is_skipped_without_loading()
+    {
+        using OpusMtTranslator translator = Create();
+        TranslationResult result = await translator.TranslateAsync(Request("Hello.", "en", "EN"), Ct);
+        Assert.Equal(TranslationStatus.SkippedSameLanguage, result.Status);
+        Assert.Empty(_native.LoadedDirectories);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   \t\r\n")]
+    [InlineData("\0\0")]
+    public async Task Empty_input_fails_validation_without_native_calls(string text)
+    {
+        using OpusMtTranslator translator = Create();
+        TranslationResult result = await translator.TranslateAsync(Request(text), Ct);
+        Assert.Equal(TranslationStatus.ValidationFailed, result.Status);
+        Assert.Equal(0, _native.TranslateCalls);
+        Assert.Empty(_native.LoadedDirectories);
+    }
+
+    [Fact]
+    public async Task Unsupported_pair_is_unavailable_without_loading()
+    {
+        using OpusMtTranslator translator = Create();
+        TranslationResult result = await translator.TranslateAsync(Request("Hello.", "en", "ja"), Ct);
+        Assert.Equal(TranslationStatus.Unavailable, result.Status);
+        Assert.Contains("en->ja", result.Reason);
+        Assert.Empty(_native.LoadedDirectories);
+    }
+
+    [Fact]
+    public async Task Missing_pack_is_unavailable_and_names_the_pack()
+    {
+        Directory.Delete(Path.Combine(_packs.Root, "opus-mt-ko-en"), recursive: true);
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult result = await translator.TranslateAsync(Request("안녕하세요 " + TranscriptCanary, "ko", "vi"), Ct);
+
+        Assert.Equal(TranslationStatus.Unavailable, result.Status);
+        Assert.Contains("opus-mt-ko-en", result.Reason);
+        Assert.DoesNotContain(TranscriptCanary, result.Reason);
+        Assert.Empty(_native.LoadedDirectories);
+    }
+
+    [Fact]
+    public async Task Pack_without_model_file_is_unavailable()
+    {
+        File.Delete(Path.Combine(_packs.Root, "opus-mt-en-vi", "model.bin"));
+        using OpusMtTranslator translator = Create();
+        TranslationResult result = await translator.TranslateAsync(Request("Hello."), Ct);
+        Assert.Equal(TranslationStatus.Unavailable, result.Status);
+        Assert.Contains("opus-mt-en-vi", result.Reason);
+    }
+
+    [Fact]
+    public async Task Missing_native_library_is_unavailable_and_retried_later()
+    {
+        int attempts = 0;
+        using OpusMtTranslator translator = Create(factory: () =>
+        {
+            if (++attempts == 1)
+            {
+                throw new OpusMtException(OpusMtErrorKind.NativeLibraryUnavailable, "Local translation engine is not installed.");
+            }
+
+            return _native;
+        });
+
+        TranslationResult first = await translator.TranslateAsync(Request("Hello."), Ct);
+        TranslationResult second = await translator.TranslateAsync(Request("Hello."), Ct);
+
+        Assert.Equal(TranslationStatus.Unavailable, first.Status);
+        Assert.Contains("not installed", first.Reason);
+        Assert.True(second.IsSuccess);
+    }
+
+    [Fact]
+    public async Task Abi_version_mismatch_is_unavailable()
+    {
+        _native.AbiVersionValue = 99;
+        using OpusMtTranslator translator = Create();
+        TranslationResult result = await translator.TranslateAsync(Request("Hello."), Ct);
+        Assert.Equal(TranslationStatus.Unavailable, result.Status);
+        Assert.Contains("version", result.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(_native.LoadedDirectories);
+    }
+
+    [Theory]
+    [InlineData(2, "unsupported model spec", OpusMtErrorKind.LoadFailed)]
+    [InlineData(6, "out of memory while loading the model", OpusMtErrorKind.OutOfMemory)]
+    [InlineData(7, "unknown native error while loading the model", OpusMtErrorKind.Internal)]
+    [InlineData(42, "", OpusMtErrorKind.Internal)]
+    public async Task Native_load_errors_map_to_typed_unavailable_results(int status, string message, OpusMtErrorKind kind)
+    {
+        _native.LoadFailure = _ => (status, message);
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult result = await translator.TranslateAsync(Request("Hello."), Ct);
+
+        Assert.Equal(TranslationStatus.Unavailable, result.Status);
+        Assert.Contains(kind.ToString(), result.Reason);
+        if (message.Length > 0)
+        {
+            Assert.Contains(message, result.Reason);
+        }
+
+        Assert.Empty(translator.LoadedPackIds);
+        Assert.Contains(_logs, e => e.EventName == "load.failed" && e.Message.Contains(kind.ToString(), StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(1, OpusMtErrorKind.InvalidArgument)]
+    [InlineData(3, OpusMtErrorKind.TranslateFailed)]
+    [InlineData(6, OpusMtErrorKind.OutOfMemory)]
+    [InlineData(7, OpusMtErrorKind.Internal)]
+    [InlineData(-1, OpusMtErrorKind.Internal)]
+    public async Task Native_translate_errors_are_unavailable_and_the_next_call_recovers(int status, OpusMtErrorKind kind)
+    {
+        _native.TranslateFailures.Enqueue((status, "native translation failed"));
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult failed = await translator.TranslateAsync(Request("Hello " + TranscriptCanary), Ct);
+        TranslationResult recovered = await translator.TranslateAsync(Request("Hello again."), Ct);
+
+        Assert.Equal(TranslationStatus.Unavailable, failed.Status);
+        Assert.Contains(kind.ToString(), failed.Reason);
+        Assert.DoesNotContain(TranscriptCanary, failed.Reason);
+        Assert.True(recovered.IsSuccess);
+        Assert.Single(_native.LoadedDirectories);
+    }
+
+    [Fact]
+    public async Task Buffer_too_small_is_retried_with_the_reported_size()
+    {
+        _native.BufferTooSmallOnce = 1;
+        using OpusMtTranslator translator = Create();
+        TranslationResult result = await translator.TranslateAsync(Request("Hello."), Ct);
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal(2, _native.TranslateCalls);
+    }
+
+    [Fact]
+    public async Task Repeated_buffer_too_small_is_unavailable_instead_of_looping()
+    {
+        _native.BufferTooSmallOnce = 10;
+        using OpusMtTranslator translator = Create();
+        TranslationResult result = await translator.TranslateAsync(Request("Hello."), Ct);
+        Assert.Equal(TranslationStatus.Unavailable, result.Status);
+        Assert.Equal(2, _native.TranslateCalls);
+    }
+
+    [Theory]
+    [InlineData("Chào bạn, hôm nay trời đẹp quá!", "vi", "en")]
+    [InlineData("今日は良い天気です。", "ja", "en")]
+    [InlineData("오늘 날씨가 좋네요.", "ko", "en")]
+    [InlineData("今天天气很好。", "zh", "en")]
+    [InlineData("Party time 😀🎉 with friends", "en", "vi")]
+    public async Task Utf8_text_round_trips_through_the_native_boundary(string text, string source, string target)
+    {
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult result = await translator.TranslateAsync(Request(text, source, target), Ct);
+
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal(text, _native.Batches.First().Lines.Single());
+        Assert.Equal(FakeOpusMtNative.Mangle(text), result.Text);
+    }
+
+    [Fact]
+    public async Task Embedded_nul_does_not_split_the_batch()
+    {
+        using OpusMtTranslator translator = Create();
+        TranslationResult result = await translator.TranslateAsync(Request("Hello\0world."), Ct);
+        Assert.True(result.IsSuccess);
+        Assert.Equal(["Hello world."], _native.Batches.Single().Lines);
+    }
+
+    [Fact]
+    public async Task Long_input_is_segmented_into_bounded_batches_and_rejoined()
+    {
+        string sentence = "This sentence is part of a long monologue that keeps going.";
+        string text = string.Join(' ', Enumerable.Repeat(sentence, 30));
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult result = await translator.TranslateAsync(Request(text), Ct);
+
+        Assert.True(result.IsSuccess, result.ToString());
+        string[] lines = _native.Batches.SelectMany(b => b.Lines).ToArray();
+        Assert.True(lines.Length > 1);
+        Assert.All(lines, l => Assert.InRange(l.Length, 1, OpusMtTranslatorOptions.DefaultMaxSegmentChars));
+        Assert.All(_native.Batches, b => Assert.InRange(b.Lines.Length, 1, OpusMtTranslatorOptions.MaxBatchSize));
+        Assert.Equal(string.Join(' ', lines.Select(l => FakeOpusMtNative.Mangle(l))), result.Text);
+    }
+
+    [Fact]
+    public async Task Input_over_the_source_limit_fails_validation_without_native_calls()
+    {
+        using OpusMtTranslator translator = Create(maxSourceChars: 100);
+        TranslationResult result = await translator.TranslateAsync(Request(new string('a', 101)), Ct);
+        Assert.Equal(TranslationStatus.ValidationFailed, result.Status);
+        Assert.Equal(0, _native.TranslateCalls);
+    }
+
+    [Fact]
+    public async Task Output_echoing_the_source_fails_sanitiser_validation()
+    {
+        _native.Transform = static (_, line) => line;
+        using OpusMtTranslator translator = Create();
+        TranslationResult result = await translator.TranslateAsync(Request("Please check your microphone level."), Ct);
+        Assert.Equal(TranslationStatus.ValidationFailed, result.Status);
+    }
+
+    [Fact]
+    public async Task Cancelled_token_throws_before_any_work()
+    {
+        using OpusMtTranslator translator = Create();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await translator.TranslateAsync(Request("Hello."), cts.Token));
+        Assert.Empty(_native.LoadedDirectories);
+    }
+
+    [Fact]
+    public async Task Cancellation_mid_translation_raises_the_native_flag_and_the_translator_stays_usable()
+    {
+        _native.BlockUntilCancelled = true;
+        _native.TranslateEntered = new SemaphoreSlim(0);
+        using OpusMtTranslator translator = Create();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        ValueTask<TranslationResult> pending = translator.TranslateAsync(Request("Hello " + TranscriptCanary), cts.Token);
+        Assert.True(await _native.TranslateEntered.WaitAsync(TimeSpan.FromSeconds(10), Ct));
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await pending);
+        Assert.InRange(stopwatch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(5));
+
+        _native.BlockUntilCancelled = false;
+        TranslationResult next = await translator.TranslateAsync(Request("Hello again."), Ct);
+        Assert.True(next.IsSuccess);
+        Assert.DoesNotContain(_logs, e => e.Message.Contains(TranscriptCanary, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Concurrent_calls_are_serialised_and_all_complete()
+    {
+        _native.TranslateDelay = TimeSpan.FromMilliseconds(5);
+        using OpusMtTranslator translator = Create();
+
+        Task<TranslationResult>[] calls = Enumerable.Range(0, 12)
+            .Select(i => translator.TranslateAsync(Request($"Line number {i}."), Ct).AsTask())
+            .ToArray();
+        TranslationResult[] results = await Task.WhenAll(calls).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.All(results, r => Assert.True(r.IsSuccess));
+        Assert.Equal(1, _native.MaxConcurrentTranslations);
+        Assert.Single(_native.LoadedDirectories);
+        for (int i = 0; i < results.Length; i++)
+        {
+            Assert.Equal(FakeOpusMtNative.Mangle($"Line number {i}."), results[i].Text);
+        }
+    }
+
+    [Fact]
+    public async Task Load_and_unload_are_on_demand_and_idempotent()
+    {
+        using OpusMtTranslator translator = Create();
+
+        await translator.LoadAsync("ja", "vi", Ct);
+        Assert.Equal(["opus-mt-ja-en", "opus-mt-en-vi"], translator.LoadedPackIds);
+        await translator.LoadAsync("ja", "vi", Ct);
+        Assert.Equal(2, _native.LoadedDirectories.Count);
+
+        await translator.UnloadAsync(Ct);
+        await translator.UnloadAsync(Ct);
+        Assert.Empty(translator.LoadedPackIds);
+        Assert.Equal(0, _native.LiveModels);
+        Assert.Equal(2, _native.UnloadedDirectories.Count);
+
+        TranslationResult again = await translator.TranslateAsync(Request("Hello."), Ct);
+        Assert.True(again.IsSuccess);
+        Assert.Equal(["opus-mt-en-vi"], translator.LoadedPackIds);
+    }
+
+    [Fact]
+    public async Task Load_of_an_unsupported_pair_throws_a_typed_error()
+    {
+        using OpusMtTranslator translator = Create();
+        var ex = await Assert.ThrowsAsync<OpusMtException>(async () => await translator.LoadAsync("en", "ja", Ct));
+        Assert.Equal(OpusMtErrorKind.UnsupportedLanguagePair, ex.Kind);
+    }
+
+    [Fact]
+    public async Task Unload_during_translation_cancels_it_and_releases_native_memory()
+    {
+        _native.BlockUntilCancelled = true;
+        _native.TranslateEntered = new SemaphoreSlim(0);
+        using OpusMtTranslator translator = Create();
+
+        ValueTask<TranslationResult> pending = translator.TranslateAsync(Request("Hello."), Ct);
+        Assert.True(await _native.TranslateEntered.WaitAsync(TimeSpan.FromSeconds(10), Ct));
+        await translator.UnloadAsync(Ct).AsTask().WaitAsync(TimeSpan.FromSeconds(10), Ct);
+
+        TranslationResult result = await pending;
+        Assert.Equal(TranslationStatus.Unavailable, result.Status);
+        Assert.Equal(0, _native.LiveModels);
+        Assert.Empty(translator.LoadedPackIds);
+    }
+
+    [Fact]
+    public async Task Dispose_is_idempotent_releases_models_and_rejects_new_calls()
+    {
+        OpusMtTranslator translator = Create();
+        await translator.TranslateAsync(Request("Hello."), Ct);
+
+        translator.Dispose();
+        translator.Dispose();
+        await translator.DisposeAsync();
+
+        Assert.Equal(0, _native.LiveModels);
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await translator.TranslateAsync(Request("Hello."), Ct));
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await translator.LoadAsync("en", "vi", Ct));
+    }
+
+    [Fact]
+    public async Task Dispose_during_translation_does_not_deadlock_and_frees_the_model()
+    {
+        _native.BlockUntilCancelled = true;
+        _native.TranslateEntered = new SemaphoreSlim(0);
+        OpusMtTranslator translator = Create();
+
+        ValueTask<TranslationResult> pending = translator.TranslateAsync(Request("Hello."), Ct);
+        Assert.True(await _native.TranslateEntered.WaitAsync(TimeSpan.FromSeconds(10), Ct));
+        await translator.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10), Ct);
+
+        await Assert.ThrowsAnyAsync<Exception>(async () => await pending);
+        Assert.Equal(0, _native.LiveModels);
+    }
+
+    [Fact]
+    public async Task Logs_results_and_strings_never_contain_transcript_text()
+    {
+        _native.Transform = static (_, line) => "Xin chào " + line.Length;
+        using OpusMtTranslator translator = Create();
+        TranslationRequest request = Request("Hello " + TranscriptCanary + ".");
+
+        TranslationResult ok = await translator.TranslateAsync(request, Ct);
+        _native.TranslateFailures.Enqueue((3, "native translation failed"));
+        TranslationResult failed = await translator.TranslateAsync(request, Ct);
+        await translator.UnloadAsync(Ct);
+
+        Assert.True(ok.IsSuccess);
+        Assert.Equal(TranslationStatus.Unavailable, failed.Status);
+        Assert.NotEmpty(_logs);
+        Assert.All(_logs, e => Assert.DoesNotContain(TranscriptCanary, e.ToString(), StringComparison.Ordinal));
+        Assert.DoesNotContain(TranscriptCanary, translator.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(TranscriptCanary, failed.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Throwing_log_sink_never_breaks_translation()
+    {
+        using var translator = new OpusMtTranslator(
+            new OpusMtTranslatorOptions(_packs.Root, log: _ => throw new InvalidOperationException("sink")),
+            () => _native);
+        TranslationResult result = await translator.TranslateAsync(Request("Hello."), Ct);
+        Assert.True(result.IsSuccess);
+    }
+
+    [Theory]
+    [InlineData(0, 1, 3, 1.2f)]
+    [InlineData(17, 1, 3, 1.2f)]
+    [InlineData(2, 0, 3, 1.2f)]
+    [InlineData(2, 9, 3, 1.2f)]
+    [InlineData(2, 1, -1, 1.2f)]
+    [InlineData(2, 1, 3, 0.5f)]
+    [InlineData(2, 1, 3, float.NaN)]
+    public void Options_reject_out_of_range_values(int intraThreads, int beamSize, int noRepeatNgramSize, float repetitionPenalty)
+    {
+        Assert.ThrowsAny<ArgumentException>(() => new OpusMtTranslatorOptions(
+            "packs",
+            intraThreads: intraThreads,
+            beamSize: beamSize,
+            noRepeatNgramSize: noRepeatNgramSize,
+            repetitionPenalty: repetitionPenalty));
+    }
+
+    [Fact]
+    public void Options_defaults_match_the_light_profile()
+    {
+        var options = new OpusMtTranslatorOptions("packs");
+        Assert.Equal(2, options.IntraThreads);
+        Assert.Equal(1, OpusMtTranslatorOptions.InterThreads);
+        Assert.Equal(1, options.BeamSize);
+        Assert.Equal(3, options.NoRepeatNgramSize);
+        Assert.Equal(1.2f, options.RepetitionPenalty);
+    }
+}
