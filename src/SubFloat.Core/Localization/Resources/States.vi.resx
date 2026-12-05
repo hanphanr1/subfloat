@@ -1,0 +1,201 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="Status_Off" xml:space="preserve">
+    <value>Phụ đề đang tắt</value>
+  </data>
+  <data name="Status_SetupRequired" xml:space="preserve">
+    <value>Cần cài đặt</value>
+  </data>
+  <data name="Status_Downloading" xml:space="preserve">
+    <value>Đang tải mô hình</value>
+  </data>
+  <data name="Status_Loading" xml:space="preserve">
+    <value>Đang nạp mô hình</value>
+  </data>
+  <data name="Status_Listening" xml:space="preserve">
+    <value>Đang nghe</value>
+  </data>
+  <data name="Status_Silence" xml:space="preserve">
+    <value>Đang chờ tiếng nói</value>
+  </data>
+  <data name="Status_Paused" xml:space="preserve">
+    <value>Đã tạm dừng</value>
+  </data>
+  <data name="Status_Slow" xml:space="preserve">
+    <value>Đang chạy chậm</value>
+  </data>
+  <data name="Status_Error" xml:space="preserve">
+    <value>Phụ đề đã dừng</value>
+  </data>
+  <data name="Pill_Loading" xml:space="preserve">
+    <value>Đang nạp mô hình…</value>
+  </data>
+  <data name="Pill_Silence" xml:space="preserve">
+    <value>Đang nghe…</value>
+  </data>
+  <data name="Pill_Paused" xml:space="preserve">
+    <value>Đã tạm dừng</value>
+  </data>
+  <data name="Badge_SourceOnly" xml:space="preserve">
+    <value>Chỉ phụ đề gốc</value>
+  </data>
+  <data name="Download_Verifying" xml:space="preserve">
+    <value>Đang kiểm tra tệp…</value>
+  </data>
+  <data name="Issue_ModelMissing_Title" xml:space="preserve">
+    <value>Chưa có mô hình nhận dạng giọng nói</value>
+  </data>
+  <data name="Issue_ModelMissing_Detail" xml:space="preserve">
+    <value>SubFloat cần tải mô hình một lần để tạo phụ đề ngay trên máy này.</value>
+  </data>
+  <data name="Issue_ModelCorrupt_Title" xml:space="preserve">
+    <value>Tệp mô hình bị hỏng</value>
+  </data>
+  <data name="Issue_ModelCorrupt_Detail" xml:space="preserve">
+    <value>Tệp sai kích thước hoặc không nạp được. Tải lại sẽ thay bằng một bản mới.</value>
+  </data>
+  <data name="Issue_ModelLoadFailed_Title" xml:space="preserve">
+    <value>Không nạp được mô hình</value>
+  </data>
+  <data name="Issue_ModelLoadFailed_Detail" xml:space="preserve">
+    <value>Máy có thể đang thiếu bộ nhớ. Hãy đóng bớt ứng dụng rồi thử lại.</value>
+  </data>
+  <data name="Issue_DownloadFailed_Title" xml:space="preserve">
+    <value>Tải mô hình bị gián đoạn</value>
+  </data>
+  <data name="Issue_DownloadFailed_Detail" xml:space="preserve">
+    <value>Kết nối bị ngắt hoặc tệp tải về không khớp. Phần đã tải vẫn được giữ lại.</value>
+  </data>
+  <data name="Issue_DiskFull_Title" xml:space="preserve">
+    <value>Ổ đĩa không đủ chỗ trống</value>
+  </data>
+  <data name="Issue_DiskFull_Detail" xml:space="preserve">
+    <value>Hãy giải phóng bớt dung lượng rồi tải lại. Phần đã tải vẫn được giữ lại.</value>
+  </data>
+  <data name="Issue_AudioDeviceLost_Title" xml:space="preserve">
+    <value>Không tìm thấy thiết bị âm thanh</value>
+  </data>
+  <data name="Issue_AudioDeviceLost_Detail" xml:space="preserve">
+    <value>Thiết bị đã bị rút ra hoặc bị tắt. Hãy chọn nguồn âm thanh khác.</value>
+  </data>
+  <data name="Issue_AudioAccessDenied_Title" xml:space="preserve">
+    <value>Windows đang chặn micrô</value>
+  </data>
+  <data name="Issue_AudioAccessDenied_Detail" xml:space="preserve">
+    <value>Hãy cho phép ứng dụng dùng micrô trong phần quyền riêng tư của Windows.</value>
+  </data>
+  <data name="Issue_AppCaptureUnsupported_Title" xml:space="preserve">
+    <value>Không thể nghe riêng một ứng dụng</value>
+  </data>
+  <data name="Issue_AppCaptureUnsupported_Detail" xml:space="preserve">
+    <value>Tính năng này cần Windows 10 bản 2004 trở lên. Hãy dùng âm thanh hệ thống.</value>
+  </data>
+  <data name="Issue_AppCaptureBlocked_Title" xml:space="preserve">
+    <value>Ứng dụng này đang chạy với quyền quản trị</value>
+  </data>
+  <data name="Issue_AppCaptureBlocked_Detail" xml:space="preserve">
+    <value>SubFloat không nghe được âm thanh của nó. Hãy chọn âm thanh hệ thống hoặc ứng dụng khác.</value>
+  </data>
+  <data name="Issue_SourceEnded_Title" xml:space="preserve">
+    <value>Nguồn âm thanh đã kết thúc</value>
+  </data>
+  <data name="Issue_SourceEnded_Detail" xml:space="preserve">
+    <value>Ứng dụng đã đóng hoặc tệp đã phát hết. Hãy chọn nguồn khác để tiếp tục.</value>
+  </data>
+  <data name="Issue_FileUnreadable_Title" xml:space="preserve">
+    <value>Không đọc được tệp âm thanh</value>
+  </data>
+  <data name="Issue_FileUnreadable_Detail" xml:space="preserve">
+    <value>Tệp bị thiếu, bị hỏng hoặc không phải tệp WAV được hỗ trợ.</value>
+  </data>
+  <data name="Issue_TranscriptionFailed_Title" xml:space="preserve">
+    <value>Một đoạn lời nói chưa được nhận dạng</value>
+  </data>
+  <data name="Issue_TranscriptionFailed_Detail" xml:space="preserve">
+    <value>Phụ đề sẽ tiếp tục ở câu sau. Nếu lỗi lặp lại, hãy khởi động lại phụ đề.</value>
+  </data>
+  <data name="Issue_HistoryUnavailable_Title" xml:space="preserve">
+    <value>Không lưu được lịch sử</value>
+  </data>
+  <data name="Issue_HistoryUnavailable_Detail" xml:space="preserve">
+    <value>Phụ đề vẫn chạy bình thường. Hãy kiểm tra thư mục lịch sử hoặc tắt lịch sử.</value>
+  </data>
+  <data name="Issue_SlowDecoding_Title" xml:space="preserve">
+    <value>Máy đang xử lý chậm hơn lời nói</value>
+  </data>
+  <data name="Issue_SlowDecoding_Detail" xml:space="preserve">
+    <value>Mô hình nhỏ hơn cho phụ đề nhanh hơn, đổi lại độ chính xác thấp hơn một chút.</value>
+  </data>
+  <data name="Issue_TranslationModelMissing_Title" xml:space="preserve">
+    <value>Chưa có mô hình dịch</value>
+  </data>
+  <data name="Issue_TranslationModelMissing_Detail" xml:space="preserve">
+    <value>Đang hiện phụ đề gốc. Hãy tải mô hình cho cặp ngôn ngữ này để xem bản dịch.</value>
+  </data>
+  <data name="Issue_TranslationFailed_Title" xml:space="preserve">
+    <value>Tạm thời chưa dịch được</value>
+  </data>
+  <data name="Issue_TranslationFailed_Detail" xml:space="preserve">
+    <value>Đang hiện phụ đề gốc. Hãy thử lại để bật lại phần dịch.</value>
+  </data>
+  <data name="Issue_TranslationRejected_Title" xml:space="preserve">
+    <value>Một bản dịch đã bị bỏ qua</value>
+  </data>
+  <data name="Issue_TranslationRejected_Detail" xml:space="preserve">
+    <value>Bản dịch không đạt yêu cầu kiểm tra nên dòng này chỉ hiện phụ đề gốc.</value>
+  </data>
+  <data name="Issue_EndpointUnreachable_Title" xml:space="preserve">
+    <value>Không kết nối được máy chủ dịch</value>
+  </data>
+  <data name="Issue_EndpointUnreachable_Detail" xml:space="preserve">
+    <value>Máy chủ từ chối, hết thời gian chờ hoặc không phản hồi. Đang hiện phụ đề gốc.</value>
+  </data>
+  <data name="Fix_OpenSetup" xml:space="preserve">
+    <value>Bắt đầu cài đặt</value>
+  </data>
+  <data name="Fix_DownloadModel" xml:space="preserve">
+    <value>Tải mô hình</value>
+  </data>
+  <data name="Fix_RedownloadModel" xml:space="preserve">
+    <value>Tải lại mô hình</value>
+  </data>
+  <data name="Fix_RetryDownload" xml:space="preserve">
+    <value>Tải tiếp</value>
+  </data>
+  <data name="Fix_FreeDiskSpace" xml:space="preserve">
+    <value>Xem dung lượng ổ đĩa</value>
+  </data>
+  <data name="Fix_Retry" xml:space="preserve">
+    <value>Thử lại</value>
+  </data>
+  <data name="Fix_ChooseAudioSource" xml:space="preserve">
+    <value>Chọn nguồn âm thanh</value>
+  </data>
+  <data name="Fix_OpenPrivacySettings" xml:space="preserve">
+    <value>Mở cài đặt quyền riêng tư</value>
+  </data>
+  <data name="Fix_OpenHistorySettings" xml:space="preserve">
+    <value>Mở cài đặt lịch sử</value>
+  </data>
+  <data name="Fix_OpenTranslationSettings" xml:space="preserve">
+    <value>Mở cài đặt dịch</value>
+  </data>
+  <data name="Fix_TestConnection" xml:space="preserve">
+    <value>Kiểm tra kết nối</value>
+  </data>
+  <data name="Fix_UseSmallerModel" xml:space="preserve">
+    <value>Dùng mô hình nhỏ hơn</value>
+  </data>
+</root>
