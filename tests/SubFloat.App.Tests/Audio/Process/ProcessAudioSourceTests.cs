@@ -281,7 +281,7 @@ public sealed class ProcessAudioSourceTests
         var clock = new ManualAudioClock();
         var backend = new FakeProcessLoopbackBackend
         {
-            Capability = ProcessLoopbackCapabilities.Check(new Version(10, 0, 19045, 0), isWindows: true),
+            Capability = ProcessLoopbackCapabilities.Check(new Version(10, 0, 18363, 0), isWindows: true),
         };
 
         await using var source = new ProcessAudioSource(backend, targetProcessId: 4242, "media-player", clock);
@@ -297,8 +297,46 @@ public sealed class ProcessAudioSourceTests
         Assert.Equal(ProcessLoopbackSupportStatus.Unsupported, ex.Capability.Status);
         Assert.False(string.IsNullOrWhiteSpace(ex.Message));
         Assert.False(string.IsNullOrWhiteSpace(ex.FixText));
+        Assert.DoesNotContain("20348", ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("20348", ex.FixText, StringComparison.Ordinal);
         Assert.Equal(0, backend.WatchAttachCalls);
         Assert.Equal(0, backend.OpenCalls);
+        Assert.Equal(0, clock.ActiveTimers);
+    }
+
+    [Theory]
+    [InlineData(unchecked((int)0x80004001))] // E_NOTIMPL
+    [InlineData(unchecked((int)0x80070032))] // HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)
+    [InlineData(unchecked((int)0x80070057))] // E_INVALIDARG
+    [InlineData(unchecked((int)0x88890008))] // AUDCLNT_E_UNSUPPORTED_FORMAT
+    public async Task Runtime_activation_unsupported_hresult_maps_to_Unsupported_state_and_typed_exception(int hResult)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var clock = new ManualAudioClock();
+        var backend = new FakeProcessLoopbackBackend
+        {
+            Capability = ProcessLoopbackCapabilities.Check(new Version(10, 0, 19045, 0), isWindows: true),
+            OpenException = new COMException("Process loopback activation unsupported", hResult),
+        };
+
+        await using var source = new ProcessAudioSource(backend, targetProcessId: 4242, "media-player", clock);
+
+        var ex = await Assert.ThrowsAsync<ProcessLoopbackUnsupportedException>(async () =>
+        {
+            await foreach (var _ in source.ReadFramesAsync(token))
+            {
+            }
+        });
+
+        Assert.Equal(ProcessAudioSourceState.Unsupported, source.State);
+        Assert.Equal(ProcessLoopbackSupportStatus.Unsupported, ex.Capability.Status);
+        Assert.Equal(new Version(10, 0, 19045, 0), ex.Capability.DetectedOsVersion);
+        Assert.False(string.IsNullOrWhiteSpace(ex.Message));
+        Assert.False(string.IsNullOrWhiteSpace(ex.FixText));
+        Assert.DoesNotContain("20348", ex.Message, StringComparison.Ordinal);
+        Assert.Equal(1, backend.WatchAttachCalls);
+        Assert.Equal(1, backend.OpenCalls);
+        Assert.All(backend.CreatedMonitors, m => Assert.True(m.IsDisposed));
         Assert.Equal(0, clock.ActiveTimers);
     }
 
@@ -775,6 +813,79 @@ public sealed class ProcessAudioSourceTests
         Assert.Equal(ProcessAudioSourceState.SourceEnded, source.State);
         Assert.True(backend.LatestClient!.IsDisposed);
         Assert.True(backend.LatestMonitor!.IsDisposed);
+    }
+
+    [Fact]
+    public async Task CaptureStopped_arriving_before_exit_callback_fires_transitions_to_SourceEnded_via_sync_probe()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var clock = new ManualAudioClock();
+        var backend = new FakeProcessLoopbackBackend
+        {
+            CaptureFormat = new CaptureWaveFormat(48_000, 2, CaptureSampleEncoding.IeeeFloat32),
+        };
+
+        await using var source = new ProcessAudioSource(backend, targetProcessId: 4242, "media-player", clock);
+        await using var enumerator = source.ReadFramesAsync(token).GetAsyncEnumerator(token);
+
+        var firstMove = enumerator.MoveNextAsync().AsTask();
+        await WaitUntilAsync(() => backend.LatestClient is not null, token);
+        var client = backend.LatestClient!;
+        var monitor = backend.LatestMonitor!;
+        await client.Started.WaitAsync(TestTimeout, token);
+
+        byte[] packet = SyntheticAudioPackets.Sine(backend.CaptureFormat, durationMs: 100, frequencyHz: 1_000, amplitude: 0.5f);
+        clock.AdvanceMs(100);
+        client.Push(packet);
+
+        // Simulate target exit on the OS kernel handle before the ThreadPool wait callback fires,
+        // while NAudio's RecordingStopped (AUDCLNT_E_DEVICE_INVALIDATED) arrives first.
+        monitor.MarkExitedWithoutCallback();
+        client.RaiseStopped(new COMException("Invalidated", WindowsAudioErrorMapper.AudclntEDeviceInvalidated));
+
+        int frameCount = 0;
+        bool moved = await firstMove.WaitAsync(TestTimeout, token);
+        while (moved)
+        {
+            frameCount++;
+            moved = await enumerator.MoveNextAsync().AsTask().WaitAsync(TestTimeout, token);
+        }
+
+        Assert.True(frameCount >= 5, $"Expected buffered tail frames to drain cleanly, got {frameCount}.");
+        Assert.Equal(ProcessAudioSourceState.SourceEnded, source.State);
+        Assert.True(client.IsDisposed);
+        Assert.True(monitor.IsDisposed);
+        Assert.Equal(0, clock.ActiveTimers);
+    }
+
+    [Fact]
+    public async Task CaptureStopped_when_target_exits_during_teardown_rechecks_HasExited_and_transitions_to_SourceEnded()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var clock = new ManualAudioClock();
+        var backend = new FakeProcessLoopbackBackend();
+
+        await using var source = new ProcessAudioSource(backend, targetProcessId: 4242, "media-player", clock);
+        await using var enumerator = source.ReadFramesAsync(token).GetAsyncEnumerator(token);
+
+        var moveTask = enumerator.MoveNextAsync().AsTask();
+        await WaitUntilAsync(() => backend.LatestClient is not null, token);
+        var client = backend.LatestClient!;
+        var monitor = backend.LatestMonitor!;
+        await client.Started.WaitAsync(TestTimeout, token);
+
+        // First HasExited check (ahead of the stopped branch) observes false; subsequent re-check
+        // inside the stopped branch observes true (target process finished exiting during stop teardown).
+        int probeCount = 0;
+        monitor.ExitProbeOverride = () => Interlocked.Increment(ref probeCount) >= 2;
+
+        client.RaiseStopped(new COMException("Invalidated", WindowsAudioErrorMapper.AudclntEDeviceInvalidated));
+
+        Assert.False(await moveTask.WaitAsync(TestTimeout, token));
+        Assert.Equal(ProcessAudioSourceState.SourceEnded, source.State);
+        Assert.True(client.IsDisposed);
+        Assert.True(monitor.IsDisposed);
+        Assert.Equal(0, clock.ActiveTimers);
     }
 
     private static async Task WaitUntilAsync(Func<bool> predicate, CancellationToken cancellationToken)

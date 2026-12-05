@@ -23,7 +23,7 @@ public sealed class ProcessAudioDeviceIntegrationTests
         {
             sessions = enumerator.EnumerateSessions();
         }
-        catch (WindowsAudioException ex)
+        catch (WindowsAudioException ex) when (IsAudioServiceOrEndpointUnavailable(ex))
         {
             Assert.Skip($"Windows Audio session enumeration unavailable on this runner: {ex.Message}");
             return;
@@ -54,7 +54,7 @@ public sealed class ProcessAudioDeviceIntegrationTests
         {
             defaultRender = deviceEnumerator.GetDefaultDevice(AudioDeviceFlow.Render);
         }
-        catch (WindowsAudioException ex)
+        catch (WindowsAudioException ex) when (IsAudioServiceOrEndpointUnavailable(ex))
         {
             Assert.Skip($"Windows Audio render endpoint query unavailable on this runner: {ex.Message}");
             return;
@@ -96,9 +96,9 @@ public sealed class ProcessAudioDeviceIntegrationTests
             {
                 receivedFirstFrame = await enumerator.MoveNextAsync();
             }
-            catch (WindowsAudioException ex)
+            catch (WindowsAudioException ex) when (IsAudioServiceOrEndpointUnavailable(ex))
             {
-                Assert.Skip($"Process loopback activation unavailable on this runner: {ex.Message}");
+                Assert.Skip($"Process loopback audio service or endpoint unavailable on this runner: {ex.Message}");
                 return;
             }
 
@@ -134,4 +134,11 @@ public sealed class ProcessAudioDeviceIntegrationTests
             }
         }
     }
+
+    private static bool IsAudioServiceOrEndpointUnavailable(WindowsAudioException exception) =>
+        exception is AudioNoDeviceException
+        || exception.HResult is WindowsAudioErrorMapper.ENotFound
+            or WindowsAudioErrorMapper.AudclntEServiceNotRunning
+            or WindowsAudioErrorMapper.AudclntEEndpointCreateFailed
+            or WindowsAudioErrorMapper.AudclntEDeviceInvalidated;
 }

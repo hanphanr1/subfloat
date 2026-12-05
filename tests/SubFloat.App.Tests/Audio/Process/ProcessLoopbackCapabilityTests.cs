@@ -11,10 +11,11 @@ public sealed class ProcessLoopbackCapabilityTests
     [InlineData(10, 0, 10240, true, ProcessLoopbackSupportStatus.Unsupported)] // Windows 10 1507
     [InlineData(10, 0, 17763, true, ProcessLoopbackSupportStatus.Unsupported)] // Windows 10 1809
     [InlineData(10, 0, 18362, true, ProcessLoopbackSupportStatus.Unsupported)] // Windows 10 1903
-    [InlineData(10, 0, 19041, true, ProcessLoopbackSupportStatus.Unsupported)] // Windows 10 2004
-    [InlineData(10, 0, 19045, true, ProcessLoopbackSupportStatus.Unsupported)] // Windows 10 22H2
-    [InlineData(10, 0, 20347, true, ProcessLoopbackSupportStatus.Unsupported)] // Build boundary - 1
-    [InlineData(10, 0, 20348, true, ProcessLoopbackSupportStatus.Supported)]   // Build boundary (min supported)
+    [InlineData(10, 0, 18363, true, ProcessLoopbackSupportStatus.Unsupported)] // Windows 10 1909
+    [InlineData(10, 0, 19040, true, ProcessLoopbackSupportStatus.Unsupported)] // Build boundary - 1
+    [InlineData(10, 0, 19041, true, ProcessLoopbackSupportStatus.Supported)]   // Windows 10 2004 (min supported)
+    [InlineData(10, 0, 19045, true, ProcessLoopbackSupportStatus.Supported)]   // Windows 10 22H2
+    [InlineData(10, 0, 20348, true, ProcessLoopbackSupportStatus.Supported)]   // Windows Server 2022
     [InlineData(10, 0, 22000, true, ProcessLoopbackSupportStatus.Supported)]   // Windows 11 21H2
     [InlineData(10, 0, 22621, true, ProcessLoopbackSupportStatus.Supported)]   // Windows 11 22H2
     [InlineData(10, 0, 22631, true, ProcessLoopbackSupportStatus.Supported)]   // Windows 11 23H2
@@ -22,7 +23,7 @@ public sealed class ProcessLoopbackCapabilityTests
     [InlineData(10, 1, 0, true, ProcessLoopbackSupportStatus.Supported)]       // Future minor
     [InlineData(11, 0, 0, true, ProcessLoopbackSupportStatus.Supported)]       // Future major
     [InlineData(10, 0, 22621, false, ProcessLoopbackSupportStatus.Unsupported)] // Non-Windows host
-    public void Capability_matrix_matches_minimum_supported_build_20348(
+    public void Capability_matrix_matches_minimum_supported_build_19041(
         int major,
         int minor,
         int build,
@@ -35,6 +36,7 @@ public sealed class ProcessLoopbackCapabilityTests
 
         Assert.Equal(expected, result.Status);
         Assert.Equal(expected == ProcessLoopbackSupportStatus.Supported, result.IsSupported);
+        Assert.Equal(19041, ProcessLoopbackCapabilities.MinimumSupportedBuild);
         Assert.Equal(ProcessLoopbackCapabilities.MinimumSupportedBuild, result.MinimumSupportedBuild);
         Assert.Equal(version, result.DetectedOsVersion);
 
@@ -45,8 +47,11 @@ public sealed class ProcessLoopbackCapabilityTests
         else
         {
             Assert.False(string.IsNullOrWhiteSpace(result.UnsupportedReason));
-            Assert.Contains("20348", result.UnsupportedReason, StringComparison.Ordinal);
+            Assert.Contains("19041", result.UnsupportedReason, StringComparison.Ordinal);
+            Assert.DoesNotContain("20348", result.UnsupportedReason, StringComparison.Ordinal);
         }
+
+        Assert.DoesNotContain("20348", ProcessLoopbackCapabilities.UnsupportedFixText, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -68,7 +73,7 @@ public sealed class ProcessLoopbackCapabilityTests
     {
         var backend = new FakeProcessLoopbackBackend
         {
-            Capability = ProcessLoopbackCapabilities.Check(new Version(10, 0, 19045, 0), isWindows: true),
+            Capability = ProcessLoopbackCapabilities.Check(new Version(10, 0, 18363, 0), isWindows: true),
         };
 
         ProcessAudioSourceCreationResult result = ProcessAudioSource.TryCreate(
@@ -90,7 +95,7 @@ public sealed class ProcessLoopbackCapabilityTests
     {
         var backend = new FakeProcessLoopbackBackend
         {
-            Capability = ProcessLoopbackCapabilities.Check(new Version(10, 0, 20348, 0), isWindows: true),
+            Capability = ProcessLoopbackCapabilities.Check(new Version(10, 0, 19041, 0), isWindows: true),
         };
 
         ProcessAudioSourceCreationResult result = ProcessAudioSource.TryCreate(

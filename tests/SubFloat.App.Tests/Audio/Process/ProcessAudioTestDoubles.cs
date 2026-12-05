@@ -67,13 +67,24 @@ internal sealed class FakeProcessExitMonitor(int processId, bool initiallyExited
 
     public int ProcessId { get; } = processId;
 
-    public bool HasExited => Volatile.Read(ref hasExited) != 0;
+    public Func<bool>? ExitProbeOverride { get; set; }
+
+    public bool HasExited => Volatile.Read(ref hasExited) != 0 || (ExitProbeOverride?.Invoke() ?? false);
 
     public int DisposeCalls => Volatile.Read(ref disposeCalls);
 
     public bool IsDisposed => Volatile.Read(ref disposeCalls) > 0;
 
     public event Action? ProcessExited;
+
+    /// <summary>
+    /// Simulates the kernel process handle transitioning to signaled before the asynchronous
+    /// ThreadPool wait callback has been scheduled.
+    /// </summary>
+    public void MarkExitedWithoutCallback()
+    {
+        Volatile.Write(ref hasExited, 1);
+    }
 
     public void RaiseExited()
     {
