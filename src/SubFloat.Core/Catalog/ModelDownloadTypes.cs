@@ -14,6 +14,8 @@ public enum ModelDownloadPhase
 /// <summary>
 /// Allocation-free progress snapshot for an active model download.
 /// Speed is exponentially smoothed and updates are throttled to avoid UI flooding.
+/// During <see cref="ModelDownloadPhase.Verifying"/> of a file already on disk, <see cref="BytesDownloaded"/> counts the
+/// bytes hashed so far (from 0 to <see cref="TotalBytes"/>) and <see cref="BytesPerSecond"/> is 0.
 /// </summary>
 public readonly record struct ModelDownloadProgress(
     string ModelId,

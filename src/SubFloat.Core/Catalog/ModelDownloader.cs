@@ -177,11 +177,12 @@ public sealed class ModelDownloader : IDisposable
         string partPath = _store.GetPartialPath(entry);
         string modelDir = Path.GetDirectoryName(finalPath)!;
         byte[] expectedHashBytes = Convert.FromHexString(entry.Sha256);
+        var progressTracker = new ProgressTracker(entry.Id, entry.Bytes, _options, _timeProvider, progress);
 
         // Short-circuit if the final model is already installed and passes full SHA-256 verification.
         if (File.Exists(finalPath))
         {
-            bool alreadyValid = await VerifyLocalFileAsync(entry, finalPath, expectedHashBytes, cancellationToken).ConfigureAwait(false);
+            bool alreadyValid = await VerifyLocalFileAsync(entry, finalPath, expectedHashBytes, progressTracker, cancellationToken).ConfigureAwait(false);
 
             if (alreadyValid)
             {
@@ -201,6 +202,7 @@ public sealed class ModelDownloader : IDisposable
             partPath,
             finalPath,
             expectedHashBytes,
+            progressTracker,
             progress,
             cancellationToken).ConfigureAwait(false);
 
@@ -214,7 +216,6 @@ public sealed class ModelDownloader : IDisposable
         ReportPhase(progress, entry, ModelDownloadPhase.Starting, resumeOffset, 0, null);
 
         var initialUri = new Uri(entry.DownloadUrl, UriKind.Absolute);
-        var progressTracker = new ProgressTracker(entry.Id, entry.Bytes, _options, _timeProvider, progress);
         int consecutiveFailures = 0;
         int totalAttempts = 0;
         int rangeFallbackCount = 0;
@@ -451,11 +452,17 @@ public sealed class ModelDownloader : IDisposable
         IProgress<ModelDownloadProgress>? progress,
         CancellationToken cancellationToken)
     {
-        ReportPhase(progress, entry, ModelDownloadPhase.Verifying, entry.Bytes, progressTracker.SmoothedBytesPerSecond, TimeSpan.Zero);
-
-        bool hashValid = inlineSha256 is not null
-            ? CryptographicOperations.FixedTimeEquals(inlineSha256, expectedHashBytes)
-            : await VerifyLocalFileAsync(entry, partPath, expectedHashBytes, cancellationToken).ConfigureAwait(false);
+        bool hashValid;
+        if (inlineSha256 is not null)
+        {
+            // Hashed while streaming: verification is instant.
+            ReportPhase(progress, entry, ModelDownloadPhase.Verifying, entry.Bytes, progressTracker.SmoothedBytesPerSecond, TimeSpan.Zero);
+            hashValid = CryptographicOperations.FixedTimeEquals(inlineSha256, expectedHashBytes);
+        }
+        else
+        {
+            hashValid = await VerifyLocalFileAsync(entry, partPath, expectedHashBytes, progressTracker, cancellationToken).ConfigureAwait(false);
+        }
 
         if (!hashValid)
         {
@@ -516,15 +523,17 @@ public sealed class ModelDownloader : IDisposable
         ModelCatalogEntry entry,
         string filePath,
         byte[] expectedHashBytes,
+        ProgressTracker progressTracker,
         CancellationToken cancellationToken)
     {
+        progressTracker.BeginVerifying();
         try
         {
             return await ModelStore.VerifyFileHashAsync(
                 filePath,
                 entry.Bytes,
                 expectedHashBytes,
-                onBytesHashed: null,
+                progressTracker.HashProgressCallback,
                 cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -551,6 +560,7 @@ public sealed class ModelDownloader : IDisposable
         string partPath,
         string finalPath,
         byte[] expectedHashBytes,
+        ProgressTracker progressTracker,
         IProgress<ModelDownloadProgress>? progress,
         CancellationToken cancellationToken)
     {
@@ -568,8 +578,7 @@ public sealed class ModelDownloader : IDisposable
 
         if (partLen == entry.Bytes)
         {
-            ReportPhase(progress, entry, ModelDownloadPhase.Verifying, entry.Bytes, 0, TimeSpan.Zero);
-            bool valid = await VerifyLocalFileAsync(entry, partPath, expectedHashBytes, cancellationToken).ConfigureAwait(false);
+            bool valid = await VerifyLocalFileAsync(entry, partPath, expectedHashBytes, progressTracker, cancellationToken).ConfigureAwait(false);
 
             if (valid)
             {
@@ -1025,52 +1034,87 @@ public sealed class ModelDownloader : IDisposable
 
     private readonly record struct StreamResult(long FinalOffset, byte[]? InlineSha256);
 
-    private sealed class ProgressTracker(
-        string modelId,
-        long totalBytes,
-        ModelDownloaderOptions options,
-        TimeProvider timeProvider,
-        IProgress<ModelDownloadProgress>? sink)
+    /// <summary>
+    /// Throttled progress reporting. All intervals use monotonic <see cref="TimeProvider.GetTimestamp"/> so a wall-clock
+    /// step (NTP, manual change) never freezes or floods the progress bar.
+    /// </summary>
+    private sealed class ProgressTracker
     {
-        private DateTimeOffset _lastSampleTime;
-        private DateTimeOffset _lastReportTime;
+        private readonly string _modelId;
+        private readonly long _totalBytes;
+        private readonly ModelDownloaderOptions _options;
+        private readonly TimeProvider _timeProvider;
+        private readonly IProgress<ModelDownloadProgress>? _sink;
+        private long _lastSampleTimestamp;
+        private long _lastReportTimestamp;
+        private long _lastVerifyReportTimestamp;
         private long _windowBytes;
         private bool _hasReportedDownloading;
+        private bool _hasReportedVerifying;
+
+        public ProgressTracker(
+            string modelId,
+            long totalBytes,
+            ModelDownloaderOptions options,
+            TimeProvider timeProvider,
+            IProgress<ModelDownloadProgress>? sink)
+        {
+            _modelId = modelId;
+            _totalBytes = totalBytes;
+            _options = options;
+            _timeProvider = timeProvider;
+            _sink = sink;
+            HashProgressCallback = sink is null ? null : OnBytesHashed;
+        }
 
         public double SmoothedBytesPerSecond { get; private set; }
 
+        /// <summary>Allocated once per download; <c>null</c> when nobody listens, so hashing pays nothing.</summary>
+        public Action<long>? HashProgressCallback { get; }
+
         public void StartAttempt(long currentOffset)
         {
-            DateTimeOffset now = timeProvider.GetUtcNow();
-            _lastSampleTime = now;
+            long now = _timeProvider.GetTimestamp();
+            _lastSampleTimestamp = now;
             if (!_hasReportedDownloading)
             {
-                _lastReportTime = now;
+                _lastReportTimestamp = now;
             }
 
             _windowBytes = 0;
         }
 
+        public void BeginVerifying()
+        {
+            if (_sink is null)
+            {
+                return;
+            }
+
+            _hasReportedVerifying = false;
+            OnBytesHashed(0);
+        }
+
         public void OnBytesWritten(long currentOffset, int bytesAdded)
         {
-            if (sink is null)
+            if (_sink is null)
             {
                 return;
             }
 
             _windowBytes += bytesAdded;
-            DateTimeOffset now = timeProvider.GetUtcNow();
-            TimeSpan sinceLastReport = now - _lastReportTime;
-            bool isFinalByte = currentOffset >= totalBytes;
+            long now = _timeProvider.GetTimestamp();
+            TimeSpan sinceLastReport = _timeProvider.GetElapsedTime(_lastReportTimestamp, now);
+            bool isFinalByte = currentOffset >= _totalBytes;
 
             if (_hasReportedDownloading
                 && !isFinalByte
-                && sinceLastReport < options.ProgressReportInterval)
+                && sinceLastReport < _options.ProgressReportInterval)
             {
                 return;
             }
 
-            TimeSpan sampleDt = now - _lastSampleTime;
+            TimeSpan sampleDt = _timeProvider.GetElapsedTime(_lastSampleTimestamp, now);
             if (sampleDt > TimeSpan.Zero && _windowBytes > 0)
             {
                 double instantRate = _windowBytes / sampleDt.TotalSeconds;
@@ -1078,29 +1122,50 @@ public sealed class ModelDownloader : IDisposable
                 {
                     SmoothedBytesPerSecond = SmoothedBytesPerSecond <= 0
                         ? instantRate
-                        : (options.SpeedSmoothingAlpha * instantRate) + ((1.0 - options.SpeedSmoothingAlpha) * SmoothedBytesPerSecond);
+                        : (_options.SpeedSmoothingAlpha * instantRate) + ((1.0 - _options.SpeedSmoothingAlpha) * SmoothedBytesPerSecond);
                 }
 
                 _windowBytes = 0;
-                _lastSampleTime = now;
+                _lastSampleTimestamp = now;
             }
 
             TimeSpan? eta = ComputeEta(currentOffset);
             _hasReportedDownloading = true;
-            _lastReportTime = now;
+            _lastReportTimestamp = now;
 
-            sink.Report(new ModelDownloadProgress(
-                modelId,
+            _sink.Report(new ModelDownloadProgress(
+                _modelId,
                 ModelDownloadPhase.Downloading,
                 currentOffset,
-                totalBytes,
+                _totalBytes,
                 SmoothedBytesPerSecond,
                 eta));
         }
 
+        private void OnBytesHashed(long bytesHashed)
+        {
+            long now = _timeProvider.GetTimestamp();
+            if (_hasReportedVerifying
+                && bytesHashed < _totalBytes
+                && _timeProvider.GetElapsedTime(_lastVerifyReportTimestamp, now) < _options.ProgressReportInterval)
+            {
+                return;
+            }
+
+            _hasReportedVerifying = true;
+            _lastVerifyReportTimestamp = now;
+            _sink!.Report(new ModelDownloadProgress(
+                _modelId,
+                ModelDownloadPhase.Verifying,
+                bytesHashed,
+                _totalBytes,
+                0,
+                null));
+        }
+
         private TimeSpan? ComputeEta(long currentOffset)
         {
-            long remaining = Math.Max(0L, totalBytes - currentOffset);
+            long remaining = Math.Max(0L, _totalBytes - currentOffset);
             if (remaining == 0)
             {
                 return TimeSpan.Zero;
