@@ -72,9 +72,7 @@ public sealed class HypothesisStabilizer
 
     /// <summary>Produces a final segment result and resets state for the next segment.</summary>
     /// <remarks>
-    /// A final that starts with the committed prefix under normalised comparison uses the final
-    /// hypothesis's spelling and spacing. For a contradictory final, preserve the committed text
-    /// and append only a sound suffix identified by the same alignment as for a partial.
+    /// Uses the whole final hypothesis, or the latest partial when no final is supplied.
     /// </remarks>
     public StabilizationResult Finalize(string? finalHypothesis = null, string? language = null)
     {
@@ -83,19 +81,7 @@ public sealed class HypothesisStabilizer
             ? previousUnits
             : TextUnits.Tokenize(TextNormalizer.Normalize(finalHypothesis), effectiveLanguage);
 
-        int matchedPrefix = CommonPrefixLength(committedUnits, finalUnits);
-        string finalText;
-        if (matchedPrefix == committedUnits.Count)
-        {
-            finalText = TextUnits.JoinUnits(finalUnits, effectiveLanguage);
-        }
-        else
-        {
-            int tailStart = FindRevisedTailStart(finalUnits, matchedPrefix);
-            AppendCommitted(finalUnits, tailStart, finalUnits.Count, effectiveLanguage);
-            finalText = CommittedText;
-            finalUnits = committedUnits.ToArray();
-        }
+        string finalText = TextUnits.JoinUnits(finalUnits, effectiveLanguage);
 
         Reset();
         return new StabilizationResult(finalText, string.Empty, finalUnits, Array.Empty<TextUnit>(), IsFinal: true);
