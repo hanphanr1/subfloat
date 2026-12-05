@@ -808,6 +808,7 @@ public sealed class TranslationSchedulerTests
         probe.Clock.Advance(500);
         probe.Partial(2, "four five six");
         probe.Clock.Advance(700);
+        await SchedulerProbe.Within(probe.Clock.WaitForTimerDueAsync(TimeSpan.FromMilliseconds(800)));
         Assert.Equal(1, probe.Translator.CallCount);
         Assert.False(probe.HasNotice);
 
@@ -815,10 +816,14 @@ public sealed class TranslationSchedulerTests
         Assert.Equal(1, probe.Translator.CallCount);
         Assert.False(probe.HasNotice);
 
+        int timerChangesBeforeDeadline = probe.Clock.TimerChanges;
         probe.Clock.Advance(1);
         if (kind == TranslatorKind.Local)
         {
+            // Wait until Dispatch expires and abandons the hung partial (disarming the deadline timer).
+            await SchedulerProbe.Within(probe.Clock.WaitForTimerChangeAsync(timerChangesBeforeDeadline));
             // The abandoned partial still occupies the single local slot; the next partial waits for its return.
+            Assert.Equal(0, probe.Clock.ActiveTimers);
             Assert.Equal(1, probe.Translator.CallCount);
             Assert.False(probe.HasNotice);
             hungPartial.SetResult();

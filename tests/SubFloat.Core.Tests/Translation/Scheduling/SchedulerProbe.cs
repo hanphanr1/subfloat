@@ -61,6 +61,7 @@ internal sealed class SchedulerProbe : IAsyncDisposable
         private readonly ManualTimeProvider _clock = new();
         private readonly List<(TimeSpan? Expected, TaskCompletionSource Waiter)> _dueWaiters = [];
         private readonly List<(TimeSpan MaxDue, TaskCompletionSource Waiter)> _maxDueWaiters = [];
+        private readonly List<(int AfterCount, TaskCompletionSource Waiter)> _changeWaiters = [];
         private TimeSpan? _currentDue;
         private int _timerChanges;
 
@@ -111,6 +112,21 @@ internal sealed class SchedulerProbe : IAsyncDisposable
         public Task WaitForTimerDueAsync(TimeSpan expectedDue) => WaitForStateAsync(expectedDue);
 
         public Task WaitForDisarmedAsync() => WaitForStateAsync(null);
+
+        public Task WaitForTimerChangeAsync(int afterCount)
+        {
+            lock (_gate)
+            {
+                if (_timerChanges > afterCount)
+                {
+                    return Task.CompletedTask;
+                }
+
+                var waiter = Gate();
+                _changeWaiters.Add((afterCount, waiter));
+                return waiter.Task;
+            }
+        }
 
         public Task WaitForTimerAtMostAsync(TimeSpan maxDue)
         {
@@ -181,6 +197,19 @@ internal sealed class SchedulerProbe : IAsyncDisposable
                             matched ??= [];
                             matched.Add(_dueWaiters[i].Waiter);
                             _dueWaiters.RemoveAt(i);
+                        }
+                    }
+                }
+
+                if (_changeWaiters.Count > 0)
+                {
+                    for (int i = _changeWaiters.Count - 1; i >= 0; i--)
+                    {
+                        if (_timerChanges > _changeWaiters[i].AfterCount)
+                        {
+                            matched ??= [];
+                            matched.Add(_changeWaiters[i].Waiter);
+                            _changeWaiters.RemoveAt(i);
                         }
                     }
                 }
