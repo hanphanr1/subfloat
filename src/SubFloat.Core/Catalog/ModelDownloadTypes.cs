@@ -40,6 +40,18 @@ public enum ModelDownloadErrorKind
     Timeout,
     SizeMismatch,
     HashMismatch,
+
+    /// <summary>The volume ran out of space while writing the <c>.part</c> file; the partial file is kept for a later resume.</summary>
+    DiskFull,
+
+    /// <summary>
+    /// The verified <c>.part</c> file could not be renamed to the final model path after bounded retries
+    /// (typically another process holds the file). The verified <c>.part</c> file is kept, so a retry installs it without downloading.
+    /// </summary>
+    InstallFailed,
+
+    /// <summary>A local file-system operation (create, read, write, delete) failed for a reason other than a full disk.</summary>
+    FileSystemError,
 }
 
 /// <summary>Typed exception describing why a model download could not complete.</summary>

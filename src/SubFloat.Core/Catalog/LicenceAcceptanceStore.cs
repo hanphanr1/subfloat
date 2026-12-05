@@ -27,6 +27,14 @@ public sealed class LicenceAcceptanceStore : ILicenceAcceptanceStore
     private readonly Action? _onChanged;
 
     public LicenceAcceptanceStore(
+        AppSettings settings,
+        TimeProvider? timeProvider = null,
+        Action? onChanged = null)
+        : this((settings ?? throw new ArgumentNullException(nameof(settings))).LicenceAcceptances, timeProvider, onChanged)
+    {
+    }
+
+    public LicenceAcceptanceStore(
         IList<LicenceAcceptance> acceptances,
         TimeProvider? timeProvider = null,
         Action? onChanged = null)

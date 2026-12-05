@@ -23,6 +23,12 @@ public sealed class ModelDownloader : IDisposable
     /// <summary>Fixed streaming copy and verification buffer size (80 KiB = 81,920 bytes).</summary>
     public const int CopyBufferSizeBytes = 80 * 1024;
 
+    /// <summary>
+    /// Backoff between attempts to install the verified <c>.part</c> file (fsync + rename), in milliseconds.
+    /// Windows refuses the rename while an antivirus scanner, indexer or a running engine holds the file open.
+    /// </summary>
+    internal static readonly int[] InstallRetryDelaysMs = [50, 100, 250, 500, 1000];
+
     private static readonly TimeSpan MaxEstimatedRemaining = TimeSpan.FromDays(365);
 
     private readonly ModelStore _store;
@@ -33,6 +39,8 @@ public sealed class ModelDownloader : IDisposable
     private readonly IDiskSpaceProvider _diskSpaceProvider;
     private readonly ILicenceAcceptanceStore? _licenceStore;
     private bool _disposed;
+
+    internal IModelFileOperations FileOperations { get; init; } = ModelFileOperations.Instance;
 
     public ModelDownloader(
         ModelStore store,
@@ -271,7 +279,7 @@ public sealed class ModelDownloader : IDisposable
                                 $"SHA-256 verification failed for model '{entry.Id}'; corrupt partial file removed.");
                         }
 
-                        File.Move(partPath, finalPath, overwrite: true);
+                        FileOperations.Move(partPath, finalPath);
                         ReportPhase(progress, entry, ModelDownloadPhase.Completed, entry.Bytes, progressTracker.SmoothedBytesPerSecond, TimeSpan.Zero);
                         return finalPath;
                     }
@@ -409,7 +417,7 @@ public sealed class ModelDownloader : IDisposable
 
             if (valid)
             {
-                File.Move(partPath, finalPath, overwrite: true);
+                FileOperations.Move(partPath, finalPath);
                 ReportPhase(progress, entry, ModelDownloadPhase.Completed, entry.Bytes, 0, TimeSpan.Zero);
                 return entry.Bytes;
             }
@@ -639,19 +647,7 @@ public sealed class ModelDownloader : IDisposable
                 .ReadAsStreamAsync(readCts.Token)
                 .ConfigureAwait(false);
 
-            await using var fileStream = new FileStream(
-                partPath,
-                freshStart ? FileMode.Create : FileMode.Open,
-                FileAccess.Write,
-                FileShare.None,
-                bufferSize: CopyBufferSizeBytes,
-                useAsync: true);
-
-            if (!freshStart)
-            {
-                fileStream.Seek(resumeOffset, SeekOrigin.Begin);
-                fileStream.SetLength(resumeOffset);
-            }
+            await using Stream fileStream = FileOperations.OpenPartForWrite(partPath, freshStart ? 0 : resumeOffset);
 
             Memory<byte> slice = buffer.AsMemory(0, CopyBufferSizeBytes);
             progressTracker.StartAttempt(currentOffset);
