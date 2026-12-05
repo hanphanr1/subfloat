@@ -323,6 +323,9 @@ public sealed class ModelDownloaderTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => firstDownload);
         releaseSecondChunk.TrySetResult();
 
+        // The sole caller cancelled, so the shared transfer has already stopped and released its state.
+        Assert.Equal(0, downloader.InFlightCount);
+
         // Partial file must remain on disk, must NOT be reported installed, and must be resumable.
         ModelInstallInfo partialInfo = store.GetInstallInfo(entry);
         Assert.Equal(ModelInstallState.Partial, partialInfo.State);

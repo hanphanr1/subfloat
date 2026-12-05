@@ -152,6 +152,7 @@ public sealed class ModelDownloaderRobustnessTests
         Assert.Single(server.Requests);
         Assert.Equal(ModelDownloadPhase.Completed, first.Events.Last().Phase);
         Assert.Equal(ModelDownloadPhase.Completed, second.Events.Last().Phase);
+        Assert.Equal(0, downloader.InFlightCount);
     }
 
     [Fact(Timeout = 15_000)]
@@ -185,6 +186,7 @@ public sealed class ModelDownloaderRobustnessTests
         string installed = await t2.WaitAsync(Bound, ct);
         Assert.Equal(payload, await File.ReadAllBytesAsync(installed, ct));
         Assert.Single(server.Requests);
+        Assert.Equal(0, downloader.InFlightCount);
     }
 
     [Fact(Timeout = 15_000)]

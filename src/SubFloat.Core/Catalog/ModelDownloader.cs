@@ -38,6 +38,8 @@ public sealed class ModelDownloader : IDisposable
     private readonly TimeProvider _timeProvider;
     private readonly IDiskSpaceProvider _diskSpaceProvider;
     private readonly ILicenceAcceptanceStore? _licenceStore;
+    private readonly Lock _inFlightGate = new();
+    private readonly Dictionary<string, InFlightDownload> _inFlight = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
 
     internal IModelFileOperations FileOperations { get; init; } = ModelFileOperations.Instance;
@@ -105,6 +107,11 @@ public sealed class ModelDownloader : IDisposable
     /// Resumes from any valid existing <c>.part</c> file, cleans up corrupt files on size/hash mismatch,
     /// and preserves a resumable <c>.part</c> file when cancelled.
     /// Every failure surfaces as <see cref="ModelDownloadException"/> (or <see cref="OperationCanceledException"/> on cancellation).
+    /// <para>
+    /// Concurrent calls for the same entry share one transfer (single flight per model id) and each caller receives its
+    /// own progress. Cancelling one caller detaches only that caller; when the last caller cancels, the transfer stops
+    /// and the call returns once the resumable <c>.part</c> file has settled on disk.
+    /// </para>
     /// </summary>
     public async Task<string> DownloadAsync(
         ModelCatalogEntry entry,
@@ -123,13 +130,55 @@ public sealed class ModelDownloader : IDisposable
                 $"Licence '{entry.Licence}' must be accepted before downloading model '{entry.Id}'.");
         }
 
-        try
+        cancellationToken.ThrowIfCancellationRequested();
+
+        while (true)
         {
-            return await DownloadCoreAsync(entry, progress, cancellationToken).ConfigureAwait(false);
+            InFlightDownload? flight = null;
+            Task? previous = null;
+            lock (_inFlightGate)
+            {
+                if (_inFlight.TryGetValue(entry.Id, out InFlightDownload? existing))
+                {
+                    if (!existing.IsAbandoned && existing.Entry == entry)
+                    {
+                        existing.AddWaiter(progress);
+                        flight = existing;
+                    }
+                    else
+                    {
+                        // A stopping transfer, or a different catalog revision of the same id: let it release the files first.
+                        previous = existing.Completion;
+                    }
+                }
+                else
+                {
+                    flight = new InFlightDownload(entry);
+                    flight.AddWaiter(progress);
+                    _inFlight.Add(entry.Id, flight);
+                    flight.Completion = Task.Run(() => RunFlightAsync(flight));
+                }
+            }
+
+            if (flight is not null)
+            {
+                return await AwaitFlightAsync(flight, progress, cancellationToken).ConfigureAwait(false);
+            }
+
+            await previous!.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            cancellationToken.ThrowIfCancellationRequested();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    }
+
+    /// <summary>Number of transfers currently running; entries are removed as soon as a transfer ends.</summary>
+    internal int InFlightCount
+    {
+        get
         {
-            throw LocalFileFailure(entry, ex, "accessing the model files");
+            lock (_inFlightGate)
+            {
+                return _inFlight.Count;
+            }
         }
     }
 
@@ -166,6 +215,62 @@ public sealed class ModelDownloader : IDisposable
 
         // On Unix the runtime stores the raw errno: ENOSPC = 28; EDQUOT = 122 (Linux) / 69 (macOS, BSD).
         return hr == 28 || hr == (OperatingSystem.IsLinux() ? 122 : 69);
+    }
+
+    private async Task<string> RunFlightAsync(InFlightDownload flight)
+    {
+        try
+        {
+            return await DownloadCoreAsync(flight.Entry, flight, flight.Cancellation.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw LocalFileFailure(flight.Entry, ex, "accessing the model files");
+        }
+        finally
+        {
+            lock (_inFlightGate)
+            {
+                flight.IsFinished = true;
+                if (_inFlight.TryGetValue(flight.Entry.Id, out InFlightDownload? current) && ReferenceEquals(current, flight))
+                {
+                    _inFlight.Remove(flight.Entry.Id);
+                }
+            }
+        }
+    }
+
+    private async Task<string> AwaitFlightAsync(
+        InFlightDownload flight,
+        IProgress<ModelDownloadProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await flight.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            bool lastWaiter;
+            lock (_inFlightGate)
+            {
+                flight.RemoveWaiter(progress);
+                lastWaiter = flight.Waiters == 0 && !flight.IsFinished;
+                if (lastWaiter)
+                {
+                    flight.IsAbandoned = true;
+                }
+            }
+
+            if (lastWaiter)
+            {
+                // Cancel outside the lock: cancellation callbacks may run the transfer's continuations inline.
+                await flight.Cancellation.CancelAsync().ConfigureAwait(false);
+                await ((Task)flight.Completion).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+
+            throw;
+        }
     }
 
     private async Task<string> DownloadCoreAsync(
@@ -1023,6 +1128,65 @@ public sealed class ModelDownloader : IDisposable
             entry.Bytes,
             bytesPerSecond,
             eta));
+    }
+
+    /// <summary>
+    /// One shared transfer plus its waiters. Waiter bookkeeping happens under <see cref="_inFlightGate"/>; progress
+    /// sinks are a copy-on-write array, so <see cref="Report"/> reads it without locking or allocating.
+    /// </summary>
+    private sealed class InFlightDownload(ModelCatalogEntry entry) : IProgress<ModelDownloadProgress>
+    {
+        private IProgress<ModelDownloadProgress>[] _sinks = [];
+
+        public ModelCatalogEntry Entry { get; } = entry;
+
+        /// <summary>
+        /// Cancelled only when the last waiter leaves. It has no timer or parent token, so it holds nothing that needs
+        /// disposing, and leaving it to the GC means a late cancel can never hit a disposed source.
+        /// </summary>
+        public CancellationTokenSource Cancellation { get; } = new();
+
+        public Task<string> Completion { get; set; } = null!;
+
+        public int Waiters { get; private set; }
+
+        public bool IsAbandoned { get; set; }
+
+        public bool IsFinished { get; set; }
+
+        public void AddWaiter(IProgress<ModelDownloadProgress>? sink)
+        {
+            Waiters++;
+            if (sink is not null)
+            {
+                Volatile.Write(ref _sinks, [.. _sinks, sink]);
+            }
+        }
+
+        public void RemoveWaiter(IProgress<ModelDownloadProgress>? sink)
+        {
+            Waiters--;
+            IProgress<ModelDownloadProgress>[] sinks = _sinks;
+            int index = sink is null ? -1 : Array.IndexOf(sinks, sink);
+            if (index < 0)
+            {
+                return;
+            }
+
+            var remaining = new IProgress<ModelDownloadProgress>[sinks.Length - 1];
+            Array.Copy(sinks, 0, remaining, 0, index);
+            Array.Copy(sinks, index + 1, remaining, index, sinks.Length - index - 1);
+            Volatile.Write(ref _sinks, remaining);
+        }
+
+        public void Report(ModelDownloadProgress value)
+        {
+            IProgress<ModelDownloadProgress>[] sinks = Volatile.Read(ref _sinks);
+            for (int i = 0; i < sinks.Length; i++)
+            {
+                sinks[i].Report(value);
+            }
+        }
     }
 
     private enum RangeDecision
