@@ -767,6 +767,69 @@ public sealed class OpenAiCompatibleTranslatorTests
     }
 
     [Fact]
+    public async Task Dispose_during_retry_backoff_interrupts_delay_immediately_without_advancing_time()
+    {
+        await using var server = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(
+                503,
+                "Service Unavailable",
+                "{}",
+                Headers: new Dictionary<string, string> { ["Retry-After"] = "5" })));
+
+        var time = new FakeTimeProvider();
+        var translator = new OpenAiCompatibleTranslator(
+            new OpenAiCompatibleTranslatorOptions(
+                server.BaseUrl,
+                "test-model",
+                maxRetryAfterDelay: TimeSpan.FromSeconds(5)),
+            timeProvider: time);
+
+        Task<TranslationResult> call = translator
+            .TranslateAsync(new TranslationRequest("Hello world.", "en", "vi"), TestContext.Current.CancellationToken)
+            .AsTask();
+
+        using var safety = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await server.WaitForRequestCountAsync(1, safety.Token);
+        await time.WaitForActiveTimerAsync(d => d == TimeSpan.FromSeconds(5), safety.Token);
+        Assert.False(call.IsCompleted);
+
+        translator.Dispose();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => call.WaitAsync(safety.Token));
+        Assert.Equal(1, server.RequestCount);
+        Assert.Equal(0, time.ActiveTimerCount);
+    }
+
+    [Fact]
+    public async Task Dispose_during_dns_resolution_interrupts_attempt_immediately_without_advancing_time()
+    {
+        var resolverEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hangingResolver = new HangingAddressResolver(resolverEntered);
+        var time = new FakeTimeProvider();
+        var translator = new OpenAiCompatibleTranslator(
+            new OpenAiCompatibleTranslatorOptions(
+                "http://llm.lan:1234/v1",
+                "test-model",
+                maxRetries: 0,
+                addressResolver: hangingResolver),
+            timeProvider: time);
+
+        Task<TranslationResult> call = translator
+            .TranslateAsync(new TranslationRequest("Hello world.", "en", "vi"), TestContext.Current.CancellationToken)
+            .AsTask();
+
+        using var safety = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await resolverEntered.Task.WaitAsync(safety.Token);
+        await time.WaitForActiveTimerAsync(d => d == TimeSpan.FromSeconds(8), safety.Token);
+        Assert.False(call.IsCompleted);
+
+        translator.Dispose();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => call.WaitAsync(safety.Token));
+        Assert.Equal(0, time.ActiveTimerCount);
+    }
+
+    [Fact]
     public async Task TranslateAsync_tolerates_utf8_bom_in_json_response()
     {
         byte[] bom = [0xEF, 0xBB, 0xBF];
