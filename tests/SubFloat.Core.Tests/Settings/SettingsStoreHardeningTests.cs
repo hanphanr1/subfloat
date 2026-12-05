@@ -37,7 +37,7 @@ public sealed class SettingsStoreHardeningTests : IDisposable
 
         SettingsLoadResult result = store.Load();
 
-        Assert.Equal(SettingsLoadStatus.Loaded, result.Status);
+        Assert.Equal(SettingsLoadStatus.ReadOnly, result.Status);
         Assert.True(result.IsReadOnly);
         Assert.Equal(9, result.Migration!.Value.FromVersion);
         Assert.Equal(28, result.Settings.Captions.FontSize);
@@ -62,7 +62,7 @@ public sealed class SettingsStoreHardeningTests : IDisposable
 
         SettingsLoadResult result = store.Load();
 
-        Assert.Equal(SettingsLoadStatus.Loaded, result.Status);
+        Assert.Equal(SettingsLoadStatus.ReadOnly, result.Status);
         Assert.True(result.IsReadOnly);
         Assert.NotNull(result.Error);
         Assert.Equal(original, File.ReadAllBytes(SettingsPath));
@@ -143,21 +143,29 @@ public sealed class SettingsStoreHardeningTests : IDisposable
     }
 
     [Theory]
-    [InlineData("""{ "schemaVersion": 1, "x\ud800": 1 }""")]
-    [InlineData("""{ "schemaVersion": 1, "captions": { "fontFamily": "\ud800" } }""")]
-    [InlineData("""{ "schemaVersion": 1, "captions": { "fontFamily": "\ud800" }, "captions": { "fontFamily": "\udc00" } }""")]
-    [InlineData("""{ "fontSize": 30, "\udfff": { "\ud800": 1 } }""")]
-    public void Malformed_utf16_escapes_recover_instead_of_throwing(string content)
+    [InlineData("""{ "schemaVersion": 1, "x\ud800": 1 }""", SettingsLoadStatus.Recovered)]
+    [InlineData("""{ "schemaVersion": 1, "captions": { "fontFamily": "\ud800" } }""", SettingsLoadStatus.Recovered)]
+    [InlineData("""{ "schemaVersion": 1, "captions": { "fontFamily": "\ud800" }, "captions": { "fontFamily": "\udc00" } }""", SettingsLoadStatus.Recovered)]
+    [InlineData("""{ "fontSize": 30, "\udfff": { "\ud800": 1 } }""", SettingsLoadStatus.ReadOnly)]
+    public void Malformed_utf16_escapes_are_recovered_only_with_an_editable_schema(string content, SettingsLoadStatus expected)
     {
         WriteFile(content);
         using SettingsStore store = CreateStore();
 
         SettingsLoadResult result = store.Load();
 
-        Assert.Equal(SettingsLoadStatus.Recovered, result.Status);
+        Assert.Equal(expected, result.Status);
         Assert.IsType<SettingsFormatException>(result.Error);
-        Assert.True(File.Exists(SettingsPath + ".bad"));
-        Assert.Equal(SettingsLoadStatus.Loaded, store.Load().Status);
+        if (expected == SettingsLoadStatus.ReadOnly)
+        {
+            Assert.False(File.Exists(SettingsPath + ".bad"));
+            Assert.Equal(content, File.ReadAllText(SettingsPath));
+        }
+        else
+        {
+            Assert.True(File.Exists(SettingsPath + ".bad"));
+            Assert.Equal(SettingsJson.Serialize(new AppSettings()), File.ReadAllText(SettingsPath));
+        }
     }
 
     [Fact]
@@ -246,19 +254,42 @@ public sealed class SettingsStoreHardeningTests : IDisposable
 
         // A corrupt 0400 file: the backup is capped at 0400, and the recovered file stays 0400.
         File.SetUnixFileMode(SettingsPath, Mode0600);
-        File.WriteAllText(SettingsPath, "not json");
+        File.WriteAllText(SettingsPath, """{ "schemaVersion": 1, "captions": { "fontSize": "big" } }""");
         File.SetUnixFileMode(SettingsPath, Mode0400);
         Assert.Equal(SettingsLoadStatus.Recovered, store.Load().Status);
         Assert.Equal(Mode0400, File.GetUnixFileMode(SettingsPath + ".bad"));
         Assert.Equal(Mode0400, File.GetUnixFileMode(SettingsPath));
 
-        // 0000 is never widened to 0600.
-        File.SetUnixFileMode(SettingsPath, UnixFileMode.None);
-        store.Save(new AppSettings());
-        Assert.Equal(UnixFileMode.None, File.GetUnixFileMode(SettingsPath));
+        // 0000 is never widened, nor replaced: its schema cannot be read, so the save is refused and the file left as is.
         File.SetUnixFileMode(SettingsPath, Mode0600);
+        store.Save(SettingsSamples.FullyPopulated());
+        byte[] unreadable = File.ReadAllBytes(SettingsPath);
+        File.SetUnixFileMode(SettingsPath, UnixFileMode.None);
+        if (!CanRead(SettingsPath))
+        {
+            SettingsReadOnlyException refused = Assert.Throws<SettingsReadOnlyException>(() => store.Save(new AppSettings()));
+            Assert.IsType<UnauthorizedAccessException>(refused.InnerException);
+            Assert.Equal(UnixFileMode.None, File.GetUnixFileMode(SettingsPath));
+        }
+
+        File.SetUnixFileMode(SettingsPath, Mode0600);
+        Assert.Equal(unreadable, File.ReadAllBytes(SettingsPath));
 
         Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+    }
+
+    // False unless the process ignores file modes (root): then a 0000 file is readable and simply saved over.
+    private static bool CanRead(string path)
+    {
+        try
+        {
+            File.ReadAllBytes(path);
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     [Fact]
@@ -289,7 +320,7 @@ public sealed class SettingsStoreHardeningTests : IDisposable
 
     [Theory]
     [InlineData("""{ "fontSize": 20, "prototypeFlag": true }""")]
-    [InlineData("""{ "schemaVersion": 1, "captions": """)]
+    [InlineData("""{ "schemaVersion": 1, "captions": { "fontSize": "big" } }""")]
     public async Task Two_stores_racing_load_against_save_never_lose_the_newer_save(string initial)
     {
         using SettingsStore loader = CreateStore();

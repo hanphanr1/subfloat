@@ -6,23 +6,20 @@ namespace SubFloat.Core.Settings;
 
 public enum SettingsLoadStatus
 {
-    /// <summary>
-    /// The file was read at the current schema (and rewritten if anything had to be corrected), or at a newer schema,
-    /// in which case it is read-only (<see cref="SettingsLoadResult.IsReadOnly"/>) and never written.
-    /// </summary>
+    /// <summary>The file was read at the current schema and rewritten if corrections were needed.</summary>
     Loaded,
 
-    /// <summary>No file yet; defaults are returned and nothing is written.</summary>
+    /// <summary>The file was absent or contained only whitespace. Defaults are returned and nothing is written.</summary>
     Missing,
 
     /// <summary>The file had an older schema; it was upgraded and written back.</summary>
     Migrated,
 
-    /// <summary>
-    /// The file was unreadable; a backup holding only the salvaged, validated settings (or a diagnostic stub with no file
-    /// content) was written to <c>.bad</c> and defaults were written.
-    /// </summary>
+    /// <summary>A damaged file at an editable schema returned defaults and was eligible for sanitized recovery.</summary>
     Recovered,
+
+    /// <summary>A newer or indeterminate file was preserved. Known settings are returned when available.</summary>
+    ReadOnly,
 }
 
 /// <param name="Settings">Validated settings, ready to use.</param>
@@ -32,7 +29,7 @@ public enum SettingsLoadStatus
 /// </param>
 /// <param name="Migration">Schema step taken; <c>null</c> when the file was missing or unreadable.</param>
 /// <param name="BackupPath">Where the sanitized/diagnostic backup was written; <c>null</c> if skipped or unwritable.</param>
-/// <param name="Error">Why the file was unreadable (also set for a damaged file of a newer schema, which is left alone).</param>
+/// <param name="Error">Why the file could not be loaded normally.</param>
 public sealed record SettingsLoadResult(
     AppSettings Settings,
     SettingsLoadStatus Status,
@@ -41,8 +38,8 @@ public sealed record SettingsLoadResult(
     string? BackupPath = null,
     Exception? Error = null)
 {
-    /// <summary>The file was written by a newer build: this build read what it understands and will not write the file.</summary>
-    public bool IsReadOnly => Migration is { IsFromNewerVersion: true };
+    /// <summary>The file must be preserved because its schema is newer or the document could not be verified.</summary>
+    public bool IsReadOnly => Status == SettingsLoadStatus.ReadOnly || Migration is { IsFromNewerVersion: true };
 }
 
 public sealed class SettingsSaveFailedEventArgs(Exception error) : EventArgs
@@ -59,8 +56,8 @@ public sealed class SettingsSaveFailedEventArgs(Exception error) : EventArgs
 /// <para>
 /// Only the typed schema is ever written (see <see cref="SettingsJson"/>). A file of the current or an older schema that
 /// needed any correction on load (migration, unknown member, invalid URL, dropped entry, out-of-range value) is rewritten
-/// at once, so nothing that was discarded stays on disk. A file of a newer schema is read-only: it is never rewritten,
-/// recovered or overwritten, and a save over it fails with <see cref="SettingsReadOnlyException"/>.
+/// at once, so nothing that was discarded stays on disk. Files with a newer schema or that cannot be verified are
+/// read-only. A save over one fails with <see cref="SettingsReadOnlyException"/>.
 /// </para>
 /// <para>
 /// Every load-modify-write and every save holds an exclusive lock on <c>settings.json.lock</c>, so separate stores (and
@@ -70,27 +67,38 @@ public sealed class SettingsSaveFailedEventArgs(Exception error) : EventArgs
 /// </remarks>
 public sealed class SettingsStore : IDisposable
 {
-    /// <summary>Larger files are not settings this app wrote and are treated as corrupt or rejected on save.</summary>
+    /// <summary>Maximum file size for binding on load or writing on save.</summary>
     public const int MaxFileBytes = 1 << 20;
 
     public static readonly TimeSpan DefaultDebounce = TimeSpan.FromMilliseconds(500);
 
-    /// <summary>How long a load or save waits for another store holding <see cref="LockPath"/> before failing with an <see cref="IOException"/>.</summary>
+    /// <summary>
+    /// Default for how long a load or save waits for another store holding <see cref="LockPath"/> before failing with an
+    /// <see cref="IOException"/>. A failed <see cref="Save"/> waits once: it is not kept pending, so dispose does not wait again.
+    /// </summary>
     public static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(10);
 
+    // Larger files cannot be verified within the version scan budget.
+    private const int MaxVersionScanBytes = 64 << 20;
     private const UnixFileMode OwnerReadWrite = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-
-    // Enough to find a root-level schemaVersion in an oversized file without reading all of it.
-    private const int VersionProbeBytes = 64 * 1024;
 
     // Windows refuses to replace a file while another process (indexer, antivirus, a reader) holds it open,
     // so the rename is retried briefly before the error surfaces.
     private static readonly int[] RetryDelaysMs = [10, 25, 50, 100];
-    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private static readonly UnicodeEncoding Utf16Le = new(bigEndian: false, byteOrderMark: true, throwOnInvalidBytes: true);
+    private static readonly UnicodeEncoding Utf16Be = new(bigEndian: true, byteOrderMark: true, throwOnInvalidBytes: true);
+
+    private static readonly UTF32Encoding Utf32Le = new(bigEndian: false, byteOrderMark: true, throwOnInvalidCharacters: true);
+    private static readonly UTF32Encoding Utf32Be = new(bigEndian: true, byteOrderMark: true, throwOnInvalidCharacters: true);
+
+    // A replacement must never supply a missing structural character or complete a version key or value.
+    private static readonly DecoderFallback ScanFallback = new DecoderReplacementFallback("\uFFFD");
 
     private readonly TimeSpan _debounce;
     private readonly TimeProvider _time;
     private readonly SettingsMigrator _migrator;
+    private readonly TimeSpan _lockTimeout;
     private readonly Lock _pendingGate = new();
     private readonly Lock _writeGate = new();
     private string? _pending;
@@ -98,7 +106,17 @@ public sealed class SettingsStore : IDisposable
     private long _writeGeneration;
     private bool _disposed;
 
-    public SettingsStore(string filePath, TimeSpan? debounce = null, TimeProvider? timeProvider = null, SettingsMigrator? migrator = null)
+    /// <param name="filePath">The settings file.</param>
+    /// <param name="debounce">Quiet interval before a scheduled save is written; default <see cref="DefaultDebounce"/>.</param>
+    /// <param name="timeProvider">Clock for the debounce timer and backup stamps.</param>
+    /// <param name="migrator">Schema migrations; default <see cref="SettingsMigrator.Default"/>.</param>
+    /// <param name="lockTimeout">How long to wait for another store holding <see cref="LockPath"/>; default <see cref="LockTimeout"/>.</param>
+    public SettingsStore(
+        string filePath,
+        TimeSpan? debounce = null,
+        TimeProvider? timeProvider = null,
+        SettingsMigrator? migrator = null,
+        TimeSpan? lockTimeout = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         FilePath = Path.GetFullPath(filePath);
@@ -106,11 +124,14 @@ public sealed class SettingsStore : IDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(_debounce, TimeSpan.Zero, nameof(debounce));
         _time = timeProvider ?? TimeProvider.System;
         _migrator = migrator ?? SettingsMigrator.Default;
+        _lockTimeout = lockTimeout ?? LockTimeout;
+        ArgumentOutOfRangeException.ThrowIfLessThan(_lockTimeout, TimeSpan.Zero, nameof(lockTimeout));
     }
 
     /// <summary>
     /// A save not called directly (scheduled, on dispose, or the write-back in <see cref="Load"/>) failed. After an I/O
-    /// failure the data stays pending; a write-back too large for <see cref="MaxFileBytes"/> is reported and dropped.
+    /// failure the data stays pending; a write-back too large for <see cref="MaxFileBytes"/>, or a save refused with
+    /// <see cref="SettingsReadOnlyException"/>, is reported once and dropped.
     /// </summary>
     public event EventHandler<SettingsSaveFailedEventArgs>? SaveFailed;
 
@@ -135,8 +156,9 @@ public sealed class SettingsStore : IDisposable
     private string DirectoryPath => Path.GetDirectoryName(FilePath)!;
 
     /// <summary>
-    /// Reads, migrates and validates the file. Bad content never fails the load and never throws; an I/O error while
-    /// reading (other than "not found"), or another store holding the lock past <see cref="LockTimeout"/>, propagates.
+    /// Reads, migrates and validates the file. A file that cannot be verified is left in place and reported read-only.
+    /// Transient I/O errors or a lock timeout propagate.
+    /// A missing file writes nothing, not even the lock file.
     /// </summary>
     public SettingsLoadResult Load()
     {
@@ -144,29 +166,35 @@ public sealed class SettingsStore : IDisposable
         SettingsLoadResult result;
         lock (_writeGate)
         {
-            // No directory means no file: report Missing without creating anything.
-            using FileStream? fileLock = Directory.Exists(DirectoryPath) ? AcquireFileLock(createDirectory: false) : null;
-            result = LoadLocked(failures);
+            result = LoadUnderFileLock(failures);
         }
 
         Report(failures);
         return result;
     }
 
-    /// <summary>Writes <paramref name="settings"/> now, replacing any pending scheduled save.</summary>
+    /// <summary>
+    /// Writes <paramref name="settings"/> now, replacing any pending scheduled save. A failure is thrown here and is not
+    /// kept pending, so neither <see cref="Flush"/> nor <see cref="Dispose"/> retries it (or waits for the lock again).
+    /// </summary>
     /// <exception cref="ArgumentException">A URL field is not an allowed URL (see <see cref="SettingsUrl"/>); nothing changes.</exception>
     /// <exception cref="InvalidOperationException">The document exceeds <see cref="MaxFileBytes"/>; nothing changes.</exception>
-    /// <exception cref="SettingsReadOnlyException">The file on disk has a newer schema; the save stays pending.</exception>
+    /// <exception cref="SettingsReadOnlyException">The existing file has a newer schema or could not be verified.</exception>
+    /// <exception cref="UnauthorizedAccessException">The file cannot be replaced.</exception>
+    /// <exception cref="IOException">Another store held the lock past the lock timeout, or the write failed.</exception>
     public void Save(AppSettings settings)
     {
         string json = PrepareSnapshot(settings);
-        lock (_pendingGate)
+        lock (_writeGate)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            _pending = json;
-        }
+            lock (_pendingGate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                _pending = null;
+            }
 
-        Flush();
+            WriteLocked(json);
+        }
     }
 
     /// <summary>
@@ -188,7 +216,11 @@ public sealed class SettingsStore : IDisposable
         }
     }
 
-    /// <summary>Writes the pending snapshot, if any. On failure it stays pending and the error propagates.</summary>
+    /// <summary>
+    /// Writes the pending snapshot, if any, and the error propagates on failure. After an I/O failure the snapshot stays
+    /// pending for a later retry; one refused with <see cref="SettingsReadOnlyException"/> is dropped, since retrying
+    /// cannot succeed while the newer file is there.
+    /// </summary>
     public void Flush()
     {
         lock (_writeGate)
@@ -207,19 +239,13 @@ public sealed class SettingsStore : IDisposable
 
             try
             {
-                using FileStream? fileLock = AcquireFileLock(createDirectory: true);
-                if (TryReadNewerVersionOnDisk(out int fileVersion))
-                {
-                    throw new SettingsReadOnlyException(fileVersion, _migrator.CurrentVersion);
-                }
-
-                WriteAtomicTo(FilePath, json);
-                _writeGeneration++;
+                WriteLocked(json);
             }
-            catch
+            catch (Exception error) when (error is not SettingsReadOnlyException)
             {
                 lock (_pendingGate)
                 {
+                    // A snapshot scheduled meanwhile is newer: keep that one.
                     _pending ??= json;
                 }
 
@@ -266,54 +292,95 @@ public sealed class SettingsStore : IDisposable
         return json;
     }
 
+    // Caller holds _writeGate.
+    private void WriteLocked(string json)
+    {
+        using FileStream? fileLock = AcquireFileLock(createDirectory: true, createLockFile: true, out _);
+        DiskFile file = ReadDiskFile(buildRoot: false);
+        if (file.Error is UnauthorizedAccessException denied && Directory.Exists(FilePath))
+        {
+            // A directory blocking the destination is an I/O failure. Scheduled writes can retry after it is removed.
+            throw new IOException("A directory occupies the settings file path.", denied);
+        }
+
+        if (file.Version > _migrator.CurrentVersion || (file.Version is null && file.Error is not null))
+        {
+            throw new SettingsReadOnlyException(file.Version, _migrator.CurrentVersion, file.Error);
+        }
+
+        WriteAtomicTo(FilePath, json);
+        _writeGeneration++;
+    }
+
+    // Caller holds _writeGate. Only a load that finds a file takes the lock and so may create the lock file; an existing
+    // lock file is always taken, since another store may be creating the settings file right now.
+    private SettingsLoadResult LoadUnderFileLock(List<Exception> failures)
+    {
+        bool createLockFile = File.Exists(FilePath);
+        while (true)
+        {
+            using (FileStream? fileLock = AcquireFileLock(createDirectory: false, createLockFile, out bool lockFileMissing))
+            {
+                if (!lockFileMissing)
+                {
+                    return LoadLocked(failures);
+                }
+            }
+
+            // Neither the file nor its lock file existed. A store writes the file only while holding the lock, so if the
+            // file is still missing there is nothing to load; if it appeared meanwhile, load it under the lock after all.
+            if (!File.Exists(FilePath))
+            {
+                return new SettingsLoadResult(new AppSettings(), SettingsLoadStatus.Missing, []);
+            }
+
+            createLockFile = true;
+        }
+    }
+
     // Caller holds _writeGate and the file lock.
     private SettingsLoadResult LoadLocked(List<Exception> failures)
     {
         long readGeneration = _writeGeneration;
-        RawFile raw = ReadRaw();
-
-        if (raw.Oversized)
+        DiskFile file = ReadDiskFile(buildRoot: true);
+        if (file.Version > _migrator.CurrentVersion)
         {
-            var tooLarge = new SettingsFormatException($"Settings file is larger than {MaxFileBytes} bytes.");
-            return IsNewerVersion(raw.Prefix, isFinalBlock: false, out int newerVersion)
-                ? ReadOnlyResult(new AppSettings(), newerVersion, tooLarge)
-                : Recover(tooLarge, root: null, raw.Length, readGeneration, failures);
+            AppSettings newer = file.Root is { } newerRoot ? SettingsJson.BindTolerant(newerRoot) : new AppSettings();
+            return ReadOnlyResult(newer, file.Version, file.Error);
         }
 
-        if (raw.Text is null)
+        if (file.Version is null)
         {
-            return new SettingsLoadResult(new AppSettings(), SettingsLoadStatus.Missing, []);
+            return file.Error is { } error
+                ? ReadOnlyResult(new AppSettings(), version: null, error)
+                : new SettingsLoadResult(new AppSettings(), SettingsLoadStatus.Missing, []);
         }
 
-        JsonObject? root = null;
+        if (file.Error is SettingsFormatException damage)
+        {
+            return Recover(damage, file.Root, file.Length, readGeneration, failures);
+        }
+
+        JsonObject root = file.Root!;
         AppSettings settings;
         SettingsMigration migration;
         List<string> corrections;
         try
         {
-            root = SettingsJson.Parse(raw.Text);
             migration = _migrator.Migrate(root);
-            if (migration.IsFromNewerVersion)
-            {
-                // Read-only: bind what this build understands, default the rest, and never touch the file.
-                AppSettings newer = SettingsJson.BindTolerant(root);
-                return new SettingsLoadResult(newer, SettingsLoadStatus.Loaded, SettingsValidator.Validate(newer), migration);
-            }
-
             settings = SettingsJson.Bind(root);
             corrections = SettingsJson.FindUnknownMembers(root, settings);
         }
         catch (Exception exception) when (SettingsJson.IsContentError(exception))
         {
-            var error = exception as SettingsFormatException
+            var bindingError = exception as SettingsFormatException
                 ?? new SettingsFormatException("Settings file could not be read.", exception);
-            if (IsNewerVersion(Utf8NoBom.GetBytes(raw.Text), isFinalBlock: true, out int newerVersion))
-            {
-                // Damaged, but written by a newer build: still never recovered or overwritten.
-                return ReadOnlyResult(root is null ? new AppSettings() : SettingsJson.BindTolerant(root), newerVersion, error);
-            }
+            return Recover(bindingError, root, file.Length, readGeneration, failures);
+        }
 
-            return Recover(error, root, raw.Length, readGeneration, failures);
+        if (file.PlacementsNormalized)
+        {
+            corrections.Add("overlay.placements");
         }
 
         corrections.AddRange(SettingsValidator.Validate(settings));
@@ -328,11 +395,19 @@ public sealed class SettingsStore : IDisposable
         return new SettingsLoadResult(settings, status, corrections, migration);
     }
 
-    private static SettingsLoadResult ReadOnlyResult(AppSettings settings, int fileVersion, Exception error) =>
-        new(settings, SettingsLoadStatus.Loaded, SettingsValidator.Validate(settings), new SettingsMigration(fileVersion, fileVersion, true), null, error);
+    private static SettingsLoadResult ReadOnlyResult(AppSettings settings, int? version, Exception? error)
+    {
+        if (version is int newer)
+        {
+            var migration = new SettingsMigration(newer, newer, IsFromNewerVersion: true);
+            return new SettingsLoadResult(settings, SettingsLoadStatus.ReadOnly, SettingsValidator.Validate(settings), migration, Error: error);
+        }
 
-    private bool IsNewerVersion(ReadOnlySpan<byte> utf8, bool isFinalBlock, out int version) =>
-        SettingsJson.TryReadSchemaVersion(utf8, isFinalBlock, out version) && version > _migrator.CurrentVersion;
+        return new SettingsLoadResult(settings, SettingsLoadStatus.ReadOnly, [], Error: error);
+    }
+
+    private static SettingsFormatException OversizedFileError() =>
+        new($"Settings file is larger than {MaxFileBytes} bytes.");
 
     // Caller holds _writeGate and the file lock. Skipped when a save from this store is pending: that one is newer.
     private void WriteBack(AppSettings settings, long readGeneration, List<Exception> failures)
@@ -472,10 +547,13 @@ public sealed class SettingsStore : IDisposable
     /// <summary>
     /// Takes the cross-store lock. Returns <c>null</c> when the lock file cannot be created or opened at all (for
     /// example a read-only directory): then nothing can be written either, and every write reports its own error.
+    /// With <paramref name="createLockFile"/> <c>false</c>, an absent lock file is not created: the result is <c>null</c>
+    /// and <paramref name="lockFileMissing"/> is set.
     /// </summary>
-    /// <exception cref="IOException">Another store held the lock for longer than <see cref="LockTimeout"/>.</exception>
-    private FileStream? AcquireFileLock(bool createDirectory)
+    /// <exception cref="IOException">Another store held the lock for longer than the lock timeout.</exception>
+    private FileStream? AcquireFileLock(bool createDirectory, bool createLockFile, out bool lockFileMissing)
     {
+        lockFileMissing = false;
         if (createDirectory)
         {
             Directory.CreateDirectory(DirectoryPath);
@@ -483,14 +561,15 @@ public sealed class SettingsStore : IDisposable
 
         var options = new FileStreamOptions
         {
-            Mode = FileMode.OpenOrCreate,
+            Mode = createLockFile ? FileMode.OpenOrCreate : FileMode.Open,
             Access = FileAccess.Read,
             // FileShare.None is an exclusive flock(2) on Unix and a sharing-mode lock on Windows: a second store,
             // in this process or another, cannot open the file until this handle is disposed.
             Share = FileShare.None,
         };
-        if (!OperatingSystem.IsWindows())
+        if (createLockFile && !OperatingSystem.IsWindows())
         {
+            // Only valid for a mode that can create the file.
             options.UnixCreateMode = OwnerReadWrite;
         }
 
@@ -502,13 +581,18 @@ public sealed class SettingsStore : IDisposable
             {
                 return new FileStream(LockPath, options);
             }
+            catch (Exception error) when (!createLockFile && error is FileNotFoundException or DirectoryNotFoundException)
+            {
+                lockFileMissing = true;
+                return null;
+            }
             catch (Exception error) when (error is UnauthorizedAccessException or DirectoryNotFoundException)
             {
                 return null;
             }
             catch (IOException error)
             {
-                if (Environment.TickCount64 - started >= (long)LockTimeout.TotalMilliseconds)
+                if (Environment.TickCount64 - started >= (long)_lockTimeout.TotalMilliseconds)
                 {
                     throw new IOException($"Timed out waiting for the settings lock {LockPath}.", error);
                 }
@@ -519,52 +603,178 @@ public sealed class SettingsStore : IDisposable
         }
     }
 
-    private bool TryReadNewerVersionOnDisk(out int version)
+    private DiskFile ReadDiskFile(bool buildRoot)
     {
-        version = -1;
-        try
-        {
-            using var stream = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            bool complete = stream.Length <= MaxFileBytes;
-            byte[] buffer = new byte[complete ? (int)stream.Length : VersionProbeBytes];
-            int read = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
-            return IsNewerVersion(buffer.AsSpan(0, read), complete, out version);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            // Missing or unreadable: nothing on disk that this save could downgrade.
-            return false;
-        }
-    }
-
-    private RawFile ReadRaw()
-    {
-        RawFile raw = default;
+        DiskFile file = default;
         try
         {
             WithRetry(() =>
             {
-                // Share Delete so a concurrent save can rename over the file while it is being read.
                 using var stream = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                long length = stream.Length;
-                if (length > MaxFileBytes)
-                {
-                    byte[] prefix = new byte[VersionProbeBytes];
-                    int read = stream.ReadAtLeast(prefix, prefix.Length, throwOnEndOfStream: false);
-                    raw = new RawFile(null, length, true, prefix[..read]);
-                    return;
-                }
-
-                using var reader = new StreamReader(stream, Utf8NoBom, detectEncodingFromByteOrderMarks: true);
-                raw = new RawFile(reader.ReadToEnd(), length, false, []);
+                file = InspectDiskFile(stream, buildRoot);
             });
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
             return default;
         }
+        catch (UnauthorizedAccessException error)
+        {
+            file = new DiskFile(0, Error: error);
+        }
 
-        return raw;
+        return file;
+    }
+
+    private DiskFile InspectDiskFile(FileStream stream, bool buildRoot)
+    {
+        long length = stream.Length;
+        if (length > MaxVersionScanBytes)
+        {
+            return new DiskFile(length, Error: new SettingsFormatException("Settings file exceeds the schema scan limit."));
+        }
+
+        Span<byte> header = stackalloc byte[(int)Math.Min(length, 4)];
+        stream.ReadExactly(header);
+        (Encoding encoding, int bomLength) = DetectEncoding(header);
+        stream.Position = bomLength;
+        bool canBind = encoding is not UTF32Encoding;
+
+        return length <= MaxFileBytes
+            ? InspectSmallFile(stream, length, encoding, bomLength, canBind, buildRoot)
+            : InspectOversizedFile(stream, length, encoding, bomLength, canBind);
+    }
+
+    private DiskFile InspectSmallFile(FileStream stream, long length, Encoding encoding, int bomLength, bool canBind, bool buildRoot)
+    {
+        var bytes = GC.AllocateUninitializedArray<byte>((int)length - bomLength);
+        stream.ReadExactly(bytes);
+        SettingsTextReader.RequireEndOfFile(stream);
+
+        string text;
+        SettingsFormatException error;
+        try
+        {
+            text = encoding.GetString(bytes);
+        }
+        catch (DecoderFallbackException invalidEncoding)
+        {
+            text = ScanEncoding(encoding).GetString(bytes);
+            error = new SettingsFormatException("Settings file encoding is invalid.", invalidEncoding);
+            return ScanDamagedText(text, length, canBind, error);
+        }
+
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return default;
+        }
+
+        if (!canBind)
+        {
+            error = new SettingsFormatException("Settings file encoding is unsupported for editing.");
+            return ScanDamagedText(text, length, canBind, error);
+        }
+
+        try
+        {
+            (JsonObject? root, int? version, bool placementsNormalized) = SettingsJson.ParseDocument(text, buildRoot);
+            if (version.HasValue)
+            {
+                return new DiskFile(length, version, root, PlacementsNormalized: placementsNormalized);
+            }
+
+            error = new SettingsFormatException("Settings schemaVersion is not a non-negative integer.");
+        }
+        catch (SettingsFormatException invalidJson)
+        {
+            error = invalidJson;
+        }
+
+        return ScanDamagedText(text, length, canBind, error);
+    }
+
+    private DiskFile ScanDamagedText(string text, long length, bool canBind, SettingsFormatException error)
+    {
+        var scanner = new SchemaVersionScanner();
+        scanner.Append(text);
+        return new DiskFile(length, VerifiedVersion(scanner, canBind), Error: error);
+    }
+
+    private DiskFile InspectOversizedFile(FileStream stream, long length, Encoding encoding, int bomLength, bool canBind)
+    {
+        long bodyLength = length - bomLength;
+        var scanner = new SchemaVersionScanner();
+        using (var reader = new SettingsTextReader(stream, ScanEncoding(encoding), bodyLength))
+        {
+            ReadOnlySpan<char> chunk;
+            while (!(chunk = reader.ReadChunk()).IsEmpty)
+            {
+                scanner.Append(chunk);
+            }
+        }
+
+        if (scanner.IsWhitespaceOnly)
+        {
+            return default;
+        }
+
+        int? version = VerifiedVersion(scanner, canBind);
+        if (!version.HasValue && canBind && scanner.HighestVersion < 0 && !scanner.IsAmbiguous)
+        {
+            // Only a verified JSON object can supply an implicit legacy schema. Walk it with strict decoding
+            // and bounded state so a single large value cannot expand to a complete in-memory document.
+            stream.Position = bomLength;
+            try
+            {
+                using var reader = new SettingsTextReader(stream, encoding, bodyLength);
+                if (new LegacySettingsVerifier(reader).IsVersionlessObject())
+                {
+                    version = 0;
+                }
+            }
+            catch (Exception error) when (error is DecoderFallbackException or SettingsFormatException)
+            {
+                // The scan did not establish an editable schema. Keep the original bytes.
+            }
+        }
+
+        return new DiskFile(length, version, Error: OversizedFileError());
+    }
+
+    private int? VerifiedVersion(SchemaVersionScanner scanner, bool canBind)
+    {
+        int version = scanner.HighestVersion;
+        return version > _migrator.CurrentVersion || (version >= 0 && canBind && !scanner.IsAmbiguous) ? version : null;
+    }
+
+    private static Encoding ScanEncoding(Encoding encoding) =>
+        Encoding.GetEncoding(encoding.CodePage, EncoderFallback.ExceptionFallback, ScanFallback);
+
+    private static (Encoding Encoding, int BomLength) DetectEncoding(ReadOnlySpan<byte> header)
+    {
+        // Prefer the complete four-byte BOM over the UTF-16 LE BOM it can start with.
+        if (header.StartsWith(Utf32Le.Preamble))
+        {
+            return (Utf32Le, Utf32Le.Preamble.Length);
+        }
+
+        if (header.StartsWith(Utf32Be.Preamble))
+        {
+            return (Utf32Be, Utf32Be.Preamble.Length);
+        }
+
+        if (header.StartsWith(Utf16Le.Preamble))
+        {
+            return (Utf16Le, Utf16Le.Preamble.Length);
+        }
+
+        if (header.StartsWith(Utf16Be.Preamble))
+        {
+            return (Utf16Be, Utf16Be.Preamble.Length);
+        }
+
+        ReadOnlySpan<byte> utf8Bom = [0xEF, 0xBB, 0xBF];
+        return (Utf8NoBom, header.StartsWith(utf8Bom) ? utf8Bom.Length : 0);
     }
 
     private static void WriteAtomicTo(string targetPath, string content, string? capModeFrom = null)
@@ -661,9 +871,10 @@ public sealed class SettingsStore : IDisposable
         }
     }
 
-    /// <param name="Text">Decoded content; <c>null</c> when missing or oversized.</param>
-    /// <param name="Length">Size in bytes.</param>
-    /// <param name="Oversized">Larger than <see cref="MaxFileBytes"/>; only <paramref name="Prefix"/> was read.</param>
-    /// <param name="Prefix">First bytes of an oversized file, for finding its schema version.</param>
-    private readonly record struct RawFile(string? Text, long Length, bool Oversized, byte[] Prefix);
+    private readonly record struct DiskFile(
+        long Length,
+        int? Version = null,
+        JsonObject? Root = null,
+        Exception? Error = null,
+        bool PlacementsNormalized = false);
 }

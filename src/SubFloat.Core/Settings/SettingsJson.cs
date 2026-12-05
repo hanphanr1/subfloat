@@ -84,24 +84,44 @@ public static class SettingsJson
     /// <exception cref="SettingsFormatException">The text is not a settings object.</exception>
     public static AppSettings Deserialize(string json) => Bind(Parse(json));
 
-    /// <summary>Parses the text into a case-insensitive JSON object, rejecting duplicate property names.</summary>
-    /// <exception cref="SettingsFormatException">The text is not valid JSON, contains duplicate properties, or is not an object.</exception>
-    public static JsonObject Parse(string json)
+    /// <summary>
+    /// Parses the text into a case-insensitive JSON object. Repeated overlay placement ids keep the last entry.
+    /// </summary>
+    /// <exception cref="SettingsFormatException">The text is not a valid settings object.</exception>
+    public static JsonObject Parse(string json) => ParseDocument(json, buildRoot: true).Root!;
+
+    // Save-side inspection checks syntax and schema without building an object to bind.
+    internal static (JsonObject? Root, int? Version, bool PlacementsNormalized) ParseDocument(string json, bool buildRoot)
     {
         ArgumentNullException.ThrowIfNull(json);
-        RejectDuplicateProperties(json);
-
-        JsonNode? node;
         try
         {
-            node = JsonNode.Parse(json, nodeOptions: NodeOptions, documentOptions: DocumentOptions);
+            byte[] utf8 = Encoding.UTF8.GetBytes(json);
+            (int? version, Range? duplicatePlacements) = InspectDocument(utf8);
+            if (!buildRoot)
+            {
+                return (null, version, false);
+            }
+
+            var root = (JsonObject)JsonNode.Parse(utf8, nodeOptions: NodeOptions, documentOptions: DocumentOptions)!;
+            if (duplicatePlacements is { } range)
+            {
+                var placements = new JsonObject(NodeOptions);
+                using JsonDocument map = JsonDocument.Parse(utf8.AsMemory(range), DocumentOptions);
+                foreach (JsonProperty entry in map.RootElement.EnumerateObject())
+                {
+                    placements[entry.Name] = JsonNode.Parse(entry.Value.GetRawText(), NodeOptions, DocumentOptions);
+                }
+
+                ((JsonObject)root["overlay"]!)["placements"] = placements;
+            }
+
+            return (root, version, duplicatePlacements.HasValue);
         }
-        catch (Exception exception) when (IsContentError(exception))
+        catch (Exception exception) when (IsContentError(exception) && exception is not SettingsFormatException)
         {
             throw new SettingsFormatException("Settings file is not valid JSON.", exception);
         }
-
-        return node as JsonObject ?? throw new SettingsFormatException("Settings file is not a JSON object.");
     }
 
     /// <summary>Binds the typed members strictly: a member of the wrong JSON type fails the whole document.</summary>
@@ -149,56 +169,6 @@ public static class SettingsJson
         var paths = new List<string>();
         CollectUnknown(root, known, "", paths);
         return paths;
-    }
-
-    /// <summary>
-    /// Finds the root-level <c>schemaVersion</c> (any letter case) without requiring the rest of the document to be valid,
-    /// so a damaged file can still be recognised as written by a newer build. With several, the highest wins.
-    /// </summary>
-    /// <param name="utf8">The file bytes, or a prefix of them.</param>
-    /// <param name="isFinalBlock"><c>false</c> when <paramref name="utf8"/> is only a prefix of the file.</param>
-    /// <param name="version">The version found.</param>
-    internal static bool TryReadSchemaVersion(ReadOnlySpan<byte> utf8, bool isFinalBlock, out int version)
-    {
-        version = -1;
-        if (utf8.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]))
-        {
-            utf8 = utf8[3..];
-        }
-
-        try
-        {
-            var reader = new Utf8JsonReader(utf8, isFinalBlock, new JsonReaderState(ReaderOptions));
-            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
-            {
-                return false;
-            }
-
-            while (reader.Read())
-            {
-                if (reader.TokenType != JsonTokenType.PropertyName || reader.CurrentDepth != 1)
-                {
-                    continue;
-                }
-
-                bool isVersion = string.Equals(reader.GetString(), VersionProperty, StringComparison.OrdinalIgnoreCase);
-                if (!reader.Read())
-                {
-                    break;
-                }
-
-                if (isVersion && reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int found) && found > version)
-                {
-                    version = found;
-                }
-            }
-        }
-        catch (Exception exception) when (IsContentError(exception))
-        {
-            // Damage after the version is expected here; what was found so far stands.
-        }
-
-        return version >= 0;
     }
 
     /// <summary>Errors that mean "this text is not a usable settings document" rather than a bug or an I/O failure.</summary>
@@ -345,44 +315,88 @@ public static class SettingsJson
         return false;
     }
 
-    private static void RejectDuplicateProperties(string json)
+    private static (int? Version, Range? DuplicatePlacements) InspectDocument(ReadOnlySpan<byte> utf8)
     {
-        try
+        var reader = new Utf8JsonReader(utf8, ReaderOptions);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
         {
-            byte[] utf8 = Encoding.UTF8.GetBytes(json);
-            var reader = new Utf8JsonReader(utf8, ReaderOptions);
-            var scopes = new Stack<HashSet<string>>();
-            while (reader.Read())
-            {
-                switch (reader.TokenType)
-                {
-                    case JsonTokenType.StartObject:
-                        scopes.Push(new HashSet<string>(StringComparer.OrdinalIgnoreCase));
-                        break;
-                    case JsonTokenType.EndObject:
-                        if (scopes.Count > 0)
-                        {
-                            scopes.Pop();
-                        }
+            throw new SettingsFormatException("Settings file is not a JSON object.");
+        }
 
-                        break;
-                    case JsonTokenType.PropertyName:
-                        // GetString throws on malformed text such as an unpaired UTF-16 surrogate escape.
-                        string name = reader.GetString()!;
-                        if (scopes.Count > 0 && !scopes.Peek().Add(name))
+        var scopes = new Stack<HashSet<string>>();
+        string? member = null;
+        int? version = 0; // Versionless legacy object.
+        bool inOverlay = false;
+        bool inPlacements = false;
+        int placementsStart = 0;
+        bool duplicatePlacements = false;
+        Range? placementsRange = null;
+        do
+        {
+            if (reader.CurrentDepth == 1 && string.Equals(member, VersionProperty, StringComparison.OrdinalIgnoreCase))
+            {
+                version = reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int number) && number >= 0
+                    ? number
+                    : null;
+            }
+
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.StartObject:
+                    scopes.Push(new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                    if (reader.CurrentDepth == 1)
+                    {
+                        inOverlay = string.Equals(member, "overlay", StringComparison.OrdinalIgnoreCase);
+                    }
+                    else if (inOverlay && reader.CurrentDepth == 2
+                        && string.Equals(member, "placements", StringComparison.OrdinalIgnoreCase))
+                    {
+                        inPlacements = true;
+                        placementsStart = (int)reader.TokenStartIndex;
+                    }
+
+                    break;
+                case JsonTokenType.EndObject:
+                    scopes.Pop();
+                    if (reader.CurrentDepth == 1)
+                    {
+                        inOverlay = false;
+                    }
+                    else if (inPlacements && reader.CurrentDepth == 2)
+                    {
+                        inPlacements = false;
+                        if (duplicatePlacements)
                         {
-                            // The name is file content: keep it out of the message, which may be logged or backed up.
+                            placementsRange = placementsStart..(int)reader.BytesConsumed;
+                        }
+                    }
+
+                    break;
+                case JsonTokenType.PropertyName:
+                    // GetString rejects malformed surrogate escapes. Property names stay out of error messages.
+                    member = reader.GetString()!;
+                    if (!scopes.Peek().Add(member))
+                    {
+                        if (!inPlacements || reader.CurrentDepth != 3)
+                        {
                             throw new SettingsFormatException("Settings file contains a duplicate property.");
                         }
 
-                        break;
-                }
+                        duplicatePlacements = true;
+                    }
+
+                    continue;
+                case JsonTokenType.String when reader.ValueIsEscaped:
+                    // Validate these even if binding would later ignore the member.
+                    _ = reader.GetString();
+                    break;
             }
+
+            member = null;
         }
-        catch (Exception exception) when (IsContentError(exception) && exception is not SettingsFormatException)
-        {
-            throw new SettingsFormatException("Settings file is not valid JSON.", exception);
-        }
+        while (reader.Read());
+
+        return (version, placementsRange);
     }
 }
 

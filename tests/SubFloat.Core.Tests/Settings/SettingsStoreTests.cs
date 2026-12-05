@@ -73,14 +73,10 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.Equal(30, result.Settings.Captions.FontSize);
     }
 
-    [Theory]
-    [InlineData("{ \"schemaVersion\": 1, \"captions\": ")]
-    [InlineData("not json at all")]
-    [InlineData("""{ "captions": { "fontSize": "big" } }""")]
-    [InlineData("""{ "schemaVersion": "x" }""")]
-    [InlineData("[1, 2]")]
-    public void A_corrupt_file_is_renamed_to_bad_and_defaults_load(string content)
+    [Fact]
+    public void A_binding_error_at_a_known_schema_is_backed_up_and_defaults_load()
     {
+        const string content = """{ "captions": { "fontSize": "big" } }""";
         Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
         File.WriteAllText(SettingsPath, content);
         File.WriteAllText(SettingsPath + ".bad", "older backup");
@@ -99,12 +95,12 @@ public sealed class SettingsStoreTests : IDisposable
     }
 
     [Fact]
-    public void Recovery_redacts_secrets_in_parseable_corrupt_files_and_omits_raw_unparseable_input()
+    public void Recovery_redacts_secrets_in_files_with_a_binding_error()
     {
         const string marker = "fixture-corrupt-secret-9999";
         Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
 
-        // Case 1: parseable JSON with a type error and an embedded API key + URL credentials.
+        // Editable schema with a type error and an embedded API key + URL credentials.
         File.WriteAllText(SettingsPath, $$"""
             {
               "apiKey": "{{marker}}",
@@ -125,36 +121,27 @@ public sealed class SettingsStoreTests : IDisposable
         AppSettings salvaged = SettingsJson.Deserialize(File.ReadAllText(SettingsPath + ".bad"));
         Assert.Equal(28, salvaged.Captions.FontSize);
         Assert.Equal("", salvaged.Translation.Endpoint.BaseUrl);
-
-        // Case 2: unparseable truncated JSON carrying a plaintext secret.
-        File.WriteAllText(SettingsPath, $$"""{ "apiKey": "{{marker}}", "captions": """);
-        SettingsLoadResult unparseable = store.Load();
-        Assert.Equal(SettingsLoadStatus.Recovered, unparseable.Status);
-        Assert.Equal(SettingsPath + ".bad", unparseable.BackupPath);
-        foreach (string file in Directory.GetFiles(Path.GetDirectoryName(SettingsPath)!))
-        {
-            Assert.DoesNotContain(marker, File.ReadAllText(file), StringComparison.Ordinal);
-        }
-
-        JsonObject diagnostic = JsonNode.Parse(File.ReadAllText(SettingsPath + ".bad"))!.AsObject();
-        Assert.NotNull(diagnostic["reason"]);
-        Assert.True((long)diagnostic["originalBytes"]! > 0);
     }
 
     [Theory]
-    [InlineData("""{ "schemaVersion": 1, "captions": { "fontSize": 20 }, "captions": { "fontSize": 30 } }""")]
-    [InlineData("""{ "schemaVersion": 1, "captions": { "fontSize": 20 }, "Captions": { "fontSize": 30 } }""")]
-    public void Duplicate_json_members_recover_cleanly_instead_of_throwing(string content)
+    [InlineData("not json at all")]
+    [InlineData("""{ "schemaVersion": "x" }""")]
+    [InlineData("[1, 2]")]
+    public void An_indeterminate_file_preserves_the_source_and_existing_backup(string content)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
         File.WriteAllText(SettingsPath, content);
+        File.WriteAllText(SettingsPath + ".bad", "older backup");
         using SettingsStore store = CreateStore();
 
         SettingsLoadResult result = store.Load();
 
-        Assert.Equal(SettingsLoadStatus.Recovered, result.Status);
+        Assert.Equal(SettingsLoadStatus.ReadOnly, result.Status);
+        Assert.True(result.IsReadOnly);
+        Assert.Null(result.BackupPath);
         Assert.IsType<SettingsFormatException>(result.Error);
-        Assert.Equal(SettingsLoadStatus.Loaded, store.Load().Status);
+        Assert.Equal(content, File.ReadAllText(SettingsPath));
+        Assert.Equal("older backup", File.ReadAllText(SettingsPath + ".bad"));
     }
 
     [Fact]
@@ -167,7 +154,7 @@ public sealed class SettingsStoreTests : IDisposable
 
         SettingsLoadResult result = store.Load();
 
-        Assert.Equal(SettingsLoadStatus.Loaded, result.Status);
+        Assert.Equal(SettingsLoadStatus.ReadOnly, result.Status);
         Assert.True(result.Migration!.Value.IsFromNewerVersion);
         Assert.Equal(9, result.Settings.SchemaVersion);
         Assert.Equal(original, File.ReadAllText(SettingsPath));
@@ -294,7 +281,7 @@ public sealed class SettingsStoreTests : IDisposable
 
         SettingsLoadResult result = store.Load();
 
-        Assert.Equal(SettingsLoadStatus.Loaded, result.Status);
+        Assert.Equal(SettingsLoadStatus.ReadOnly, result.Status);
         Assert.True(result.IsReadOnly);
         Assert.Equal(30, result.Settings.Captions.FontSize);
 
@@ -302,10 +289,15 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.Equal(9, refused.FileSchemaVersion);
         Assert.Throws<SettingsReadOnlyException>(() => store.Save(new AppSettings()));
 
+        Assert.False(store.HasPendingSave);
+
+        // A refused scheduled save is reported once and dropped: retrying cannot succeed, so dispose does not report it again.
         store.ScheduleSave(new AppSettings());
         _time.Advance(TimeSpan.FromMilliseconds(500));
         Assert.IsType<SettingsReadOnlyException>(Assert.Single(failures));
-        Assert.True(store.HasPendingSave);
+        Assert.False(store.HasPendingSave);
+        store.Dispose();
+        Assert.Single(failures);
 
         Assert.Equal(original, File.ReadAllText(SettingsPath));
         Assert.False(File.Exists(SettingsPath + ".bad"));

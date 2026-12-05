@@ -202,10 +202,17 @@ public sealed class SettingsLeakProbeTests : IDisposable
                 leaks.Add($"{name}: expected Recovered, got {result.Status}");
             }
 
-            // The load alone (write-back, recovery) must leave nothing behind ...
-            CheckDirectory(name, directory, leaks);
+            if (result.IsReadOnly)
+            {
+                Assert.Throws<SettingsReadOnlyException>(() => store.Save(result.Settings));
+                Assert.Equal(content, File.ReadAllText(path));
+                Assert.False(File.Exists(store.BackupPath));
+                Assert.Equal(new[] { path, store.LockPath }, Directory.GetFiles(directory).Order(StringComparer.Ordinal));
+                return;
+            }
 
-            // ... and saving what was loaded must be clean too.
+            // Check both the load's write-back or recovery and a subsequent save.
+            CheckDirectory(name, directory, leaks);
             store.Save(result.Settings);
         }
 

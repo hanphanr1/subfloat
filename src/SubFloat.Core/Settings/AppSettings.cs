@@ -83,8 +83,28 @@ public sealed class OverlaySettings
     /// <summary>Monitor the overlay was last shown on; <c>null</c> = primary monitor.</summary>
     public string? MonitorId { get; set; }
 
-    /// <summary>Dragged position per monitor id, used when <see cref="Preset"/> is <see cref="OverlayPreset.Custom"/>.</summary>
-    public Dictionary<string, OverlayPlacement> Placements { get; set; } = [];
+    private Dictionary<string, OverlayPlacement> _placements = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Dragged position per monitor id, used when <see cref="Preset"/> is <see cref="OverlayPreset.Custom"/>.
+    /// Ids differing only in letter case are one entry. On load or assignment, the last of several variants wins.
+    /// </summary>
+    public Dictionary<string, OverlayPlacement> Placements
+    {
+        get => _placements;
+        set => _placements = value is null || value.Comparer == StringComparer.OrdinalIgnoreCase ? value! : IgnoreCase(value);
+    }
+
+    private static Dictionary<string, OverlayPlacement> IgnoreCase(Dictionary<string, OverlayPlacement> placements)
+    {
+        var result = new Dictionary<string, OverlayPlacement>(placements.Count, StringComparer.OrdinalIgnoreCase);
+        foreach ((string monitor, OverlayPlacement placement) in placements)
+        {
+            result[monitor] = placement;
+        }
+
+        return result;
+    }
 }
 
 /// <summary>

@@ -1,14 +1,27 @@
 namespace SubFloat.Core.Settings;
 
 /// <summary>
-/// The settings file on disk was written by a newer build (its <c>schemaVersion</c> is above this build's), so this
-/// build only reads it and refuses to replace it. It is an <see cref="IOException"/>: a scheduled save that meets it is
-/// reported through <see cref="SettingsStore.SaveFailed"/> and stays pending.
+/// The existing settings file has a newer schema or could not be verified, so it must be preserved.
+/// A refused scheduled save is reported once and dropped.
 /// </summary>
-public sealed class SettingsReadOnlyException(int fileSchemaVersion, int currentSchemaVersion)
-    : IOException($"settings.json has schema {fileSchemaVersion}, newer than this build's {currentSchemaVersion}; it is read-only.")
+public sealed class SettingsReadOnlyException : IOException
 {
-    public int FileSchemaVersion { get; } = fileSchemaVersion;
+    public SettingsReadOnlyException(int fileSchemaVersion, int currentSchemaVersion)
+        : this(fileSchemaVersion, currentSchemaVersion, reason: null)
+    {
+    }
 
-    public int CurrentSchemaVersion { get; } = currentSchemaVersion;
+    internal SettingsReadOnlyException(int? fileSchemaVersion, int currentSchemaVersion, Exception? reason)
+        : base(fileSchemaVersion is int version
+            ? $"settings.json has schema {version}, newer than this build's {currentSchemaVersion}; it is read-only."
+            : "The settings.json schema could not be verified; the file is read-only.", reason)
+    {
+        FileSchemaVersion = fileSchemaVersion ?? -1;
+        CurrentSchemaVersion = currentSchemaVersion;
+    }
+
+    /// <summary>The newer schema version, or -1 when the existing schema could not be verified.</summary>
+    public int FileSchemaVersion { get; }
+
+    public int CurrentSchemaVersion { get; }
 }
