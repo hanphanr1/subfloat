@@ -332,7 +332,10 @@ public sealed class WhisperTranscriberIntegrationTests
             [
                 ("audio-state-intmax", p => SyntheticGgmlBuilder.WriteModel(p, SyntheticGgmlBuilder.TinyHeader with { NAudioState = int.MaxValue })),
                 ("ftype-9999", p => SyntheticGgmlBuilder.WriteModel(p, SyntheticGgmlBuilder.TinyHeader with { FType = 9_999 })),
+                ("ftype-4", p => SyntheticGgmlBuilder.WriteModel(p, SyntheticGgmlBuilder.TinyHeader with { FType = 4 })),
+                ("ftype-1004", p => SyntheticGgmlBuilder.WriteModel(p, SyntheticGgmlBuilder.TinyHeader with { FType = 1_004 })),
                 ("vocab-intmax", p => SyntheticGgmlBuilder.WriteModel(p, SyntheticGgmlBuilder.TinyHeader with { NVocab = int.MaxValue })),
+                ("vocab-50300", p => SyntheticGgmlBuilder.WriteModel(p, SyntheticGgmlBuilder.TinyHeader with { NVocab = 50_300 })),
                 ("audio-layer-100000", p => SyntheticGgmlBuilder.WriteModel(p, SyntheticGgmlBuilder.TinyHeader with { NAudioLayer = 100_000 })),
                 ("second-tensor-ndims-intmax", p => SyntheticGgmlBuilder.WriteModel(p, tensors:
                 [

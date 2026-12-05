@@ -15,14 +15,14 @@ internal static class WhisperGgmlValidator
     private const uint GgmlMagicLittleEndian = 0x67676d6c;
     private const int HeaderBytes = 48;
 
-    // Bounds covering all real Whisper model families (tiny, base, small, medium, large-v1/v2/v3,
-    // large-v3-turbo, distil-whisper) while blocking absurd native allocations/assertions.
-    private const int MinVocabSize = 50_257;
-    private const int MaxVocabSize = 52_000;
+    // Bounds covering all real Whisper model families (tiny.en/base.en = 51864, multilingual = 51865,
+    // large-v3/turbo = 51866; fixed 1500 audio / 448 text context) while blocking native crashes/OOM.
+    private const int MinVocabSize = 51_864;
+    private const int MaxVocabSize = 51_866;
     private const int MinVocabTableCount = 50_000;
     private const int MaxSpecialVocabDelta = 2_000;
-    private const int MaxAudioCtx = 1_500;
-    private const int MaxTextCtx = 448;
+    private const int ExpectedAudioCtx = 1_500;
+    private const int ExpectedTextCtx = 448;
     private const int MaxModelState = 1_280;
     private const int MaxHeads = 20;
     private const int MaxLayers = 32;
@@ -143,9 +143,9 @@ internal static class WhisperGgmlValidator
             throw LoadFailed(fullPath, $"Whisper model vocabulary size ({nVocab}) is outside supported bounds.");
         }
 
-        if (nAudioCtx < 1 || nAudioCtx > MaxAudioCtx)
+        if (nAudioCtx != ExpectedAudioCtx)
         {
-            throw LoadFailed(fullPath, $"Whisper model audio context ({nAudioCtx}) is outside supported bounds.");
+            throw LoadFailed(fullPath, $"Whisper model audio context ({nAudioCtx}) is not supported (expected {ExpectedAudioCtx}).");
         }
 
         if (nAudioState < 1 || nAudioState > MaxModelState || nAudioHead < 1 || nAudioHead > MaxHeads || (nAudioState % nAudioHead) != 0)
@@ -158,9 +158,9 @@ internal static class WhisperGgmlValidator
             throw LoadFailed(fullPath, $"Whisper model audio layer count ({nAudioLayer}) is outside supported bounds.");
         }
 
-        if (nTextCtx < 1 || nTextCtx > MaxTextCtx)
+        if (nTextCtx != ExpectedTextCtx)
         {
-            throw LoadFailed(fullPath, $"Whisper model text context ({nTextCtx}) is outside supported bounds.");
+            throw LoadFailed(fullPath, $"Whisper model text context ({nTextCtx}) is not supported (expected {ExpectedTextCtx}).");
         }
 
         if (nTextState < 1 || nTextState > MaxModelState || nTextHead < 1 || nTextHead > MaxHeads || (nTextState % nTextHead) != 0)
@@ -368,12 +368,13 @@ internal static class WhisperGgmlValidator
         }
     }
 
+    // Note: raw ftype 4 (GGML_FTYPE_MOSTLY_Q4_1_SOME_F16) is intentionally excluded because native ggml
+    // maps it to GGML_TYPE_COUNT and aborts via GGML_ASSERT during whisper_init.
     private static bool IsSupportedFileType(int rawFtype) => rawFtype is
         0 or  // GGML_FTYPE_ALL_F32
         1 or  // GGML_FTYPE_MOSTLY_F16
         2 or  // GGML_FTYPE_MOSTLY_Q4_0
         3 or  // GGML_FTYPE_MOSTLY_Q4_1
-        4 or  // GGML_FTYPE_MOSTLY_Q4_1_SOME_F16
         7 or  // GGML_FTYPE_MOSTLY_Q8_0
         8 or  // GGML_FTYPE_MOSTLY_Q5_0
         9 or  // GGML_FTYPE_MOSTLY_Q5_1

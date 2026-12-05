@@ -7,6 +7,7 @@ using Xunit;
 
 namespace SubFloat.Engines.Tests.Transcription;
 
+[Collection(WhisperModelCollection.Name)]
 public sealed class WhisperTranscriberUnitTests
 {
     [Fact]
@@ -54,6 +55,53 @@ public sealed class WhisperTranscriberUnitTests
         else
         {
             Assert.False(WhisperRuntimeConfigurator.ConfigureBeforeFirstLoad());
+        }
+    }
+
+    [Fact]
+    public async Task LoadAsync_with_null_runtime_order_preserves_preconfigured_order()
+    {
+        if (WhisperRuntimeConfigurator.LoadedLibrary is not null)
+        {
+            // Native runtime was already loaded by an earlier integration test in this process;
+            // ConfigureBeforeFirstLoad correctly refuses further changes.
+            Assert.False(WhisperRuntimeConfigurator.ConfigureBeforeFirstLoad([RuntimeLibrary.Vulkan, RuntimeLibrary.Cpu]));
+            return;
+        }
+
+        RuntimeLibrary[] preconfigured = [RuntimeLibrary.Vulkan, RuntimeLibrary.Cpu];
+        Assert.True(WhisperRuntimeConfigurator.ConfigureBeforeFirstLoad(preconfigured));
+        try
+        {
+            Assert.Equal(preconfigured, RuntimeOptions.RuntimeLibraryOrder);
+
+            string missingPath = Path.Combine(Path.GetTempPath(), $"subfloat-missing-{Guid.NewGuid():N}.bin");
+            await using var defaultOrderTranscriber = new WhisperTranscriber(new WhisperTranscriberOptions
+            {
+                RuntimeLibraryOrder = null,
+            });
+
+            WhisperTranscriptionException ex = await Assert.ThrowsAsync<WhisperTranscriptionException>(
+                () => defaultOrderTranscriber.LoadAsync(missingPath, TestContext.Current.CancellationToken));
+
+            Assert.Equal(WhisperTranscriptionErrorKind.ModelNotFound, ex.ErrorKind);
+            Assert.Equal(preconfigured, RuntimeOptions.RuntimeLibraryOrder);
+
+            RuntimeLibrary[] explicitOrder = [RuntimeLibrary.CpuNoAvx, RuntimeLibrary.Cpu];
+            await using var explicitOrderTranscriber = new WhisperTranscriber(new WhisperTranscriberOptions
+            {
+                RuntimeLibraryOrder = explicitOrder,
+            });
+
+            WhisperTranscriptionException explicitEx = await Assert.ThrowsAsync<WhisperTranscriptionException>(
+                () => explicitOrderTranscriber.LoadAsync(missingPath, TestContext.Current.CancellationToken));
+
+            Assert.Equal(WhisperTranscriptionErrorKind.ModelNotFound, explicitEx.ErrorKind);
+            Assert.Equal(explicitOrder, RuntimeOptions.RuntimeLibraryOrder);
+        }
+        finally
+        {
+            WhisperRuntimeConfigurator.ConfigureBeforeFirstLoad();
         }
     }
 
@@ -172,6 +220,14 @@ public sealed class WhisperTranscriberUnitTests
     [InlineData("ja", "ja")]
     [InlineData("ko", "ko")]
     [InlineData("zh", "zh")]
+    [InlineData("nb", "no")]
+    [InlineData("nb-NO", "no")]
+    [InlineData("jv", "jw")]
+    [InlineData("jv-ID", "jw")]
+    [InlineData("iw", "he")]
+    [InlineData("iw-IL", "he")]
+    [InlineData("fil", "tl")]
+    [InlineData("fil-PH", "tl")]
     public void NormalizeLanguage_maps_auto_to_null_and_normalizes_codes(string? input, string? expected)
     {
         Assert.Equal(expected, WhisperTranscriber.NormalizeLanguageCode(input));
@@ -226,6 +282,12 @@ public sealed class WhisperTranscriberUnitTests
             string tinyPath = Path.Combine(tempDir, "tiny.bin");
             SyntheticGgmlBuilder.WriteModel(tinyPath, SyntheticGgmlBuilder.TinyHeader, tensors: SyntheticGgmlBuilder.DefaultTwoTensors);
 
+            string tinyEnPath = Path.Combine(tempDir, "tiny.en.bin");
+            SyntheticGgmlBuilder.WriteModel(
+                tinyEnPath,
+                SyntheticGgmlBuilder.TinyHeader with { NVocab = 51_864 },
+                tensors: SyntheticGgmlBuilder.DefaultTwoTensors);
+
             string smallQ5Path = Path.Combine(tempDir, "small-q5_1.bin");
             SyntheticGgmlBuilder.WriteModel(smallQ5Path, SyntheticGgmlBuilder.SmallQ5_1Header, tensors: SyntheticGgmlBuilder.SmallQ5_1Tensors);
 
@@ -233,6 +295,7 @@ public sealed class WhisperTranscriberUnitTests
             SyntheticGgmlBuilder.WriteModel(turboQ5Path, SyntheticGgmlBuilder.LargeV3TurboQ5_0Header, tensors: SyntheticGgmlBuilder.LargeV3TurboQ5_0Tensors);
 
             WhisperTranscriber.ValidateModelFile(tinyPath);
+            WhisperTranscriber.ValidateModelFile(tinyEnPath);
             WhisperTranscriber.ValidateModelFile(smallQ5Path);
             WhisperTranscriber.ValidateModelFile(turboQ5Path);
         }
@@ -248,13 +311,21 @@ public sealed class WhisperTranscriberUnitTests
     [Theory]
     [InlineData("audio-state-intmax")]
     [InlineData("ftype-9999")]
+    [InlineData("ftype-4")]
+    [InlineData("ftype-1004")]
+    [InlineData("ftype-2004")]
     [InlineData("ftype-unknown-raw-5")]
     [InlineData("ftype-bad-qnt-version")]
     [InlineData("vocab-intmax")]
+    [InlineData("vocab-50300")]
+    [InlineData("vocab-51863")]
+    [InlineData("vocab-51867")]
     [InlineData("audio-layer-100000")]
     [InlineData("text-layer-100000")]
     [InlineData("audio-ctx-overflow")]
+    [InlineData("audio-ctx-too-small")]
     [InlineData("text-ctx-overflow")]
+    [InlineData("text-ctx-too-small")]
     [InlineData("mels-invalid")]
     [InlineData("mels-mismatch")]
     [InlineData("mel-fft-invalid")]
@@ -299,6 +370,15 @@ public sealed class WhisperTranscriberUnitTests
             case "ftype-9999":
                 SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { FType = 9_999 });
                 break;
+            case "ftype-4":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { FType = 4 });
+                break;
+            case "ftype-1004":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { FType = 1_004 });
+                break;
+            case "ftype-2004":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { FType = 2_004 });
+                break;
             case "ftype-unknown-raw-5":
                 SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { FType = 5 });
                 break;
@@ -307,6 +387,15 @@ public sealed class WhisperTranscriberUnitTests
                 break;
             case "vocab-intmax":
                 SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NVocab = int.MaxValue });
+                break;
+            case "vocab-50300":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NVocab = 50_300 });
+                break;
+            case "vocab-51863":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NVocab = 51_863 });
+                break;
+            case "vocab-51867":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NVocab = 51_867 });
                 break;
             case "audio-layer-100000":
                 SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NAudioLayer = 100_000 });
@@ -317,8 +406,14 @@ public sealed class WhisperTranscriberUnitTests
             case "audio-ctx-overflow":
                 SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NAudioCtx = 2_000 });
                 break;
+            case "audio-ctx-too-small":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NAudioCtx = 100 });
+                break;
             case "text-ctx-overflow":
                 SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NTextCtx = 1_000 });
+                break;
+            case "text-ctx-too-small":
+                SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NTextCtx = 16 });
                 break;
             case "mels-invalid":
                 SyntheticGgmlBuilder.WriteModel(path, SyntheticGgmlBuilder.TinyHeader with { NMels = 96 });

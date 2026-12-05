@@ -37,6 +37,17 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
         "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su", "yue",
     }.ToFrozenSet(StringComparer.Ordinal);
 
+    // Standard BCP-47 / ISO-639 aliases mapped to whisper.cpp's canonical language codes
+    // (e.g., Windows Norwegian Bokmål culture nb-NO -> no).
+    private static readonly FrozenDictionary<string, string> WhisperLanguageAliases =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["nb"] = "no",
+            ["jv"] = "jw",
+            ["iw"] = "he",
+            ["fil"] = "tl",
+        }.ToFrozenDictionary(StringComparer.Ordinal);
+
     private readonly WhisperTranscriberOptions _options;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly CancellationTokenSource _disposeCts = new();
@@ -132,6 +143,12 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
     /// When <paramref name="cancelInFlight"/> is <see langword="true"/>, signals cancellation to any active decode
     /// before waiting to acquire the serialisation gate so switching subtitles off stops decoding as soon as native
     /// execution reaches a cancellation point.
+    /// <para>
+    /// Cancelling an in-flight decode raises <see cref="OperationCanceledException"/> to that decode's caller even
+    /// when the caller's own <see cref="CancellationToken"/> was not cancelled. Callers should stop submitting new
+    /// transcription requests before calling <see cref="UnloadAsync(bool, CancellationToken)"/>, because a subsequent
+    /// decode on an instance with <see cref="WhisperTranscriberOptions.LazyLoad"/> enabled will lazily reload the model.
+    /// </para>
     /// </summary>
     public async Task UnloadAsync(bool cancelInFlight, CancellationToken cancellationToken = default)
     {
@@ -156,6 +173,7 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
             TryCancelActiveDecode();
         }
 
+        bool pendingDecremented = false;
         try
         {
             using (linkedCts)
@@ -175,13 +193,19 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
                 }
                 finally
                 {
+                    if (cancelInFlight)
+                    {
+                        Interlocked.Decrement(ref _pendingUnloadCancels);
+                        pendingDecremented = true;
+                    }
+
                     _gate.Release();
                 }
             }
         }
         finally
         {
-            if (cancelInFlight)
+            if (cancelInFlight && !pendingDecremented)
             {
                 Interlocked.Decrement(ref _pendingUnloadCancels);
             }
@@ -376,6 +400,11 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
         }
 
         string lowered = primary.ToLowerInvariant();
+        if (WhisperLanguageAliases.TryGetValue(lowered, out string? aliased))
+        {
+            return aliased;
+        }
+
         return SupportedWhisperLanguages.Contains(lowered) ? lowered : null;
     }
 
@@ -423,7 +452,10 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        WhisperRuntimeConfigurator.ConfigureBeforeFirstLoad(_options.RuntimeLibraryOrder);
+        if (_options.RuntimeLibraryOrder is not null)
+        {
+            WhisperRuntimeConfigurator.ConfigureBeforeFirstLoad(_options.RuntimeLibraryOrder);
+        }
 
         var factoryOptions = new WhisperFactoryOptions
         {
