@@ -1,0 +1,163 @@
+{
+  "schemaVersion": 1,
+  "format": {
+    "sampleRateHz": 16000,
+    "channels": 1,
+    "encoding": "pcm16"
+  },
+  "fixtures": [
+    {
+      "id": "en_weather_forecast",
+      "file": "en_weather_forecast.wav",
+      "language": "en",
+      "role": "utterance",
+      "voice": "en_US-ljspeech-medium",
+      "text": "Good evening everyone. Tomorrow morning brings clear skies across the northern valley, followed by light afternoon rain near the coast and mild winds by sunset.",
+      "expectedKeywords": [
+        "evening",
+        "tomorrow",
+        "clear",
+        "valley",
+        "afternoon",
+        "rain",
+        "coast",
+        "sunset"
+      ],
+      "expectedSegments": 1,
+      "speechOnsetMs": 260,
+      "durationMs": 10530,
+      "sampleCount": 168480,
+      "sizeBytes": 337004,
+      "sha256": "731236a767ca300bebd3aafa74d37074647173a140a9c03be8f196a33293d86f"
+    },
+    {
+      "id": "en_kitchen_recipe",
+      "file": "en_kitchen_recipe.wav",
+      "language": "en",
+      "role": "utterance",
+      "voice": "en_US-ljspeech-medium",
+      "text": "Before starting the soup, rinse the fresh carrots and slice the ginger into thin strips. Simmer the broth gently for twenty minutes so the herbs blend evenly.",
+      "expectedKeywords": [
+        "soup",
+        "carrots",
+        "ginger",
+        "strips",
+        "simmer",
+        "broth",
+        "twenty",
+        "minutes",
+        "herbs"
+      ],
+      "expectedSegments": 1,
+      "speechOnsetMs": 240,
+      "durationMs": 10000,
+      "sampleCount": 160000,
+      "sizeBytes": 320044,
+      "sha256": "9fc5c229586e5ec802da6faea5c94bfb8967f787fdd3569a819333dcc0bbf270"
+    },
+    {
+      "id": "en_library_schedule",
+      "file": "en_library_schedule.wav",
+      "language": "en",
+      "role": "utterance",
+      "voice": "en_US-ljspeech-medium",
+      "text": "The community reading room opens at nine every weekday and stays quiet until eight in the evening. Visitors may borrow up to five books using a standard card.",
+      "expectedKeywords": [
+        "community",
+        "reading",
+        "opens",
+        "nine",
+        "weekday",
+        "quiet",
+        "visitors",
+        "borrow",
+        "books"
+      ],
+      "expectedSegments": 1,
+      "speechOnsetMs": 240,
+      "durationMs": 10400,
+      "sampleCount": 166400,
+      "sizeBytes": 332844,
+      "sha256": "628f41d30e73746c45707a353eb15498686786a43907b81b6591960359fe0cba"
+    },
+    {
+      "id": "en_pauses_segments",
+      "file": "en_pauses_segments.wav",
+      "language": "en",
+      "role": "segmentation",
+      "voice": "en_US-ljspeech-medium",
+      "text": "First, check the water level. Second, tighten every wooden handle. Finally, store the basket indoors.",
+      "expectedKeywords": [
+        "first",
+        "water",
+        "level",
+        "second",
+        "wooden",
+        "handle",
+        "finally",
+        "basket",
+        "indoors"
+      ],
+      "expectedSegments": 3,
+      "speechOnsetMs": 260,
+      "durationMs": 9050,
+      "sampleCount": 144800,
+      "sizeBytes": 289644,
+      "sha256": "aa80730a00e0859718d1dedb670e0ed1ffce636e661195eb668cc97f97aa23be",
+      "segments": [
+        "First, check the water level.",
+        "Second, tighten every wooden handle.",
+        "Finally, store the basket indoors."
+      ],
+      "pauseDurationMs": 1200
+    },
+    {
+      "id": "vi_morning_market",
+      "file": "vi_morning_market.wav",
+      "language": "vi",
+      "role": "utterance",
+      "voice": "vi_VN-vais1000-medium",
+      "text": "Sáng nay trời mát mẻ và có nắng nhẹ, tôi đi chợ sớm mua rau xanh, cà chua chín đỏ và một bó hoa cúc vàng mang về nhà.",
+      "expectedKeywords": [
+        "sáng",
+        "trời",
+        "nắng",
+        "chợ",
+        "rau",
+        "cà chua",
+        "hoa",
+        "nhà"
+      ],
+      "expectedSegments": 1,
+      "speechOnsetMs": 260,
+      "durationMs": 6960,
+      "sampleCount": 111366,
+      "sizeBytes": 222776,
+      "sha256": "4bd201566779b2e52c7f6f2634e5153fba201addd8b67be0b23c475e5b5d4ec8"
+    },
+    {
+      "id": "vi_train_station",
+      "file": "vi_train_station.wav",
+      "language": "vi",
+      "role": "utterance",
+      "voice": "vi_VN-vais1000-medium",
+      "text": "Chuyến tàu buổi chiều khởi hành lúc ba giờ mười lăm phút tại sân ga số hai. Hành khách vui lòng kiểm tra vé trước khi lên toa.",
+      "expectedKeywords": [
+        "tàu",
+        "chiều",
+        "khởi hành",
+        "sân ga",
+        "hành khách",
+        "kiểm tra",
+        "vé",
+        "toa"
+      ],
+      "expectedSegments": 1,
+      "speechOnsetMs": 240,
+      "durationMs": 6883,
+      "sampleCount": 110128,
+      "sizeBytes": 220300,
+      "sha256": "914be8deac775f786e2f1bc529839d00dd29aa7e4183e0eca641875312dcea35"
+    }
+  ]
+}
