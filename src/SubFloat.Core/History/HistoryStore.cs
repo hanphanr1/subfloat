@@ -88,6 +88,9 @@ public sealed class HistoryStore
     /// <summary>Test seam: deletes one session file. Defaults to <see cref="File.Delete(string)"/>.</summary>
     internal Action<string> DeleteFileAction { get; set; } = File.Delete;
 
+    /// <summary>Test seam: wraps each session write stream (for example to inject I/O faults).</summary>
+    internal Func<Stream, Stream>? WriterStreamWrapper { get; set; }
+
     /// <summary>Applies <see cref="HistorySettings.Enabled"/> from settings.</summary>
     public void ApplySettings(HistorySettings settings)
     {
@@ -121,12 +124,12 @@ public sealed class HistoryStore
                 Title: optionalTitle,
                 SourceLanguage: NormalizeOptionalCode(sourceLanguage),
                 TargetLanguage: NormalizeOptionalCode(targetLanguage));
-            return new HistorySessionWriter(this, disabledSession, stream: null);
+            return new HistorySessionWriter(this, disabledSession, stream: null, filePath: null);
         }
 
         Directory.CreateDirectory(DirectoryPath);
 
-        FileStream? stream = null;
+        Stream? stream = null;
         string? createdPath = null;
         HistorySession? session = null;
 
@@ -138,8 +141,10 @@ public sealed class HistoryStore
                 string path = HistoryFileName.ResolveSessionPath(DirectoryPath, id);
                 try
                 {
-                    stream = OpenNewSessionStream(path);
+                    FileStream file = OpenNewSessionStream(path);
+                    stream = file;
                     createdPath = path;
+                    stream = WrapWriterStream(file);
                     session = new HistorySession(
                         Id: id,
                         StartedAt: startedAt,
@@ -158,7 +163,7 @@ public sealed class HistoryStore
                 throw new IOException("Could not allocate a unique history session file.");
             }
 
-            var writer = new HistorySessionWriter(this, session, stream);
+            var writer = new HistorySessionWriter(this, session, stream, createdPath);
             stream = null; // Ownership transferred to writer.
 
             try
@@ -430,6 +435,35 @@ public sealed class HistoryStore
     }
 
     internal DateTimeOffset GetUtcNow() => _timeProvider.GetUtcNow();
+
+    /// <summary>
+    /// Reopens an existing session file for appending after a write fault. Never creates the file: a session deleted
+    /// in the meantime stays deleted.
+    /// </summary>
+    internal Stream OpenSessionForAppend(string path)
+    {
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.Open,
+            Access = FileAccess.Write,
+            Share = FileShare.Read | FileShare.Delete,
+            BufferSize = 0,
+        };
+
+        var stream = new FileStream(path, options);
+        try
+        {
+            stream.Seek(0, SeekOrigin.End);
+            return WrapWriterStream(stream);
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    private Stream WrapWriterStream(FileStream stream) => WriterStreamWrapper is { } wrap ? wrap(stream) : stream;
 
     internal void Unregister(HistorySessionWriter writer)
     {
@@ -870,8 +904,16 @@ public sealed class HistoryStore
 
 /// <summary>
 /// Active session writer that keeps a single open file handle for the duration of a recording session and flushes
-/// each appended JSONL entry to disk. Dispose when the session ends to release the handle and write buffer.
+/// each appended JSONL entry to disk. Dispose when the session ends to release the handle and write buffer; a writer
+/// that is never disposed keeps its file handle open and stays registered with its <see cref="HistoryStore"/>.
 /// </summary>
+/// <remarks>
+/// I/O failures while appending (disk full, removed drive, access denied) never escape: the write returns
+/// <c>false</c>, the writer becomes <see cref="IsFaulted"/> (and stops <see cref="IsRecording"/>), its file handle is
+/// released, and later writes are refused until <see cref="TryRecover"/> succeeds. A failed write may leave a torn,
+/// unterminated line; recovery first terminates it with <c>\n</c> so the next entry is never merged into it (the torn
+/// line is skipped when reading). The failed entry itself may or may not have reached the disk.
+/// </remarks>
 public sealed class HistorySessionWriter : IDisposable
 {
     private const int InitialBufferBytes = 1024;
@@ -879,17 +921,20 @@ public sealed class HistorySessionWriter : IDisposable
 
     private readonly HistoryStore _store;
     private readonly Lock _writeGate = new();
-    private FileStream? _stream;
+    private readonly string? _filePath;
+    private Stream? _stream;
     private ArrayBufferWriter<byte>? _buffer;
     private Utf8JsonWriter? _jsonWriter;
     private bool _detached;
     private bool _disposed;
+    private bool _faulted;
 
-    internal HistorySessionWriter(HistoryStore store, HistorySession session, FileStream? stream)
+    internal HistorySessionWriter(HistoryStore store, HistorySession session, Stream? stream, string? filePath)
     {
         _store = store;
         Session = session;
         _stream = stream;
+        _filePath = stream is null ? null : filePath;
         if (stream is not null)
         {
             _buffer = new ArrayBufferWriter<byte>(InitialBufferBytes);
@@ -899,21 +944,36 @@ public sealed class HistorySessionWriter : IDisposable
 
     public HistorySession Session { get; }
 
-    /// <summary><c>true</c> while this writer is open, attached, and history recording is enabled.</summary>
+    /// <summary><c>true</c> while this writer is open, attached, not faulted, and history recording is enabled.</summary>
     public bool IsRecording
     {
         get
         {
             lock (_writeGate)
             {
-                return !_disposed && !_detached && _stream is not null && _store.IsEnabled;
+                return !_disposed && !_detached && !_faulted && _stream is not null && _store.IsEnabled;
+            }
+        }
+    }
+
+    /// <summary>
+    /// <c>true</c> after a write or flush failed with an I/O error; writes are refused until <see cref="TryRecover"/>
+    /// succeeds.
+    /// </summary>
+    public bool IsFaulted
+    {
+        get
+        {
+            lock (_writeGate)
+            {
+                return _faulted;
             }
         }
     }
 
     /// <summary>
     /// Creates an entry stamped with the store's <see cref="TimeProvider"/> UTC wall clock and appends it to disk
-    /// (when recording is enabled).
+    /// (when recording is enabled). Check <see cref="IsFaulted"/> to learn whether an I/O failure stopped the write.
     /// </summary>
     public HistoryEntry Append(
         TimeSpan startOffset,
@@ -943,7 +1003,11 @@ public sealed class HistorySessionWriter : IDisposable
     }
 
     /// <summary>Appends a pre-constructed <see cref="HistoryEntry"/> and flushes it to disk.</summary>
-    public void Append(HistoryEntry entry)
+    /// <returns>
+    /// <c>true</c> when the entry was written; <c>false</c> when recording is off, the writer is detached or faulted,
+    /// or this write failed with an I/O error (the writer is then <see cref="IsFaulted"/>).
+    /// </returns>
+    public bool Append(HistoryEntry entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentNullException.ThrowIfNull(entry.SourceText);
@@ -958,12 +1022,8 @@ public sealed class HistorySessionWriter : IDisposable
         lock (_writeGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_detached || _stream is null || !_store.IsEnabled)
-            {
-                return;
-            }
-
-            WriteLineLocked(static (writer, state) => HistoryJson.WriteEntry(writer, state), entry);
+            return CanWriteLocked()
+                && TryWriteLineLocked(static (writer, state) => HistoryJson.WriteEntry(writer, state), entry);
         }
     }
 
@@ -975,7 +1035,10 @@ public sealed class HistorySessionWriter : IDisposable
     /// <param name="segmentId">Segment id of an entry appended earlier in this session.</param>
     /// <param name="translationText">Late translation text.</param>
     /// <param name="targetLanguage">Target language; <c>null</c> keeps the entry's own <see cref="HistoryEntry.TargetLanguage"/>.</param>
-    /// <returns><c>true</c> when the patch was written; <c>false</c> when recording is off or the writer is detached.</returns>
+    /// <returns>
+    /// <c>true</c> when the patch was written; <c>false</c> when recording is off, the writer is detached or faulted,
+    /// or this write failed with an I/O error (the writer is then <see cref="IsFaulted"/>).
+    /// </returns>
     public bool AppendTranslation(string segmentId, string translationText, string? targetLanguage = null)
     {
         ValidateSegmentId(segmentId, required: true);
@@ -989,26 +1052,82 @@ public sealed class HistorySessionWriter : IDisposable
         lock (_writeGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_detached || _stream is null || !_store.IsEnabled)
+            if (!CanWriteLocked())
             {
                 return false;
             }
 
             var patch = new HistoryTranslationPatch(segmentId, _store.GetUtcNow(), translationText, targetLanguage);
-            WriteLineLocked(static (writer, state) => HistoryJson.WriteTranslationPatch(writer, state), patch);
-            return true;
+            return TryWriteLineLocked(static (writer, state) => HistoryJson.WriteTranslationPatch(writer, state), patch);
         }
     }
 
-    /// <summary>Flushes any buffered data to disk.</summary>
+    /// <summary>Flushes any buffered data to disk. An I/O failure marks the writer <see cref="IsFaulted"/> instead of throwing.</summary>
     public void Flush()
     {
         lock (_writeGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (!_detached && _stream is not null)
+            if (_detached || _faulted || _stream is null)
             {
-                _stream.Flush(flushToDisk: true);
+                return;
+            }
+
+            try
+            {
+                FlushToDisk(_stream);
+            }
+            catch (Exception error) when (IsIoFailure(error))
+            {
+                MarkFaultedLocked();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Recovers a <see cref="IsFaulted"/> writer: reopens its session file (never recreating a deleted one), terminates
+    /// any torn line with <c>\n</c>, and flushes. Call it before the next segment; it does nothing on its own timer.
+    /// </summary>
+    /// <returns>
+    /// <c>true</c> when the writer can record again (or was not faulted); <c>false</c> when it is still faulted, was
+    /// detached, history is disabled, or it never had a file.
+    /// </returns>
+    public bool TryRecover()
+    {
+        lock (_writeGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_detached || _filePath is null || !_store.IsEnabled)
+            {
+                return false;
+            }
+
+            if (!_faulted)
+            {
+                return true;
+            }
+
+            Stream? reopened = null;
+            try
+            {
+                reopened = _store.OpenSessionForAppend(_filePath);
+                reopened.Write("\n"u8);
+                FlushToDisk(reopened);
+                _stream = reopened;
+                reopened = null;
+                _faulted = false;
+                return true;
+            }
+            catch (Exception error) when (IsIoFailure(error))
+            {
+                return false;
+            }
+            finally
+            {
+                if (reopened is not null)
+                {
+                    DisposeQuietly(reopened);
+                }
             }
         }
     }
@@ -1025,7 +1144,7 @@ public sealed class HistorySessionWriter : IDisposable
             }
 
             _disposed = true;
-            shouldUnregister = _stream is not null && !_detached;
+            shouldUnregister = _filePath is not null && !_detached;
             CloseResourcesLocked();
         }
 
@@ -1057,11 +1176,39 @@ public sealed class HistorySessionWriter : IDisposable
         }
     }
 
+    private bool CanWriteLocked() => !_detached && !_faulted && _stream is not null && _store.IsEnabled;
+
+    /// <summary>Writes one line; an I/O failure faults the writer and returns <c>false</c>. Oversized lines still throw.</summary>
+    private bool TryWriteLineLocked<TState>(Action<Utf8JsonWriter, TState> writePayload, TState state)
+    {
+        try
+        {
+            WriteLineLocked(writePayload, state);
+            return true;
+        }
+        catch (Exception error) when (IsIoFailure(error))
+        {
+            MarkFaultedLocked();
+            return false;
+        }
+    }
+
+    private void MarkFaultedLocked()
+    {
+        _faulted = true;
+        ResetOrTrimBufferLocked();
+        if (_stream is not null)
+        {
+            DisposeQuietly(_stream);
+            _stream = null;
+        }
+    }
+
     private void WriteLineLocked<TState>(Action<Utf8JsonWriter, TState> writePayload, TState state)
     {
         ArrayBufferWriter<byte> buffer = _buffer!;
         Utf8JsonWriter jsonWriter = _jsonWriter!;
-        FileStream stream = _stream!;
+        Stream stream = _stream!;
 
         buffer.ResetWrittenCount();
         jsonWriter.Reset(buffer);
@@ -1079,8 +1226,33 @@ public sealed class HistorySessionWriter : IDisposable
         buffer.Advance(1);
 
         stream.Write(buffer.WrittenSpan);
-        stream.Flush(flushToDisk: true);
+        FlushToDisk(stream);
         ResetOrTrimBufferLocked();
+    }
+
+    private static void FlushToDisk(Stream stream)
+    {
+        if (stream is FileStream file)
+        {
+            file.Flush(flushToDisk: true);
+        }
+        else
+        {
+            stream.Flush();
+        }
+    }
+
+    private static bool IsIoFailure(Exception error) => error is IOException or UnauthorizedAccessException;
+
+    private static void DisposeQuietly(Stream stream)
+    {
+        try
+        {
+            stream.Dispose();
+        }
+        catch (Exception error) when (IsIoFailure(error))
+        {
+        }
     }
 
     private void ResetOrTrimBufferLocked()
@@ -1105,8 +1277,12 @@ public sealed class HistorySessionWriter : IDisposable
     {
         _jsonWriter?.Dispose();
         _jsonWriter = null;
-        _stream?.Dispose();
-        _stream = null;
+        if (_stream is not null)
+        {
+            DisposeQuietly(_stream);
+            _stream = null;
+        }
+
         _buffer = null;
     }
 
