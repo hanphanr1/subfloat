@@ -6,13 +6,15 @@ public sealed record StabilizationResult(
     string Tail,
     IReadOnlyList<TextUnit> CommittedUnits,
     IReadOnlyList<TextUnit> TailUnits,
-    bool IsFinal = false)
-{
-    public string CommittedPrefix => Committed;
-    public string UnstableTail => Tail;
-}
+    bool IsFinal = false);
 
-/// <summary>Implements LocalAgreement-2 hypothesis stabilisation with a monotonic committed prefix.</summary>
+/// <summary>
+/// Implements LocalAgreement-2 hypothesis stabilisation with a monotonic committed prefix.
+/// </summary>
+/// <remarks>
+/// This class is mutable and <b>not thread-safe</b>. Callers must serialise access to each instance
+/// and should not mutate <see cref="Language"/> concurrently or mid-segment.
+/// </remarks>
 public sealed class HypothesisStabilizer
 {
     private readonly bool ignoreDiacritics;
@@ -25,6 +27,7 @@ public sealed class HypothesisStabilizer
         this.ignoreDiacritics = ignoreDiacritics;
     }
 
+    /// <summary>Default language code used when a call does not pass an explicit language. Do not mutate mid-segment.</summary>
     public string? Language { get; set; }
 
     public string CommittedText { get; private set; } = string.Empty;
@@ -50,11 +53,17 @@ public sealed class HypothesisStabilizer
                 IsFinal: false);
         }
 
-        int lcp = LongestCommonPrefixLength(previousUnits, currentUnits, ignoreDiacritics);
-        if (lcp > committedUnits.Count && MatchesCommittedPrefix(currentUnits, committedUnits, ignoreDiacritics))
+        int committedCount = committedUnits.Count;
+        int agreedAfterCommitted = LongestCommonPrefixLengthFrom(
+            previousUnits,
+            currentUnits,
+            committedCount,
+            ignoreDiacritics);
+
+        if (agreedAfterCommitted > 0)
         {
-            var newlyCommitted = new List<TextUnit>(lcp - committedUnits.Count);
-            for (int i = committedUnits.Count; i < lcp; i++)
+            var newlyCommitted = new List<TextUnit>(agreedAfterCommitted);
+            for (int i = committedCount; i < committedCount + agreedAfterCommitted; i++)
             {
                 TextUnit unit = currentUnits[i];
                 committedUnits.Add(unit);
@@ -75,9 +84,8 @@ public sealed class HypothesisStabilizer
             }
         }
 
-        int matchedCommittedCount = CountCommittedPrefixMatches(currentUnits, committedUnits, ignoreDiacritics);
-        IReadOnlyList<TextUnit> tailUnits = matchedCommittedCount < currentUnits.Count
-            ? SliceUnits(currentUnits, matchedCommittedCount)
+        IReadOnlyList<TextUnit> tailUnits = committedUnits.Count < currentUnits.Count
+            ? SliceUnits(currentUnits, committedUnits.Count)
             : Array.Empty<TextUnit>();
 
         previousUnits = currentUnits;
@@ -127,50 +135,16 @@ public sealed class HypothesisStabilizer
         previousUnits = null;
     }
 
-    private static int LongestCommonPrefixLength(
+    private static int LongestCommonPrefixLengthFrom(
         IReadOnlyList<TextUnit> left,
         IReadOnlyList<TextUnit> right,
+        int startIndex,
         bool ignoreDiacritics)
     {
         int limit = Math.Min(left.Count, right.Count);
-        int count = 0;
-        while (count < limit && TextUnits.AreEquivalent(left[count], right[count], ignoreDiacritics))
-        {
-            count++;
-        }
-
-        return count;
-    }
-
-    private static bool MatchesCommittedPrefix(
-        IReadOnlyList<TextUnit> candidate,
-        IReadOnlyList<TextUnit> committed,
-        bool ignoreDiacritics)
-    {
-        if (candidate.Count < committed.Count)
-        {
-            return false;
-        }
-
-        for (int i = 0; i < committed.Count; i++)
-        {
-            if (!TextUnits.AreEquivalent(committed[i], candidate[i], ignoreDiacritics))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static int CountCommittedPrefixMatches(
-        IReadOnlyList<TextUnit> candidate,
-        IReadOnlyList<TextUnit> committed,
-        bool ignoreDiacritics)
-    {
-        int limit = Math.Min(candidate.Count, committed.Count);
         int matched = 0;
-        while (matched < limit && TextUnits.AreEquivalent(committed[matched], candidate[matched], ignoreDiacritics))
+        while (startIndex + matched < limit
+            && TextUnits.AreEquivalent(left[startIndex + matched], right[startIndex + matched], ignoreDiacritics))
         {
             matched++;
         }

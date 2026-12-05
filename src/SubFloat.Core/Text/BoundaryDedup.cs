@@ -21,15 +21,21 @@ public static class BoundaryDedup
             return nextNfc;
         }
 
-        IReadOnlyList<TextUnit> prevUnits = TextUnits.Tokenize(previousFinal, language);
-        IReadOnlyList<TextUnit> nextUnits = TextUnits.Tokenize(nextNfc, language);
+        IReadOnlyList<TextUnit> rawPrevUnits = TextUnits.Tokenize(previousFinal, language);
+        IReadOnlyList<TextUnit> rawNextUnits = TextUnits.Tokenize(nextNfc, language);
+        if (rawPrevUnits.Count == 0 || rawNextUnits.Count == 0)
+        {
+            return nextNfc;
+        }
+
+        List<TextUnit> prevUnits = FilterNonPunctuationUnits(rawPrevUnits);
+        List<TextUnit> nextUnits = FilterNonPunctuationUnits(rawNextUnits);
         if (prevUnits.Count == 0 || nextUnits.Count == 0)
         {
             return nextNfc;
         }
 
-        bool isCharLang = TextUnits.IsCharacterLanguage(language);
-        int minOverlap = isCharLang && prevUnits.Count > 1 && nextUnits.Count > 1 ? 2 : 1;
+        const int minOverlap = 2;
         int maxPossible = Math.Min(maxOverlapUnits, Math.Min(prevUnits.Count, nextUnits.Count));
 
         int bestOverlap = 0;
@@ -61,6 +67,20 @@ public static class BoundaryDedup
 
         int sliceStart = nextUnits[bestOverlap].StartIndex;
         return nextNfc[sliceStart..].TrimStart();
+    }
+
+    private static List<TextUnit> FilterNonPunctuationUnits(IReadOnlyList<TextUnit> rawUnits)
+    {
+        var filtered = new List<TextUnit>(rawUnits.Count);
+        for (int i = 0; i < rawUnits.Count; i++)
+        {
+            if (TextUnits.StripSurroundingPunctuation(rawUnits[i].Text).Length > 0)
+            {
+                filtered.Add(rawUnits[i]);
+            }
+        }
+
+        return filtered;
     }
 
     private static bool SuffixMatchesPrefix(

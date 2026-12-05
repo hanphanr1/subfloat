@@ -272,14 +272,20 @@ public static class TextUnits
         int index = 0;
         while (index < nfc.Length)
         {
-            Rune.DecodeFromUtf16(nfc.AsSpan(index), out Rune rune, out int len);
-            if (!IsTokenSeparator(rune))
+            int elemLen = StringInfo.GetNextTextElementLength(nfc, index);
+            if (elemLen <= 0)
             {
-                string slice = nfc.Substring(index, len);
-                units.Add(CreateUnit(slice, index, len, GetCellWidth(rune)));
+                elemLen = 1;
             }
 
-            index += len;
+            ReadOnlySpan<char> sliceSpan = nfc.AsSpan(index, elemLen);
+            if (!IsAllTokenSeparators(sliceSpan))
+            {
+                string slice = nfc.Substring(index, elemLen);
+                units.Add(CreateUnit(slice, index, elemLen, GetCellWidth(slice)));
+            }
+
+            index += elemLen;
         }
 
         return units;
@@ -348,7 +354,20 @@ public static class TextUnits
 
     private static bool IsTokenSeparator(Rune rune)
     {
-        return Rune.IsWhiteSpace(rune) || rune.Value is 0x200B or 0xFEFF or 0x200C or 0x200D;
+        return Rune.IsWhiteSpace(rune) || rune.Value is 0x200B or 0xFEFF;
+    }
+
+    private static bool IsAllTokenSeparators(ReadOnlySpan<char> span)
+    {
+        foreach (Rune rune in span.EnumerateRunes())
+        {
+            if (!IsTokenSeparator(rune))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool IsOuterTrimCharacter(Rune rune)

@@ -6,19 +6,47 @@ namespace SubFloat.Core.Text;
 /// <summary>Normalises whitespace, strips non-speech tags, and applies Unicode NFC normalisation.</summary>
 public static partial class TextNormalizer
 {
-    private static readonly string[] NonSpeechCueTerms =
+    private static readonly HashSet<string> ExactNonSpeechTerms = new(StringComparer.Ordinal)
     {
-        "music", "applause", "laughter", "laughing", "laugh", "silence", "noise",
-        "blank_audio", "blank audio", "inaudible", "unintelligible", "cough", "coughing",
-        "sigh", "sighs", "gasp", "gasps", "cheering", "cheers", "screaming", "groans",
-        "crying", "sobbing", "snoring", "yawning", "whistling", "humming", "singing",
-        "instrumental", "beeping", "beep", "buzzing", "static", "wind", "rain",
-        "thunder", "bell", "ringing", "horn", "siren", "audio", "sound", "sfx",
-        "speaking", "foreign", "chuckle", "snicker", "panting", "groan", "murmur",
-        "nhac", "vo tay", "cuoi", "im lang", "tieng", "am thanh",
-        "音楽", "拍手", "笑", "無音", "雑音", "効果音", "せき", "ため息",
+        "blank_audio", "blank audio", "no audio", "no speech", "inaudible", "unintelligible",
+        "foreign language", "speaking foreign language", "speaking in foreign language",
+        "non-english", "non english", "sound effect", "sound effects", "background noise",
+        "background music", "upbeat music", "soft music", "loud music", "music playing",
+        "nhạc", "nhac", "vỗ tay", "vo tay", "cười", "im lặng", "im lang",
+        "âm thanh", "am thanh", "tiếng cười", "tieng cuoi", "tiếng vỗ tay", "tieng vo tay",
+        "tiếng ồn", "tieng on", "tiếng động", "tieng dong", "hiệu ứng âm thanh",
+        "音楽", "拍手", "笑", "笑い", "笑い声", "無音", "雑音", "効果音", "せき", "ため息",
         "음악", "박수", "웃음", "무음", "소음",
         "音乐", "掌声", "笑声", "静音", "噪音",
+    };
+
+    private static readonly HashSet<string> StrongSingleWordCueTerms = new(StringComparer.Ordinal)
+    {
+        "music", "applause", "applauding", "laughter", "laughing", "laughs", "laugh",
+        "silence", "noise", "blank_audio", "inaudible", "unintelligible",
+        "cough", "coughing", "coughs", "sigh", "sighing", "sighs",
+        "gasp", "gasping", "gasps", "cheering", "cheers", "screaming", "screams",
+        "groaning", "groans", "groan", "crying", "sobbing", "snoring", "yawning",
+        "whistling", "humming", "singing", "instrumental", "beeping", "beep",
+        "buzzing", "static", "wind", "rain", "thunder", "bell", "ringing",
+        "horn", "siren", "sfx", "chuckle", "chuckles", "chuckling", "snicker",
+        "snickering", "panting", "murmur", "murmuring",
+        "nhạc", "nhac", "cười",
+        "音楽", "拍手", "笑", "笑い", "笑い声", "無音", "雑音", "効果音", "せき", "ため息",
+        "음악", "박수", "웃음", "무음", "소음",
+        "音乐", "掌声", "笑声", "静音", "噪音",
+    };
+
+    private static readonly HashSet<string> NonSpeechModifierTerms = new(StringComparer.Ordinal)
+    {
+        "upbeat", "soft", "loud", "light", "gentle", "background", "faint", "distant",
+        "dramatic", "quiet", "slow", "fast", "cheerful", "sad", "happy", "somber",
+        "tense", "calm", "heavy", "deep", "brief", "short", "long", "intense",
+        "piano", "guitar", "violin", "jazz", "rock", "pop", "classical", "electronic", "ambient",
+        "playing", "plays", "continues", "continuing", "fading", "fades", "stops", "ends", "starts", "begins",
+        "audio", "sound", "sounds", "effect", "effects",
+        "in", "the", "out", "off", "on", "and",
+        "audience", "crowd", "group", "all", "people", "man", "woman", "phone", "door", "car", "dog", "baby",
     };
 
     [GeneratedRegex(@"<\|[^|<>]{1,64}\|>", RegexOptions.CultureInvariant)]
@@ -83,21 +111,45 @@ public static partial class TextNormalizer
 
     private static bool IsNonSpeechAnnotation(string inner)
     {
-        string folded = TextUnits.FoldDiacritics(CollapseWhitespace(inner));
-        if (folded.Length == 0)
+        string normalized = TextUnits.ToInvariantLower(TextUnits.StripSurroundingPunctuation(CollapseWhitespace(inner)));
+        if (normalized.Length == 0)
         {
             return true;
         }
 
-        for (int i = 0; i < NonSpeechCueTerms.Length; i++)
+        if (ExactNonSpeechTerms.Contains(normalized))
         {
-            if (folded.Contains(NonSpeechCueTerms[i], StringComparison.Ordinal))
+            return true;
+        }
+
+        string[] rawWords = normalized.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (rawWords.Length == 0 || rawWords.Length > 4)
+        {
+            return false;
+        }
+
+        bool hasStrongCue = false;
+        for (int i = 0; i < rawWords.Length; i++)
+        {
+            string word = TextUnits.StripSurroundingPunctuation(rawWords[i]);
+            if (word.Length == 0)
             {
-                return true;
+                continue;
+            }
+
+            if (StrongSingleWordCueTerms.Contains(word))
+            {
+                hasStrongCue = true;
+                continue;
+            }
+
+            if (!NonSpeechModifierTerms.Contains(word))
+            {
+                return false;
             }
         }
 
-        return false;
+        return hasStrongCue;
     }
 
     private static string CollapseWhitespace(string text)
