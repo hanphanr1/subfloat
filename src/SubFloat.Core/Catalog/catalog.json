@@ -73,6 +73,66 @@
       "isDefault": false
     },
     {
+      "id": "opus-mt-en-vi",
+      "role": "Translation",
+      "publicationState": "Unpublished",
+      "files": [],
+      "upstreamSource": "Helsinki-NLP/opus-mt-en-vi@989c9fb9ec",
+      "conversionNote": "Convert locally to CTranslate2 int8 (~72.65 MB on disk: model.bin, config.json, shared_vocabulary.json, source.spm, target.spm); awaiting hosted URLs and SHA-256 hashes.",
+      "licence": "Apache-2.0",
+      "licenceUrl": "https://spdx.org/licenses/Apache-2.0.html",
+      "attribution": "Helsinki-NLP OPUS-MT en-vi (Apache-2.0), Language Technology Research Group at the University of Helsinki",
+      "isDefault": true
+    },
+    {
+      "id": "opus-mt-vi-en",
+      "role": "Translation",
+      "publicationState": "Unpublished",
+      "files": [],
+      "upstreamSource": "Helsinki-NLP/opus-mt-vi-en@c8d2853e77",
+      "conversionNote": "Convert locally to CTranslate2 int8 (~73 MB on disk: model.bin, config.json, shared_vocabulary.json, source.spm, target.spm); awaiting hosted URLs and SHA-256 hashes.",
+      "licence": "Apache-2.0",
+      "licenceUrl": "https://spdx.org/licenses/Apache-2.0.html",
+      "attribution": "Helsinki-NLP OPUS-MT vi-en (Apache-2.0), Language Technology Research Group at the University of Helsinki",
+      "isDefault": false
+    },
+    {
+      "id": "opus-mt-ja-en",
+      "role": "Translation",
+      "publicationState": "Unpublished",
+      "files": [],
+      "upstreamSource": "Helsinki-NLP/opus-mt-ja-en@0770961a39",
+      "conversionNote": "Convert locally to CTranslate2 int8 (~76.42 MB on disk: model.bin, config.json, shared_vocabulary.json, source.spm, target.spm); awaiting hosted URLs and SHA-256 hashes.",
+      "licence": "Apache-2.0",
+      "licenceUrl": "https://spdx.org/licenses/Apache-2.0.html",
+      "attribution": "Helsinki-NLP OPUS-MT ja-en (Apache-2.0), Language Technology Research Group at the University of Helsinki",
+      "isDefault": false
+    },
+    {
+      "id": "opus-mt-ko-en",
+      "role": "Translation",
+      "publicationState": "Unpublished",
+      "files": [],
+      "upstreamSource": "Helsinki-NLP/opus-mt-ko-en@e42d1f41b6",
+      "conversionNote": "Convert locally to CTranslate2 int8 (~76 MB on disk: model.bin, config.json, shared_vocabulary.json, source.spm, target.spm); awaiting hosted URLs and SHA-256 hashes.",
+      "licence": "Apache-2.0",
+      "licenceUrl": "https://spdx.org/licenses/Apache-2.0.html",
+      "attribution": "Helsinki-NLP OPUS-MT ko-en (Apache-2.0), Language Technology Research Group at the University of Helsinki",
+      "isDefault": false
+    },
+    {
+      "id": "opus-mt-zh-en",
+      "role": "Translation",
+      "publicationState": "Unpublished",
+      "files": [],
+      "upstreamSource": "Helsinki-NLP/opus-mt-zh-en@cf10909547",
+      "conversionNote": "Convert locally to CTranslate2 int8 (~76 MB on disk: model.bin, config.json, shared_vocabulary.json, source.spm, target.spm); awaiting hosted URLs and SHA-256 hashes.",
+      "licence": "CC-BY-4.0",
+      "licenceUrl": "https://spdx.org/licenses/CC-BY-4.0.html",
+      "attribution": "Helsinki-NLP OPUS-MT zh-en (CC-BY-4.0), Language Technology Research Group at the University of Helsinki",
+      "isDefault": false
+    },
+    {
       "id": "qwen2.5-1.5b-instruct-q4km",
       "role": "Translation",
       "fileName": "qwen2.5-1.5b-instruct-q4_k_m.gguf",

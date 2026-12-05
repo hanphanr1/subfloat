@@ -14,11 +14,14 @@ public sealed partial class ModelCatalogTests
         ModelCatalog catalog = ModelCatalog.LoadDefault();
 
         Assert.NotEmpty(catalog.Entries);
-        Assert.Equal(8, catalog.Entries.Count);
+        Assert.Equal(13, catalog.Entries.Count);
 
         ModelCatalogEntry? defaultAsr = catalog.GetDefault(ModelRole.Asr);
         Assert.NotNull(defaultAsr);
         Assert.Equal("whisper-small-q5_1", defaultAsr.Id);
+
+        // Default translation pack is opus-mt-en-vi, which stays hidden from GetDefault until published.
+        Assert.Null(catalog.GetDefault(ModelRole.Translation));
 
         Assert.NotNull(catalog.FindById("whisper-tiny"));
         Assert.NotNull(catalog.FindById("whisper-base"));
@@ -26,6 +29,11 @@ public sealed partial class ModelCatalogTests
         Assert.NotNull(catalog.FindById("whisper-small-q8_0"));
         Assert.NotNull(catalog.FindById("whisper-small"));
         Assert.NotNull(catalog.FindById("whisper-large-v3-turbo-q5"));
+        Assert.NotNull(catalog.FindById("opus-mt-en-vi"));
+        Assert.NotNull(catalog.FindById("opus-mt-vi-en"));
+        Assert.NotNull(catalog.FindById("opus-mt-ja-en"));
+        Assert.NotNull(catalog.FindById("opus-mt-ko-en"));
+        Assert.NotNull(catalog.FindById("opus-mt-zh-en"));
         Assert.NotNull(catalog.FindById("qwen2.5-1.5b-instruct-q4km"));
         Assert.NotNull(catalog.FindById("qwen3-4b-q4km"));
 
@@ -33,12 +41,24 @@ public sealed partial class ModelCatalogTests
         {
             IReadOnlyList<string> errors = ModelCatalogValidator.ValidateEntry(entry);
             Assert.Empty(errors);
-            Assert.StartsWith("https://", entry.DownloadUrl, StringComparison.Ordinal);
             Assert.StartsWith("https://", entry.LicenceUrl, StringComparison.Ordinal);
-            Assert.True(entry.Bytes > 0);
-            Assert.Equal(64, entry.Sha256.Length);
-            Assert.Matches(PinnedRevisionRegex(), entry.DownloadUrl);
             Assert.False(string.IsNullOrWhiteSpace(entry.Attribution));
+
+            if (!entry.IsPublished)
+            {
+                Assert.Empty(entry.GetFiles());
+                Assert.False(string.IsNullOrWhiteSpace(entry.UpstreamSource));
+                Assert.False(string.IsNullOrWhiteSpace(entry.ConversionNote));
+                continue;
+            }
+
+            foreach (ModelCatalogFile file in entry.GetFiles())
+            {
+                Assert.StartsWith("https://", file.DownloadUrl, StringComparison.Ordinal);
+                Assert.True(file.Bytes > 0);
+                Assert.Equal(64, file.Sha256.Length);
+                Assert.Matches(PinnedRevisionRegex(), file.DownloadUrl);
+            }
         }
     }
 

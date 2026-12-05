@@ -62,6 +62,50 @@ internal sealed class ModelFileOperations : IModelFileOperations
     public void Move(string sourcePath, string destinationPath) =>
         File.Move(sourcePath, destinationPath, overwrite: true);
 
-    public void MoveDirectory(string sourceDirectory, string destinationDirectory) =>
-        Directory.Move(sourceDirectory, destinationDirectory);
+    public void MoveDirectory(string sourceDirectory, string destinationDirectory)
+    {
+        if (ModelStore.IsSymbolicLinkOrReparsePoint(destinationDirectory))
+        {
+            ModelStore.TryUnlinkPath(destinationDirectory);
+            Directory.Move(sourceDirectory, destinationDirectory);
+            return;
+        }
+
+        if (!Directory.Exists(destinationDirectory))
+        {
+            Directory.Move(sourceDirectory, destinationDirectory);
+            return;
+        }
+
+        // Destination directory already exists (e.g. corrupt or half-installed leftovers): swap safely.
+        string parent = Path.GetDirectoryName(destinationDirectory)!;
+        string name = Path.GetFileName(destinationDirectory);
+        string backupDir = Path.Combine(parent, $".{name}.replacing.{Guid.NewGuid():N}");
+
+        Directory.Move(destinationDirectory, backupDir);
+        try
+        {
+            Directory.Move(sourceDirectory, destinationDirectory);
+        }
+        catch
+        {
+            try
+            {
+                if (!Directory.Exists(destinationDirectory) && Directory.Exists(backupDir))
+                {
+                    Directory.Move(backupDir, destinationDirectory);
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+
+            throw;
+        }
+
+        ModelStore.SafeDeleteDirectoryNoFollow(backupDir, ModelStore.EnsureTrailingSeparator(parent));
+    }
 }

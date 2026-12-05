@@ -122,6 +122,14 @@ public sealed class ModelDownloader : IDisposable
         ArgumentNullException.ThrowIfNull(entry);
         ModelCatalogValidator.ValidateEntryAndThrow(entry);
 
+        if (!entry.IsPublished)
+        {
+            throw new ModelDownloadException(
+                ModelDownloadErrorKind.NotPublished,
+                entry.Id,
+                $"Model '{entry.Id}' is cataloged as unpublished and has no hosted files to download yet.");
+        }
+
         if (_licenceStore is not null && !_licenceStore.HasAccepted(entry))
         {
             throw new ModelDownloadException(
@@ -303,6 +311,11 @@ public sealed class ModelDownloader : IDisposable
         IProgress<ModelDownloadProgress>? progress,
         CancellationToken cancellationToken)
     {
+        if (entry.IsMultiFile)
+        {
+            return await DownloadPackCoreAsync(entry, progress, cancellationToken).ConfigureAwait(false);
+        }
+
         string finalPath = _store.GetModelPath(entry);
         string partPath = _store.GetPartialPath(entry);
         string modelDir = Path.GetDirectoryName(finalPath)!;
@@ -312,12 +325,12 @@ public sealed class ModelDownloader : IDisposable
         // Short-circuit if the final model is already installed and passes full SHA-256 verification.
         if (File.Exists(finalPath))
         {
-            bool alreadyValid = await VerifyLocalFileAsync(entry, finalPath, expectedHashBytes, progressTracker, cancellationToken).ConfigureAwait(false);
+            bool alreadyValid = await VerifyLocalFileAsync(entry, finalPath, entry.Bytes, expectedHashBytes, progressTracker, 0L, cancellationToken).ConfigureAwait(false);
 
             if (alreadyValid)
             {
                 ModelStore.TryDeleteFile(partPath);
-                ReportPhase(progress, entry, ModelDownloadPhase.Completed, entry.Bytes, 0, TimeSpan.Zero);
+                ReportPhase(progress, entry.Id, entry.Bytes, ModelDownloadPhase.Completed, entry.Bytes, 0, TimeSpan.Zero);
                 return finalPath;
             }
 
@@ -341,11 +354,271 @@ public sealed class ModelDownloader : IDisposable
             return finalPath;
         }
 
-        EnsureSufficientDiskSpace(entry, modelDir, resumeOffset);
+        EnsureSufficientDiskSpace(entry.Id, modelDir, Math.Max(0L, entry.Bytes - resumeOffset));
 
-        ReportPhase(progress, entry, ModelDownloadPhase.Starting, resumeOffset, 0, null);
+        ReportPhase(progress, entry.Id, entry.Bytes, ModelDownloadPhase.Starting, resumeOffset, 0, null);
 
-        var initialUri = new Uri(entry.DownloadUrl, UriKind.Absolute);
+        byte[]? inlineSha256 = await DownloadFileToPartAsync(
+            entry,
+            entry.DownloadUrl,
+            entry.Bytes,
+            partPath,
+            resumeOffset,
+            progressBaseOffset: 0L,
+            progressTracker,
+            cancellationToken).ConfigureAwait(false);
+
+        return await CompleteTransferAsync(
+            entry,
+            partPath,
+            finalPath,
+            expectedHashBytes,
+            inlineSha256,
+            progressTracker,
+            progress,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string> DownloadPackCoreAsync(
+        ModelCatalogEntry entry,
+        IProgress<ModelDownloadProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<ModelCatalogFile> files = entry.GetFiles();
+        long packTotalBytes = entry.TotalBytes;
+        string finalDir = _store.GetModelDirectory(entry);
+        string stagingDir = _store.GetStagingDirectory(entry);
+        var progressTracker = new ProgressTracker(entry.Id, packTotalBytes, _options, _timeProvider, progress);
+
+        // Short-circuit if the pack directory is already installed with a matching manifest and passes full SHA-256 verification.
+        if (Directory.Exists(finalDir)
+            && !ModelStore.IsSymbolicLinkOrReparsePoint(finalDir)
+            && ModelStore.HasValidManifest(finalDir, entry))
+        {
+            bool allAlreadyValid = true;
+            long verifiedSoFar = 0L;
+            for (int i = 0; i < files.Count; i++)
+            {
+                ModelCatalogFile file = files[i];
+                string existingFilePath = _store.GetPackFilePath(entry, file.Name);
+                if (ModelStore.IsSymbolicLinkOrReparsePoint(existingFilePath))
+                {
+                    allAlreadyValid = false;
+                    break;
+                }
+
+                byte[] expectedHash = Convert.FromHexString(file.Sha256);
+                bool valid = await VerifyLocalFileAsync(
+                    entry,
+                    existingFilePath,
+                    file.Bytes,
+                    expectedHash,
+                    progressTracker,
+                    verifiedSoFar,
+                    cancellationToken).ConfigureAwait(false);
+                if (!valid)
+                {
+                    allAlreadyValid = false;
+                    break;
+                }
+
+                verifiedSoFar += file.Bytes;
+            }
+
+            if (allAlreadyValid)
+            {
+                ModelStore.SafeDeleteDirectoryNoFollow(stagingDir, _store.RootWithSeparator);
+                ReportPhase(progress, entry.Id, packTotalBytes, ModelDownloadPhase.Completed, packTotalBytes, 0, TimeSpan.Zero);
+                return finalDir;
+            }
+        }
+
+        if (ModelStore.IsSymbolicLinkOrReparsePoint(stagingDir))
+        {
+            ModelStore.TryUnlinkPath(stagingDir);
+        }
+
+        Directory.CreateDirectory(stagingDir);
+        CleanUnexpectedStagingEntries(stagingDir, files);
+
+        var fileVerified = new bool[files.Count];
+        var fileResumeOffsets = new long[files.Count];
+        long verifyBaseOffset = 0L;
+
+        for (int i = 0; i < files.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ModelCatalogFile file = files[i];
+            byte[] expectedHash = Convert.FromHexString(file.Sha256);
+            string stagedFilePath = Path.Combine(stagingDir, file.Name);
+            string stagedPartPath = stagedFilePath + ModelStore.PartialFileSuffix;
+
+            if (File.Exists(stagedFilePath) && !ModelStore.IsSymbolicLinkOrReparsePoint(stagedFilePath))
+            {
+                bool valid = await VerifyLocalFileAsync(
+                    entry,
+                    stagedFilePath,
+                    file.Bytes,
+                    expectedHash,
+                    progressTracker,
+                    verifyBaseOffset,
+                    cancellationToken).ConfigureAwait(false);
+
+                if (valid)
+                {
+                    ModelStore.TryDeleteFile(stagedPartPath);
+                    fileVerified[i] = true;
+                    fileResumeOffsets[i] = file.Bytes;
+                    verifyBaseOffset += file.Bytes;
+                    continue;
+                }
+
+                ModelStore.TryDeleteFile(stagedFilePath);
+            }
+
+            long partLen = ReadCurrentPartLength(stagedPartPath, fallback: 0, long.MaxValue);
+            if (partLen > file.Bytes)
+            {
+                ModelStore.TryDeleteFile(stagedPartPath);
+                fileResumeOffsets[i] = 0L;
+            }
+            else if (partLen == file.Bytes)
+            {
+                bool valid = await VerifyLocalFileAsync(
+                    entry,
+                    stagedPartPath,
+                    file.Bytes,
+                    expectedHash,
+                    progressTracker,
+                    verifyBaseOffset,
+                    cancellationToken).ConfigureAwait(false);
+
+                if (valid)
+                {
+                    await InstallVerifiedPartAsync(entry, stagedPartPath, stagedFilePath, cancellationToken).ConfigureAwait(false);
+                    fileVerified[i] = true;
+                    fileResumeOffsets[i] = file.Bytes;
+                    verifyBaseOffset += file.Bytes;
+                }
+                else
+                {
+                    ModelStore.TryDeleteFile(stagedPartPath);
+                    fileResumeOffsets[i] = 0L;
+                }
+            }
+            else
+            {
+                fileResumeOffsets[i] = partLen;
+            }
+        }
+
+        long alreadyOnDiskBytes = 0L;
+        bool allVerified = true;
+        for (int i = 0; i < files.Count; i++)
+        {
+            alreadyOnDiskBytes += fileResumeOffsets[i];
+            if (!fileVerified[i])
+            {
+                allVerified = false;
+            }
+        }
+
+        if (!allVerified)
+        {
+            EnsureSufficientDiskSpace(entry.Id, _store.RootDirectory, Math.Max(0L, packTotalBytes - alreadyOnDiskBytes));
+            ReportPhase(progress, entry.Id, packTotalBytes, ModelDownloadPhase.Starting, alreadyOnDiskBytes, 0, null);
+
+            for (int i = 0; i < files.Count; i++)
+            {
+                if (fileVerified[i])
+                {
+                    continue;
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                ModelCatalogFile file = files[i];
+                byte[] expectedHash = Convert.FromHexString(file.Sha256);
+                string stagedFilePath = Path.Combine(stagingDir, file.Name);
+                string stagedPartPath = stagedFilePath + ModelStore.PartialFileSuffix;
+
+                long otherFilesBytes = 0L;
+                for (int j = 0; j < files.Count; j++)
+                {
+                    if (j != i)
+                    {
+                        otherFilesBytes += fileResumeOffsets[j];
+                    }
+                }
+
+                byte[]? inlineSha256 = await DownloadFileToPartAsync(
+                    entry,
+                    file.DownloadUrl,
+                    file.Bytes,
+                    stagedPartPath,
+                    fileResumeOffsets[i],
+                    otherFilesBytes,
+                    progressTracker,
+                    cancellationToken).ConfigureAwait(false);
+
+                bool hashValid;
+                if (inlineSha256 is not null)
+                {
+                    ReportPhase(
+                        progress,
+                        entry.Id,
+                        packTotalBytes,
+                        ModelDownloadPhase.Verifying,
+                        otherFilesBytes + file.Bytes,
+                        progressTracker.SmoothedBytesPerSecond,
+                        TimeSpan.Zero);
+                    hashValid = CryptographicOperations.FixedTimeEquals(inlineSha256, expectedHash);
+                }
+                else
+                {
+                    hashValid = await VerifyLocalFileAsync(
+                        entry,
+                        stagedPartPath,
+                        file.Bytes,
+                        expectedHash,
+                        progressTracker,
+                        otherFilesBytes,
+                        cancellationToken).ConfigureAwait(false);
+                }
+
+                if (!hashValid)
+                {
+                    ModelStore.TryDeleteFile(stagedPartPath);
+                    throw new ModelDownloadException(
+                        ModelDownloadErrorKind.HashMismatch,
+                        entry.Id,
+                        $"SHA-256 verification failed for file '{file.Name}' in model '{entry.Id}'; corrupt partial file removed.");
+                }
+
+                await InstallVerifiedPartAsync(entry, stagedPartPath, stagedFilePath, cancellationToken).ConfigureAwait(false);
+                fileVerified[i] = true;
+                fileResumeOffsets[i] = file.Bytes;
+            }
+        }
+
+        // Write the installed manifest last inside staging, fsync it, then atomically publish the staging directory.
+        await WriteAndFlushPackManifestAsync(entry, stagingDir, cancellationToken).ConfigureAwait(false);
+        await InstallVerifiedPackDirectoryAsync(entry, stagingDir, finalDir, cancellationToken).ConfigureAwait(false);
+
+        ReportPhase(progress, entry.Id, packTotalBytes, ModelDownloadPhase.Completed, packTotalBytes, progressTracker.SmoothedBytesPerSecond, TimeSpan.Zero);
+        return finalDir;
+    }
+
+    private async Task<byte[]?> DownloadFileToPartAsync(
+        ModelCatalogEntry entry,
+        string downloadUrl,
+        long expectedFileBytes,
+        string partPath,
+        long resumeOffset,
+        long progressBaseOffset,
+        ProgressTracker progressTracker,
+        CancellationToken cancellationToken)
+    {
+        var initialUri = new Uri(downloadUrl, UriKind.Absolute);
         int consecutiveFailures = 0;
         int totalAttempts = 0;
         int rangeFallbackCount = 0;
@@ -365,17 +638,9 @@ public sealed class ModelDownloader : IDisposable
             {
                 // Every byte is already on disk (e.g. an error struck after the last write): never ask the server
                 // for an empty range, which it answers with 416. Verify and install what we have.
-                if (resumeOffset == entry.Bytes)
+                if (resumeOffset == expectedFileBytes)
                 {
-                    return await CompleteTransferAsync(
-                        entry,
-                        partPath,
-                        finalPath,
-                        expectedHashBytes,
-                        inlineSha256: null,
-                        progressTracker,
-                        progress,
-                        cancellationToken).ConfigureAwait(false);
+                    return null;
                 }
 
                 using HttpResponseMessage response = await SendWithHttpsRedirectsAsync(
@@ -414,7 +679,9 @@ public sealed class ModelDownloader : IDisposable
                 else
                 {
                     RangeDecision decision = EvaluateResponseHeaders(
-                        entry,
+                        entry.Id,
+                        expectedFileBytes,
+                        partPath,
                         response,
                         resumeOffset,
                         rangeFallbackCount,
@@ -441,27 +708,21 @@ public sealed class ModelDownloader : IDisposable
                         entry,
                         response,
                         partPath,
+                        expectedFileBytes,
                         resumeOffset,
+                        progressBaseOffset,
                         freshStart,
                         progressTracker,
                         cancellationToken).ConfigureAwait(false);
 
                     currentOffset = streamResult.FinalOffset;
 
-                    if (currentOffset == entry.Bytes)
+                    if (currentOffset == expectedFileBytes)
                     {
-                        return await CompleteTransferAsync(
-                            entry,
-                            partPath,
-                            finalPath,
-                            expectedHashBytes,
-                            streamResult.InlineSha256,
-                            progressTracker,
-                            progress,
-                            cancellationToken).ConfigureAwait(false);
+                        return streamResult.InlineSha256;
                     }
 
-                    // Stream ended before reaching entry.Bytes.
+                    // Stream ended before reaching expectedFileBytes.
                     resumeOffset = currentOffset;
 
                     if (currentOffset == responseEnd)
@@ -472,8 +733,8 @@ public sealed class ModelDownloader : IDisposable
                             throw new ModelDownloadException(
                                 ModelDownloadErrorKind.NetworkError,
                                 entry.Id,
-                                $"Server kept returning partial ranges; stopped at {currentOffset}/{entry.Bytes} bytes for model '{entry.Id}'. The partial download is kept.",
-                                expectedBytes: entry.Bytes,
+                                $"Server kept returning partial ranges; stopped at {currentOffset}/{expectedFileBytes} bytes for model '{entry.Id}'. The partial download is kept.",
+                                expectedBytes: expectedFileBytes,
                                 actualBytes: currentOffset);
                         }
 
@@ -487,8 +748,8 @@ public sealed class ModelDownloader : IDisposable
                         throw new ModelDownloadException(
                             ModelDownloadErrorKind.SizeMismatch,
                             entry.Id,
-                            $"Server ended transfer early at {currentOffset} bytes (expected {entry.Bytes} bytes) for model '{entry.Id}'.",
-                            expectedBytes: entry.Bytes,
+                            $"Server ended transfer early at {currentOffset} bytes (expected {expectedFileBytes} bytes) for model '{entry.Id}'.",
+                            expectedBytes: expectedFileBytes,
                             actualBytes: currentOffset);
                     }
 
@@ -500,8 +761,8 @@ public sealed class ModelDownloader : IDisposable
                     retryableFailure = new ModelDownloadException(
                         ModelDownloadErrorKind.NetworkError,
                         entry.Id,
-                        $"Transfer interrupted at {currentOffset}/{entry.Bytes} bytes for model '{entry.Id}'.",
-                        expectedBytes: entry.Bytes,
+                        $"Transfer interrupted at {currentOffset}/{expectedFileBytes} bytes for model '{entry.Id}'.",
+                        expectedBytes: expectedFileBytes,
                         actualBytes: currentOffset);
                 }
             }
@@ -519,7 +780,7 @@ public sealed class ModelDownloader : IDisposable
             catch (ModelDownloadException ex) when (ex.Kind == ModelDownloadErrorKind.FileSystemError)
             {
                 // Possibly transient (a scanner briefly holding the .part file): retry with backoff.
-                resumeOffset = ReadCurrentPartLength(partPath, resumeOffset, entry.Bytes);
+                resumeOffset = ReadCurrentPartLength(partPath, resumeOffset, expectedFileBytes);
                 retryableFailure = ex;
             }
             catch (ModelDownloadException)
@@ -528,7 +789,7 @@ public sealed class ModelDownloader : IDisposable
             }
             catch (OperationCanceledException ex)
             {
-                resumeOffset = ReadCurrentPartLength(partPath, resumeOffset, entry.Bytes);
+                resumeOffset = ReadCurrentPartLength(partPath, resumeOffset, expectedFileBytes);
                 retryableFailure = new ModelDownloadException(
                     ModelDownloadErrorKind.Timeout,
                     entry.Id,
@@ -537,7 +798,7 @@ public sealed class ModelDownloader : IDisposable
             }
             catch (HttpRequestException ex)
             {
-                resumeOffset = ReadCurrentPartLength(partPath, resumeOffset, entry.Bytes);
+                resumeOffset = ReadCurrentPartLength(partPath, resumeOffset, expectedFileBytes);
                 retryableFailure = new ModelDownloadException(
                     ModelDownloadErrorKind.NetworkError,
                     entry.Id,
@@ -547,7 +808,7 @@ public sealed class ModelDownloader : IDisposable
             catch (IOException ex)
             {
                 // Local file I/O is mapped to ModelDownloadException at its call sites, so this is the response stream.
-                resumeOffset = ReadCurrentPartLength(partPath, resumeOffset, entry.Bytes);
+                resumeOffset = ReadCurrentPartLength(partPath, resumeOffset, expectedFileBytes);
                 retryableFailure = new ModelDownloadException(
                     ModelDownloadErrorKind.NetworkError,
                     entry.Id,
@@ -592,12 +853,12 @@ public sealed class ModelDownloader : IDisposable
         if (inlineSha256 is not null)
         {
             // Hashed while streaming: verification is instant.
-            ReportPhase(progress, entry, ModelDownloadPhase.Verifying, entry.Bytes, progressTracker.SmoothedBytesPerSecond, TimeSpan.Zero);
+            ReportPhase(progress, entry.Id, entry.Bytes, ModelDownloadPhase.Verifying, entry.Bytes, progressTracker.SmoothedBytesPerSecond, TimeSpan.Zero);
             hashValid = CryptographicOperations.FixedTimeEquals(inlineSha256, expectedHashBytes);
         }
         else
         {
-            hashValid = await VerifyLocalFileAsync(entry, partPath, expectedHashBytes, progressTracker, cancellationToken).ConfigureAwait(false);
+            hashValid = await VerifyLocalFileAsync(entry, partPath, entry.Bytes, expectedHashBytes, progressTracker, 0L, cancellationToken).ConfigureAwait(false);
         }
 
         if (!hashValid)
@@ -610,7 +871,7 @@ public sealed class ModelDownloader : IDisposable
         }
 
         await InstallVerifiedPartAsync(entry, partPath, finalPath, cancellationToken).ConfigureAwait(false);
-        ReportPhase(progress, entry, ModelDownloadPhase.Completed, entry.Bytes, progressTracker.SmoothedBytesPerSecond, TimeSpan.Zero);
+        ReportPhase(progress, entry.Id, entry.Bytes, ModelDownloadPhase.Completed, entry.Bytes, progressTracker.SmoothedBytesPerSecond, TimeSpan.Zero);
         return finalPath;
     }
 
@@ -619,18 +880,79 @@ public sealed class ModelDownloader : IDisposable
     /// with <see cref="InstallRetryDelaysMs"/> backoff on the injected <see cref="TimeProvider"/>. On final failure
     /// the verified <c>.part</c> file is left in place and <see cref="ModelDownloadErrorKind.InstallFailed"/> is thrown.
     /// </summary>
-    private async Task InstallVerifiedPartAsync(
+    private Task InstallVerifiedPartAsync(
         ModelCatalogEntry entry,
         string partPath,
         string finalPath,
+        CancellationToken cancellationToken) =>
+        RetryInstallAsync(
+            entry,
+            () =>
+            {
+                FileOperations.FlushToDisk(partPath);
+                FileOperations.Move(partPath, finalPath);
+            },
+            cancellationToken);
+
+    /// <summary>
+    /// Writes the installed pack manifest to a temporary file inside <paramref name="stagingDir"/>, flushes it to
+    /// stable storage, and atomically renames it to <see cref="ModelStore.ManifestFileName"/>.
+    /// </summary>
+    private async Task WriteAndFlushPackManifestAsync(
+        ModelCatalogEntry entry,
+        string stagingDir,
+        CancellationToken cancellationToken)
+    {
+        string manifestPath = Path.Combine(stagingDir, ModelStore.ManifestFileName);
+        string tempPath = manifestPath + ".tmp";
+        string json = ModelStore.SerializeManifest(entry);
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(json);
+
+        try
+        {
+            await using Stream stream = FileOperations.OpenPartForWrite(tempPath, 0);
+            await stream.WriteAsync(bytes, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw LocalFileFailure(entry, ex, "writing the pack manifest");
+        }
+
+        await RetryInstallAsync(
+            entry,
+            () =>
+            {
+                FileOperations.FlushToDisk(tempPath);
+                FileOperations.Move(tempPath, manifestPath);
+            },
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Atomically publishes <paramref name="stagingDir"/> to <paramref name="finalDir"/> using the same bounded
+    /// <see cref="InstallRetryDelaysMs"/> retry seam as single-file installs. On final failure, the verified staging
+    /// directory is kept intact and <see cref="ModelDownloadErrorKind.InstallFailed"/> is thrown.
+    /// </summary>
+    private Task InstallVerifiedPackDirectoryAsync(
+        ModelCatalogEntry entry,
+        string stagingDir,
+        string finalDir,
+        CancellationToken cancellationToken) =>
+        RetryInstallAsync(
+            entry,
+            () => FileOperations.MoveDirectory(stagingDir, finalDir),
+            cancellationToken);
+
+    private async Task RetryInstallAsync(
+        ModelCatalogEntry entry,
+        Action installAction,
         CancellationToken cancellationToken)
     {
         for (int attempt = 0; ; attempt++)
         {
             try
             {
-                FileOperations.FlushToDisk(partPath);
-                FileOperations.Move(partPath, finalPath);
+                installAction();
                 return;
             }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
@@ -645,7 +967,7 @@ public sealed class ModelDownloader : IDisposable
                         ModelDownloadErrorKind.InstallFailed,
                         entry.Id,
                         $"The verified download of model '{entry.Id}' could not be moved into place; another program may be using the file. "
-                        + $"The verified partial file is kept and is installed on the next attempt without downloading again. ({ex.Message})",
+                        + $"The verified staged files are kept and are installed on the next attempt without downloading again. ({ex.Message})",
                         innerException: ex);
                 }
 
@@ -655,19 +977,41 @@ public sealed class ModelDownloader : IDisposable
         }
     }
 
+    private static void CleanUnexpectedStagingEntries(string stagingDir, IReadOnlyList<ModelCatalogFile> files)
+    {
+        var allowed = new HashSet<string>(files.Count * 2, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < files.Count; i++)
+        {
+            allowed.Add(files[i].Name);
+            allowed.Add(files[i].Name + ModelStore.PartialFileSuffix);
+        }
+
+        string stagingWithSep = ModelStore.EnsureTrailingSeparator(stagingDir);
+        foreach (string path in Directory.EnumerateFileSystemEntries(stagingDir))
+        {
+            string name = Path.GetFileName(path);
+            if (!allowed.Contains(name))
+            {
+                ModelStore.SafeDeleteDirectoryNoFollow(path, stagingWithSep);
+            }
+        }
+    }
+
     private static async Task<bool> VerifyLocalFileAsync(
         ModelCatalogEntry entry,
         string filePath,
+        long expectedBytes,
         byte[] expectedHashBytes,
         ProgressTracker progressTracker,
+        long verifyBaseOffset,
         CancellationToken cancellationToken)
     {
-        progressTracker.BeginVerifying();
+        progressTracker.BeginVerifying(verifyBaseOffset);
         try
         {
             return await ModelStore.VerifyFileHashAsync(
                 filePath,
-                entry.Bytes,
+                expectedBytes,
                 expectedHashBytes,
                 progressTracker.HashProgressCallback,
                 cancellationToken).ConfigureAwait(false);
@@ -709,12 +1053,12 @@ public sealed class ModelDownloader : IDisposable
 
         if (partLen == entry.Bytes)
         {
-            bool valid = await VerifyLocalFileAsync(entry, partPath, expectedHashBytes, progressTracker, cancellationToken).ConfigureAwait(false);
+            bool valid = await VerifyLocalFileAsync(entry, partPath, entry.Bytes, expectedHashBytes, progressTracker, 0L, cancellationToken).ConfigureAwait(false);
 
             if (valid)
             {
                 await InstallVerifiedPartAsync(entry, partPath, finalPath, cancellationToken).ConfigureAwait(false);
-                ReportPhase(progress, entry, ModelDownloadPhase.Completed, entry.Bytes, 0, TimeSpan.Zero);
+                ReportPhase(progress, entry.Id, entry.Bytes, ModelDownloadPhase.Completed, entry.Bytes, 0, TimeSpan.Zero);
                 return entry.Bytes;
             }
 
@@ -725,16 +1069,16 @@ public sealed class ModelDownloader : IDisposable
         return partLen;
     }
 
-    private void EnsureSufficientDiskSpace(ModelCatalogEntry entry, string modelDir, long resumeOffset)
+    private void EnsureSufficientDiskSpace(string modelId, string targetDir, long remainingBytes)
     {
-        long remainingBytes = Math.Max(0L, entry.Bytes - resumeOffset);
-        long requiredBytes = remainingBytes > long.MaxValue - _options.DiskSpaceMarginBytes
+        long clampedRemaining = Math.Max(0L, remainingBytes);
+        long requiredBytes = clampedRemaining > long.MaxValue - _options.DiskSpaceMarginBytes
             ? long.MaxValue
-            : remainingBytes + _options.DiskSpaceMarginBytes;
+            : clampedRemaining + _options.DiskSpaceMarginBytes;
         long availableBytes;
         try
         {
-            availableBytes = _diskSpaceProvider.GetAvailableFreeSpace(modelDir);
+            availableBytes = _diskSpaceProvider.GetAvailableFreeSpace(targetDir);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
             or NotSupportedException or System.Security.SecurityException)
@@ -748,8 +1092,8 @@ public sealed class ModelDownloader : IDisposable
         {
             throw new ModelDownloadException(
                 ModelDownloadErrorKind.InsufficientDiskSpace,
-                entry.Id,
-                $"Insufficient disk space for model '{entry.Id}': requires {requiredBytes} bytes, available {availableBytes} bytes.",
+                modelId,
+                $"Insufficient disk space for model '{modelId}': requires {requiredBytes} bytes, available {availableBytes} bytes.",
                 requiredBytes: requiredBytes,
                 availableBytes: availableBytes);
         }
@@ -840,26 +1184,28 @@ public sealed class ModelDownloader : IDisposable
         }
     }
 
-    private RangeDecision EvaluateResponseHeaders(
-        ModelCatalogEntry entry,
+    private static RangeDecision EvaluateResponseHeaders(
+        string modelId,
+        long expectedFileBytes,
+        string partPath,
         HttpResponseMessage response,
         long resumeOffset,
         int rangeFallbackCount,
         out long responseEnd)
     {
         long? contentLength = response.Content.Headers.ContentLength;
-        responseEnd = entry.Bytes;
+        responseEnd = expectedFileBytes;
 
         if (response.StatusCode == HttpStatusCode.OK)
         {
-            if (contentLength.HasValue && contentLength.Value != entry.Bytes)
+            if (contentLength.HasValue && contentLength.Value != expectedFileBytes)
             {
-                ModelStore.TryDeleteFile(_store.GetPartialPath(entry));
+                ModelStore.TryDeleteFile(partPath);
                 throw new ModelDownloadException(
                     ModelDownloadErrorKind.SizeMismatch,
-                    entry.Id,
-                    $"Server declared {contentLength.Value} bytes, expected {entry.Bytes} bytes for model '{entry.Id}'.",
-                    expectedBytes: entry.Bytes,
+                    modelId,
+                    $"Server declared {contentLength.Value} bytes, expected {expectedFileBytes} bytes for model '{modelId}'.",
+                    expectedBytes: expectedFileBytes,
                     actualBytes: contentLength.Value);
             }
 
@@ -875,29 +1221,29 @@ public sealed class ModelDownloader : IDisposable
             || contentRange.From is not long rangeFrom
             || contentRange.To is not long rangeTo
             || rangeTo < rangeFrom
-            || rangeTo >= entry.Bytes)
+            || rangeTo >= expectedFileBytes)
         {
             if (resumeOffset > 0 && rangeFallbackCount == 0)
             {
                 return RangeDecision.RestartFromZero;
             }
 
-            ModelStore.TryDeleteFile(_store.GetPartialPath(entry));
+            ModelStore.TryDeleteFile(partPath);
             throw new ModelDownloadException(
                 ModelDownloadErrorKind.SizeMismatch,
-                entry.Id,
-                $"Server returned 206 Partial Content without a valid byte Content-Range header for model '{entry.Id}'.",
-                expectedBytes: entry.Bytes);
+                modelId,
+                $"Server returned 206 Partial Content without a valid byte Content-Range header for model '{modelId}'.",
+                expectedBytes: expectedFileBytes);
         }
 
-        if (contentRange.Length.HasValue && contentRange.Length.Value != entry.Bytes)
+        if (contentRange.Length.HasValue && contentRange.Length.Value != expectedFileBytes)
         {
-            ModelStore.TryDeleteFile(_store.GetPartialPath(entry));
+            ModelStore.TryDeleteFile(partPath);
             throw new ModelDownloadException(
                 ModelDownloadErrorKind.SizeMismatch,
-                entry.Id,
-                $"Server Content-Range total length {contentRange.Length.Value} does not match expected {entry.Bytes} bytes for model '{entry.Id}'.",
-                expectedBytes: entry.Bytes,
+                modelId,
+                $"Server Content-Range total length {contentRange.Length.Value} does not match expected {expectedFileBytes} bytes for model '{modelId}'.",
+                expectedBytes: expectedFileBytes,
                 actualBytes: contentRange.Length.Value);
         }
 
@@ -908,12 +1254,12 @@ public sealed class ModelDownloader : IDisposable
                 return RangeDecision.RestartFromZero;
             }
 
-            ModelStore.TryDeleteFile(_store.GetPartialPath(entry));
+            ModelStore.TryDeleteFile(partPath);
             throw new ModelDownloadException(
                 ModelDownloadErrorKind.SizeMismatch,
-                entry.Id,
-                $"Server Content-Range start {rangeFrom} does not match requested offset {resumeOffset} for model '{entry.Id}'.",
-                expectedBytes: entry.Bytes);
+                modelId,
+                $"Server Content-Range start {rangeFrom} does not match requested offset {resumeOffset} for model '{modelId}'.",
+                expectedBytes: expectedFileBytes);
         }
 
         // Content-Range describes the bytes actually enclosed (RFC 9110 §14.4), which may legally end before the
@@ -926,12 +1272,12 @@ public sealed class ModelDownloader : IDisposable
                 return RangeDecision.RestartFromZero;
             }
 
-            ModelStore.TryDeleteFile(_store.GetPartialPath(entry));
+            ModelStore.TryDeleteFile(partPath);
             throw new ModelDownloadException(
                 ModelDownloadErrorKind.SizeMismatch,
-                entry.Id,
-                $"Server partial Content-Length {contentLength.Value} does not match its Content-Range length {rangeLength} for model '{entry.Id}'.",
-                expectedBytes: entry.Bytes,
+                modelId,
+                $"Server partial Content-Length {contentLength.Value} does not match its Content-Range length {rangeLength} for model '{modelId}'.",
+                expectedBytes: expectedFileBytes,
                 actualBytes: resumeOffset + contentLength.Value);
         }
 
@@ -943,7 +1289,9 @@ public sealed class ModelDownloader : IDisposable
         ModelCatalogEntry entry,
         HttpResponseMessage response,
         string partPath,
+        long expectedFileBytes,
         long resumeOffset,
+        long progressBaseOffset,
         bool freshStart,
         ProgressTracker progressTracker,
         CancellationToken cancellationToken)
@@ -990,7 +1338,7 @@ public sealed class ModelDownloader : IDisposable
             await using Stream fileStream = openedPart;
 
             Memory<byte> slice = buffer.AsMemory(0, CopyBufferSizeBytes);
-            progressTracker.StartAttempt(currentOffset);
+            progressTracker.StartAttempt(progressBaseOffset + currentOffset);
 
             try
             {
@@ -1005,14 +1353,14 @@ public sealed class ModelDownloader : IDisposable
                         break;
                     }
 
-                    if (currentOffset + bytesRead > entry.Bytes)
+                    if (currentOffset + bytesRead > expectedFileBytes)
                     {
                         deletePartOnExit = true;
                         throw new ModelDownloadException(
                             ModelDownloadErrorKind.SizeMismatch,
                             entry.Id,
-                            $"Server sent more than the expected {entry.Bytes} bytes for model '{entry.Id}'; partial file removed.",
-                            expectedBytes: entry.Bytes,
+                            $"Server sent more than the expected {expectedFileBytes} bytes for model '{entry.Id}'; partial file removed.",
+                            expectedBytes: expectedFileBytes,
                             actualBytes: currentOffset + bytesRead);
                     }
 
@@ -1029,7 +1377,7 @@ public sealed class ModelDownloader : IDisposable
                     inlineHasher?.AppendData(buffer.AsSpan(0, bytesRead));
                     currentOffset += bytesRead;
 
-                    progressTracker.OnBytesWritten(currentOffset, bytesRead);
+                    progressTracker.OnBytesWritten(progressBaseOffset + currentOffset, bytesRead);
                     cancellationToken.ThrowIfCancellationRequested();
                 }
             }
@@ -1039,7 +1387,7 @@ public sealed class ModelDownloader : IDisposable
             }
 
             byte[]? computedHash = null;
-            if (inlineHasher is not null && currentOffset == entry.Bytes)
+            if (inlineHasher is not null && currentOffset == expectedFileBytes)
             {
                 computedHash = inlineHasher.GetHashAndReset();
             }
@@ -1156,17 +1504,18 @@ public sealed class ModelDownloader : IDisposable
 
     private static void ReportPhase(
         IProgress<ModelDownloadProgress>? progress,
-        ModelCatalogEntry entry,
+        string modelId,
+        long totalBytes,
         ModelDownloadPhase phase,
         long bytesDownloaded,
         double bytesPerSecond,
         TimeSpan? eta)
     {
         progress?.Report(new ModelDownloadProgress(
-            entry.Id,
+            modelId,
             phase,
             bytesDownloaded,
-            entry.Bytes,
+            totalBytes,
             bytesPerSecond,
             eta));
     }
@@ -1270,6 +1619,7 @@ public sealed class ModelDownloader : IDisposable
         private long _lastSampleTimestamp;
         private long _lastReportTimestamp;
         private long _lastVerifyReportTimestamp;
+        private long _verifyBaseOffset;
         private long _windowBytes;
         private bool _hasReportedDownloading;
         private bool _hasReportedVerifying;
@@ -1306,13 +1656,14 @@ public sealed class ModelDownloader : IDisposable
             _windowBytes = 0;
         }
 
-        public void BeginVerifying()
+        public void BeginVerifying(long baseOffset = 0L)
         {
             if (_sink is null)
             {
                 return;
             }
 
+            _verifyBaseOffset = baseOffset;
             _hasReportedVerifying = false;
             OnBytesHashed(0);
         }
@@ -1364,11 +1715,12 @@ public sealed class ModelDownloader : IDisposable
                 eta));
         }
 
-        private void OnBytesHashed(long bytesHashed)
+        private void OnBytesHashed(long fileBytesHashed)
         {
+            long aggregateHashed = Math.Min(_totalBytes, _verifyBaseOffset + fileBytesHashed);
             long now = _timeProvider.GetTimestamp();
             if (_hasReportedVerifying
-                && bytesHashed < _totalBytes
+                && aggregateHashed < _totalBytes
                 && _timeProvider.GetElapsedTime(_lastVerifyReportTimestamp, now) < _options.ProgressReportInterval)
             {
                 return;
@@ -1379,7 +1731,7 @@ public sealed class ModelDownloader : IDisposable
             _sink!.Report(new ModelDownloadProgress(
                 _modelId,
                 ModelDownloadPhase.Verifying,
-                bytesHashed,
+                aggregateHashed,
                 _totalBytes,
                 0,
                 null));

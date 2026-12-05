@@ -21,7 +21,11 @@ public sealed class ModelCatalog
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         ReadCommentHandling = JsonCommentHandling.Disallow,
         AllowTrailingCommas = false,
-        Converters = { new StrictModelRoleConverter() },
+        Converters =
+        {
+            new StrictModelRoleConverter(),
+            new StrictModelPublicationStateConverter(),
+        },
     };
 
     private static readonly Lazy<ModelCatalog> DefaultCatalog = new(LoadEmbeddedCatalog, LazyThreadSafetyMode.ExecutionAndPublication);
@@ -128,11 +132,15 @@ public sealed class ModelCatalog
         return matches;
     }
 
+    /// <summary>
+    /// Returns the default published model for <paramref name="role"/>, or <c>null</c> when no default is declared
+    /// or the designated default entry is still <see cref="ModelPublicationState.Unpublished"/>.
+    /// </summary>
     public ModelCatalogEntry? GetDefault(ModelRole role)
     {
         for (int i = 0; i < Entries.Count; i++)
         {
-            if (Entries[i].Role == role && Entries[i].IsDefault)
+            if (Entries[i].Role == role && Entries[i].IsDefault && Entries[i].IsPublished)
             {
                 return Entries[i];
             }
@@ -159,14 +167,56 @@ public sealed class ModelCatalog
             throw new ModelCatalogValidationException(["Catalog JSON must contain an 'entries' array."]);
         }
 
-        ModelCatalogEntry[] snapshot = doc.Entries.ToArray();
+        var snapshot = new ModelCatalogEntry[doc.Entries.Count];
+        for (int i = 0; i < doc.Entries.Count; i++)
+        {
+            CatalogEntryDto? dto = doc.Entries[i];
+            snapshot[i] = dto is null ? null! : dto.ToEntry();
+        }
+
         ModelCatalogValidator.ValidateCatalogAndThrow(snapshot);
         return new ModelCatalog(snapshot);
     }
 
     private sealed class CatalogDocument
     {
-        public List<ModelCatalogEntry>? Entries { get; set; }
+        public List<CatalogEntryDto?>? Entries { get; set; }
+    }
+
+    private sealed class CatalogEntryDto
+    {
+        public string? Id { get; set; }
+        public ModelRole Role { get; set; }
+        public string? FileName { get; set; }
+        public string? DownloadUrl { get; set; }
+        public long Bytes { get; set; }
+        public string? Sha256 { get; set; }
+        public List<ModelCatalogFile>? Files { get; set; }
+        public ModelPublicationState PublicationState { get; set; } = ModelPublicationState.Published;
+        public string? UpstreamSource { get; set; }
+        public string? ConversionNote { get; set; }
+        public string? Licence { get; set; }
+        public string? LicenceUrl { get; set; }
+        public string? Attribution { get; set; }
+        public bool IsDefault { get; set; }
+
+        public ModelCatalogEntry ToEntry() => new(
+            Id: Id ?? string.Empty,
+            Role: Role,
+            FileName: FileName ?? string.Empty,
+            DownloadUrl: DownloadUrl ?? string.Empty,
+            Bytes: Bytes,
+            Sha256: Sha256 ?? string.Empty,
+            Licence: Licence ?? string.Empty,
+            LicenceUrl: LicenceUrl ?? string.Empty,
+            Attribution: Attribution ?? string.Empty,
+            IsDefault: IsDefault)
+        {
+            Files = Files?.ToArray(),
+            PublicationState = PublicationState,
+            UpstreamSource = UpstreamSource,
+            ConversionNote = ConversionNote,
+        };
     }
 
     private sealed class StrictModelRoleConverter : JsonConverter<ModelRole>
@@ -188,6 +238,28 @@ public sealed class ModelCatalog
         }
 
         public override void Write(Utf8JsonWriter writer, ModelRole value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(value.ToString());
+    }
+
+    private sealed class StrictModelPublicationStateConverter : JsonConverter<ModelPublicationState>
+    {
+        public override ModelPublicationState Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            if (reader.TokenType != JsonTokenType.String)
+            {
+                throw new JsonException("Model publicationState must be a string.");
+            }
+
+            string? text = reader.GetString();
+            if (Enum.TryParse<ModelPublicationState>(text, ignoreCase: true, out ModelPublicationState state) && Enum.IsDefined(state))
+            {
+                return state;
+            }
+
+            throw new JsonException($"Unknown model publicationState '{text}'.");
+        }
+
+        public override void Write(Utf8JsonWriter writer, ModelPublicationState value, JsonSerializerOptions options) =>
             writer.WriteStringValue(value.ToString());
     }
 }

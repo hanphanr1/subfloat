@@ -59,6 +59,7 @@ public static partial class ModelCatalogValidator
         "/raw/master/",
         "/blob/main/",
         "/blob/master/",
+        "/releases/latest/",
     ];
 
     /// <summary>Validates a single catalog entry and returns all rule violations (empty when valid).</summary>
@@ -262,6 +263,38 @@ public static partial class ModelCatalogValidator
             errors.Add($"Model '{label}': role '{entry.Role}' is not defined.");
         }
 
+        if (!Enum.IsDefined(entry.PublicationState))
+        {
+            errors.Add($"Model '{label}': publicationState '{entry.PublicationState}' is not defined.");
+        }
+        else if (entry.PublicationState == ModelPublicationState.Unpublished)
+        {
+            ValidateUnpublishedEntry(label, entry, errors);
+        }
+        else if (entry.Files is not null)
+        {
+            ValidateMultiFilePack(label, entry, errors);
+        }
+        else
+        {
+            ValidateSingleFileEntry(label, entry, errors);
+        }
+
+        ValidateLicence(label, entry.Licence, errors);
+
+        if (!IsHttpsUrl(entry.LicenceUrl, allowQuery: false, out _) || !SettingsUrl.IsAllowed(entry.LicenceUrl))
+        {
+            errors.Add($"Model '{label}': licenceUrl must be a plain https:// URL without user-info, query, or fragment.");
+        }
+
+        if (string.IsNullOrWhiteSpace(entry.Attribution))
+        {
+            errors.Add($"Model '{label}': attribution is required.");
+        }
+    }
+
+    private static void ValidateSingleFileEntry(string label, ModelCatalogEntry entry, List<string> errors)
+    {
         if (!IsValidFileName(entry.FileName))
         {
             errors.Add($"Model '{label}': fileName '{entry.FileName}' must be a safe single file name and must not end with '.part'.");
@@ -276,26 +309,119 @@ public static partial class ModelCatalogValidator
             errors.Add($"Model '{label}': downloadUrl must pin an immutable revision rather than a floating branch reference.");
         }
 
-        if (entry.Bytes <= 0)
+        if (entry.Bytes <= 0 || entry.Bytes > MaxFileBytes)
         {
-            errors.Add($"Model '{label}': bytes must be greater than zero.");
+            errors.Add($"Model '{label}': bytes must be between 1 and {MaxFileBytes}.");
         }
 
         if (!IsValidSha256(entry.Sha256))
         {
             errors.Add($"Model '{label}': sha256 must be exactly 64 hexadecimal characters.");
         }
+    }
 
-        ValidateLicence(label, entry.Licence, errors);
-
-        if (!IsHttpsUrl(entry.LicenceUrl, allowQuery: false, out _) || !SettingsUrl.IsAllowed(entry.LicenceUrl))
+    private static void ValidateMultiFilePack(string label, ModelCatalogEntry entry, List<string> errors)
+    {
+        if (!string.IsNullOrEmpty(entry.FileName)
+            || !string.IsNullOrEmpty(entry.DownloadUrl)
+            || !string.IsNullOrEmpty(entry.Sha256)
+            || entry.Bytes != 0)
         {
-            errors.Add($"Model '{label}': licenceUrl must be a plain https:// URL without user-info, query, or fragment.");
+            errors.Add($"Model '{label}': multi-file pack entries must not mix legacy single-file fields with 'files'.");
         }
 
-        if (string.IsNullOrWhiteSpace(entry.Attribution))
+        IReadOnlyList<ModelCatalogFile> files = entry.Files!;
+        if (files.Count == 0)
         {
-            errors.Add($"Model '{label}': attribution is required.");
+            errors.Add($"Model '{label}': published multi-file pack must declare at least one file.");
+            return;
+        }
+
+        if (files.Count > MaxFilesPerPack)
+        {
+            errors.Add($"Model '{label}': pack declares {files.Count} files, exceeding the limit of {MaxFilesPerPack}.");
+        }
+
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long packTotalBytes = 0;
+        bool packCapReported = false;
+
+        for (int i = 0; i < files.Count; i++)
+        {
+            ModelCatalogFile? file = files[i];
+            if (file is null)
+            {
+                errors.Add($"Model '{label}': file at index {i} is null.");
+                continue;
+            }
+
+            string fileLabel = string.IsNullOrWhiteSpace(file.Name) ? $"#{i}" : file.Name;
+
+            if (!IsValidFileName(file.Name))
+            {
+                errors.Add($"Model '{label}' file '{fileLabel}': name must be a safe single file name ([A-Za-z0-9][A-Za-z0-9._-], no '..', no '.part', no reserved names).");
+            }
+            else if (!seenNames.Add(file.Name))
+            {
+                errors.Add($"Model '{label}' file '{file.Name}': duplicate file name in pack.");
+            }
+
+            if (!IsHttpsUrl(file.DownloadUrl, allowQuery: false, out Uri? downloadUri))
+            {
+                errors.Add($"Model '{label}' file '{fileLabel}': downloadUrl must be a plain https:// URL without user-info, query, or fragment.");
+            }
+            else if (HasFloatingRevision(downloadUri!.AbsolutePath))
+            {
+                errors.Add($"Model '{label}' file '{fileLabel}': downloadUrl must pin an immutable revision rather than a floating branch reference.");
+            }
+
+            if (file.Bytes <= 0 || file.Bytes > MaxFileBytes)
+            {
+                errors.Add($"Model '{label}' file '{fileLabel}': bytes must be between 1 and {MaxFileBytes}.");
+            }
+            else if (!packCapReported)
+            {
+                if (packTotalBytes > MaxPackBytes - file.Bytes)
+                {
+                    errors.Add($"Model '{label}': aggregate pack size exceeds the {MaxPackBytes} byte limit.");
+                    packCapReported = true;
+                }
+                else
+                {
+                    packTotalBytes += file.Bytes;
+                }
+            }
+
+            if (!IsValidSha256(file.Sha256))
+            {
+                errors.Add($"Model '{label}' file '{fileLabel}': sha256 must be exactly 64 hexadecimal characters.");
+            }
+        }
+    }
+
+    private static void ValidateUnpublishedEntry(string label, ModelCatalogEntry entry, List<string> errors)
+    {
+        if (entry.Files is { Count: > 0 })
+        {
+            errors.Add($"Model '{label}': unpublished entries must have an empty file list.");
+        }
+
+        if (!string.IsNullOrEmpty(entry.FileName)
+            || !string.IsNullOrEmpty(entry.DownloadUrl)
+            || !string.IsNullOrEmpty(entry.Sha256)
+            || entry.Bytes != 0)
+        {
+            errors.Add($"Model '{label}': unpublished entries must not populate single-file download fields.");
+        }
+
+        if (string.IsNullOrWhiteSpace(entry.UpstreamSource))
+        {
+            errors.Add($"Model '{label}': unpublished entries must document an upstreamSource revision.");
+        }
+
+        if (string.IsNullOrWhiteSpace(entry.ConversionNote))
+        {
+            errors.Add($"Model '{label}': unpublished entries must document a conversionNote.");
         }
     }
 

@@ -817,6 +817,60 @@ public sealed class MultiFilePackTests
         Assert.Equal(ModelInstallState.Verified, (await store.VerifyAsync(legacy, ct).WaitAsync(Bound, ct)).State);
     }
 
+    [Fact(Timeout = 15_000)]
+    public async Task Corrupt_installed_pack_is_replaced_atomically_on_redownload()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        byte[] file1 = CreatePayload(32_000, seed: 91);
+        byte[] file2 = CreatePayload(8_000, seed: 92);
+        byte[] file3 = CreatePayload(16_000, seed: 93);
+
+        await using LoopbackModelServer server = CreateMultiFileServer(new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            [$"/resolve/{PinnedRevision}/model.bin"] = file1,
+            [$"/resolve/{PinnedRevision}/config.json"] = file2,
+            [$"/resolve/{PinnedRevision}/source.spm"] = file3,
+        });
+
+        using var dir = new TempDirectory();
+        var store = new ModelStore(dir.Path);
+        using ModelDownloader downloader = CreateDownloader(store, server, new CatalogTimeProvider());
+        ModelCatalogEntry pack = CreateThreeFilePack("opus-replace", server, file1, file2, file3);
+
+        // Pre-seed a half-installed corrupt directory at the final path.
+        string finalDir = store.GetModelDirectory(pack);
+        Directory.CreateDirectory(finalDir);
+        await File.WriteAllBytesAsync(Path.Combine(finalDir, "model.bin"), file1[..100], ct);
+        Assert.Equal(ModelInstallState.Corrupt, store.GetInstallInfo(pack).State);
+
+        string installedDir = await downloader.DownloadAsync(pack, cancellationToken: ct).WaitAsync(Bound, ct);
+        Assert.Equal(finalDir, installedDir);
+        Assert.Equal(ModelInstallState.Verified, (await store.VerifyAsync(pack, ct).WaitAsync(Bound, ct)).State);
+        Assert.Equal(file1, await File.ReadAllBytesAsync(store.GetPackFilePath(pack, "model.bin"), ct));
+        Assert.Equal(file2, await File.ReadAllBytesAsync(store.GetPackFilePath(pack, "config.json"), ct));
+        Assert.Equal(file3, await File.ReadAllBytesAsync(store.GetPackFilePath(pack, "source.spm"), ct));
+        Assert.False(Directory.Exists(store.GetStagingDirectory(pack)));
+    }
+
+    [Fact]
+    public void ModelStore_rejects_unvalidated_pack_with_hostile_file_name()
+    {
+        using var dir = new TempDirectory();
+        var store = new ModelStore(dir.Path);
+        ModelCatalogEntry unsafePack = ModelCatalogEntry.CreatePack(
+            id: "valid-pack-id",
+            role: ModelRole.Translation,
+            files: [new ModelCatalogFile("../escape.bin", $"https://example.com/resolve/{PinnedRevision}/a.bin", 16, ValidSha)],
+            licence: "Apache-2.0",
+            licenceUrl: "https://spdx.org/licenses/Apache-2.0.html",
+            attribution: "Test Authors");
+
+        Directory.CreateDirectory(store.GetStagingDirectory(unsafePack));
+
+        Assert.Throws<ModelCatalogValidationException>(() => store.GetInstallInfo(unsafePack));
+        Assert.Throws<ModelCatalogValidationException>(() => store.GetPackFilePath(unsafePack, "../escape.bin"));
+    }
+
     private static LoopbackModelServer CreateMultiFileServer(IReadOnlyDictionary<string, byte[]> filesByPath) =>
         new((req, stream, ct) =>
         {
