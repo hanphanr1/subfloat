@@ -459,8 +459,8 @@ public sealed class CaptionEngineTests(ITestOutputHelper output)
     public async Task Custom_sample_budget_keeps_the_newest_finals_that_fit()
     {
         using var decoder = new GatedTranscriber();
-        var options = new TranscriptionOptions { MaxQueuedFinalSegments = 3, MaxQueuedFinalSamples = 800 };
-        await using var fixture = new Fixture(decoder, options: options);
+        var options = new CaptionEngineOptions { MaxQueuedFinalSegments = 3, MaxQueuedFinalSamples = 800 };
+        await using var fixture = new Fixture(decoder, engineOptions: options);
         FeedFinal(1, 320);
         var held = await decoder.NextAsync();
 
@@ -769,11 +769,11 @@ public sealed class CaptionEngineTests(ITestOutputHelper output)
         private readonly Channel<CaptionEngineStateChange> states = Channel.CreateUnbounded<CaptionEngineStateChange>();
 
         public Fixture(ITranscriber decoder, EngineTimeProvider? clock = null, TranscriptionOptions? options = null,
-            VadOptions? vad = null)
+            VadOptions? vad = null, CaptionEngineOptions? engineOptions = null)
         {
             gate = decoder as GatedTranscriber;
             Clock = clock ?? new EngineTimeProvider();
-            Engine = new CaptionEngine(decoder, Clock, options, vad);
+            Engine = new CaptionEngine(decoder, Clock, options, vad, engineOptions);
             Engine.PartialUpdated += value =>
             {
                 CaptionOrder.Enqueue((value.SegmentId, "partial"));

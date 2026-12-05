@@ -6,12 +6,14 @@ using SubFloat.Core.Vad;
 
 namespace SubFloat.Core.Captions.Engine;
 
-/// <summary>Re-decodes growing VAD segments into stabilised partials and whole-segment finals.</summary>
+/// <summary>Re-decodes growing VAD segments into stabilised partials, soft commits and VAD finals.</summary>
 /// <remarks>
 /// Feed and lifecycle operations are thread-safe. Supply each VAD stream in source order, including
 /// contiguous chunks, and keep the chunk memory valid until Feed returns. Feed copies it into engine
-/// storage. A segment that exceeds the configured VAD length plus pre-roll and endpoint silence fails
-/// with an error. The caller owns the transcriber and can release it after StopAsync or DisposeAsync drains it.
+/// storage. An input chunk that would exceed capacity fails with an error. Capacity is the VAD
+/// length rounded to frames plus pre-roll and endpoint silence (491,200 samples by default).
+/// Continuous speech rolls into continuations, whose negative IDs are reserved by the engine.
+/// The caller owns the transcriber and can release it after StopAsync or DisposeAsync drains it.
 /// A single worker serialises decodes and event delivery. Event subscribers run outside the lock, can call
 /// back into the engine, and are isolated from each other's exceptions. An event already selected for
 /// delivery can finish concurrently with input or lifecycle changes. Stop waits for the decoder and
@@ -20,13 +22,16 @@ namespace SubFloat.Core.Captions.Engine;
 /// another partial decode starts. The final backlog is capped by segment count and written samples
 /// (default: eight segments and 60 seconds of audio). These limits exclude active speech and the in-flight
 /// decode. At capacity, the oldest queued finals are released to keep the newest audio. A segment larger
-/// than the entire sample budget is dropped on its own.
-/// Pending state notifications keep the latest transition of each kind, including the latest undelivered error.
+/// than the entire sample budget is dropped on its own. Queued audio more than six seconds behind
+/// live input is also discarded. At most one active buffer and one decoder snapshot sit outside the queue.
+/// Pending state notifications keep the latest transition of each kind (at most four).
+/// Acoustic cuts use a shared two-second ring. At most 4,096 UTF-16 code units from any one
+/// hypothesis are considered, bounding stored decoder text, including continuation prompts.
 /// Audio uses pooled arrays. Appending within capacity allocates no audio storage, and growth rents
 /// larger arrays as needed up to the segment capacity. Each segment has one set of bookkeeping objects,
 /// and each decode and timer arm allocates its own small state.
 /// </remarks>
-public sealed class CaptionEngine : IAsyncDisposable
+public sealed partial class CaptionEngine : IAsyncDisposable
 {
     private const int FirstPartialSamples = AudioFormat.CaptionSampleRate * 600 / 1_000;
     private static readonly TimeSpan MinimumStep = TimeSpan.FromMilliseconds(500);
@@ -36,12 +41,17 @@ public sealed class CaptionEngine : IAsyncDisposable
     private readonly ITranscriber transcriber;
     private readonly TimeProvider timeProvider;
     private readonly TranscriptionOptions options;
+    private readonly CaptionEngineOptions engineOptions;
+    private readonly FrameEnergy energy;
+    private readonly float initialNoiseFloor;
+    private readonly HallucinationFilter hallucinations = new();
     private readonly int maxSegmentSamples;
     private readonly int initialSegmentSamples;
     private readonly Queue<Segment> pendingFinals = new();
-    private readonly List<CaptionEngineStateChange> stateChanges = new(3);
+    private readonly List<CaptionEngineStateChange> stateChanges = new(4);
     private int queuedFinalSamples;
     private long droppedFinalCount;
+    private long liveSample;
     private CaptionEngineState state;
     private Segment? active;
     private Decode? inFlight;
@@ -50,17 +60,25 @@ public sealed class CaptionEngine : IAsyncDisposable
     private bool workerRunning;
     private bool running;
     private bool disposed;
+    private int nextContinuationId = int.MinValue;
+    private string? previousFinal;
+    private long? firstSlowDecode;
+    private TimeSpan firstSlowAudio;
+    private bool slow;
 
     public CaptionEngine(
-        ITranscriber transcriber, TimeProvider timeProvider, TranscriptionOptions? options = null, VadOptions? vad = null)
+        ITranscriber transcriber, TimeProvider timeProvider, TranscriptionOptions? options = null, VadOptions? vad = null,
+        CaptionEngineOptions? engineOptions = null)
     {
         ArgumentNullException.ThrowIfNull(transcriber);
         ArgumentNullException.ThrowIfNull(timeProvider);
         this.transcriber = transcriber;
         this.timeProvider = timeProvider;
         this.options = options ?? new TranscriptionOptions();
-        ArgumentOutOfRangeException.ThrowIfLessThan(this.options.MaxQueuedFinalSegments, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(this.options.MaxQueuedFinalSamples, 1);
+        this.engineOptions = engineOptions ?? new CaptionEngineOptions();
+        ArgumentOutOfRangeException.ThrowIfLessThan(this.engineOptions.MaxQueuedFinalSegments, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(this.engineOptions.MaxQueuedFinalSamples, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(this.engineOptions.VisibleCellsPerLine, 2);
 
         vad ??= new VadOptions();
         vad.Validate();
@@ -73,14 +91,16 @@ public sealed class CaptionEngine : IAsyncDisposable
         long speechFrames = (vad.MaxSegmentSamples + vad.FrameSize - 1) / vad.FrameSize;
         maxSegmentSamples = checked(vad.PreRollSamples +
             (int)(Math.Max(speechFrames, vad.SpeechStartFrames) + vad.EndSilenceFrames) * vad.FrameSize);
-        initialSegmentSamples = Math.Max(vad.PreRollSamples, vad.FrameSize);
+        initialSegmentSamples = vad.PreRollSamples + vad.SpeechStartFrames * vad.FrameSize;
+        energy = new FrameEnergy(vad.FrameSize);
+        initialNoiseFloor = Math.Max(vad.MinNoiseFloorRms, vad.InitialNoiseFloorRms);
     }
 
     public event Action<PartialUpdatedEvent>? PartialUpdated;
     public event Action<FinalizedEvent>? Finalized;
     public event Action<CaptionEngineStateChange>? StateChanged;
 
-    /// <summary>Number of finals dropped because of the queue limits, cumulative across starts and stops.</summary>
+    /// <summary>Number of finals dropped because of queue limits or age, cumulative across starts and stops.</summary>
     public long DroppedFinalCount => Interlocked.Read(ref droppedFinalCount);
 
     /// <summary>Begins accepting VAD events. Safe to call again after stopping.</summary>
@@ -103,7 +123,7 @@ public sealed class CaptionEngine : IAsyncDisposable
     {
         lock (gate)
         {
-            if (!running || active?.Start == value)
+            if (!running || active?.Source == value)
             {
                 return;
             }
@@ -111,17 +131,21 @@ public sealed class CaptionEngine : IAsyncDisposable
             CancelPartialLocked();
             DisarmTimerLocked();
             ReleaseActiveLocked();
-            active = new Segment(value, ArrayPool<float>.Shared.Rent(initialSegmentSamples));
-            ChangeStateLocked(new(CaptionEngineState.Listening));
+            active = new Segment(value, ArrayPool<float>.Shared.Rent(initialSegmentSamples), initialNoiseFloor, options);
+            energy.Reset();
+            ChangeStateLocked(new(ReadyState));
             ScheduleLocked();
         }
     }
 
-    public void Feed(SpeechChunkEvent value)
+    public void Feed(SpeechChunkEvent value) => Feed(value, initialNoiseFloor);
+
+    /// <summary>Feeds audio with the current VAD noise-floor RMS for filtering decoder results.</summary>
+    public void Feed(SpeechChunkEvent value, float noiseFloorRms)
     {
         lock (gate)
         {
-            if (active is not { } segment || segment.Start.SegmentId != value.SegmentId ||
+            if (active is not { } segment || segment.Source.SegmentId != value.SegmentId ||
                 value.StartSample - segment.Start.StartSample != segment.SampleCount || value.Samples.IsEmpty)
             {
                 return;
@@ -133,7 +157,18 @@ public sealed class CaptionEngine : IAsyncDisposable
             }
             else
             {
+                int previousSamples = segment.SampleCount;
                 AppendAudioLocked(segment, value.Samples.Span);
+                segment.NoiseFloor = noiseFloorRms;
+                liveSample = segment.Start.StartSample + segment.SampleCount;
+                DropStaleAudioLocked();
+
+                // The first VAD chunk may already contain a complete batch. Subsequent chunks
+                // measure the continuous input that has accumulated since the last decoded snapshot.
+                if (previousSamples > 0 && segment.SampleCount - segment.DecodedSamples > BacklogSamples)
+                {
+                    JumpToLiveLocked(segment);
+                }
             }
 
             ScheduleLocked();
@@ -144,21 +179,31 @@ public sealed class CaptionEngine : IAsyncDisposable
     {
         lock (gate)
         {
-            if (active is not { } segment || segment.Start.SegmentId != value.SegmentId ||
-                segment.Start.StartSample != value.StartSample)
+            if (active is not { } segment || segment.Source.SegmentId != value.SegmentId ||
+                segment.Source.StartSample != value.StartSample)
             {
                 return;
             }
 
-            if (value.EndSample - value.StartSample != segment.SampleCount)
+            if (value.EndSample - segment.Start.StartSample != segment.SampleCount)
             {
                 FailActiveLocked(new InvalidOperationException("The speech endpoint does not match the buffered audio."));
+            }
+            else if (segment.SampleCount == 0)
+            {
+                ReleaseActiveLocked();
             }
             else
             {
                 CancelPartialLocked();
                 DisarmTimerLocked();
-                segment.End = value;
+                segment.End = value with
+                {
+                    SegmentId = segment.Start.SegmentId,
+                    StartSample = segment.Start.StartSample,
+                    StartTime = segment.Start.StartTime,
+                };
+                segment.Rms = energy.Rms(segment.SampleCount);
                 active = null;
                 EnqueueFinalLocked(segment);
             }
@@ -189,6 +234,10 @@ public sealed class CaptionEngine : IAsyncDisposable
     private Task StopLocked()
     {
         running = false;
+        previousFinal = null;
+        liveSample = 0;
+        firstSlowDecode = null;
+        slow = false;
         ReleaseActiveLocked();
         while (pendingFinals.Count > 0)
         {
@@ -239,6 +288,7 @@ public sealed class CaptionEngine : IAsyncDisposable
         }
 
         samples.CopyTo(buffer.AsSpan(segment.SampleCount));
+        energy.Append(samples);
         segment.SampleCount = required;
     }
 
@@ -264,14 +314,14 @@ public sealed class CaptionEngine : IAsyncDisposable
 
     private void EnqueueFinalLocked(Segment segment)
     {
-        if (segment.SampleCount > options.MaxQueuedFinalSamples)
+        if (segment.SampleCount > engineOptions.MaxQueuedFinalSamples)
         {
             DropFinalLocked(segment);
             return;
         }
 
-        while (pendingFinals.Count == options.MaxQueuedFinalSegments ||
-               segment.SampleCount > options.MaxQueuedFinalSamples - queuedFinalSamples)
+        while (pendingFinals.Count == engineOptions.MaxQueuedFinalSegments ||
+               segment.SampleCount > engineOptions.MaxQueuedFinalSamples - queuedFinalSamples)
         {
             DropFinalLocked(DequeueFinalLocked());
         }
@@ -291,6 +341,17 @@ public sealed class CaptionEngine : IAsyncDisposable
     {
         ReleaseAudioLocked(segment);
         Interlocked.Increment(ref droppedFinalCount);
+    }
+
+    private void DropStaleAudioLocked()
+    {
+        // Ready finals contain text alone and still precede later decodes. Keep them
+        // under the count limit and resume ageing audio after they are delivered.
+        while (pendingFinals.TryPeek(out var queued) && queued.ReadyFinal is null &&
+            liveSample - queued.End!.Value.EndSample > BacklogSamples)
+        {
+            DropFinalLocked(DequeueFinalLocked());
+        }
     }
 
     private void ChangeStateLocked(CaptionEngineStateChange change)
@@ -324,7 +385,8 @@ public sealed class CaptionEngine : IAsyncDisposable
             return null;
         }
 
-        if (segment.DecodedSamples == 0)
+        if (segment.DecodedSamples == 0 ||
+            (segment.SampleCount >= SoftCommitSamples && segment.DecodedSamples < SoftCommitSamples))
         {
             return TimeSpan.Zero;
         }
@@ -410,8 +472,10 @@ public sealed class CaptionEngine : IAsyncDisposable
             {
                 CaptionEngineStateChange? change = null;
                 Decode? decode = null;
+                FinalizedEvent? forced = null;
                 lock (gate)
                 {
+                    DropStaleAudioLocked();
                     if (stateChanges.Count > 0)
                     {
                         change = stateChanges[0];
@@ -420,15 +484,30 @@ public sealed class CaptionEngine : IAsyncDisposable
                     else if (pendingFinals.Count > 0)
                     {
                         var ended = DequeueFinalLocked();
-                        inFlight = decode = new Decode(ended);
-                        ReleaseAudioLocked(ended);
+                        if (ended.ReadyFinal is { } ready)
+                        {
+                            forced = ready;
+                            previousFinal = ready.Text;
+                        }
+                        else
+                        {
+                            inFlight = decode = new Decode(ended, previousFinal, ended.Rms, fallbackCut: 0);
+                            ReleaseAudioLocked(ended);
+                        }
                     }
                     else if (PartialDelayLocked() == TimeSpan.Zero)
                     {
-                        inFlight = decode = new Decode(active!);
+                        var segment = active!;
+                        inFlight = decode = new Decode(segment, previousFinal, energy.Rms(segment.SampleCount),
+                            energy.FindCut(segment.DecodedSamples));
                     }
                     else
                     {
+                        if (active is null)
+                        {
+                            firstSlowDecode = null;
+                        }
+
                         return;
                     }
                 }
@@ -436,6 +515,10 @@ public sealed class CaptionEngine : IAsyncDisposable
                 if (change is not null)
                 {
                     Publish(StateChanged, change);
+                }
+                else if (forced is not null)
+                {
+                    Publish(Finalized, forced);
                 }
                 else
                 {
@@ -469,6 +552,8 @@ public sealed class CaptionEngine : IAsyncDisposable
         PartialUpdatedEvent? partial = null;
         FinalizedEvent? final = null;
         Exception? error = null;
+        (int Samples, int TextLength) wordCut = default;
+        bool completed = false;
         bool publish;
 
         try
@@ -478,20 +563,29 @@ public sealed class CaptionEngine : IAsyncDisposable
                 token.ThrowIfCancellationRequested();
                 startedAt = timeProvider.GetTimestamp();
                 var result = await transcriber.TranscribeAsync(
-                    decode.Buffer.AsMemory(0, decode.SampleCount), options, token).ConfigureAwait(false);
+                    decode.Buffer.AsMemory(0, decode.SampleCount), OptionsFor(decode), token).ConfigureAwait(false);
                 elapsed = timeProvider.GetElapsedTime(startedAt);
                 token.ThrowIfCancellationRequested();
+                completed = true;
 
                 string? language = string.IsNullOrWhiteSpace(result.Language) ? options.Language : result.Language;
+                string hypothesis = PrepareHypothesis(decode, result, language);
                 if (decode.End is { } end)
                 {
-                    string text = segment.Stabilizer.Finalize(result.Text, language).Committed;
-                    final = new(end.SegmentId, text, end.StartTime, end.EndTime, language);
+                    if (hypothesis.Length > 0)
+                    {
+                        string text = decode.Stabilizer.Finalize(hypothesis, language).Committed;
+                        final = new(end.SegmentId, text, end.StartTime, end.EndTime, language);
+                    }
                 }
                 else
                 {
-                    var text = segment.Stabilizer.Update(result.Text, language);
-                    partial = new(segment.Start.SegmentId, text.Committed, text.Tail, language);
+                    var stabilized = decode.Stabilizer.Update(hypothesis, language);
+                    if (hypothesis.Length > 0)
+                    {
+                        partial = new(decode.Start.SegmentId, stabilized.Committed, stabilized.Tail, language);
+                        wordCut = FindWordCut(decode, result, hypothesis, stabilized);
+                    }
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -546,14 +640,38 @@ public sealed class CaptionEngine : IAsyncDisposable
                     ChangeStateLocked(new(CaptionEngineState.Error, segment.Start.SegmentId, error));
                     if (active is not null || pendingFinals.Count > 0)
                     {
-                        ChangeStateLocked(new(CaptionEngineState.Listening));
+                        ChangeStateLocked(new(ReadyState));
                     }
                 }
-                else if (publish && partial is not null)
+                else if (publish && completed)
                 {
-                    segment.DecodedSamples = decode.SampleCount;
-                    segment.LastDecodeStart = startedAt;
-                    segment.Step = CalculatePartialStep(elapsed);
+                    ObserveDecodeLocked(startedAt, elapsed, decode.SampleCount);
+                    if (decode.End is null)
+                    {
+                        bool cut = segment.SampleCount >= SoftCommitSamples ||
+                            (partial is not null && ExceedsVisibleLines(partial.Committed, partial.Language));
+                        if (cut)
+                        {
+                            final = SoftCommitLocked(segment, decode, partial, wordCut);
+                            partial = null;
+                        }
+                        else
+                        {
+                            segment.DecodedSamples = decode.SampleCount;
+                            segment.LastDecodeStart = startedAt;
+                            segment.Step = CalculatePartialStep(elapsed);
+                            if (partial is not null)
+                            {
+                                segment.LastPartial = partial;
+                                segment.LastPartialSamples = decode.SampleCount;
+                            }
+                        }
+                    }
+
+                    if (final is not null)
+                    {
+                        previousFinal = final.Text;
+                    }
                 }
             }
         }
@@ -620,24 +738,39 @@ public sealed class CaptionEngine : IAsyncDisposable
         }
     }
 
-    private sealed class Segment(SpeechStartedEvent start, float[] buffer)
+    private sealed class Segment(
+        SpeechStartedEvent source, float[]? buffer, float noiseFloor, TranscriptionOptions options)
     {
-        public SpeechStartedEvent Start { get; } = start;
+        public SpeechStartedEvent Source { get; } = source;
+        public SpeechStartedEvent Start { get; set; } = source;
         public SpeechEndedEvent? End { get; set; }
+        public FinalizedEvent? ReadyFinal { get; init; }
         public float[]? Buffer { get; set; } = buffer;
         public int SampleCount { get; set; }
-        public HypothesisStabilizer Stabilizer { get; } = new();
+        public float NoiseFloor { get; set; } = noiseFloor;
+        public float Rms { get; set; }
+        public TranscriptionOptions Options { get; set; } = options;
+        public HypothesisStabilizer Stabilizer { get; set; } = new();
         public int DecodedSamples { get; set; }
+        public PartialUpdatedEvent? LastPartial { get; set; }
+        public int LastPartialSamples { get; set; }
         public long LastDecodeStart { get; set; }
         public TimeSpan Step { get; set; }
     }
 
-    private sealed class Decode(Segment segment)
+    private sealed class Decode(Segment segment, string? previousText, float rms, int fallbackCut)
     {
         public Segment Segment { get; } = segment;
+        public SpeechStartedEvent Start { get; } = segment.Start;
         public SpeechEndedEvent? End { get; } = segment.End;
         public float[]? Buffer { get; set; } = segment.Buffer;
         public int SampleCount { get; } = segment.SampleCount;
+        public HypothesisStabilizer Stabilizer { get; } = segment.Stabilizer;
+        public TranscriptionOptions Options { get; } = segment.Options;
+        public string? PreviousText { get; } = previousText;
+        public float Rms { get; } = rms;
+        public float NoiseFloor { get; } = segment.NoiseFloor;
+        public int FallbackCut { get; } = fallbackCut;
         public CancellationTokenSource Cancellation { get; } = new();
         public TaskCompletionSource Drained { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task? Cancelling { get; private set; }

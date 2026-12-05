@@ -9,6 +9,7 @@ public enum CaptionEngineState
     Stopped,
     Listening,
     Error,
+    Slow,
 }
 
 public sealed record CaptionEngineStateChange(CaptionEngineState State, int? SegmentId = null, Exception? Error = null);

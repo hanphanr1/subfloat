@@ -13,12 +13,18 @@ public interface ITranscriber
 /// <summary>A null language lets the decoder detect it. A prompt is optional decoder input.</summary>
 public sealed record TranscriptionOptions(string? Language = null, string? Prompt = null)
 {
-    /// <summary>Maximum queued caption finals, excluding the in-flight decode. Defaults to eight.</summary>
-    public int MaxQueuedFinalSegments { get; init; } = 8;
-
-    /// <summary>Maximum written samples across queued caption finals. Defaults to 960,000 (60 seconds at 16 kHz).</summary>
-    public int MaxQueuedFinalSamples { get; init; } = 60 * 16_000;
+    /// <summary>Optional audio context size in encoder steps, for decoders that support it.</summary>
+    public int? AudioContextSize { get; init; }
 }
 
 /// <summary>Decoded text, detected language, and optional decoded audio duration.</summary>
-public sealed record TranscriptionResult(string Text, string? Language = null, TimeSpan? Duration = null);
+public sealed record TranscriptionResult(string Text, string? Language = null, TimeSpan? Duration = null)
+{
+    /// <summary>
+    /// Optional word ends in ascending text and audio order, valid against this result and its input snapshot.
+    /// </summary>
+    public IReadOnlyList<TranscriptionWordBoundary>? WordBoundaries { get; init; }
+}
+
+/// <summary>Exclusive UTF-16 offset in decoded text and exclusive sample offset within the input snapshot.</summary>
+public readonly record struct TranscriptionWordBoundary(int TextEnd, int EndSample);

@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 using SubFloat.Core.Captions.Engine;
 using SubFloat.Core.Tests.Settings;
+using SubFloat.Core.Transcription;
 using SubFloat.Core.Vad;
 using Xunit;
 
@@ -130,6 +131,54 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task Overflowing_two_lines_cuts_at_the_last_committed_timestamp()
+    {
+        await using var run = new Run(new() { VisibleCellsPerLine = 10 });
+        run.Begin();
+        var audio = new float[Rate];
+        audio.AsSpan().Fill(0.25f);
+        run.Append(audio);
+        (await run.Decoder.NextAsync()).Complete("ocean willow lantern", "en");
+        Assert.IsType<PartialUpdatedEvent>(await run.NextCaption());
+        run.Clock.Advance(1_000);
+        run.Append(audio);
+        var decode = await run.Decoder.NextAsync();
+        decode.Result.SetResult(new("ocean willow lantern bridge ", "en")
+        {
+            WordBoundaries = [new(5, 3_200), new(12, 8_000), new(20, 12_800), new(27, 29_000)],
+        });
+
+        var cut = Assert.IsType<FinalizedEvent>(await run.NextCaption());
+        Assert.Equal("ocean willow lantern", cut.Text);
+        Assert.Equal(TimeSpan.FromMilliseconds(800), cut.End);
+        var next = await run.Decoder.NextAsync();
+        Assert.Equal(Rate * 2 - 12_800, next.Samples.Length);
+        Assert.Equal(cut.Text, next.Options.Prompt);
+        next.Complete("bridge", "en");
+        Assert.Equal("bridge", Assert.IsType<PartialUpdatedEvent>(await run.NextCaption()).Tail);
+    }
+
+    [Theory]
+    [InlineData(false, null, null)]
+    [InlineData(true, 30, 31)]
+    public async Task Audio_context_hint_is_opt_in_and_tracks_each_window(bool enabled, int? partialHint, int? finalHint)
+    {
+        await using var run = new Run(new() { UseAudioContextHint = enabled });
+        run.Begin();
+        run.Append(new float[9_600]);
+        var partial = await run.Decoder.NextAsync();
+        Assert.Equal(partialHint, partial.Options.AudioContextSize);
+        partial.Complete("window text", "en");
+        await run.NextCaption();
+        run.Append(new float[FrameSize]);
+        run.End();
+        var final = await run.Decoder.NextAsync();
+        Assert.Equal(finalHint, final.Options.AudioContextSize);
+        final.Complete("window text", "en");
+        Assert.IsType<FinalizedEvent>(await run.NextCaption());
+    }
+
+    [Fact]
     public async Task Sustained_realtime_overrun_raises_slow_and_next_fast_decode_recovers()
     {
         await using var run = new Run();
@@ -153,7 +202,7 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
             request = await run.Decoder.NextAsync();
         }
 
-        Assert.Equal("Slow", (await run.NextState()).State.ToString());
+        Assert.Equal(CaptionEngineState.Slow, (await run.NextState()).State);
         request.Complete("ordinary speech", "en");
         Assert.IsType<PartialUpdatedEvent>(await run.NextCaption());
         Assert.Equal(CaptionEngineState.Listening, (await run.NextState()).State);
@@ -178,7 +227,7 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
             run.Append(frame);
         }
 
-        Assert.True(stale.Cancelled.Task.IsCompleted || await CancellationObserved(stale));
+        await stale.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         stale.Complete("obsolete", "en");
         var forced = Assert.IsType<FinalizedEvent>(await run.NextCaption());
         Assert.Equal("heard before the jump", forced.Text);
@@ -190,13 +239,6 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         live.Complete("now live", "en");
         Assert.NotEqual(forced.SegmentId, Assert.IsType<PartialUpdatedEvent>(await run.NextCaption()).SegmentId);
         Assert.False(run.Decoder.Overlapped);
-
-        static async Task<bool> CancellationObserved(GatedTranscriber.Request request)
-        {
-            // A failed assertion must release the controlled decode via Run.DisposeAsync.
-            await request.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
-            return true;
-        }
     }
 
     [Fact]
@@ -369,9 +411,9 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         private int start;
         private int id;
 
-        public Run()
+        public Run(CaptionEngineOptions? options = null)
         {
-            engine = new CaptionEngine(Decoder, Clock);
+            engine = new CaptionEngine(Decoder, Clock, engineOptions: options);
             engine.PartialUpdated += value => captions.Writer.TryWrite(value);
             engine.Finalized += value => captions.Writer.TryWrite(value);
             engine.StateChanged += value => states.Writer.TryWrite(value);
