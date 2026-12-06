@@ -44,11 +44,8 @@ public sealed class SettingsStoreAdapter : IControllerSettings, IDisposable
         store.ScheduleSave(settings);
     }
 
-    public void Dispose()
-    {
-        store.SaveFailed -= OnSaveFailed;
-        store.Dispose();
-    }
+    /// <summary>Unsubscribes only: the settings store is a container singleton and the container disposes it.</summary>
+    public void Dispose() => store.SaveFailed -= OnSaveFailed;
 
     private void OnSaveFailed(object? sender, SettingsSaveFailedEventArgs e) =>
         logger.LogWarning("Settings could not be saved ({Error}).", e.Error.GetType().Name);
