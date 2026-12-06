@@ -1,6 +1,8 @@
 @{
     # Release packaging metadata (SPEC 4.8). Read by build.ps1 (-Task Publish / Pack) and Test-SubFloatPackage.ps1.
-    PackId       = 'SubFloat'
+    # Velopack installs into %LocalAppData%\<PackId>; it must differ from the app data folder
+    # %LocalAppData%\SubFloat (models, history, logs), which uninstall would otherwise delete.
+    PackId       = 'SubFloat.App'
     PackTitle    = 'SubFloat'
     PackAuthors  = 'SubFloat contributors'
     MainExe      = 'SubFloat.exe'
