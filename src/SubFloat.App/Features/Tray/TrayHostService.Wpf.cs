@@ -33,6 +33,7 @@ internal sealed class TrayHostService : IHostedService, IDisposable
     private readonly TrayIconRenderer iconRenderer = new();
     private Application? attachedApp;
     private Dispatcher? uiDispatcher;
+    private ResourceDictionary? trayHostResources;
     private TaskbarIcon? taskbarIcon;
     private ContextMenu? contextMenu;
     private Style? menuItemStyle;
@@ -42,6 +43,7 @@ internal sealed class TrayHostService : IHostedService, IDisposable
     private bool? renderedLightTaskbar;
     private string? renderedTooltip;
     private int iconCreated;
+    private int menuStylesLoaded;
     private int updateQueued;
     private int disposed;
 
@@ -61,6 +63,19 @@ internal sealed class TrayHostService : IHostedService, IDisposable
 
     /// <summary>True while the native taskbar icon exists and has not been disposed (safe to read from any thread).</summary>
     internal bool IsIconCreated => Volatile.Read(ref iconCreated) != 0;
+
+    /// <summary>True once <c>TrayMenuResources.xaml</c> has been lazily loaded on first context-menu open.</summary>
+    internal bool IsMenuStylesLoaded => Volatile.Read(ref menuStylesLoaded) != 0;
+
+    /// <summary>Current count of materialized WPF items in the tray context menu (0 until first open).</summary>
+    internal int MenuItemCount => contextMenu?.Items.Count ?? 0;
+
+    /// <summary>Simulates the first tray context-menu open path on the UI thread for runtime tests.</summary>
+    internal void PrepareContextMenuForTesting()
+    {
+        EnsureTrayMenuLoadedOnUiThread();
+        SyncMenuIfDirtyOnUiThread();
+    }
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -125,16 +140,17 @@ internal sealed class TrayHostService : IHostedService, IDisposable
                 windowsTheme.Start();
             }
 
-            ResourceDictionary? effectiveResources = hostResourcesOverride ?? app?.Resources;
-            LoadTrayMenuStyles(effectiveResources);
+            trayHostResources = hostResourcesOverride ?? app?.Resources;
+            CreateContextMenuShell();
             CreateTaskbarIcon();
 
             trayController.Updated += ScheduleUiRefresh;
             taskbarTheme.Changed += OnThemeChanged;
             localizedAppState.Changed += OnLocalizedStateChanged;
 
-            // Populate initial icon, tooltip, and menu items immediately; subsequent menu syncs happen lazily on open.
-            ApplyLatestOnUiThread(forceMenuSync: true);
+            // Populate initial icon and tooltip immediately; defer loading TrayMenuResources.xaml and building
+            // WPF MenuItems until the user actually opens the tray context menu (SPEC §4.9 RAM-light idle).
+            ApplyLatestOnUiThread(forceMenuSync: false);
         }, cancellationToken).ConfigureAwait(false);
 
         await appController.InitializeAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -147,8 +163,19 @@ internal sealed class TrayHostService : IHostedService, IDisposable
         }
     }
 
-    private void LoadTrayMenuStyles(ResourceDictionary? hostResources)
+    private void CreateContextMenuShell()
     {
+        contextMenu = new ContextMenu();
+        contextMenu.Opened += OnContextMenuOpened;
+    }
+
+    private void EnsureTrayMenuLoadedOnUiThread()
+    {
+        if (contextMenu is null || Volatile.Read(ref disposed) != 0 || Volatile.Read(ref menuStylesLoaded) != 0)
+        {
+            return;
+        }
+
         var menuResources = new ResourceDictionary
         {
             Source = ThemeManager.GetPackUri("Features/Tray/TrayMenuResources.xaml"),
@@ -157,20 +184,16 @@ internal sealed class TrayHostService : IHostedService, IDisposable
         Style? contextMenuStyle = menuResources["SubFloat.TrayContextMenu"] as Style;
         menuItemStyle = menuResources["SubFloat.TrayMenuItem"] as Style;
         separatorStyle = Application.Current?.TryFindResource("SubFloat.Separator") as Style
-            ?? hostResources?["SubFloat.Separator"] as Style
+            ?? trayHostResources?["SubFloat.Separator"] as Style
             ?? menuResources["SubFloat.Separator"] as Style;
 
-        contextMenu = new ContextMenu
+        contextMenu.Style = contextMenuStyle;
+        if (trayHostResources is not null && Application.Current is null)
         {
-            Style = contextMenuStyle,
-        };
-
-        if (hostResources is not null && Application.Current is null)
-        {
-            contextMenu.Resources.MergedDictionaries.Add(hostResources);
+            contextMenu.Resources.MergedDictionaries.Add(trayHostResources);
         }
 
-        contextMenu.Opened += OnContextMenuOpened;
+        Volatile.Write(ref menuStylesLoaded, 1);
     }
 
     private void CreateTaskbarIcon()
@@ -182,15 +205,25 @@ internal sealed class TrayHostService : IHostedService, IDisposable
             LeftClickCommand = new RelayCommand(() => _ = trayController.HandleLeftClick()),
             ContextMenu = contextMenu,
         };
+        taskbarIcon.PreviewTrayContextMenuOpen += OnPreviewTrayContextMenuOpen;
 
         // Disable H.NotifyIcon's default Efficiency Mode so Windows does not throttle the process to Idle priority + EcoQoS.
         taskbarIcon.ForceCreate(enablesEfficiencyMode: false);
         Volatile.Write(ref iconCreated, 1);
     }
 
+    private void OnPreviewTrayContextMenuOpen(object sender, RoutedEventArgs e)
+    {
+        // Load TrayMenuResources.xaml and materialize menu items BEFORE H.NotifyIcon shows the popup so placement
+        // and styling are exact on the very first right-click with zero idle RAM cost beforehand.
+        EnsureTrayMenuLoadedOnUiThread();
+        SyncMenuIfDirtyOnUiThread();
+    }
+
     private void OnContextMenuOpened(object sender, RoutedEventArgs e)
     {
-        // Sync lazily when the menu actually opens so frequent Silence/Listening flips never churn WPF MenuItems.
+        // Belt-and-suspenders guard if opened programmatically or via keyboard without PreviewTrayContextMenuOpen.
+        EnsureTrayMenuLoadedOnUiThread();
         SyncMenuIfDirtyOnUiThread();
 
         // Event-driven settings sync on menu open so edits made in Settings pages reflect without any polling timer.
@@ -276,7 +309,7 @@ internal sealed class TrayHostService : IHostedService, IDisposable
             renderedTooltip = tooltip;
         }
 
-        // Only rebuild WPF MenuItems on initial creation or while the menu is actually open (MINOR-4).
+        // Only rebuild WPF MenuItems while the menu is actually open (or explicitly forced).
         if (forceMenuSync || contextMenu.IsOpen)
         {
             SyncMenuIfDirtyOnUiThread();
@@ -289,6 +322,8 @@ internal sealed class TrayHostService : IHostedService, IDisposable
         {
             return;
         }
+
+        EnsureTrayMenuLoadedOnUiThread();
 
         long currentVersion = trayController.MenuVersion;
         if (renderedMenuVersion == currentVersion)
@@ -427,9 +462,12 @@ internal sealed class TrayHostService : IHostedService, IDisposable
             contextMenu = null;
         }
 
+        trayHostResources = null;
+        Volatile.Write(ref menuStylesLoaded, 0);
         Volatile.Write(ref iconCreated, 0);
         if (taskbarIcon is not null)
         {
+            taskbarIcon.PreviewTrayContextMenuOpen -= OnPreviewTrayContextMenuOpen;
             try
             {
                 taskbarIcon.Dispose();

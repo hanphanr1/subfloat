@@ -136,6 +136,14 @@ public sealed class TrayWpfRuntimeWindowsTests : IDisposable
             PumpUntilCompleted(dispatcher, startTask, TimeSpan.FromSeconds(10));
 
             Assert.True(host.IsIconCreated);
+            // RAM-light startup (SPEC §4.9): TrayMenuResources.xaml and MenuItems stay unloaded until first open.
+            Assert.False(host.IsMenuStylesLoaded);
+            Assert.Equal(0, host.MenuItemCount);
+
+            // Opening the menu lazily loads the token styles and populates all tray items.
+            host.PrepareContextMenuForTesting();
+            Assert.True(host.IsMenuStylesLoaded);
+            Assert.True(host.MenuItemCount > 0);
 
             // BLOCKER-1: ForceCreate(enablesEfficiencyMode: false) must NEVER demote process priority to Idle.
             process.Refresh();
