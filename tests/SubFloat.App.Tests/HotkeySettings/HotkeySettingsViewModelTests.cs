@@ -1,0 +1,417 @@
+using System.Globalization;
+using System.IO;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using SubFloat.App.Features.HotkeyPreferences;
+using SubFloat.App.Features.Hotkeys;
+using SubFloat.App.Features.Shell;
+using SubFloat.App.Features.Tray;
+using SubFloat.App.Hosting;
+using SubFloat.App.Tests.AudioPreferences;
+using SubFloat.App.Tests.Design;
+using SubFloat.App.Tests.Shell;
+using SubFloat.Core.Hotkeys;
+using SubFloat.Core.Localization;
+using SubFloat.Core.Settings;
+using Xunit;
+using HotkeySettingsModel = SubFloat.Core.Settings.HotkeySettings;
+
+namespace SubFloat.App.Tests.HotkeyPreferences;
+
+public sealed class HotkeySettingsViewModelTests
+{
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+
+    private sealed class TestHotkeyBackend : IHotkeyBackend
+    {
+        private readonly Dictionary<int, (uint Modifiers, uint Vk)> _active = [];
+        private readonly Dictionary<(uint Modifiers, uint Vk), int> _blocked = [];
+
+        public event Action<int>? HotkeyPressed;
+
+        public int ActiveCount => _active.Count;
+
+        public void BlockGesture(HotkeyGesture gesture, int win32Error = HotkeyWin32Constants.ErrorHotkeyAlreadyRegistered)
+        {
+            Assert.True(VirtualKeyMapper.TryToVirtualKey(gesture.Key, out uint vk));
+            uint mods = VirtualKeyMapper.ToWin32Modifiers(gesture.Modifiers);
+            _blocked[(mods, vk)] = win32Error;
+        }
+
+        public void UnblockAll() => _blocked.Clear();
+
+        public T InvokeOnOwner<T>(Func<T> action) => action();
+
+        public bool TryRegister(int id, uint win32Modifiers, uint virtualKey, out int win32Error)
+        {
+            if (_blocked.TryGetValue((win32Modifiers, virtualKey), out int error))
+            {
+                win32Error = error;
+                return false;
+            }
+
+            _active[id] = (win32Modifiers, virtualKey);
+            win32Error = 0;
+            return true;
+        }
+
+        public bool Unregister(int id) => _active.Remove(id);
+
+        public void SimulatePress(int id) => HotkeyPressed?.Invoke(id);
+
+        public void Dispose() => _active.Clear();
+    }
+
+    private static (
+        HotkeySettingsViewModel ViewModel,
+        FakeShellController Controller,
+        GlobalHotkeyService HotkeyService,
+        TestHotkeyBackend Backend,
+        Localizer Localizer) CreateFixture(
+        AppSettings? initialSettings = null,
+        IUiDispatcher? dispatcher = null,
+        string culture = "en",
+        Action<TestHotkeyBackend>? configureBackend = null)
+    {
+        AppSettings seed = initialSettings ?? new AppSettings();
+        var controller = new FakeShellController(seed);
+        var backend = new TestHotkeyBackend();
+        configureBackend?.Invoke(backend);
+        var service = new GlobalHotkeyService(backend, ownsBackend: true);
+        service.ApplySettings(seed.Hotkeys);
+
+        var localizer = new Localizer();
+        localizer.SetCulture(culture);
+
+        var vm = new HotkeySettingsViewModel(
+            controller,
+            service,
+            localizer,
+            dispatcher ?? new InlineUiDispatcher());
+
+        return (vm, controller, service, backend, localizer);
+    }
+
+    [Fact]
+    public void Initial_state_lists_four_canonical_actions_with_defaults_active()
+    {
+        var (vm, _, service, _, _) = CreateFixture();
+        using (service)
+        using (vm)
+        {
+            Assert.Equal(4, vm.Rows.Count);
+            Assert.Equal(
+                [HotkeyAction.ShowHideCaptions, HotkeyAction.ToggleLock, HotkeyAction.CycleMode, HotkeyAction.PauseResume],
+                vm.Rows.Select(r => r.Action).ToArray());
+
+            Assert.False(vm.HasAnyConflict);
+            Assert.False(vm.CanRestoreDefaults);
+            Assert.All(vm.Rows, row =>
+            {
+                Assert.True(row.IsRequestedActive);
+                Assert.False(row.HasConflict);
+                Assert.False(row.HasRestoredGesture);
+                Assert.Equal(row.DefaultGesture.ToString(), row.GestureDisplay);
+            });
+        }
+    }
+
+    [Fact]
+    public async Task Capture_records_valid_gesture_persists_settings_and_rebinds_immediately()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var (vm, controller, service, _, _) = CreateFixture();
+        using (service)
+        using (vm)
+        {
+            vm.BeginCapture(HotkeyAction.CycleMode);
+            HotkeyRowViewModel row = vm.GetRow(HotkeyAction.CycleMode);
+            Assert.True(row.IsRecording);
+
+            HotkeyAssignOutcome outcome = await vm.HandleCapturedKeyAsync(
+                HotkeyAction.CycleMode,
+                HotkeyModifiers.Control | HotkeyModifiers.Shift,
+                HotkeyKey.K,
+                isModifierKey: false).WaitAsync(Bound, ct);
+
+            Assert.Equal(HotkeyAssignOutcome.Assigned, outcome);
+            Assert.False(row.IsRecording);
+            Assert.Equal("Ctrl+Shift+K", row.GestureDisplay);
+            Assert.True(row.IsRequestedActive);
+            Assert.False(row.HasConflict);
+            Assert.Equal("Ctrl+Shift+K", controller.CurrentSettings.Hotkeys.CycleMode);
+            Assert.Equal(HotkeyGesture.Parse("Ctrl+Shift+K"), service.Snapshot.GetEntry(HotkeyAction.CycleMode).Gesture);
+            Assert.Equal(HotkeyRegistrationStatus.Registered, service.Snapshot.GetEntry(HotkeyAction.CycleMode).Status);
+            Assert.True(vm.CanRestoreDefaults);
+        }
+    }
+
+    [Fact]
+    public async Task Capture_rejects_duplicate_without_modifying_settings_or_dropping_working_shortcut()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var (vm, controller, service, _, localizer) = CreateFixture();
+        using (service)
+        using (vm)
+        {
+            int writesBefore = controller.UpdateSettingsCount;
+
+            vm.BeginCapture(HotkeyAction.ToggleLock);
+            HotkeyAssignOutcome outcome = await vm.HandleCapturedKeyAsync(
+                HotkeyAction.ToggleLock,
+                HotkeyModifiers.Control | HotkeyModifiers.Alt,
+                HotkeyKey.C, // Already bound to ShowHideCaptions
+                isModifierKey: false).WaitAsync(Bound, ct);
+
+            HotkeyRowViewModel row = vm.GetRow(HotkeyAction.ToggleLock);
+            Assert.Equal(HotkeyAssignOutcome.RejectedDuplicate, outcome);
+            Assert.Equal(writesBefore, controller.UpdateSettingsCount);
+            Assert.Equal("Ctrl+Alt+L", controller.CurrentSettings.Hotkeys.ToggleLock);
+            Assert.Equal(HotkeyDefaults.ToggleLock, service.Snapshot.GetEntry(HotkeyAction.ToggleLock).Gesture);
+            Assert.Equal(HotkeyRegistrationStatus.Registered, service.Snapshot.GetEntry(HotkeyAction.ToggleLock).Status);
+
+            Assert.True(row.HasConflict);
+            Assert.Contains("Ctrl+Alt+C", row.ConflictMessage, StringComparison.Ordinal);
+            Assert.Contains(localizer[HotkeySettingsViewModel.ResourceArea, "Action_ShowHideCaptions_Name"], row.ConflictMessage, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task Capture_rejects_reserved_and_unmodified_keys_with_localized_feedback()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var (vm, controller, service, _, _) = CreateFixture(culture: "vi");
+        using (service)
+        using (vm)
+        {
+            vm.BeginCapture(HotkeyAction.PauseResume);
+            HotkeyAssignOutcome reserved = await vm.HandleCapturedKeyAsync(
+                HotkeyAction.PauseResume,
+                HotkeyModifiers.Alt,
+                HotkeyKey.F4,
+                isModifierKey: false).WaitAsync(Bound, ct);
+
+            HotkeyRowViewModel row = vm.GetRow(HotkeyAction.PauseResume);
+            Assert.Equal(HotkeyAssignOutcome.RejectedInvalid, reserved);
+            Assert.True(row.HasConflict);
+            Assert.Contains("Alt+F4", row.ConflictMessage, StringComparison.Ordinal);
+            Assert.Equal("Ctrl+Alt+P", controller.CurrentSettings.Hotkeys.PauseResume);
+
+            vm.BeginCapture(HotkeyAction.PauseResume);
+            HotkeyAssignOutcome noMod = await vm.HandleCapturedKeyAsync(
+                HotkeyAction.PauseResume,
+                HotkeyModifiers.None,
+                HotkeyKey.P,
+                isModifierKey: false).WaitAsync(Bound, ct);
+
+            Assert.Equal(HotkeyAssignOutcome.RejectedInvalid, noMod);
+            Assert.True(row.HasConflict);
+            Assert.False(string.IsNullOrWhiteSpace(row.ConflictMessage));
+            Assert.Equal("Ctrl+Alt+P", controller.CurrentSettings.Hotkeys.PauseResume);
+        }
+    }
+
+    [Fact]
+    public async Task ConflictTaken_shows_conflict_and_restored_previous_shortcut_notice()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var taken = HotkeyGesture.Parse("Ctrl+Shift+F9");
+        var (vm, _, service, backend, _) = CreateFixture(configureBackend: b => b.BlockGesture(taken));
+        using (service)
+        using (vm)
+        {
+            vm.BeginCapture(HotkeyAction.ToggleLock);
+            HotkeyAssignOutcome outcome = await vm.HandleCapturedKeyAsync(
+                HotkeyAction.ToggleLock,
+                taken.Modifiers,
+                taken.Key,
+                isModifierKey: false).WaitAsync(Bound, ct);
+
+            HotkeyRowViewModel row = vm.GetRow(HotkeyAction.ToggleLock);
+            Assert.Equal(HotkeyAssignOutcome.ConflictTaken, outcome);
+            // LC-33 r3 NIT-5: requested shortcut is NOT active, but previous shortcut is restored and surfaced.
+            Assert.False(row.IsRequestedActive);
+            Assert.True(row.HasConflict);
+            Assert.True(vm.HasAnyConflict);
+            Assert.Contains("Ctrl+Shift+F9", row.ConflictMessage, StringComparison.Ordinal);
+            Assert.True(row.HasRestoredGesture);
+            Assert.Contains("Ctrl+Alt+L", row.RestoredGestureNotice, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task Clear_unbinds_and_RestoreDefaults_reapplies_defaults_and_clears_conflicts()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var (vm, controller, service, _, _) = CreateFixture();
+        using (service)
+        using (vm)
+        {
+            await vm.ClearHotkeyAsync(HotkeyAction.ShowHideCaptions).WaitAsync(Bound, ct);
+
+            HotkeyRowViewModel row = vm.GetRow(HotkeyAction.ShowHideCaptions);
+            Assert.True(row.IsUnbound);
+            Assert.False(row.IsRequestedActive);
+            Assert.False(row.CanClear);
+            Assert.Equal(string.Empty, controller.CurrentSettings.Hotkeys.ShowHideCaptions);
+            Assert.Equal(HotkeyRegistrationStatus.Unbound, service.Snapshot.GetEntry(HotkeyAction.ShowHideCaptions).Status);
+            Assert.True(vm.CanRestoreDefaults);
+
+            await vm.RestoreDefaultsCommand.ExecuteAsync(null).WaitAsync(Bound, ct);
+
+            Assert.Equal("Ctrl+Alt+C", controller.CurrentSettings.Hotkeys.ShowHideCaptions);
+            Assert.Equal(HotkeyRegistrationStatus.Registered, service.Snapshot.GetEntry(HotkeyAction.ShowHideCaptions).Status);
+            Assert.True(row.IsRequestedActive);
+            Assert.False(vm.HasAnyConflict);
+            Assert.False(vm.CanRestoreDefaults);
+        }
+    }
+
+    [Fact]
+    public void SnapshotChanged_ignores_stale_out_of_order_versions()
+    {
+        var dispatcher = new QueuedUiDispatcher();
+        var (vm, _, service, _, _) = CreateFixture(dispatcher: dispatcher);
+        using (service)
+        using (vm)
+        {
+            var newerEntries = service.Snapshot.Entries.SetItem(
+                (int)HotkeyAction.CycleMode,
+                new HotkeyRegistrationEntry(
+                    HotkeyAction.CycleMode,
+                    HotkeyGesture.Parse("Ctrl+Shift+M"),
+                    "Ctrl+Shift+M",
+                    HotkeyRegistrationStatus.Registered,
+                    HotkeyFixAction.None));
+            var staleEntries = service.Snapshot.Entries.SetItem(
+                (int)HotkeyAction.CycleMode,
+                new HotkeyRegistrationEntry(
+                    HotkeyAction.CycleMode,
+                    HotkeyDefaults.CycleMode,
+                    "Ctrl+Alt+M",
+                    HotkeyRegistrationStatus.ConflictTaken,
+                    HotkeyFixAction.ChangeHotkey));
+
+            vm.ApplyHotkeySnapshot(new HotkeyRegistrationSnapshot(Version: 10, newerEntries));
+            vm.ApplyHotkeySnapshot(new HotkeyRegistrationSnapshot(Version: 6, staleEntries));
+            dispatcher.Pump();
+
+            HotkeyRowViewModel row = vm.GetRow(HotkeyAction.CycleMode);
+            Assert.True(row.IsRequestedActive);
+            Assert.False(row.HasConflict);
+            Assert.Equal(10, vm.AppliedHotkeyVersion);
+        }
+    }
+
+    [Fact]
+    public void CultureChanged_ignores_stale_out_of_order_delivery_and_updates_copy()
+    {
+        var dispatcher = new QueuedUiDispatcher();
+        var (vm, _, service, _, localizer) = CreateFixture(dispatcher: dispatcher, culture: "en");
+        using (service)
+        using (vm)
+        {
+            Assert.Equal("Hotkeys", vm.PageHeading);
+
+            localizer.SetCulture("vi");
+            vm.ApplyCultureChanged(new CultureChangedEventArgs(CultureInfo.GetCultureInfo("vi"), version: 7));
+            vm.ApplyCultureChanged(new CultureChangedEventArgs(CultureInfo.GetCultureInfo("en"), version: 4));
+            dispatcher.Pump();
+
+            Assert.Equal("Phím tắt", vm.PageHeading);
+            Assert.Equal("Khôi phục mặc định", vm.RestoreDefaultsLabel);
+            Assert.Equal("Đang hoạt động", vm.GetRow(HotkeyAction.ShowHideCaptions).StatusBadgeText);
+        }
+    }
+
+    [Fact]
+    public void SettingsChanged_ignores_stale_versions_and_preserves_active_recording_session()
+    {
+        var (vm, controller, service, _, localizer) = CreateFixture();
+        using (service)
+        using (vm)
+        {
+            vm.BeginCapture(HotkeyAction.ShowHideCaptions);
+            HotkeyRowViewModel recordingRow = vm.GetRow(HotkeyAction.ShowHideCaptions);
+            Assert.True(recordingRow.IsRecording);
+
+            var newer = new AppSettings { Hotkeys = new HotkeySettingsModel { PauseResume = "Ctrl+Shift+P" } };
+            controller.PublishSettingsSnapshot(version: 5, newer);
+
+            Assert.True(recordingRow.IsRecording);
+            Assert.Equal(localizer[HotkeySettingsViewModel.ResourceArea, "Capture_PressKeys"], recordingRow.GestureDisplay);
+            Assert.Equal("Ctrl+Shift+P", vm.GetRow(HotkeyAction.PauseResume).GestureDisplay);
+
+            // Stale version 2 must be ignored.
+            var stale = new AppSettings { Hotkeys = new HotkeySettingsModel { PauseResume = "Ctrl+Alt+P" } };
+            controller.PublishSettingsSnapshot(version: 2, stale);
+            Assert.Equal("Ctrl+Shift+P", vm.GetRow(HotkeyAction.PauseResume).GestureDisplay);
+        }
+    }
+
+    [Fact]
+    public async Task Module_registers_nav_page_order_60_and_tray_navigation_cleans_up_on_stop()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var services = new ServiceCollection();
+        var trayNav = new TrayNavigationService();
+        var mainWindow = new RecordingMainWindowService();
+        using var backend = new TestHotkeyBackend();
+        using var hotkeyService = new GlobalHotkeyService(backend);
+
+        services.AddSingleton<IShellController>(new FakeShellController());
+        services.AddSingleton<IGlobalHotkeyService>(hotkeyService);
+        services.AddSingleton(new Localizer());
+        services.AddSingleton<IUiDispatcher>(new InlineUiDispatcher());
+        services.AddSingleton<ITrayNavigationService>(trayNav);
+        services.AddSingleton<IMainWindowService>(mainWindow);
+
+        var module = new HotkeySettingsModule();
+        var context = new AppLaunchContext(
+            CommandLineOptions.Default,
+            AppPaths.Resolve(AppContext.BaseDirectory, Path.Combine(Path.GetTempPath(), "subfloat-hotkeys-module-test")),
+            "0.1.0");
+        module.ConfigureServices(services, context);
+
+        await using ServiceProvider provider = services.BuildServiceProvider();
+        INavPage page = Assert.Single(provider.GetServices<INavPage>());
+        Assert.Equal("hotkeys", page.Id);
+        Assert.Equal(60, page.Order);
+        Assert.Equal("Hotkeys", page.TitleArea);
+        Assert.Equal("Nav_Title", page.TitleKey);
+        Assert.Equal("hotkeys", page.Icon);
+
+        IHostedService hosted = Assert.Single(provider.GetServices<IHostedService>());
+        Assert.False(trayNav.CanNavigate(TrayNavigationTarget.Hotkeys));
+
+        await hosted.StartAsync(ct).WaitAsync(Bound, ct);
+        Assert.True(trayNav.CanNavigate(TrayNavigationTarget.Hotkeys));
+        Assert.True(trayNav.RequestNavigation(TrayNavigationTarget.Hotkeys));
+        Assert.Equal(["hotkeys"], mainWindow.ShownPageIds);
+
+        await hosted.StopAsync(ct).WaitAsync(Bound, ct);
+        Assert.False(trayNav.CanNavigate(TrayNavigationTarget.Hotkeys));
+    }
+
+    [Fact]
+    public void HotkeySettings_xaml_files_pass_token_lint_with_zero_violations()
+    {
+        string viewPath = Path.Combine(DesignTestPaths.AppRoot, "Features", "HotkeySettings", "HotkeySettingsView.xaml");
+        string capturePath = Path.Combine(DesignTestPaths.AppRoot, "Features", "HotkeySettings", "HotkeyCaptureControl.xaml");
+
+        Assert.True(File.Exists(viewPath), $"Expected {viewPath}");
+        Assert.True(File.Exists(capturePath), $"Expected {capturePath}");
+
+        IReadOnlyList<string> viewViolations = XamlTokenLinter.LintXaml(
+            File.ReadAllText(viewPath),
+            "Features/HotkeySettings/HotkeySettingsView.xaml",
+            isDesignFile: false);
+        IReadOnlyList<string> captureViolations = XamlTokenLinter.LintXaml(
+            File.ReadAllText(capturePath),
+            "Features/HotkeySettings/HotkeyCaptureControl.xaml",
+            isDesignFile: false);
+
+        Assert.True(viewViolations.Count == 0, "HotkeySettingsView violations:\n" + string.Join('\n', viewViolations));
+        Assert.True(captureViolations.Count == 0, "HotkeyCaptureControl violations:\n" + string.Join('\n', captureViolations));
+    }
+}
