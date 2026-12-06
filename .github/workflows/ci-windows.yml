@@ -426,6 +426,8 @@ jobs:
 
   ui:
     # LC-40: real --demo FlaUI E2E, full screenshot suite, contrast/idle-motion/AC22 RAM probes, and 60 README frames.
+    # Note: on.push is scoped to branches: [main], so a '[ui]' commit message triggers on pushes to main;
+    # feature branches run via pull_request or workflow_dispatch.
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ui]')
     runs-on: windows-latest
     timeout-minutes: 30
@@ -505,13 +507,21 @@ jobs:
           SUBFLOAT_MODEL_DIR: ${{ runner.temp }}/subfloat-models
         run: ./build.ps1 -Task TestUi
 
+      # Separate uploads so an empty artifacts/ui-smoke/ can never pass silently on the presence of a TRX alone.
       - name: Upload UI smoke screenshots, frames and reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: subfloat-ui-smoke
-          path: |
-            artifacts/ui-smoke/
-            tests/SubFloat.App.Tests/TestResults/*.trx
+          path: artifacts/ui-smoke/
           retention-days: 14
           if-no-files-found: error
+
+      - name: Upload UI smoke test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: subfloat-ui-smoke-trx
+          path: tests/SubFloat.App.Tests/TestResults/*.trx
+          retention-days: 14
+          if-no-files-found: warn
