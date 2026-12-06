@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="Nav_Title" xml:space="preserve">
+    <value>About</value>
+  </data>
+  <data name="Page_Title" xml:space="preserve">
+    <value>About SubFloat</value>
+  </data>
+  <data name="Page_Subtitle" xml:space="preserve">
+    <value>Live on-device bilingual captions for Windows.</value>
+  </data>
+  <data name="Label_Version" xml:space="preserve">
+    <value>Version</value>
+  </data>
+  <data name="Label_Licence" xml:space="preserve">
+    <value>Licence</value>
+  </data>
+  <data name="Value_AppLicence" xml:space="preserve">
+    <value>MIT License</value>
+  </data>
+  <data name="Action_CopyVersion" xml:space="preserve">
+    <value>Copy version</value>
+  </data>
+  <data name="Action_VersionCopied" xml:space="preserve">
+    <value>Version copied</value>
+  </data>
+  <data name="Section_Links" xml:space="preserve">
+    <value>Project links</value>
+  </data>
+  <data name="Link_Repository" xml:space="preserve">
+    <value>Source repository</value>
+  </data>
+  <data name="Link_Releases" xml:space="preserve">
+    <value>Releases and downloads</value>
+  </data>
+  <data name="Link_Issues" xml:space="preserve">
+    <value>Report an issue</value>
+  </data>
+  <data name="Link_Licence" xml:space="preserve">
+    <value>View MIT licence</value>
+  </data>
+  <data name="Section_Privacy" xml:space="preserve">
+    <value>Privacy summary</value>
+  </data>
+  <data name="Privacy_OnDevice" xml:space="preserve">
+    <value>Speech recognition and default translation run on your device. No audio or captions leave your PC by default.</value>
+  </data>
+  <data name="Privacy_NoTelemetry" xml:space="preserve">
+    <value>No accounts, no analytics, and no telemetry of any kind.</value>
+  </data>
+  <data name="Privacy_OptionalRemote" xml:space="preserve">
+    <value>An optional OpenAI-compatible API endpoint is used only when you enter your own address and key and confirm.</value>
+  </data>
+  <data name="Privacy_LocalData" xml:space="preserve">
+    <value>Caption history is stored locally on disk and can be turned off or deleted at any time. API keys are encrypted with Windows DPAPI.</value>
+  </data>
+  <data name="Section_Models" xml:space="preserve">
+    <value>Models and licences</value>
+  </data>
+  <data name="Section_ModelsHint" xml:space="preserve">
+    <value>Model weights are downloaded on demand from pinned revisions and are not bundled with the installer.</value>
+  </data>
+  <data name="Role_Asr" xml:space="preserve">
+    <value>Speech recognition</value>
+  </data>
+  <data name="Role_Translation" xml:space="preserve">
+    <value>Translation</value>
+  </data>
+  <data name="Badge_Default" xml:space="preserve">
+    <value>Default</value>
+  </data>
+  <data name="Action_OpenLicence" xml:space="preserve">
+    <value>Open licence</value>
+  </data>
+  <data name="Action_OpenSource" xml:space="preserve">
+    <value>Open source</value>
+  </data>
+  <data name="Section_Fonts" xml:space="preserve">
+    <value>Bundled fonts</value>
+  </data>
+  <data name="Section_Packages" xml:space="preserve">
+    <value>Third-party packages</value>
+  </data>
+  <data name="Section_NativeLibs" xml:space="preserve">
+    <value>Native libraries</value>
+  </data>
+  <data name="Section_TestDatasets" xml:space="preserve">
+    <value>Voice dataset attributions</value>
+  </data>
+  <data name="Filter_Label" xml:space="preserve">
+    <value>Filter notices</value>
+  </data>
+  <data name="Filter_Clear" xml:space="preserve">
+    <value>Clear filter</value>
+  </data>
+  <data name="Empty_NoMatches" xml:space="preserve">
+    <value>No entries match "{0}".</value>
+  </data>
+  <data name="Notices_MissingTitle" xml:space="preserve">
+    <value>Third-party notices file was not found.</value>
+  </data>
+  <data name="Notices_MissingHint" xml:space="preserve">
+    <value>Expected THIRD_PARTY_NOTICES.md next to the application executable.</value>
+  </data>
+  <data name="Notices_LoadError" xml:space="preserve">
+    <value>Could not read third-party notices: {0}</value>
+  </data>
+  <data name="Notices_Retry" xml:space="preserve">
+    <value>Reload notices</value>
+  </data>
+  <data name="Notices_OpenFile" xml:space="preserve">
+    <value>Open notices file</value>
+  </data>
+  <data name="Action_ViewFullNotices" xml:space="preserve">
+    <value>Show full licence texts</value>
+  </data>
+  <data name="Action_HideFullNotices" xml:space="preserve">
+    <value>Hide full licence texts</value>
+  </data>
+  <data name="Count_Items" xml:space="preserve">
+    <value>{0} entries</value>
+  </data>
+  <data name="Link_OpenError" xml:space="preserve">
+    <value>Could not open link: {0}</value>
+  </data>
+</root>
