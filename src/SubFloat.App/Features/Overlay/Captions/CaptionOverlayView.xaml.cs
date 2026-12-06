@@ -22,6 +22,9 @@ public partial class CaptionOverlayView
 
     private const double ShadowAlpha = 0.45;
 
+    /// <summary>The bundled caption face inside the app assembly (Typography.xaml <c>Font.Caption</c>, first entry).</summary>
+    internal const string BundledCaptionFontSource = "/SubFloat;component/Assets/Fonts/#Be Vietnam Pro";
+
     private const CaptionChanges AllChanges = CaptionChanges.Layout | CaptionChanges.Style | CaptionChanges.Text
         | CaptionChanges.Pill | CaptionChanges.Badge | CaptionChanges.Lines | CaptionChanges.Plate;
 
@@ -71,6 +74,26 @@ public partial class CaptionOverlayView
     public CaptionAnimator Animator => _animator;
 
     public CaptionGeometryCache GeometryCache => _cache;
+
+    /// <summary>The font family list the caption lines draw with (bundled face first, then system fallbacks).</summary>
+    public string CaptionFontSource { get; private set; } = string.Empty;
+
+    /// <summary>
+    /// Whether the bundled caption face loads from its pack resource (no system install needed). When it does not,
+    /// WPF draws with the next family in the list (Segoe UI and the CJK fallbacks), so captions never render empty.
+    /// </summary>
+    public static bool IsBundledCaptionFontLoadable()
+    {
+        try
+        {
+            var family = new FontFamily(new Uri("pack://application:,,,/"), BundledCaptionFontSource);
+            return new Typeface(family, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal).TryGetGlyphTypeface(out _);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
 
     /// <summary>Measured width of one display cell in em for the current caption font.</summary>
     public double CellEm { get; private set; } = CaptionMetrics.DefaultCellEm;
@@ -133,6 +156,7 @@ public partial class CaptionOverlayView
     {
         CaptionOverlayViewModel vm = ViewModel;
         FontFamily family = ResolveFamily(vm.FontFamily);
+        CaptionFontSource = family.Source;
         if (!string.Equals(_measuredFamily, vm.FontFamily, StringComparison.Ordinal) || _measuredSize != vm.FontSize)
         {
             _measuredFamily = vm.FontFamily;

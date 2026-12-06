@@ -32,12 +32,16 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
 {
     public const int MaxQueuedSnapshots = 16;
 
+    /// <summary>At most one overlay update error is logged per this interval, so a failing frame cannot flood the log.</summary>
+    public static readonly TimeSpan ErrorLogInterval = TimeSpan.FromSeconds(30);
+
     private readonly AppController _controller;
     private readonly LocalizedAppState _appText;
     private readonly Localizer _localizer;
     private readonly OverlayWindowService _windows;
     private readonly ReducedMotionService? _reducedMotion;
     private readonly ILogger _logger;
+    private readonly TimeProvider _time;
     private readonly CaptionOverlayViewModel _viewModel;
 
     private readonly Lock _gate = new();
@@ -68,6 +72,12 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
     private AppState? _state;
     private OverlaySettings? _overlaySettings;
     private int _lastCells;
+    private bool? _loggedShown;
+    private bool? _loggedLocked;
+    private OverlayPlacementResult? _loggedPlacement;
+    private long _lastErrorLog;
+    private bool _errorLogged;
+    private int _suppressedErrors;
 
     public CaptionOverlayHost(
         AppController controller,
@@ -75,7 +85,8 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         Localizer localizer,
         OverlayWindowService windows,
         ReducedMotionService? reducedMotion = null,
-        ILogger<CaptionOverlayHost>? logger = null)
+        ILogger<CaptionOverlayHost>? logger = null,
+        TimeProvider? time = null)
     {
         _controller = controller ?? throw new ArgumentNullException(nameof(controller));
         _appText = appText ?? throw new ArgumentNullException(nameof(appText));
@@ -83,6 +94,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         _windows = windows ?? throw new ArgumentNullException(nameof(windows));
         _reducedMotion = reducedMotion;
         _logger = (ILogger?)logger ?? NullLogger.Instance;
+        _time = time ?? TimeProvider.System;
         _viewModel = new CaptionOverlayViewModel(localizer);
         _onSnapshot = OnSnapshot;
         _flush = Flush;
@@ -382,7 +394,42 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         }
     }
 
+    /// <summary>
+    /// Applies everything pending on the UI thread. A failure is logged (rate-limited, type and site only: an exception
+    /// message could quote caption text) and the next update retries, so one bad frame never stops captions.
+    /// </summary>
     private void Flush()
+    {
+        try
+        {
+            FlushCore();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogRenderError(ex);
+        }
+    }
+
+    private void LogRenderError(Exception ex)
+    {
+        long now = _time.GetTimestamp();
+        if (_errorLogged && _time.GetElapsedTime(_lastErrorLog, now) < ErrorLogInterval)
+        {
+            _suppressedErrors++;
+            return;
+        }
+
+        _logger.LogError(
+            "Overlay update failed ({Error} in {Site}); captions continue with the next update. {Suppressed} similar errors not logged.",
+            ex.GetType().Name,
+            ex.TargetSite?.Name ?? "unknown",
+            _suppressedErrors);
+        _errorLogged = true;
+        _lastErrorLog = now;
+        _suppressedErrors = 0;
+    }
+
+    private void FlushCore()
     {
         AppSettings? settings;
         CaptionSettings? captionSettings;
@@ -488,6 +535,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         if (!state.OverlayShown)
         {
             _windows.Hide();
+            LogShown(false);
             return;
         }
 
@@ -501,6 +549,62 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         if (window.IsLocked != state.OverlayLocked)
         {
             window.SetLocked(state.OverlayLocked);
+        }
+
+        LogShown(true);
+        LogLocked(state.OverlayLocked);
+        LogPlacement(window.LastPlacement);
+    }
+
+    private void LogShown(bool shown)
+    {
+        if (_loggedShown != shown)
+        {
+            _loggedShown = shown;
+            _logger.LogInformation(shown ? "Overlay shown." : "Overlay hidden.");
+        }
+    }
+
+    private void LogLocked(bool locked)
+    {
+        if (_loggedLocked != locked)
+        {
+            _loggedLocked = locked;
+            _logger.LogInformation(locked ? "Overlay locked (click-through)." : "Overlay unlocked (drag to move).");
+        }
+    }
+
+    /// <summary>Where the window landed: monitor id, DPI and device-pixel rectangle, and whether it fell back.</summary>
+    private void LogPlacement(OverlayPlacementResult? placement)
+    {
+        if (placement is not { } placed || _loggedPlacement == placed)
+        {
+            return;
+        }
+
+        _loggedPlacement = placed;
+        _logger.LogInformation(
+            "Overlay placed on {MonitorId} ({Dpi} dpi) at {Left},{Top} size {Width}x{Height}{FellBack}.",
+            placed.Monitor.Id,
+            placed.Monitor.Dpi,
+            placed.Rect.Left,
+            placed.Rect.Top,
+            placed.Rect.Width,
+            placed.Rect.Height,
+            placed.FellBack ? " (saved monitor missing: fell back)" : string.Empty);
+    }
+
+    private void LogCaptionFont(CaptionOverlayView view)
+    {
+        if (CaptionOverlayView.IsBundledCaptionFontLoadable())
+        {
+            _logger.LogInformation("Caption font: {Family}; bundled Be Vietnam Pro loaded.", view.CaptionFontSource);
+        }
+        else
+        {
+            _logger.LogWarning(
+                "Bundled caption font Be Vietnam Pro could not be loaded; captions use the system fallback fonts ({Family}).",
+                view.CaptionFontSource);
         }
     }
 
@@ -523,6 +627,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         {
             _view = new CaptionOverlayView(_viewModel, _reducedMotion);
             _view.CellInputsChanged += OnCellInputsChanged;
+            LogCaptionFont(_view);
         }
 
         window.CaptionContent = _view;
@@ -583,6 +688,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
 
     private void OnWindowPlacementChanged(object? sender, EventArgs e)
     {
+        LogPlacement(_window?.LastPlacement);
         if (_overlaySettings is not { } placed)
         {
             return;
@@ -635,7 +741,8 @@ public sealed class CaptionOverlayModule : IFeatureModule
             sp.GetRequiredService<Localizer>(),
             sp.GetRequiredService<OverlayWindowService>(),
             sp.GetService<ReducedMotionService>(),
-            sp.GetService<ILogger<CaptionOverlayHost>>()));
+            sp.GetService<ILogger<CaptionOverlayHost>>(),
+            sp.GetService<TimeProvider>()));
         services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<CaptionOverlayHost>());
     }
 }

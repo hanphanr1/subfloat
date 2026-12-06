@@ -1,7 +1,10 @@
 using System.IO;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using SubFloat.App.Features.Controller;
 using SubFloat.App.Hosting;
+using SubFloat.App.Infrastructure.Logging;
 using SubFloat.App.Tests.Infrastructure;
 using SubFloat.Core.Localization;
 using SubFloat.Core.Settings;
@@ -185,6 +188,34 @@ public sealed class AppHostTests : IDisposable
         await using AppHost host = AppHost.Build(context, [new DiscoverableTestModule()]);
 
         Assert.False(Directory.Exists(context.Paths.SettingsDirectory));
+    }
+
+    /// <summary>
+    /// LC-P0-1 (Bug #5): the app's default log (<see cref="RedactingLoggerProvider.CreateForApp"/>, as AppRunner builds
+    /// it) behind the host writes SubFloat Information to <c>subfloat.log</c>, drops Debug, and omits transcripts.
+    /// </summary>
+    [Fact]
+    public async Task The_default_app_log_writes_subfloat_information_to_subfloat_log()
+    {
+        string logs = _temp.Combine("logs");
+        using (RedactingLoggerProvider provider = RedactingLoggerProvider.CreateForApp(logs, new LogPrivacy(), new LogRedactor(), TimeProvider.System))
+        {
+            await using AppHost host = AppHost.Build(Context(), [], loggerProvider: provider);
+            ILogger<AppController> controller = host.Services.GetRequiredService<ILogger<AppController>>();
+            ILogger overlay = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("SubFloat.App.Features.Overlay.Captions.CaptionOverlayHost");
+
+            controller.LogInformation("Captions paused.");
+            overlay.LogInformation("Overlay shown.");
+            controller.LogDebug("Debug detail that stays out of the file.");
+            controller.LogInformation("Final {TranscriptText}", "Getting started is simple.");
+        }
+
+        string text = File.ReadAllText(System.IO.Path.Combine(logs, RollingFileLogSink.FileName));
+        Assert.Contains(" INF SubFloat.App.Features.Controller.AppController: Captions paused.", text, StringComparison.Ordinal);
+        Assert.Contains(" INF SubFloat.App.Features.Overlay.Captions.CaptionOverlayHost: Overlay shown.", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Debug detail", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Getting started", text, StringComparison.Ordinal);
+        Assert.Contains(LogPrivacy.TranscriptOmitted, text, StringComparison.Ordinal);
     }
 
     private sealed class RecordingHostedService : IHostedService

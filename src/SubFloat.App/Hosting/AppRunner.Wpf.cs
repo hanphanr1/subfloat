@@ -24,8 +24,7 @@ public static class AppRunner
         TimeProvider time = TimeProvider.System;
         var redactor = new LogRedactor();
         var privacy = new LogPrivacy();
-        using var loggerProvider = new RedactingLoggerProvider(
-            new RollingFileLogSink(context.Paths.LogsDirectory), privacy, redactor, LogLevel.Information, time);
+        using var loggerProvider = RedactingLoggerProvider.CreateForApp(context.Paths.LogsDirectory, privacy, redactor, time);
         ILogger log = loggerProvider.CreateLogger("SubFloat.Shell");
         var crash = new CrashHandler(new CrashReportWriter(context.Paths.LogsDirectory, context.Version, redactor, time), log, time);
         using IDisposable crashHooks = crash.Install();

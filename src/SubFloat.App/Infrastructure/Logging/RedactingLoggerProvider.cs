@@ -15,6 +15,9 @@ namespace SubFloat.App.Infrastructure.Logging;
 /// </summary>
 public sealed class RedactingLoggerProvider : ILoggerProvider
 {
+    /// <summary>The level the app writes to <c>subfloat.log</c>: lifecycle Information and above.</summary>
+    public const LogLevel AppMinimumLevel = LogLevel.Information;
+
     private const string OriginalFormatKey = "{OriginalFormat}";
     private const int MaxCollectionItems = 32;
 
@@ -32,6 +35,13 @@ public sealed class RedactingLoggerProvider : ILoggerProvider
         _time = time ?? throw new ArgumentNullException(nameof(time));
         _minimum = minimum;
     }
+
+    /// <summary>
+    /// The app's log: <see cref="RollingFileLogSink"/> (<c>subfloat.log</c>) in <paramref name="logsDirectory"/> at
+    /// <see cref="AppMinimumLevel"/>. Transcripts stay omitted unless <paramref name="privacy"/> switches them on.
+    /// </summary>
+    public static RedactingLoggerProvider CreateForApp(string logsDirectory, LogPrivacy privacy, LogRedactor redactor, TimeProvider time) =>
+        new(new RollingFileLogSink(logsDirectory), privacy, redactor, AppMinimumLevel, time);
 
     public ILogger CreateLogger(string categoryName) => new RedactingLogger(this, categoryName ?? string.Empty);
 

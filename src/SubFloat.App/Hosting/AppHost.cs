@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using SubFloat.App.Infrastructure.Logging;
 using SubFloat.Core.Localization;
 using SubFloat.Core.Settings;
 
@@ -56,7 +57,7 @@ public sealed class AppHost : IAsyncDisposable
         });
 
         builder.Logging.ClearProviders();
-        builder.Logging.SetMinimumLevel(LogLevel.Information);
+        builder.Logging.SetMinimumLevel(RedactingLoggerProvider.AppMinimumLevel);
         if (loggerProvider is not null)
         {
             builder.Logging.AddProvider(loggerProvider);
