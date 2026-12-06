@@ -1,0 +1,511 @@
+<UserControl x:Class="SubFloat.App.Features.About.AboutPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:SubFloat.App.Features.About"
+             Background="{DynamicResource Brush.Background}"
+             Foreground="{DynamicResource Brush.Foreground}">
+  <UserControl.Resources>
+    <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+  </UserControl.Resources>
+
+  <ScrollViewer VerticalScrollBarVisibility="Auto"
+                HorizontalScrollBarVisibility="Disabled"
+                Focusable="False"
+                Padding="{StaticResource Padding.24}">
+    <StackPanel MaxWidth="840" HorizontalAlignment="Left">
+
+      <!-- Identity header -->
+      <Grid Margin="{StaticResource Margin.Bottom.24}">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <Image Grid.Column="0"
+               Source="{StaticResource Icon.App}"
+               Width="{StaticResource Space.48}"
+               Height="{StaticResource Space.48}"
+               Margin="{StaticResource Margin.Right.12}"
+               VerticalAlignment="Center"
+               AutomationProperties.Name="{Binding AppName}" />
+
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <TextBlock Style="{StaticResource Text.Title}"
+                     Text="{Binding PageTitle}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.4}" />
+          <TextBlock Style="{StaticResource Text.Muted}"
+                     Text="{Binding PageSubtitle}"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+      </Grid>
+
+      <!-- Version, licence, and primary actions -->
+      <Border Style="{StaticResource SubFloat.Border.Card}"
+              Margin="{StaticResource Margin.Bottom.24}">
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+
+          <StackPanel Grid.Column="0" Margin="{StaticResource Margin.Right.12}">
+            <StackPanel Orientation="Horizontal" Margin="{StaticResource Margin.Bottom.8}">
+              <TextBlock Style="{StaticResource Text.Muted}"
+                         Text="{Binding VersionLabel}"
+                         Margin="{StaticResource Margin.Right.8}" />
+              <TextBlock Style="{StaticResource Text.Tabular}"
+                         FontWeight="Medium"
+                         Text="{Binding Version}" />
+            </StackPanel>
+
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Style="{StaticResource Text.Muted}"
+                         Text="{Binding LicenceLabel}"
+                         Margin="{StaticResource Margin.Right.8}" />
+              <TextBlock Style="{StaticResource Text.BodyStrong}"
+                         Text="{Binding AppLicence}" />
+            </StackPanel>
+          </StackPanel>
+
+          <WrapPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal">
+            <Button Style="{StaticResource SubFloat.Button.Secondary}"
+                    Content="{Binding CopyVersionButtonText}"
+                    Command="{Binding CopyVersionCommand}"
+                    Margin="{StaticResource Margin.Right.8}" />
+            <Button Style="{StaticResource SubFloat.Button.Primary}"
+                    Content="{Binding OpenNoticesFileText}"
+                    Command="{Binding OpenNoticesFileCommand}"
+                    Visibility="{Binding HasNoticesFile, Converter={StaticResource BoolToVisibility}}" />
+          </WrapPanel>
+        </Grid>
+      </Border>
+
+      <!-- Privacy summary -->
+      <StackPanel Margin="{StaticResource Margin.Bottom.24}">
+        <TextBlock Style="{StaticResource Text.Subtitle}"
+                   Text="{Binding PrivacySectionTitle}"
+                   Margin="{StaticResource Margin.Bottom.12}" />
+
+        <Border Style="{StaticResource SubFloat.Border.Card}">
+          <ItemsControl ItemsSource="{Binding PrivacyPoints}" Focusable="False">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <StackPanel>
+                  <TextBlock Style="{StaticResource Text.Body}"
+                             Text="{Binding}"
+                             TextWrapping="Wrap"
+                             Margin="{StaticResource Margin.Bottom.8}" />
+                  <Separator Style="{StaticResource SubFloat.Separator}"
+                             Margin="{StaticResource Margin.Bottom.8}" />
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </Border>
+      </StackPanel>
+
+      <!-- Project links -->
+      <StackPanel Margin="{StaticResource Margin.Bottom.24}">
+        <TextBlock Style="{StaticResource Text.Subtitle}"
+                   Text="{Binding LinksSectionTitle}"
+                   Margin="{StaticResource Margin.Bottom.12}" />
+
+        <ItemsControl ItemsSource="{Binding Links}" Focusable="False">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <WrapPanel Orientation="Horizontal" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate DataType="{x:Type local:AboutLinkViewItem}">
+              <Button Style="{StaticResource SubFloat.Button.Secondary}"
+                      Content="{Binding Label}"
+                      Command="{Binding DataContext.OpenLinkCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                      CommandParameter="{Binding Url}"
+                      Margin="{StaticResource Margin.Right.8}" />
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <Border Style="{StaticResource SubFloat.Border.Elevated}"
+                BorderBrush="{DynamicResource Brush.Destructive}"
+                Margin="{StaticResource Margin.Top.12}"
+                Visibility="{Binding HasLinkError, Converter={StaticResource BoolToVisibility}}">
+          <TextBlock Style="{StaticResource Text.Body}"
+                     Foreground="{DynamicResource Brush.Destructive}"
+                     Text="{Binding LinkErrorMessage}"
+                     TextWrapping="Wrap" />
+        </Border>
+      </StackPanel>
+
+      <!-- Filter bar -->
+      <Grid Margin="{StaticResource Margin.Bottom.24}">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+
+        <TextBox Grid.Column="0"
+                 Style="{StaticResource SubFloat.TextBox}"
+                 Text="{Binding FilterText, UpdateSourceTrigger=PropertyChanged}"
+                 AutomationProperties.Name="{Binding FilterLabel}"
+                 Margin="{StaticResource Margin.Right.8}" />
+
+        <Button Grid.Column="1"
+                Style="{StaticResource SubFloat.Button.Ghost}"
+                Content="{Binding ClearFilterText}"
+                Command="{Binding ClearFilterCommand}"
+                Visibility="{Binding HasFilterText, Converter={StaticResource BoolToVisibility}}" />
+      </Grid>
+
+      <!-- Empty filter state -->
+      <Border Style="{StaticResource SubFloat.Border.Card}"
+              Margin="{StaticResource Margin.Bottom.24}"
+              Visibility="{Binding HasNoFilterMatches, Converter={StaticResource BoolToVisibility}}">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <TextBlock Style="{StaticResource Text.Muted}"
+                     Text="{Binding NoMatchesMessage}"
+                     TextWrapping="Wrap"
+                     VerticalAlignment="Center"
+                     Margin="{StaticResource Margin.Right.12}" />
+          <Button Style="{StaticResource SubFloat.Button.Secondary}"
+                  Content="{Binding ClearFilterText}"
+                  Command="{Binding ClearFilterCommand}" />
+        </StackPanel>
+      </Border>
+
+      <!-- Models and licences (from embedded ModelCatalog) -->
+      <StackPanel Margin="{StaticResource Margin.Bottom.24}"
+                  Visibility="{Binding HasFilteredModels, Converter={StaticResource BoolToVisibility}}">
+        <DockPanel Margin="{StaticResource Margin.Bottom.4}">
+          <TextBlock DockPanel.Dock="Right"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     Text="{Binding ModelsCountLabel}"
+                     VerticalAlignment="Center" />
+          <TextBlock Style="{StaticResource Text.Subtitle}"
+                     Text="{Binding ModelsSectionTitle}" />
+        </DockPanel>
+        <TextBlock Style="{StaticResource Text.CaptionMuted}"
+                   Text="{Binding ModelsSectionHint}"
+                   TextWrapping="Wrap"
+                   Margin="{StaticResource Margin.Bottom.12}" />
+
+        <Border Style="{StaticResource SubFloat.Border.Card}">
+          <ItemsControl ItemsSource="{Binding FilteredModels}" Focusable="False">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="{x:Type local:AboutModelViewItem}">
+                <StackPanel>
+                  <Grid Margin="{StaticResource Margin.Bottom.8}">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*" />
+                      <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" Margin="{StaticResource Margin.Right.12}">
+                      <WrapPanel Orientation="Horizontal" Margin="{StaticResource Margin.Bottom.4}">
+                        <TextBlock Style="{StaticResource Text.BodyStrong}"
+                                   Text="{Binding Id}"
+                                   Margin="{StaticResource Margin.Right.8}" />
+                        <Border Style="{StaticResource SubFloat.Border.Chip}"
+                                Margin="{StaticResource Margin.Right.8}">
+                          <TextBlock Style="{StaticResource Text.Caption}"
+                                     Text="{Binding RoleLabel}" />
+                        </Border>
+                        <Border Style="{StaticResource SubFloat.Border.Chip}"
+                                Visibility="{Binding IsDefault, Converter={StaticResource BoolToVisibility}}">
+                          <TextBlock Style="{StaticResource Text.Caption}"
+                                     Foreground="{DynamicResource Brush.Accent}"
+                                     Text="{Binding DataContext.DefaultBadgeText, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                        </Border>
+                      </WrapPanel>
+                      <TextBlock Style="{StaticResource Text.CaptionMuted}"
+                                 Text="{Binding Attribution}"
+                                 TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                      <TextBlock Style="{StaticResource Text.TabularMuted}"
+                                 Text="{Binding SizeLabel}"
+                                 VerticalAlignment="Center"
+                                 Margin="{StaticResource Margin.Right.12}" />
+                      <Border Style="{StaticResource SubFloat.Border.Chip}"
+                              VerticalAlignment="Center"
+                              Margin="{StaticResource Margin.Right.8}">
+                        <TextBlock Style="{StaticResource Text.Caption}"
+                                   Text="{Binding Licence}" />
+                      </Border>
+                      <Button Style="{StaticResource SubFloat.Button.Ghost}"
+                              Content="{Binding DataContext.OpenLicenceText, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                              Command="{Binding DataContext.OpenLinkCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                              CommandParameter="{Binding LicenceUrl}"
+                              Visibility="{Binding HasLicenceUrl, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+                  </Grid>
+                  <Separator Style="{StaticResource SubFloat.Separator}"
+                             Margin="{StaticResource Margin.Bottom.8}" />
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </Border>
+      </StackPanel>
+
+      <!-- Missing notices state -->
+      <Border Style="{StaticResource SubFloat.Border.Card}"
+              BorderBrush="{DynamicResource Brush.Warning}"
+              Margin="{StaticResource Margin.Bottom.24}"
+              Visibility="{Binding IsNoticesMissing, Converter={StaticResource BoolToVisibility}}">
+        <StackPanel>
+          <TextBlock Style="{StaticResource Text.BodyStrong}"
+                     Foreground="{DynamicResource Brush.Warning}"
+                     Text="{Binding NoticesMissingTitle}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.4}" />
+          <TextBlock Style="{StaticResource Text.Muted}"
+                     Text="{Binding NoticesMissingHint}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.12}" />
+          <Button Style="{StaticResource SubFloat.Button.Primary}"
+                  HorizontalAlignment="Left"
+                  Content="{Binding ReloadNoticesText}"
+                  Command="{Binding ReloadNoticesCommand}" />
+        </StackPanel>
+      </Border>
+
+      <!-- Error reading notices state -->
+      <Border Style="{StaticResource SubFloat.Border.Card}"
+              BorderBrush="{DynamicResource Brush.Destructive}"
+              Margin="{StaticResource Margin.Bottom.24}"
+              Visibility="{Binding IsNoticesError, Converter={StaticResource BoolToVisibility}}">
+        <StackPanel>
+          <TextBlock Style="{StaticResource Text.BodyStrong}"
+                     Foreground="{DynamicResource Brush.Destructive}"
+                     Text="{Binding NoticesErrorMessage}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.12}" />
+          <Button Style="{StaticResource SubFloat.Button.Primary}"
+                  HorizontalAlignment="Left"
+                  Content="{Binding ReloadNoticesText}"
+                  Command="{Binding ReloadNoticesCommand}" />
+        </StackPanel>
+      </Border>
+
+      <!-- Bundled fonts -->
+      <StackPanel Margin="{StaticResource Margin.Bottom.24}"
+                  Visibility="{Binding HasFilteredFonts, Converter={StaticResource BoolToVisibility}}">
+        <DockPanel Margin="{StaticResource Margin.Bottom.12}">
+          <TextBlock DockPanel.Dock="Right"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     Text="{Binding FontsCountLabel}"
+                     VerticalAlignment="Center" />
+          <TextBlock Style="{StaticResource Text.Subtitle}"
+                     Text="{Binding FontsSectionTitle}" />
+        </DockPanel>
+
+        <Border Style="{StaticResource SubFloat.Border.Card}">
+          <ItemsControl ItemsSource="{Binding FilteredFonts}" Focusable="False">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="{x:Type local:ThirdPartyNoticeEntry}">
+                <Grid Margin="{StaticResource Margin.Bottom.8}">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                  </Grid.ColumnDefinitions>
+                  <StackPanel Grid.Column="0" Margin="{StaticResource Margin.Right.12}">
+                    <TextBlock Style="{StaticResource Text.BodyStrong}" Text="{Binding Name}" />
+                    <TextBlock Style="{StaticResource Text.CaptionMuted}" Text="{Binding Attribution}" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Style="{StaticResource SubFloat.Border.Chip}" Margin="{StaticResource Margin.Right.8}">
+                      <TextBlock Style="{StaticResource Text.Caption}" Text="{Binding Licence}" />
+                    </Border>
+                    <Button Style="{StaticResource SubFloat.Button.Ghost}"
+                            Content="{Binding DataContext.OpenSourceText, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                            Command="{Binding DataContext.OpenLinkCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                            CommandParameter="{Binding Url}"
+                            Visibility="{Binding HasUrl, Converter={StaticResource BoolToVisibility}}" />
+                  </StackPanel>
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </Border>
+      </StackPanel>
+
+      <!-- Voice dataset attributions -->
+      <StackPanel Margin="{StaticResource Margin.Bottom.24}"
+                  Visibility="{Binding HasFilteredDatasets, Converter={StaticResource BoolToVisibility}}">
+        <DockPanel Margin="{StaticResource Margin.Bottom.12}">
+          <TextBlock DockPanel.Dock="Right"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     Text="{Binding DatasetsCountLabel}"
+                     VerticalAlignment="Center" />
+          <TextBlock Style="{StaticResource Text.Subtitle}"
+                     Text="{Binding DatasetsSectionTitle}" />
+        </DockPanel>
+
+        <Border Style="{StaticResource SubFloat.Border.Card}">
+          <ItemsControl ItemsSource="{Binding FilteredDatasets}" Focusable="False">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="{x:Type local:ThirdPartyNoticeEntry}">
+                <StackPanel>
+                  <Grid Margin="{StaticResource Margin.Bottom.8}">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*" />
+                      <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="{StaticResource Margin.Right.12}">
+                      <TextBlock Style="{StaticResource Text.BodyStrong}" Text="{Binding Name}" />
+                      <TextBlock Style="{StaticResource Text.CaptionMuted}" Text="{Binding Attribution}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                      <Border Style="{StaticResource SubFloat.Border.Chip}" Margin="{StaticResource Margin.Right.8}">
+                        <TextBlock Style="{StaticResource Text.Caption}" Text="{Binding Licence}" />
+                      </Border>
+                      <Button Style="{StaticResource SubFloat.Button.Ghost}"
+                              Content="{Binding DataContext.OpenSourceText, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                              Command="{Binding DataContext.OpenLinkCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                              CommandParameter="{Binding Url}"
+                              Visibility="{Binding HasUrl, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+                  </Grid>
+                  <Separator Style="{StaticResource SubFloat.Separator}" Margin="{StaticResource Margin.Bottom.8}" />
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </Border>
+      </StackPanel>
+
+      <!-- Native libraries -->
+      <StackPanel Margin="{StaticResource Margin.Bottom.24}"
+                  Visibility="{Binding HasFilteredNativeLibraries, Converter={StaticResource BoolToVisibility}}">
+        <DockPanel Margin="{StaticResource Margin.Bottom.12}">
+          <TextBlock DockPanel.Dock="Right"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     Text="{Binding NativeLibsCountLabel}"
+                     VerticalAlignment="Center" />
+          <TextBlock Style="{StaticResource Text.Subtitle}"
+                     Text="{Binding NativeLibsSectionTitle}" />
+        </DockPanel>
+
+        <Border Style="{StaticResource SubFloat.Border.Card}">
+          <ItemsControl ItemsSource="{Binding FilteredNativeLibraries}" Focusable="False">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="{x:Type local:ThirdPartyNoticeEntry}">
+                <StackPanel>
+                  <Grid Margin="{StaticResource Margin.Bottom.8}">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*" />
+                      <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="{StaticResource Margin.Right.12}">
+                      <TextBlock Style="{StaticResource Text.BodyStrong}" Text="{Binding Name}" TextWrapping="Wrap" />
+                      <TextBlock Style="{StaticResource Text.CaptionMuted}" Text="{Binding Attribution}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                      <Border Style="{StaticResource SubFloat.Border.Chip}" Margin="{StaticResource Margin.Right.8}">
+                        <TextBlock Style="{StaticResource Text.Caption}" Text="{Binding Licence}" />
+                      </Border>
+                      <Button Style="{StaticResource SubFloat.Button.Ghost}"
+                              Content="{Binding DataContext.OpenSourceText, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                              Command="{Binding DataContext.OpenLinkCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                              CommandParameter="{Binding Url}"
+                              Visibility="{Binding HasUrl, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+                  </Grid>
+                  <Separator Style="{StaticResource SubFloat.Separator}" Margin="{StaticResource Margin.Bottom.8}" />
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </Border>
+      </StackPanel>
+
+      <!-- Third-party NuGet packages (virtualised for RAM-light rendering) -->
+      <StackPanel Margin="{StaticResource Margin.Bottom.24}"
+                  Visibility="{Binding HasFilteredPackages, Converter={StaticResource BoolToVisibility}}">
+        <DockPanel Margin="{StaticResource Margin.Bottom.12}">
+          <TextBlock DockPanel.Dock="Right"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     Text="{Binding PackagesCountLabel}"
+                     VerticalAlignment="Center" />
+          <TextBlock Style="{StaticResource Text.Subtitle}"
+                     Text="{Binding PackagesSectionTitle}" />
+        </DockPanel>
+
+        <Border Style="{StaticResource SubFloat.Border.Card}">
+          <ListBox ItemsSource="{Binding FilteredPackages}"
+                   MaxHeight="360"
+                   Background="{DynamicResource Brush.Transparent}"
+                   BorderThickness="{StaticResource Border.Thickness.None}"
+                   ItemContainerStyle="{StaticResource SubFloat.ListBoxItem.Row}"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                   VirtualizingStackPanel.IsVirtualizing="True"
+                   VirtualizingStackPanel.VirtualizationMode="Recycling">
+            <ListBox.ItemTemplate>
+              <DataTemplate DataType="{x:Type local:ThirdPartyNoticeEntry}">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                  </Grid.ColumnDefinitions>
+
+                  <TextBlock Grid.Column="0"
+                             Style="{StaticResource Text.Body}"
+                             Text="{Binding Name}"
+                             TextTrimming="CharacterEllipsis"
+                             VerticalAlignment="Center"
+                             Margin="{StaticResource Margin.Right.12}" />
+                  <TextBlock Grid.Column="1"
+                             Style="{StaticResource Text.TabularMuted}"
+                             Text="{Binding Version}"
+                             VerticalAlignment="Center"
+                             Margin="{StaticResource Margin.Right.12}" />
+                  <Border Grid.Column="2"
+                          Style="{StaticResource SubFloat.Border.Chip}"
+                          VerticalAlignment="Center"
+                          Margin="{StaticResource Margin.Right.8}">
+                    <TextBlock Style="{StaticResource Text.Caption}" Text="{Binding Licence}" />
+                  </Border>
+                  <Button Grid.Column="3"
+                          Style="{StaticResource SubFloat.Button.Ghost}"
+                          Content="{Binding DataContext.OpenSourceText, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                          Command="{Binding DataContext.OpenLinkCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                          CommandParameter="{Binding Url}"
+                          Visibility="{Binding HasUrl, Converter={StaticResource BoolToVisibility}}" />
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Border>
+      </StackPanel>
+
+      <!-- Expandable full verbatim licence texts -->
+      <StackPanel Margin="{StaticResource Margin.Bottom.24}"
+                  Visibility="{Binding HasFullLicenceTexts, Converter={StaticResource BoolToVisibility}}">
+        <Button Style="{StaticResource SubFloat.Button.Secondary}"
+                HorizontalAlignment="Left"
+                Content="{Binding FullLicenceToggleText}"
+                Command="{Binding ToggleFullLicenceTextsCommand}"
+                Margin="{StaticResource Margin.Bottom.12}" />
+
+        <Border Style="{StaticResource SubFloat.Border.Card}"
+                Visibility="{Binding IsFullLicenceTextExpanded, Converter={StaticResource BoolToVisibility}}">
+          <TextBox Style="{StaticResource SubFloat.TextBox}"
+                   Text="{Binding FullLicenceText, Mode=OneWay}"
+                   IsReadOnly="True"
+                   TextWrapping="Wrap"
+                   AcceptsReturn="True"
+                   MaxHeight="360"
+                   VerticalScrollBarVisibility="Auto"
+                   VerticalContentAlignment="Top" />
+        </Border>
+      </StackPanel>
+
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>
