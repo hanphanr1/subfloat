@@ -7,7 +7,7 @@ namespace SubFloat.App.Tests.UiSmoke;
 
 /// <summary>
 /// Authoritative screenshot and animation-frame manifest for PLAN LC-40, plus pure PNG header / pixel-variance /
-/// WCAG 2.1 contrast-probe helpers (SPEC §5.4 gate 8).
+/// per-line WCAG 2.1 contrast-probe and edge-safe outline-ring probe helpers (SPEC §5.4 gate 8).
 /// </summary>
 public static class UiSmokeManifest
 {
@@ -45,7 +45,7 @@ public static class UiSmokeManifest
         // Unlocked overlay (1)
         "overlay-unlocked-dark.png",
 
-        // SPEC §5.3 overlay states (8)
+        // SPEC §5.3 overlay states including full error coverage (11)
         "state-overlay-loading.png",
         "state-overlay-listening.png",
         "state-overlay-silence.png",
@@ -54,8 +54,11 @@ public static class UiSmokeManifest
         "state-overlay-translation-unavailable.png",
         "state-overlay-error-nodevice.png",
         "state-overlay-error-appcaptureblocked.png",
+        "state-overlay-error-modelcorrupt.png",
+        "state-overlay-error-endpointrefused.png",
+        "state-overlay-error-diskfull.png",
 
-        // SPEC §5.3 Main Window Overview states (10)
+        // SPEC §5.3 Main Window Overview states including full error coverage (13)
         "state-overview-idle.png",
         "state-overview-setup-required.png",
         "state-overview-downloading.png",
@@ -66,6 +69,12 @@ public static class UiSmokeManifest
         "state-overview-translation-unavailable.png",
         "state-overview-error-nodevice.png",
         "state-overview-error-appcaptureblocked.png",
+        "state-overview-error-modelcorrupt.png",
+        "state-overview-error-endpointrefused.png",
+        "state-overview-error-diskfull.png",
+
+        // SPEC §5.3 Tray hotkey conflict state (1)
+        "state-tray-hotkey-conflict.png",
 
         // All 8 Main Window pages in Dark at 100% (8)
         "page-overview-dark-100.png",
@@ -189,45 +198,87 @@ public static class UiSmokeManifest
         ReadOnlySpan<byte> bgraPixels,
         int imageWidth,
         int imageHeight,
-        PixelRegion plateRect)
+        PixelRegion plateRect) =>
+        MeasureLineContrast(bgraPixels, imageWidth, imageHeight, plateRect, textSampleRect: null);
+
+    /// <summary>
+    /// Probes WCAG 2.1 contrast of one specific caption line (<paramref name="textSampleRect"/>, or the inner text band
+    /// of <paramref name="plateRect"/> when null) against the worst-case plate background sampled from
+    /// <paramref name="plateRect"/> padding (SPEC §5.2 &amp; §5.4 gate 8). Enables independent verification of BOTH
+    /// secondary (source) and primary (translation) tracks in Dual mode.
+    /// </summary>
+    public static ContrastProbeResult MeasureLineContrast(
+        ReadOnlySpan<byte> bgraPixels,
+        int imageWidth,
+        int imageHeight,
+        PixelRegion plateRect,
+        PixelRegion? textSampleRect)
     {
-        int x0 = Math.Clamp(plateRect.X, 0, Math.Max(0, imageWidth - 1));
-        int y0 = Math.Clamp(plateRect.Y, 0, Math.Max(0, imageHeight - 1));
-        int x1 = Math.Clamp(plateRect.X + plateRect.Width, x0 + 1, imageWidth);
-        int y1 = Math.Clamp(plateRect.Y + plateRect.Height, y0 + 1, imageHeight);
+        if (imageWidth <= 0 || imageHeight <= 0 || bgraPixels.Length < imageWidth * imageHeight * 4)
+        {
+            return new ContrastProbeResult(0, 0, 0, default, default);
+        }
+
+        int px0 = Math.Clamp(plateRect.X, 0, Math.Max(0, imageWidth - 1));
+        int py0 = Math.Clamp(plateRect.Y, 0, Math.Max(0, imageHeight - 1));
+        int px1 = Math.Clamp(plateRect.X + plateRect.Width, px0 + 1, imageWidth);
+        int py1 = Math.Clamp(plateRect.Y + plateRect.Height, py0 + 1, imageHeight);
+
+        int padY = Math.Max(2, Math.Min(10, (py1 - py0) / 8));
+        int padX = Math.Max(2, Math.Min(14, (px1 - px0) / 16));
+
+        List<double> plateEdgeLuminances = [];
+        for (int y = py0; y < py1; y++)
+        {
+            bool isPlatePaddingBand = (y < py0 + padY) || (y >= py1 - padY);
+            int rowBase = y * imageWidth * 4;
+            for (int x = px0; x < px1; x++)
+            {
+                bool isPlateSideMargin = (x < px0 + padX) || (x >= px1 - padX);
+                if (!isPlatePaddingBand && !isPlateSideMargin)
+                {
+                    continue;
+                }
+
+                int idx = rowBase + (x * 4);
+                var c = new SrgbColor(255, bgraPixels[idx + 2], bgraPixels[idx + 1], bgraPixels[idx]);
+                plateEdgeLuminances.Add(ColorContrast.RelativeLuminance(c));
+            }
+        }
+
+        int tx0, ty0, tx1, ty1;
+        if (textSampleRect is { } lineRect)
+        {
+            tx0 = Math.Clamp(lineRect.X, 0, Math.Max(0, imageWidth - 1));
+            ty0 = Math.Clamp(lineRect.Y, 0, Math.Max(0, imageHeight - 1));
+            tx1 = Math.Clamp(lineRect.X + lineRect.Width, tx0 + 1, imageWidth);
+            ty1 = Math.Clamp(lineRect.Y + lineRect.Height, ty0 + 1, imageHeight);
+        }
+        else
+        {
+            tx0 = Math.Clamp(px0 + padX, 0, Math.Max(0, imageWidth - 1));
+            ty0 = Math.Clamp(py0 + padY, 0, Math.Max(0, imageHeight - 1));
+            tx1 = Math.Clamp(px1 - padX, tx0 + 1, imageWidth);
+            ty1 = Math.Clamp(py1 - padY, ty0 + 1, imageHeight);
+        }
 
         List<double> textBandLuminances = [];
-        List<double> plateEdgeLuminances = [];
         SrgbColor brightestText = new(255, 0, 0, 0);
         double maxTextLum = -1;
 
-        int padY = Math.Max(2, Math.Min(10, (y1 - y0) / 8));
-        int padX = Math.Max(2, Math.Min(14, (x1 - x0) / 16));
-
-        for (int y = y0; y < y1; y++)
+        for (int y = ty0; y < ty1; y++)
         {
-            bool isPlatePaddingBand = (y < y0 + padY) || (y >= y1 - padY);
             int rowBase = y * imageWidth * 4;
-
-            for (int x = x0; x < x1; x++)
+            for (int x = tx0; x < tx1; x++)
             {
-                bool isPlateSideMargin = (x < x0 + padX) || (x >= x1 - padX);
                 int idx = rowBase + (x * 4);
                 var c = new SrgbColor(255, bgraPixels[idx + 2], bgraPixels[idx + 1], bgraPixels[idx]);
                 double lum = ColorContrast.RelativeLuminance(c);
-
-                if (isPlatePaddingBand || isPlateSideMargin)
+                textBandLuminances.Add(lum);
+                if (lum > maxTextLum)
                 {
-                    plateEdgeLuminances.Add(lum);
-                }
-                else
-                {
-                    textBandLuminances.Add(lum);
-                    if (lum > maxTextLum)
-                    {
-                        maxTextLum = lum;
-                        brightestText = c;
-                    }
+                    maxTextLum = lum;
+                    brightestText = c;
                 }
             }
         }
@@ -240,7 +291,7 @@ public static class UiSmokeManifest
         textBandLuminances.Sort();
         plateEdgeLuminances.Sort();
 
-        // 99.5th percentile inside text band represents crisp glyph fill interior (ignores anti-aliasing fringes).
+        // 99.5th percentile inside the line band represents crisp glyph fill interior (ignores anti-aliasing fringes).
         double fgLum = textBandLuminances[(int)((textBandLuminances.Count - 1) * 0.995)];
         // 90th percentile of plate padding represents worst-case bright plate pixel over white/busy backdrops.
         double bgWorstLum = plateEdgeLuminances[(int)((plateEdgeLuminances.Count - 1) * 0.90)];
@@ -259,8 +310,10 @@ public static class UiSmokeManifest
     }
 
     /// <summary>
-    /// Measures contrast between rendered bright glyph interior pixels and adjacent dark outline ring pixels
-    /// when plate opacity is low (&lt; 0.70, forced outline per SPEC §5.2).
+    /// Measures per-glyph-edge outline contrast when plate opacity is low (&lt; 0.70, forced outline per SPEC §5.2).
+    /// Clamps every neighbour coordinate to valid image bounds and computes the median local ring contrast across all
+    /// bright glyph boundary pixels (requiring at least 24 edge pixels), so a single stray dark pixel can never pass
+    /// as a forced outline and edge-touching glyphs never throw.
     /// </summary>
     public static double MeasureOutlineRingContrast(
         ReadOnlySpan<byte> bgraPixels,
@@ -268,57 +321,94 @@ public static class UiSmokeManifest
         int imageHeight,
         PixelRegion captionRect)
     {
-        int x0 = Math.Clamp(captionRect.X + 4, 2, Math.Max(2, imageWidth - 3));
-        int y0 = Math.Clamp(captionRect.Y + 4, 2, Math.Max(2, imageHeight - 3));
-        int x1 = Math.Clamp(captionRect.X + captionRect.Width - 4, x0 + 1, imageWidth - 2);
-        int y1 = Math.Clamp(captionRect.Y + captionRect.Height - 4, y0 + 1, imageHeight - 2);
+        if (imageWidth <= 0 || imageHeight <= 0 || bgraPixels.Length < imageWidth * imageHeight * 4)
+        {
+            return 0;
+        }
 
-        double maxFgLum = 0;
-        double minOutlineLum = 1.0;
-        bool foundOutline = false;
+        int x0 = Math.Clamp(captionRect.X, 0, imageWidth - 1);
+        int y0 = Math.Clamp(captionRect.Y, 0, imageHeight - 1);
+        int x1 = Math.Clamp(captionRect.X + captionRect.Width, x0 + 1, imageWidth);
+        int y1 = Math.Clamp(captionRect.Y + captionRect.Height, y0 + 1, imageHeight);
+
+        List<double> perEdgePixelContrasts = [];
 
         for (int y = y0; y < y1; y++)
         {
             for (int x = x0; x < x1; x++)
             {
                 int idx = ((y * imageWidth) + x) * 4;
-                double lum = ColorContrast.RelativeLuminance(new SrgbColor(255, bgraPixels[idx + 2], bgraPixels[idx + 1], bgraPixels[idx]));
-                if (lum > 0.70)
+                double lum = PixelLuminance(bgraPixels, idx);
+                if (lum <= 0.75)
                 {
-                    if (lum > maxFgLum)
-                    {
-                        maxFgLum = lum;
-                    }
+                    continue;
+                }
 
-                    // Sample immediate neighborhood (radius 3 px) for the forced dark outline stroke.
-                    for (int dy = -3; dy <= 3; dy++)
+                // Only inspect bright glyph boundary pixels (adjacent at radius 1 to a darker pixel < 0.70).
+                bool isBoundary = false;
+                for (int dy = -1; dy <= 1 && !isBoundary; dy++)
+                {
+                    int ny = Math.Clamp(y + dy, 0, imageHeight - 1);
+                    for (int dx = -1; dx <= 1; dx++)
                     {
-                        for (int dx = -3; dx <= 3; dx++)
+                        if (dx == 0 && dy == 0)
                         {
-                            int nIdx = (((y + dy) * imageWidth) + (x + dx)) * 4;
-                            double nLum = ColorContrast.RelativeLuminance(
-                                new SrgbColor(255, bgraPixels[nIdx + 2], bgraPixels[nIdx + 1], bgraPixels[nIdx]));
-                            if (nLum < minOutlineLum)
-                            {
-                                minOutlineLum = nLum;
-                                foundOutline = true;
-                            }
+                            continue;
+                        }
+
+                        int nx = Math.Clamp(x + dx, 0, imageWidth - 1);
+                        double adjLum = PixelLuminance(bgraPixels, ((ny * imageWidth) + nx) * 4);
+                        if (adjLum < 0.70)
+                        {
+                            isBoundary = true;
+                            break;
                         }
                     }
                 }
+
+                if (!isBoundary)
+                {
+                    continue;
+                }
+
+                // Find the darkest outline pixel in this glyph edge pixel's local 3 px neighbourhood (clamped to bounds).
+                double localMinLum = lum;
+                for (int dy = -3; dy <= 3; dy++)
+                {
+                    int ny = Math.Clamp(y + dy, 0, imageHeight - 1);
+                    int rowBase = ny * imageWidth * 4;
+                    for (int dx = -3; dx <= 3; dx++)
+                    {
+                        int nx = Math.Clamp(x + dx, 0, imageWidth - 1);
+                        double nLum = PixelLuminance(bgraPixels, rowBase + (nx * 4));
+                        if (nLum < localMinLum)
+                        {
+                            localMinLum = nLum;
+                        }
+                    }
+                }
+
+                perEdgePixelContrasts.Add((lum + 0.05) / (localMinLum + 0.05));
             }
         }
 
-        if (!foundOutline || maxFgLum <= 0)
+        // Require enough glyph boundary pixels to prove real outlined text rather than a stray dark dot.
+        if (perEdgePixelContrasts.Count < 24)
         {
             return 0;
         }
 
-        return (maxFgLum + 0.05) / (minOutlineLum + 0.05);
+        perEdgePixelContrasts.Sort();
+        return perEdgePixelContrasts[perEdgePixelContrasts.Count / 2];
     }
+
+    private static double PixelLuminance(ReadOnlySpan<byte> bgraPixels, int idx) =>
+        ColorContrast.RelativeLuminance(new SrgbColor(255, bgraPixels[idx + 2], bgraPixels[idx + 1], bgraPixels[idx]));
 }
 
 public readonly record struct PixelRegion(int X, int Y, int Width, int Height);
+
+public readonly record struct CaptionLineRegion(string Track, int Slot, PixelRegion Bounds);
 
 public readonly record struct ContrastProbeResult(
     double WorstCaseRatio,

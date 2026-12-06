@@ -27,18 +27,29 @@ public sealed class UiScreenshotAndProbeTests(UiSmokeWpfHost wpf)
                 Generator.OverlayCaptures.TryGetValue(fileName, out OverlayCaptureResult? capture) && capture is not null,
                 $"Missing capture result for {fileName}");
 
-            ContrastProbeResult probe = UiSmokeManifest.MeasureCaptionContrast(
-                capture.BgraPixels,
-                capture.Width,
-                capture.Height,
-                capture.PlateBounds);
+            Assert.NotEmpty(capture.LineBounds);
+            if (fileName.Contains("-dual-", StringComparison.Ordinal))
+            {
+                Assert.Contains(capture.LineBounds, l => l.Track == "Source");
+                Assert.Contains(capture.LineBounds, l => l.Track == "Translation");
+            }
 
-            TestContext.Current.TestOutputHelper?.WriteLine(
-                $"Contrast probe [{fileName}] ({capture.CaptureMethodSummary}): worst={probe.WorstCaseRatio:F2}:1, median={probe.MedianRatio:F2}:1, peakFg={probe.PeakForeground.ToHex()}, approxPlateBg={probe.ApproximatePlateBackground.ToHex()}");
+            foreach (CaptionLineRegion lineRegion in capture.LineBounds)
+            {
+                ContrastProbeResult lineProbe = UiSmokeManifest.MeasureLineContrast(
+                    capture.BgraPixels,
+                    capture.Width,
+                    capture.Height,
+                    capture.PlateBounds,
+                    lineRegion.Bounds);
 
-            Assert.True(
-                probe.WorstCaseRatio >= ColorContrast.MinimumTextContrast,
-                $"Overlay contrast failed WCAG AA (>= 4.5:1) on {fileName}: measured {probe.WorstCaseRatio:F2}:1 (median {probe.MedianRatio:F2}:1).");
+                TestContext.Current.TestOutputHelper?.WriteLine(
+                    $"Contrast probe [{fileName} | {lineRegion.Track}[{lineRegion.Slot}]] ({capture.CaptureMethodSummary}): worst={lineProbe.WorstCaseRatio:F2}:1, median={lineProbe.MedianRatio:F2}:1, peakFg={lineProbe.PeakForeground.ToHex()}, approxPlateBg={lineProbe.ApproximatePlateBackground.ToHex()}");
+
+                Assert.True(
+                    lineProbe.WorstCaseRatio >= ColorContrast.MinimumTextContrast,
+                    $"Overlay line {lineRegion.Track}[{lineRegion.Slot}] contrast failed WCAG AA (>= 4.5:1) on {fileName}: measured {lineProbe.WorstCaseRatio:F2}:1 (median {lineProbe.MedianRatio:F2}:1).");
+            }
         }
 
         // Also probe SPEC §5.2 forced-outline readability when plate opacity < 0.70 over pure white.

@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Text;
 using System.Text.Json;
 using System.Windows.Media;
 using FlaUI.Core.AutomationElements;
@@ -23,7 +25,7 @@ using FlaUiApplication = FlaUI.Core.Application;
 namespace SubFloat.App.Tests.UiSmoke;
 
 /// <summary>
-/// End-to-end FlaUI UIA3 demo launch test, AC22 RAM-light idle memory probe, and idle motion budget probe
+/// End-to-end FlaUI UIA3 demo launch test, AC22 RAM-light &amp; idle-CPU probe, and idle motion budget probe
 /// (PLAN LC-40, SPEC §4.9, §5.4, AC22).
 /// </summary>
 [SupportedOSPlatform("windows")]
@@ -31,11 +33,25 @@ namespace SubFloat.App.Tests.UiSmoke;
 public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
 {
     /// <summary>
-    /// Documented CI hard working-set ceiling for idle WPF + WPF-UI + tray process (subtitles OFF, no model loaded).
-    /// Product target for Release ReadyToRun is ~30-60 MB; Debug builds in CI include symbols/JIT overhead, while any
-    /// accidental eager model load adds >= 100 MB and immediately trips this bound.
+    /// CI hard working-set ceiling for idle WPF + WPF-UI + tray process (subtitles OFF, no model loaded).
+    /// Product target for Release ReadyToRun is ~30-60 MB; Debug builds in CI carry JIT/symbol overhead while any
+    /// accidental eager model load adds >= 100 MB and trips this ceiling.
+    /// TODO(LC-44): document this CI hard ceiling alongside measured numbers in docs/PERF.md (SPEC AC22).
     /// </summary>
     public const double CiIdleWorkingSetCeilingMb = 160.0;
+
+    /// <summary>
+    /// Tight idle CPU ceiling (single-core percentage) over a 5 s observation window after a 3 s startup settle.
+    /// Allows shared 2-vCPU CI runner scheduling jitter while catching any continuous polling timer or render loop.
+    /// </summary>
+    public const double CiIdleCpuCeilingPercent = 2.0;
+
+    /// <summary>Expected keywords from tests/fixtures/speech/en_weather_forecast.wav (scripts.json).</summary>
+    private static readonly string[] WeatherFixtureKeywords =
+    [
+        "evening", "tomorrow", "clear", "valley", "afternoon", "rain", "coast", "sunset",
+        "good", "everyone", "morning", "skies", "northern", "mild", "winds",
+    ];
 
     private static readonly TimeSpan CaptionAppearanceTimeout = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan CleanExitTimeout = TimeSpan.FromSeconds(30);
@@ -65,6 +81,7 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
                 "CI ui job must cache whisper-tiny in SUBFLOAT_MODEL_DIR so real Whisper ASR runs in --demo E2E.");
         }
 
+        // Real ASR is the default for --demo; opt into scripted fallback ONLY on offline non-CI dev runs with no model.
         List<string> args =
         [
             "--demo",
@@ -73,16 +90,16 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
             dataDir,
             DemoOptions.AutoExitFlag,
         ];
-        if (hasRealAsr)
+        if (!hasRealAsr)
         {
-            args.Add(DemoOptions.RequireRealAsrFlag);
+            args.Add(DemoOptions.ScriptedAsrFlag);
         }
 
         var psi = new ProcessStartInfo(appExe)
         {
             UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
+            RedirectStandardOutput = false,
+            RedirectStandardError = false,
             CreateNoWindow = false,
         };
         foreach (string arg in args)
@@ -90,13 +107,16 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
             psi.ArgumentList.Add(arg);
         }
 
+        using var job = ChildProcessJob.TryCreate();
         using Process process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start SubFloat.exe.");
+        job?.Assign(process);
         try
         {
             using var automation = new UIA3Automation();
             using FlaUiApplication flaApp = FlaUiApplication.Attach(process);
 
-            string? observedCaption = null;
+            List<string> observedCaptions = [];
+            string? matchedKeyword = null;
             bool overlayFound = false;
             var sw = Stopwatch.StartNew();
 
@@ -121,14 +141,13 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
                             if (string.Equals(className, nameof(OutlinedCaptionLine), StringComparison.Ordinal)
                                 && !string.IsNullOrWhiteSpace(name))
                             {
-                                observedCaption = name;
-                                break;
-                            }
-                        }
+                                if (observedCaptions.Count == 0 || !string.Equals(observedCaptions[^1], name, StringComparison.Ordinal))
+                                {
+                                    observedCaptions.Add(name);
+                                }
 
-                        if (!string.IsNullOrWhiteSpace(observedCaption))
-                        {
-                            break;
+                                matchedKeyword ??= FindMatchingKeyword(name, WeatherFixtureKeywords);
+                            }
                         }
                     }
                 }
@@ -137,7 +156,7 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
                     // UIA tree can transiently throw while the overlay updates or initializes.
                 }
 
-                if (!string.IsNullOrWhiteSpace(observedCaption))
+                if (matchedKeyword is not null)
                 {
                     break;
                 }
@@ -145,13 +164,15 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
                 await Task.Delay(200, TestContext.Current.CancellationToken);
             }
 
+            string latestCaption = observedCaptions.Count > 0 ? observedCaptions[^1] : "<none>";
             TestContext.Current.TestOutputHelper?.WriteLine(
-                $"Demo E2E: realAsr={hasRealAsr}, overlayFound={overlayFound}, observedCaption='{observedCaption ?? "<none>"}', elapsed={sw.Elapsed.TotalSeconds:F2}s");
+                $"Demo E2E: realAsr={hasRealAsr}, overlayFound={overlayFound}, matchedKeyword='{matchedKeyword ?? "<none>"}', latestCaption='{latestCaption}', elapsed={sw.Elapsed.TotalSeconds:F2}s");
 
             Assert.True(overlayFound, "OverlayWindow ('SubFloat') did not appear during --demo launch.\nLog:\n" + ReadShared(logFile));
+            Assert.NotEmpty(observedCaptions);
             Assert.False(
-                string.IsNullOrWhiteSpace(observedCaption),
-                "No live caption text appeared in OutlinedCaptionLine via FlaUI UIA3.\nLog:\n" + ReadShared(logFile));
+                string.IsNullOrWhiteSpace(matchedKeyword),
+                $"Expected at least one fixture keyword from en_weather_forecast.wav in overlay captions; saw: {string.Join(" | ", observedCaptions)}\nLog:\n" + ReadShared(logFile));
 
             // Wait for clean auto-exit after the demo clip completes.
             using var exitCts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -204,27 +225,29 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
         var psi = new ProcessStartInfo(appExe)
         {
             UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
+            RedirectStandardOutput = false,
+            RedirectStandardError = false,
             CreateNoWindow = true,
         };
         psi.ArgumentList.Add("--data-dir");
         psi.ArgumentList.Add(dataDir);
 
+        using var job = ChildProcessJob.TryCreate();
         using Process process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start SubFloat.exe.");
+        job?.Assign(process);
         try
         {
             bool started = await WaitForLogContainsAsync(logFile, " started (", TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
             Assert.True(started, "Idle SubFloat.exe did not report startup.\nLog:\n" + ReadShared(logFile));
 
-            // Allow startup allocations to settle, then measure idle RAM and idle CPU over a 2-second window (subtitles OFF).
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            // Settle >= 3 s after startup, then observe idle CPU over >= 5 s (subtitles OFF, no model loaded).
+            await Task.Delay(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
 
             process.Refresh();
             Assert.False(process.HasExited, "Idle SubFloat.exe exited unexpectedly.");
             TimeSpan cpuBefore = process.TotalProcessorTime;
             var cpuWall = Stopwatch.StartNew();
-            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            await Task.Delay(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             cpuWall.Stop();
 
             process.Refresh();
@@ -246,24 +269,27 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
 #else
                 buildConfiguration = "Release",
 #endif
+                settleSeconds = 3,
+                observationSeconds = Math.Round(cpuWall.Elapsed.TotalSeconds, 2),
                 idleWorkingSetMb = workingSetMb,
                 idlePrivateMemoryMb = privateMb,
                 idlePagedMemoryMb = pagedMb,
                 idleCpuPercent,
                 ciHardCeilingMb = CiIdleWorkingSetCeilingMb,
+                ciIdleCpuCeilingPercent = CiIdleCpuCeilingPercent,
                 productTargetRangeMb = "30-60",
             };
 
             File.WriteAllText(UiSmokePaths.RamMetricsFile, JsonSerializer.Serialize(metrics, JsonOptions));
             TestContext.Current.TestOutputHelper?.WriteLine(
-                $"AC22 Idle RAM & CPU: workingSet={workingSetMb:F2} MB, private={privateMb:F2} MB, idleCpu={idleCpuPercent:F2}% (CI ceiling <= {CiIdleWorkingSetCeilingMb:F0} MB)");
+                $"AC22 Idle RAM & CPU (5 s window): workingSet={workingSetMb:F2} MB, private={privateMb:F2} MB, idleCpu={idleCpuPercent:F2}% (ceilings <= {CiIdleWorkingSetCeilingMb:F0} MB, <= {CiIdleCpuCeilingPercent:F1}% CPU)");
 
             Assert.True(
                 workingSetMb <= CiIdleWorkingSetCeilingMb,
                 $"Idle WorkingSet {workingSetMb:F2} MB exceeded CI hard ceiling {CiIdleWorkingSetCeilingMb:F0} MB.");
             Assert.True(
-                idleCpuPercent < 10.0,
-                $"Idle CPU {idleCpuPercent:F2}% over 2 s exceeded idle budget (< 10% single-core ceiling).");
+                idleCpuPercent <= CiIdleCpuCeilingPercent,
+                $"Idle CPU {idleCpuPercent:F2}% over {cpuWall.Elapsed.TotalSeconds:F1} s exceeded idle budget (<= {CiIdleCpuCeilingPercent:F1}% single-core ceiling).");
         }
         finally
         {
@@ -343,6 +369,35 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
         Assert.Equal(0, layoutUpdates);
         Assert.Equal(0, geometryDelta);
         Assert.Equal(0, compositionListeners);
+    }
+
+    private static string? FindMatchingKeyword(string captionText, IReadOnlyList<string> keywords)
+    {
+        string normalized = StripDiacritics(captionText).ToLowerInvariant();
+        foreach (string keyword in keywords)
+        {
+            if (normalized.Contains(keyword, StringComparison.Ordinal))
+            {
+                return keyword;
+            }
+        }
+
+        return null;
+    }
+
+    private static string StripDiacritics(string text)
+    {
+        string decomposed = text.Normalize(NormalizationForm.FormD);
+        var sb = new StringBuilder(decomposed.Length);
+        foreach (char c in decomposed)
+        {
+            if (CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark)
+            {
+                sb.Append(c);
+            }
+        }
+
+        return sb.ToString().Normalize(NormalizationForm.FormC);
     }
 
     private static int CountCompositionTargetRenderingSubscribers()
@@ -440,5 +495,123 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
             add { }
             remove { }
         }
+    }
+
+    /// <summary>
+    /// Win32 Job Object with <c>JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE</c> so child <c>SubFloat.exe</c> processes are
+    /// automatically terminated by the OS even if the test host crashes or is killed by <c>--blame-hang</c>.
+    /// </summary>
+    private sealed class ChildProcessJob : IDisposable
+    {
+        private const int JobObjectExtendedLimitInformationClass = 9;
+        private const uint JobObjectLimitKillOnJobClose = 0x00002000;
+
+        private nint _handle;
+
+        private ChildProcessJob(nint handle) => _handle = handle;
+
+        public static ChildProcessJob? TryCreate()
+        {
+            nint handle = CreateJobObjectW(0, null);
+            if (handle == 0)
+            {
+                return null;
+            }
+
+            var info = new JobObjectExtendedLimitInformation
+            {
+                BasicLimitInformation = new JobObjectBasicLimitInformation
+                {
+                    LimitFlags = JobObjectLimitKillOnJobClose,
+                },
+            };
+
+            int size = Marshal.SizeOf<JobObjectExtendedLimitInformation>();
+            nint ptr = Marshal.AllocHGlobal(size);
+            try
+            {
+                Marshal.StructureToPtr(info, ptr, fDeleteOld: false);
+                if (!SetInformationJobObject(handle, JobObjectExtendedLimitInformationClass, ptr, (uint)size))
+                {
+                    _ = CloseHandle(handle);
+                    return null;
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(ptr);
+            }
+
+            return new ChildProcessJob(handle);
+        }
+
+        public void Assign(Process process)
+        {
+            if (_handle != 0 && !process.HasExited)
+            {
+                _ = AssignProcessToJobObject(_handle, process.Handle);
+            }
+        }
+
+        public void Dispose()
+        {
+            nint h = Interlocked.Exchange(ref _handle, 0);
+            if (h != 0)
+            {
+                _ = CloseHandle(h);
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JobObjectBasicLimitInformation
+        {
+            public long PerProcessUserTimeLimit;
+            public long PerJobUserTimeLimit;
+            public uint LimitFlags;
+            public nuint MinimumWorkingSetSize;
+            public nuint MaximumWorkingSetSize;
+            public uint ActiveProcessLimit;
+            public nuint Affinity;
+            public uint PriorityClass;
+            public uint SchedulingClass;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IoCounters
+        {
+            public ulong ReadOperationCount;
+            public ulong WriteOperationCount;
+            public ulong OtherOperationCount;
+            public ulong ReadTransferCount;
+            public ulong WriteTransferCount;
+            public ulong OtherTransferCount;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JobObjectExtendedLimitInformation
+        {
+            public JobObjectBasicLimitInformation BasicLimitInformation;
+            public IoCounters IoInfo;
+            public nuint ProcessMemoryLimit;
+            public nuint JobMemoryLimit;
+            public nuint PeakProcessMemoryUsed;
+            public nuint PeakJobMemoryUsed;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern nint CreateJobObjectW(nint lpJobAttributes, string? lpName);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern bool SetInformationJobObject(nint hJob, int infoType, nint lpJobObjectInfo, uint cbJobObjectInfoLength);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern bool AssignProcessToJobObject(nint hJob, nint hProcess);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern bool CloseHandle(nint hObject);
     }
 }

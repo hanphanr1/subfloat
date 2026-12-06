@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.IO.Packaging;
 using System.Runtime.ExceptionServices;
@@ -9,6 +10,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using SubFloat.App.Design;
 using SubFloat.App.Features.Demo;
+using SubFloat.App.Features.Overlay.Captions;
 using SubFloat.App.Features.Overlay.Windowing;
 using Wpf.Ui.Appearance;
 using Wpf.Ui.Markup;
@@ -29,6 +31,7 @@ public sealed record OverlayCaptureResult(
     int Height,
     PixelRegion OverlayBounds,
     PixelRegion PlateBounds,
+    IReadOnlyList<CaptionLineRegion> LineBounds,
     bool UsedDesktopCapture,
     string CaptureMethodSummary);
 
@@ -114,7 +117,11 @@ public sealed class UiSmokeWpfHost : IDisposable
     {
         ArgumentNullException.ThrowIfNull(func);
         T result = default!;
-        Invoke(() => result = func());
+        // Statement lambda forces binding to Invoke(Action) rather than recursing into Invoke<T>(Func<T>).
+        Invoke(() =>
+        {
+            result = func();
+        });
         return result;
     }
 
@@ -211,9 +218,11 @@ public sealed class UiSmokeWpfHost : IDisposable
 
     /// <summary>
     /// Captures a live <see cref="OverlayWindow"/> over a <see cref="ProceduralBackdropWindow"/>.
-    /// Attempts real desktop GDI capture (<c>SRCCOPY | CAPTUREBLT</c>) first; falls back to
-    /// <see cref="RenderTargetBitmap"/> composition over <see cref="ProceduralBackdropRenderer"/> ONLY if
-    /// desktop capture fails or misses the layered window on the headless runner (PLAN R7 / SPEC §8 #10).
+    /// Attempts real desktop GDI capture (<c>SRCCOPY | CAPTUREBLT</c>) first; verifies both that the layered overlay
+    /// appeared AND that pixels outside the overlay match our procedural backdrop (zero foreign-window contamination).
+    /// Falls back to <see cref="RenderTargetBitmap"/> composition over <see cref="ProceduralBackdropRenderer"/> ONLY
+    /// when desktop capture fails, is occluded, or is explicitly skipped (high-DPI / animation frames), and records the
+    /// exact reason (PLAN R7 / SPEC §8 #10).
     /// </summary>
     public OverlayCaptureResult CaptureOverlayOverBackdrop(
         ProceduralBackdropWindow backdropWindow,
@@ -221,7 +230,8 @@ public sealed class UiSmokeWpfHost : IDisposable
         DemoBackdropKind backdropKind,
         string outputPath,
         double dpi = 96.0,
-        bool preferComposedOnly = false)
+        bool preferComposedOnly = false,
+        string? composedReason = null)
     {
         double scale = dpi / 96.0;
         int width = Math.Max(1, (int)Math.Round(backdropWindow.ActualWidth * scale));
@@ -233,12 +243,14 @@ public sealed class UiSmokeWpfHost : IDisposable
         int overlayY = Math.Clamp(height - overlayH - (int)Math.Round(44 * scale), 0, Math.Max(0, height - overlayH));
         var overlayRegion = new PixelRegion(overlayX, overlayY, overlayW, overlayH);
         PixelRegion plateRegion = ComputePlateBounds(overlayWindow, overlayX, overlayY, overlayW, overlayH, scale);
+        IReadOnlyList<CaptionLineRegion> lineRegions = ComputeLineBounds(overlayWindow, overlayX, overlayY, scale);
 
-        string fallbackReason = preferComposedOnly ? "high-dpi-scaled-composition" : string.Empty;
+        string fallbackReason = preferComposedOnly
+            ? (composedReason ?? "intentional-composed-capture")
+            : string.Empty;
 
         if (!preferComposedOnly && Math.Abs(dpi - 96.0) < 0.1)
         {
-            // Place overlay directly over the backdrop window at the exact target screen coordinates.
             Point screenOrigin = backdropWindow.PointToScreen(new Point(0, 0));
             int screenLeft = (int)Math.Round(screenOrigin.X);
             int screenTop = (int)Math.Round(screenOrigin.Y);
@@ -249,12 +261,13 @@ public sealed class UiSmokeWpfHost : IDisposable
 
             if (TryCaptureDesktopBitBlt(screenLeft, screenTop, width, height, out byte[]? desktopBgra, out string error))
             {
-                // Verify desktop capture actually contains the backdrop + layered overlay (not a black/headless surface).
                 byte[] pureBackdrop = CopyBgraPixels(ProceduralBackdropRenderer.RenderToBitmap(width, height, backdropKind, dpi));
                 bool hasVisibleContent = UiSmokeManifest.HasNonSolidPixels(desktopBgra!, width, height);
                 bool overlayDiffersFromBackdrop = RegionDiffersSignificantly(desktopBgra!, pureBackdrop, width, height, plateRegion);
+                bool backdropClean = OutsideRegionMatchesBackdrop(
+                    desktopBgra!, pureBackdrop, width, height, overlayRegion, out double outsideMatchRatio);
 
-                if (hasVisibleContent && overlayDiffersFromBackdrop)
+                if (hasVisibleContent && overlayDiffersFromBackdrop && backdropClean)
                 {
                     var desktopBitmap = BitmapSource.Create(
                         width, height, dpi, dpi, PixelFormats.Bgra32, null, desktopBgra!, width * 4);
@@ -266,13 +279,16 @@ public sealed class UiSmokeWpfHost : IDisposable
                         height,
                         overlayRegion,
                         plateRegion,
+                        lineRegions,
                         UsedDesktopCapture: true,
-                        CaptureMethodSummary: "desktop-bitblt-captureblt");
+                        CaptureMethodSummary: string.Create(CultureInfo.InvariantCulture, $"desktop-bitblt-captureblt (backdropMatch={outsideMatchRatio:P1})"));
                 }
 
                 fallbackReason = !hasVisibleContent
                     ? "desktop BitBlt returned a uniform/blank frame on headless session"
-                    : "desktop BitBlt missed the WS_EX_LAYERED overlay pixels";
+                    : !backdropClean
+                        ? string.Create(CultureInfo.InvariantCulture, $"desktop BitBlt was occluded outside overlay bounds (backdropMatch={outsideMatchRatio:P1})")
+                        : "desktop BitBlt missed the WS_EX_LAYERED overlay pixels";
             }
             else
             {
@@ -280,7 +296,7 @@ public sealed class UiSmokeWpfHost : IDisposable
             }
         }
 
-        // Composed fallback: RenderTargetBitmap of OverlayWindow.Content composited over ProceduralBackdropRenderer.
+        // Composed rendering: RenderTargetBitmap of OverlayWindow.Content composited over ProceduralBackdropRenderer.
         RenderTargetBitmap backdropBmp = ProceduralBackdropRenderer.RenderToBitmap(width, height, backdropKind, dpi);
         var overlayVisual = (FrameworkElement)overlayWindow.Content;
         int ovPxW = Math.Max(1, (int)Math.Round(overlayVisual.ActualWidth * scale));
@@ -303,14 +319,16 @@ public sealed class UiSmokeWpfHost : IDisposable
         SavePng(composed, outputPath);
         byte[] composedPixels = CopyBgraPixels(composed);
         var actualRegion = new PixelRegion(overlayX, overlayY, ovPxW, ovPxH);
+        string prefix = preferComposedOnly ? "composed-rendertargetbitmap-intentional" : "composed-rendertargetbitmap-fallback";
         return new OverlayCaptureResult(
             composedPixels,
             width,
             height,
             actualRegion,
             plateRegion,
+            lineRegions,
             UsedDesktopCapture: false,
-            CaptureMethodSummary: $"composed-rendertargetbitmap-fallback ({fallbackReason})");
+            CaptureMethodSummary: $"{prefix} ({fallbackReason})");
     }
 
     private static PixelRegion ComputePlateBounds(
@@ -351,6 +369,61 @@ public sealed class UiSmokeWpfHost : IDisposable
             Math.Max(16, (int)(overlayH * 0.55)));
     }
 
+    private static IReadOnlyList<CaptionLineRegion> ComputeLineBounds(
+        OverlayWindow overlayWindow,
+        int overlayX,
+        int overlayY,
+        double scale)
+    {
+        List<CaptionLineRegion> lines = [];
+        if (overlayWindow.Content is not FrameworkElement root
+            || overlayWindow.CaptionContent is not CaptionOverlayView captionView)
+        {
+            return lines;
+        }
+
+        for (int slot = 0; slot < CaptionMetrics.LinesPerTrack; slot++)
+        {
+            TryAddLineRegion(lines, root, captionView.SourceLineElement(slot), "Source", slot, overlayX, overlayY, scale);
+            TryAddLineRegion(lines, root, captionView.TranslationLineElement(slot), "Translation", slot, overlayX, overlayY, scale);
+        }
+
+        return lines;
+    }
+
+    private static void TryAddLineRegion(
+        List<CaptionLineRegion> target,
+        FrameworkElement root,
+        OutlinedCaptionLine line,
+        string track,
+        int slot,
+        int overlayX,
+        int overlayY,
+        double scale)
+    {
+        if (line.Visibility != Visibility.Visible
+            || string.IsNullOrWhiteSpace(line.Text)
+            || line.ActualWidth <= 0
+            || line.ActualHeight <= 0)
+        {
+            return;
+        }
+
+        try
+        {
+            Rect bounds = line.TransformToAncestor(root).TransformBounds(new Rect(0, 0, line.ActualWidth, line.ActualHeight));
+            var region = new PixelRegion(
+                overlayX + (int)Math.Round(bounds.X * scale),
+                overlayY + (int)Math.Round(bounds.Y * scale),
+                Math.Max(8, (int)Math.Round(bounds.Width * scale)),
+                Math.Max(8, (int)Math.Round(bounds.Height * scale)));
+            target.Add(new CaptionLineRegion(track, slot, region));
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
     public static void SavePng(BitmapSource source, string outputPath)
     {
         string? dir = Path.GetDirectoryName(outputPath);
@@ -367,8 +440,8 @@ public sealed class UiSmokeWpfHost : IDisposable
 
     public static byte[] CopyBgraPixels(BitmapSource source)
     {
-        FormatConvertedBitmap bgra = source.Format == PixelFormats.Bgra32
-            ? new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0)
+        BitmapSource bgra = source.Format == PixelFormats.Bgra32
+            ? source
             : new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
         int stride = bgra.PixelWidth * 4;
         byte[] pixels = new byte[stride * bgra.PixelHeight];
@@ -503,6 +576,52 @@ public sealed class UiSmokeWpfHost : IDisposable
         }
 
         return totalSampled > 0 && changedPixels > Math.Max(40, totalSampled / 20);
+    }
+
+    private static bool OutsideRegionMatchesBackdrop(
+        ReadOnlySpan<byte> actual,
+        ReadOnlySpan<byte> expectedBackdrop,
+        int width,
+        int height,
+        PixelRegion excludedOverlay,
+        out double matchRatio)
+    {
+        const int margin = 6;
+        int ex0 = excludedOverlay.X - margin;
+        int ey0 = excludedOverlay.Y - margin;
+        int ex1 = excludedOverlay.X + excludedOverlay.Width + margin;
+        int ey1 = excludedOverlay.Y + excludedOverlay.Height + margin;
+
+        int matched = 0;
+        int sampled = 0;
+        long totalChannelDiff = 0;
+
+        for (int y = 4; y < height - 4; y += 8)
+        {
+            for (int x = 4; x < width - 4; x += 8)
+            {
+                if (x >= ex0 && x < ex1 && y >= ey0 && y < ey1)
+                {
+                    continue;
+                }
+
+                int idx = ((y * width) + x) * 4;
+                int db = Math.Abs(actual[idx] - expectedBackdrop[idx]);
+                int dg = Math.Abs(actual[idx + 1] - expectedBackdrop[idx + 1]);
+                int dr = Math.Abs(actual[idx + 2] - expectedBackdrop[idx + 2]);
+                totalChannelDiff += db + dg + dr;
+                if (db <= 12 && dg <= 12 && dr <= 12)
+                {
+                    matched++;
+                }
+
+                sampled++;
+            }
+        }
+
+        matchRatio = sampled > 0 ? (double)matched / sampled : 0.0;
+        double meanPerChannel = sampled > 0 ? (double)totalChannelDiff / (sampled * 3.0) : 255.0;
+        return sampled > 0 && matchRatio >= 0.95 && meanPerChannel <= 4.0;
     }
 
     private static bool TryCaptureDesktopBitBlt(int left, int top, int width, int height, out byte[]? bgra, out string error)

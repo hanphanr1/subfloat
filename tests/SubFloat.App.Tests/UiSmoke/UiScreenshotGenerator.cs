@@ -13,6 +13,7 @@ using SubFloat.App.Design;
 using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.Demo;
 using SubFloat.App.Features.History;
+using SubFloat.App.Features.Hotkeys;
 using SubFloat.App.Features.ModelManager;
 using SubFloat.App.Features.Overlay.Captions;
 using SubFloat.App.Features.Overlay.Windowing;
@@ -26,6 +27,7 @@ using SubFloat.App.Tests.Infrastructure;
 using SubFloat.App.Tests.Overlay.Captions;
 using SubFloat.Core.Captions.Presentation;
 using SubFloat.Core.Catalog;
+using SubFloat.Core.Hotkeys;
 using SubFloat.Core.Localization;
 using SubFloat.Core.Metrics;
 using SubFloat.Core.Settings;
@@ -162,7 +164,13 @@ internal sealed class UiScreenshotGenerator
                 _wpf.Pump();
 
                 Assert.True(vm.IsOutlineDrawn, "Outline must be forced ON when plate opacity < 0.70.");
-                return _wpf.CaptureOverlayOverBackdrop(backdrop, overlay, DemoBackdropKind.White, outputPath, preferComposedOnly: true);
+                return _wpf.CaptureOverlayOverBackdrop(
+                    backdrop,
+                    overlay,
+                    DemoBackdropKind.White,
+                    outputPath,
+                    preferComposedOnly: true,
+                    composedReason: "isolated low-plate-opacity forced-outline probe over pure white");
             }
             finally
             {
@@ -286,6 +294,33 @@ internal sealed class UiScreenshotGenerator
         _wpf.Pump();
         CaptureAndLog(backdrop, overlay, DemoBackdropKind.Dark, "state-overlay-error-appcaptureblocked.png");
 
+        // Error: ModelCorrupt (SPEC §5.3)
+        var corruptState = new AppState(3, AppStatus.Error, AppIssue.For(AppIssueCode.ModelCorrupt, "whisper-small-q5_1"), null, null, CaptionMode.Dual, true, true);
+        StateText corruptCopy = StateCopy.Render(corruptState, localizer);
+        view.Render(vm.ApplyAppPill(CaptionMode.Dual, CaptionPillKind.Error, corruptCopy.IssueTitle));
+        _wpf.Pump();
+        Thread.Sleep(110);
+        _wpf.Pump();
+        CaptureAndLog(backdrop, overlay, DemoBackdropKind.Dark, "state-overlay-error-modelcorrupt.png");
+
+        // Error: EndpointRefused / EndpointUnreachable (SPEC §5.3)
+        var endpointState = new AppState(4, AppStatus.Error, AppIssue.For(AppIssueCode.EndpointUnreachable), null, null, CaptionMode.Dual, true, true);
+        StateText endpointCopy = StateCopy.Render(endpointState, localizer);
+        view.Render(vm.ApplyAppPill(CaptionMode.Dual, CaptionPillKind.Error, endpointCopy.IssueTitle));
+        _wpf.Pump();
+        Thread.Sleep(110);
+        _wpf.Pump();
+        CaptureAndLog(backdrop, overlay, DemoBackdropKind.Dark, "state-overlay-error-endpointrefused.png");
+
+        // Error: DiskFull (SPEC §5.3)
+        var diskFullState = new AppState(5, AppStatus.Error, AppIssue.For(AppIssueCode.DiskFull, "whisper-small-q5_1"), null, null, CaptionMode.Dual, true, true);
+        StateText diskFullCopy = StateCopy.Render(diskFullState, localizer);
+        view.Render(vm.ApplyAppPill(CaptionMode.Dual, CaptionPillKind.Error, diskFullCopy.IssueTitle));
+        _wpf.Pump();
+        Thread.Sleep(110);
+        _wpf.Pump();
+        CaptureAndLog(backdrop, overlay, DemoBackdropKind.Dark, "state-overlay-error-diskfull.png");
+
         // Re-attach presenter for Listening / Silence / Paused / Slow / TranslationUnavailable.
         vm.AttachPresenter();
         seq = 1;
@@ -372,7 +407,8 @@ internal sealed class UiScreenshotGenerator
             DemoBackdropKind.Dark,
             Path.Combine(UiSmokePaths.ScreenshotsDir, "scale-overlay-vi-200.png"),
             dpi: 192.0,
-            preferComposedOnly: true);
+            preferComposedOnly: true,
+            composedReason: "200% DPI scaling cannot be switched live on the hosted runner");
         _captureMethodLog.Add($"scale-overlay-vi-200.png: {scaledResult.CaptureMethodSummary}");
 
         _wpf.CloseTrackedWindows();
@@ -513,6 +549,9 @@ internal sealed class UiScreenshotGenerator
             ("state-overview-translation-unavailable.png", new AppState(++v, AppStatus.Listening, null, AppIssue.For(AppIssueCode.TranslationModelMissing, "opus-mt-en-vi"), null, CaptionMode.Dual, true, true)),
             ("state-overview-error-nodevice.png", new AppState(++v, AppStatus.Error, AppIssue.For(AppIssueCode.AudioDeviceLost), null, null, CaptionMode.Dual, true, true)),
             ("state-overview-error-appcaptureblocked.png", new AppState(++v, AppStatus.Error, AppIssue.For(AppIssueCode.AppCaptureBlocked), null, null, CaptionMode.Dual, true, true)),
+            ("state-overview-error-modelcorrupt.png", new AppState(++v, AppStatus.Error, AppIssue.For(AppIssueCode.ModelCorrupt, "whisper-small-q5_1"), null, null, CaptionMode.Dual, true, true)),
+            ("state-overview-error-endpointrefused.png", new AppState(++v, AppStatus.Error, AppIssue.For(AppIssueCode.EndpointUnreachable), null, null, CaptionMode.Dual, true, true)),
+            ("state-overview-error-diskfull.png", new AppState(++v, AppStatus.Error, AppIssue.For(AppIssueCode.DiskFull, "whisper-small-q5_1"), null, null, CaptionMode.Dual, true, true)),
         ];
 
             foreach ((string fileName, AppState state) in overviewStates)
@@ -542,7 +581,7 @@ internal sealed class UiScreenshotGenerator
         }
         finally
         {
-            _ = host.StopAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            WaitForTaskPumped(host.DisposeAsync().AsTask());
         }
     }
 
@@ -648,6 +687,25 @@ internal sealed class UiScreenshotGenerator
             new SupportedProcessCapture());
         tray.ApplyState(new AppState(2, AppStatus.Listening, null, null, null, CaptionMode.Dual, true, true));
 
+        RenderTrayMenuVisual(tray.Menu, "tray-menu-dark.png", height: 520);
+
+        // SPEC §5.3 Error: hotkey-taken conflict state visible in tray menu.
+        HotkeyGesture taken = HotkeyGesture.Parse("Ctrl+Alt+C");
+        var conflictSnapshot = new HotkeyRegistrationSnapshot(
+            Version: 1,
+            Entries:
+            [
+                new(HotkeyAction.ShowHideCaptions, taken, "Ctrl+Alt+C", HotkeyRegistrationStatus.ConflictTaken, HotkeyFixAction.ChangeHotkey, Win32ErrorCode: 1409),
+                new(HotkeyAction.ToggleLock, HotkeyGesture.Parse("Ctrl+Alt+L"), "Ctrl+Alt+L", HotkeyRegistrationStatus.Registered, HotkeyFixAction.None),
+                new(HotkeyAction.CycleMode, HotkeyGesture.Parse("Ctrl+Alt+M"), "Ctrl+Alt+M", HotkeyRegistrationStatus.Registered, HotkeyFixAction.None),
+                new(HotkeyAction.PauseResume, HotkeyGesture.Parse("Ctrl+Alt+P"), "Ctrl+Alt+P", HotkeyRegistrationStatus.Registered, HotkeyFixAction.None),
+            ]);
+        tray.ApplyHotkeys(conflictSnapshot);
+        RenderTrayMenuVisual(tray.Menu, "state-tray-hotkey-conflict.png", height: 560);
+    }
+
+    private void RenderTrayMenuVisual(TrayMenuModel menuModel, string fileName, double height)
+    {
         var menuResources = new ResourceDictionary
         {
             Source = ThemeManager.GetPackUri("Features/Tray/TrayMenuResources.xaml"),
@@ -656,7 +714,7 @@ internal sealed class UiScreenshotGenerator
         var sepStyle = (Style)(Application.Current?.TryFindResource("SubFloat.Separator") ?? menuResources["SubFloat.Separator"]);
 
         var stack = new StackPanel();
-        foreach (TrayMenuItemModel item in tray.Menu.Items)
+        foreach (TrayMenuItemModel item in menuModel.Items)
         {
             if (item.IsSeparator)
             {
@@ -682,11 +740,12 @@ internal sealed class UiScreenshotGenerator
             }
         }
 
-        // Wrap in the exact Popover card styling used by SubFloat.TrayContextMenu over a dark canvas frame.
+        // Composed StackPanel of production SubFloat.TrayMenuItem elements inside SubFloat.Border.Popover
+        // (documented explicitly in capture-method.txt as a composed representation of SubFloat.TrayContextMenu).
         var popover = new Border
         {
             Style = (Style)Application.Current!.FindResource("SubFloat.Border.Popover"),
-            Width = 300,
+            Width = 310,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             Child = stack,
@@ -698,11 +757,11 @@ internal sealed class UiScreenshotGenerator
             Child = popover,
         };
 
-        var win = CreateStandaloneHostWindow(canvas, 380, 520);
+        var win = CreateStandaloneHostWindow(canvas, 390, height);
         try
         {
             _wpf.Pump();
-            RenderWindow(win, 96.0, "tray-menu-dark.png");
+            RenderWindow(win, 96.0, fileName);
         }
         finally
         {
@@ -862,7 +921,8 @@ internal sealed class UiScreenshotGenerator
                 DemoBackdropKind.Dark,
                 framePath,
                 dpi: 96.0,
-                preferComposedOnly: true);
+                preferComposedOnly: true,
+                composedReason: "deterministic 10 fps README animation sequence");
         }
 
         _wpf.CloseTrackedWindows();
@@ -1045,15 +1105,21 @@ internal sealed class UiScreenshotGenerator
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"GeneratedUtc: {DateTimeOffset.UtcNow:O}"));
         sb.AppendLine($"OS: {Environment.OSVersion.VersionString}");
         sb.AppendLine();
-        sb.AppendLine("## Overlay-over-backdrop captures (desktop BitBlt attempted first; composed fallback stated when used)");
+        sb.AppendLine("## 1. Live Overlay-over-backdrop captures (desktop BitBlt + outside-backdrop purity check attempted first)");
         foreach (string entry in _captureMethodLog)
         {
             sb.AppendLine("- " + entry);
         }
 
         sb.AppendLine();
-        sb.AppendLine("## Window / Page / Setup / Tray / Scaled / Frame captures");
-        sb.AppendLine("- MainWindow pages, Overview states, History states, High-Contrast, Setup steps, Tray menu, 150%/200% DPI scaling, and 60 animation frames: RenderTargetBitmap on real laid-out WPF visual trees.");
+        sb.AppendLine("## 2. Captures intentionally rendered via RenderTargetBitmap composition (not desktop BitBlt)");
+        sb.AppendLine("- scale-overlay-vi-200.png: composed RenderTargetBitmap at 192 DPI (200% scaling cannot be changed live on hosted Windows runners).");
+        sb.AppendLine("- Forced-outline contrast probe (plateOpacity=0.25 over #FFFFFF): composed RenderTargetBitmap for isolated pixel contrast verification.");
+        sb.AppendLine("- README animation sequence (frames/frame_000.png..frame_059.png, 60 frames @ 10 fps): composed RenderTargetBitmap over ProceduralBackdropRenderer for deterministic frame pacing.");
+        sb.AppendLine();
+        sb.AppendLine("## 3. Main Window, History, Setup, High-Contrast, and Tray menu captures");
+        sb.AppendLine("- MainWindow pages (Dark/Light 100%, 150%/200% Vietnamese scaling, High-Contrast Dark/Light), Overview states, History states, and Setup steps 1-5: RenderTargetBitmap on real laid-out WPF Window visual trees.");
+        sb.AppendLine("- tray-menu-dark.png and state-tray-hotkey-conflict.png: composed StackPanel of production SubFloat.TrayMenuItem elements styled with TrayMenuResources.xaml inside SubFloat.Border.Popover (matches SubFloat.TrayContextMenu tokens; not a live shell NotifyIcon right-click popup).");
         File.WriteAllText(UiSmokePaths.CaptureMethodFile, sb.ToString());
     }
 
