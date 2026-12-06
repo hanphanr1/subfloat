@@ -1,0 +1,219 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="Nav_Title" xml:space="preserve">
+    <value>Dịch</value>
+  </data>
+  <data name="Page_Heading" xml:space="preserve">
+    <value>Dịch phụ đề</value>
+  </data>
+  <data name="Page_Description" xml:space="preserve">
+    <value>Chọn ngôn ngữ và cách dịch phụ đề.</value>
+  </data>
+  <data name="Languages_Heading" xml:space="preserve">
+    <value>Ngôn ngữ</value>
+  </data>
+  <data name="Languages_Source" xml:space="preserve">
+    <value>Ngôn ngữ đang nói</value>
+  </data>
+  <data name="Languages_Target" xml:space="preserve">
+    <value>Dịch sang</value>
+  </data>
+  <data name="Languages_SameNote" xml:space="preserve">
+    <value>Hai ngôn ngữ giống nhau nên phụ đề chỉ hiện câu gốc.</value>
+  </data>
+  <data name="Provider_Heading" xml:space="preserve">
+    <value>Bộ dịch</value>
+  </data>
+  <data name="Provider_Local" xml:space="preserve">
+    <value>Trên máy này</value>
+  </data>
+  <data name="Provider_LocalDescription" xml:space="preserve">
+    <value>Miễn phí, dùng được khi không có mạng. Không có gì rời khỏi máy.</value>
+  </data>
+  <data name="Provider_Remote" xml:space="preserve">
+    <value>API tương thích OpenAI</value>
+  </data>
+  <data name="Provider_RemoteDescription" xml:space="preserve">
+    <value>Dùng máy chủ hoặc khóa của bạn. Nội dung phụ đề được gửi tới địa chỉ bạn nhập.</value>
+  </data>
+  <data name="Endpoint_Url" xml:space="preserve">
+    <value>Địa chỉ máy chủ</value>
+  </data>
+  <data name="Endpoint_UrlExample" xml:space="preserve">
+    <value>Ví dụ https://api.example.com/v1, hoặc http://localhost:11434/v1 cho máy chủ chạy trên máy này.</value>
+  </data>
+  <data name="Endpoint_Model" xml:space="preserve">
+    <value>Tên mô hình</value>
+  </data>
+  <data name="Endpoint_ModelExample" xml:space="preserve">
+    <value>Đúng tên mà máy chủ của bạn yêu cầu.</value>
+  </data>
+  <data name="Endpoint_Save" xml:space="preserve">
+    <value>Lưu và dùng</value>
+  </data>
+  <data name="Endpoint_ErrorRequired" xml:space="preserve">
+    <value>Hãy nhập địa chỉ máy chủ.</value>
+  </data>
+  <data name="Endpoint_ErrorInvalid" xml:space="preserve">
+    <value>Hãy dùng địa chỉ http hoặc https, không kèm tên đăng nhập, dấu ? hay #.</value>
+  </data>
+  <data name="Endpoint_ErrorModel" xml:space="preserve">
+    <value>Hãy nhập tên mô hình mà máy chủ yêu cầu.</value>
+  </data>
+  <data name="Endpoint_HttpNote" xml:space="preserve">
+    <value>http thường chỉ dùng được cho máy này hoặc mạng nội bộ. Với địa chỉ khác, hãy dùng https.</value>
+  </data>
+  <data name="Endpoint_Saved" xml:space="preserve">
+    <value>Đã lưu. Phụ đề đang dùng máy chủ này.</value>
+  </data>
+  <data name="Endpoint_NotSavedConsent" xml:space="preserve">
+    <value>Chưa lưu. Chưa có gì được gửi đi.</value>
+  </data>
+  <data name="Endpoint_Unsaved" xml:space="preserve">
+    <value>Bạn có thay đổi chưa lưu.</value>
+  </data>
+  <data name="Save_Failed" xml:space="preserve">
+    <value>Không lưu được cài đặt. Hãy thử lại.</value>
+  </data>
+  <data name="Key_Label" xml:space="preserve">
+    <value>Khóa API</value>
+  </data>
+  <data name="Key_StatusSaved" xml:space="preserve">
+    <value>Đã lưu trên máy này, được mã hóa cho tài khoản Windows của bạn.</value>
+  </data>
+  <data name="Key_StatusNotSet" xml:space="preserve">
+    <value>Chưa có khóa. Một số máy chủ không cần khóa.</value>
+  </data>
+  <data name="Key_Save" xml:space="preserve">
+    <value>Lưu khóa</value>
+  </data>
+  <data name="Key_Replace" xml:space="preserve">
+    <value>Thay khóa</value>
+  </data>
+  <data name="Key_Remove" xml:space="preserve">
+    <value>Xóa khóa</value>
+  </data>
+  <data name="Key_Hint" xml:space="preserve">
+    <value>Sau khi lưu, khóa sẽ không hiện lại.</value>
+  </data>
+  <data name="Key_ErrorEmpty" xml:space="preserve">
+    <value>Hãy dán khóa trước.</value>
+  </data>
+  <data name="Key_ErrorInvalid" xml:space="preserve">
+    <value>Khóa có dấu cách hoặc ký tự không hợp lệ.</value>
+  </data>
+  <data name="Key_ErrorTooLong" xml:space="preserve">
+    <value>Khóa này quá dài.</value>
+  </data>
+  <data name="Key_SaveFailed" xml:space="preserve">
+    <value>Không lưu được khóa. Hãy thử lại.</value>
+  </data>
+  <data name="Key_RemoveFailed" xml:space="preserve">
+    <value>Không xóa được khóa. Hãy thử lại.</value>
+  </data>
+  <data name="Test_Button" xml:space="preserve">
+    <value>Kiểm tra kết nối</value>
+  </data>
+  <data name="Test_Cancel" xml:space="preserve">
+    <value>Dừng kiểm tra</value>
+  </data>
+  <data name="Test_Testing" xml:space="preserve">
+    <value>Đang kiểm tra kết nối…</value>
+  </data>
+  <data name="Test_Ok" xml:space="preserve">
+    <value>Đã kết nối. Máy chủ đã phản hồi.</value>
+  </data>
+  <data name="Test_Timeout" xml:space="preserve">
+    <value>Không có phản hồi trong {0} giây. Hãy kiểm tra địa chỉ và xem máy chủ có đang chạy không.</value>
+  </data>
+  <data name="Test_KeyRejected" xml:space="preserve">
+    <value>Máy chủ từ chối khóa. Hãy kiểm tra hoặc lưu khóa mới.</value>
+  </data>
+  <data name="Test_HttpRefused" xml:space="preserve">
+    <value>Địa chỉ này không cho phép http thường. Hãy dùng https.</value>
+  </data>
+  <data name="Test_NetworkError" xml:space="preserve">
+    <value>Không kết nối được tới máy chủ. Hãy kiểm tra địa chỉ và mạng.</value>
+  </data>
+  <data name="Test_InvalidEndpoint" xml:space="preserve">
+    <value>Hãy kiểm tra địa chỉ máy chủ và tên mô hình.</value>
+  </data>
+  <data name="Test_EndpointError" xml:space="preserve">
+    <value>Máy chủ báo lỗi. Hãy kiểm tra tên mô hình hoặc thử lại sau.</value>
+  </data>
+  <data name="Test_Cancelled" xml:space="preserve">
+    <value>Đã dừng kiểm tra.</value>
+  </data>
+  <data name="Remote_Indicator" xml:space="preserve">
+    <value>Văn bản rời khỏi thiết bị này: phụ đề được gửi tới {0}.</value>
+  </data>
+  <data name="Consent_Title" xml:space="preserve">
+    <value>Gửi nội dung phụ đề tới {0}?</value>
+  </data>
+  <data name="Consent_Body" xml:space="preserve">
+    <value>Để dịch, SubFloat gửi nội dung từng dòng phụ đề tới máy chủ này. Âm thanh không bao giờ được gửi đi. Khi tính năng này bật, sẽ luôn có thông báo hiển thị, và bạn có thể quay lại dịch trên máy này bất cứ lúc nào.</value>
+  </data>
+  <data name="Consent_Accept" xml:space="preserve">
+    <value>Cho phép và dùng</value>
+  </data>
+  <data name="Consent_Decline" xml:space="preserve">
+    <value>Không gửi</value>
+  </data>
+  <data name="Glossary_Heading" xml:space="preserve">
+    <value>Bảng thuật ngữ</value>
+  </data>
+  <data name="Glossary_Description" xml:space="preserve">
+    <value>Tên riêng và thuật ngữ luôn được dịch theo cùng một cách.</value>
+  </data>
+  <data name="Glossary_Source" xml:space="preserve">
+    <value>Thuật ngữ</value>
+  </data>
+  <data name="Glossary_Target" xml:space="preserve">
+    <value>Bản dịch</value>
+  </data>
+  <data name="Glossary_Add" xml:space="preserve">
+    <value>Thêm thuật ngữ</value>
+  </data>
+  <data name="Glossary_Edit" xml:space="preserve">
+    <value>Sửa</value>
+  </data>
+  <data name="Glossary_Save" xml:space="preserve">
+    <value>Lưu thuật ngữ</value>
+  </data>
+  <data name="Glossary_Cancel" xml:space="preserve">
+    <value>Bỏ thay đổi</value>
+  </data>
+  <data name="Glossary_Remove" xml:space="preserve">
+    <value>Xóa</value>
+  </data>
+  <data name="Glossary_Empty" xml:space="preserve">
+    <value>Chưa có thuật ngữ nào. Hãy thêm những tên bạn muốn luôn được dịch giống nhau.</value>
+  </data>
+  <data name="Glossary_Count" xml:space="preserve">
+    <value>{0}/{1} thuật ngữ</value>
+  </data>
+  <data name="Glossary_ErrorRequired" xml:space="preserve">
+    <value>Hãy nhập cả thuật ngữ và bản dịch.</value>
+  </data>
+  <data name="Glossary_ErrorTooLong" xml:space="preserve">
+    <value>Mỗi thuật ngữ tối đa {0} ký tự.</value>
+  </data>
+  <data name="Glossary_ErrorDuplicate" xml:space="preserve">
+    <value>Thuật ngữ này đã có trong bảng.</value>
+  </data>
+  <data name="Glossary_ErrorFull" xml:space="preserve">
+    <value>Bảng thuật ngữ đã đầy ({0} thuật ngữ). Hãy xóa bớt để thêm mới.</value>
+  </data>
+</root>

@@ -1,0 +1,527 @@
+<UserControl x:Class="SubFloat.App.Features.TranslationPreferences.TranslationSettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:SubFloat.App.Features.TranslationPreferences"
+             xmlns:shell="clr-namespace:SubFloat.App.Features.Shell"
+             SnapsToDevicePixels="True"
+             UseLayoutRounding="True">
+  <UserControl.Resources>
+    <shell:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+    <shell:BoolToVisibilityConverter x:Key="InverseBoolToVisibility" Invert="True" />
+
+    <!-- Block-level choice card: native RadioButton (UIA selection) + check glyph, never colour alone. -->
+    <Style x:Key="Translation.ChoiceCard" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Foreground}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Elevated}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+      <Setter Property="BorderThickness" Value="{StaticResource Border.Thickness.Hairline}" />
+      <Setter Property="Padding" Value="{StaticResource Padding.12}" />
+      <Setter Property="MinHeight" Value="{StaticResource Layout.MinHitTarget}" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusVisual.Accent}" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="CardBorder"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="{StaticResource Radius.Control}"
+                    Padding="{TemplateBinding Padding}"
+                    SnapsToDevicePixels="True">
+              <DockPanel>
+                <Path x:Name="CheckGlyph"
+                      DockPanel.Dock="Left"
+                      Data="M3,8.5 L6.5,12 L13,4.5"
+                      Stroke="{DynamicResource Brush.Accent}"
+                      StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                      StrokeStartLineCap="Round"
+                      StrokeEndLineCap="Round"
+                      StrokeLineJoin="Round"
+                      Width="{StaticResource Layout.IconSize.Sm}"
+                      Height="{StaticResource Layout.IconSize.Sm}"
+                      Stretch="Uniform"
+                      VerticalAlignment="Top"
+                      Margin="{StaticResource Margin.Right.12}"
+                      Opacity="0" />
+                <ContentPresenter RecognizesAccessKey="True" />
+              </DockPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="CardBorder" Property="Background" Value="{DynamicResource Brush.Popover}" />
+                <Setter TargetName="CardBorder" Property="BorderBrush" Value="{DynamicResource Brush.Input}" />
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="CardBorder" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                <Setter TargetName="CheckGlyph" Property="Opacity" Value="1" />
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="CardBorder" Property="Opacity" Value="0.45" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Translation.FieldLabel" TargetType="TextBlock" BasedOn="{StaticResource Text.BodyStrong}">
+      <Setter Property="Margin" Value="{StaticResource Margin.Bottom.4}" />
+    </Style>
+
+    <!-- Inline error line: destructive colour plus explicit wording; collapsed when there is nothing to say. -->
+    <Style x:Key="Translation.ErrorText" TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Destructive}" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="Margin" Value="{StaticResource Margin.Bottom.8}" />
+      <Setter Property="AutomationProperties.LiveSetting" Value="Assertive" />
+      <Style.Triggers>
+        <Trigger Property="Text" Value="">
+          <Setter Property="Visibility" Value="Collapsed" />
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+
+    <Style x:Key="Translation.NoteText" TargetType="TextBlock" BasedOn="{StaticResource Text.CaptionMuted}">
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="Margin" Value="{StaticResource Margin.Bottom.8}" />
+      <Style.Triggers>
+        <Trigger Property="Text" Value="">
+          <Setter Property="Visibility" Value="Collapsed" />
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+
+    <Style x:Key="Translation.SectionHeading" TargetType="TextBlock" BasedOn="{StaticResource Text.Subtitle}">
+      <Setter Property="Margin" Value="{StaticResource Margin.Bottom.4}" />
+    </Style>
+
+    <Style x:Key="Translation.Field" TargetType="TextBox" BasedOn="{StaticResource SubFloat.TextBox}">
+      <Setter Property="Margin" Value="{StaticResource Margin.Bottom.4}" />
+    </Style>
+
+    <!-- The page is inert behind the consent dialog, so keyboard focus cannot leave the dialog. -->
+    <Style x:Key="Translation.PageScroll" TargetType="ScrollViewer">
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsConsentDialogOpen}" Value="True">
+          <Setter Property="IsEnabled" Value="False" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+  </UserControl.Resources>
+
+  <Grid>
+    <ScrollViewer Style="{StaticResource Translation.PageScroll}"
+                  VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled"
+                  Focusable="False">
+      <StackPanel Margin="{StaticResource Padding.24}">
+        <TextBlock Text="{Binding Copy.PageHeading}"
+                   Style="{StaticResource Text.Title}"
+                   Margin="{StaticResource Margin.Bottom.4}" />
+        <TextBlock Text="{Binding Copy.PageDescription}"
+                   Style="{StaticResource Text.Muted}"
+                   TextWrapping="Wrap"
+                   Margin="{StaticResource Margin.Bottom.24}" />
+
+        <!-- Remote indicator: text leaves this device (SPEC 4.4). Icon + label, warning colour. -->
+        <Border Style="{StaticResource SubFloat.Border.Elevated}"
+                Margin="{StaticResource Margin.Bottom.16}"
+                Visibility="{Binding IsRemoteIndicatorVisible, Converter={StaticResource BoolToVisibility}}"
+                AutomationProperties.LiveSetting="Polite"
+                AutomationProperties.Name="{Binding RemoteIndicatorText}">
+          <DockPanel>
+            <Path DockPanel.Dock="Left"
+                  Data="{StaticResource Geometry.Notice.Remote}"
+                  Stroke="{DynamicResource Brush.Warning}"
+                  StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                  Width="{StaticResource Layout.IconSize.Sm}"
+                  Height="{StaticResource Layout.IconSize.Sm}"
+                  Stretch="Uniform"
+                  VerticalAlignment="Center"
+                  Margin="{StaticResource Margin.Right.12}" />
+            <TextBlock Text="{Binding RemoteIndicatorText}"
+                       Style="{StaticResource Text.Body}"
+                       Foreground="{DynamicResource Brush.Warning}"
+                       TextWrapping="Wrap"
+                       VerticalAlignment="Center" />
+          </DockPanel>
+        </Border>
+
+        <TextBlock Text="{Binding SaveErrorText}" Style="{StaticResource Translation.ErrorText}" />
+
+        <!-- Languages -->
+        <Border Style="{StaticResource SubFloat.Border.Card}" Margin="{StaticResource Margin.Bottom.24}">
+          <StackPanel>
+            <TextBlock Text="{Binding Copy.LanguagesHeading}"
+                       Style="{StaticResource Translation.SectionHeading}"
+                       Margin="{StaticResource Margin.Bottom.16}" />
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0" Margin="{StaticResource Margin.Right.12}">
+                <TextBlock Text="{Binding Copy.LanguagesSource}" Style="{StaticResource Translation.FieldLabel}" />
+                <ComboBox ItemsSource="{Binding SourceLanguages}"
+                          SelectedValuePath="Code"
+                          SelectedValue="{Binding SelectedSourceCode, Mode=TwoWay}"
+                          DisplayMemberPath="Label"
+                          MinHeight="{StaticResource Space.32}"
+                          FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                          AutomationProperties.Name="{Binding Copy.LanguagesSource}" />
+              </StackPanel>
+              <StackPanel Grid.Column="1">
+                <TextBlock Text="{Binding Copy.LanguagesTarget}" Style="{StaticResource Translation.FieldLabel}" />
+                <ComboBox ItemsSource="{Binding TargetLanguages}"
+                          SelectedValuePath="Code"
+                          SelectedValue="{Binding SelectedTargetCode, Mode=TwoWay}"
+                          DisplayMemberPath="Label"
+                          MinHeight="{StaticResource Space.32}"
+                          FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                          AutomationProperties.Name="{Binding Copy.LanguagesTarget}" />
+              </StackPanel>
+            </Grid>
+            <TextBlock Text="{Binding Copy.LanguagesSameNote}"
+                       Style="{StaticResource Text.CaptionMuted}"
+                       TextWrapping="Wrap"
+                       Margin="{StaticResource Margin.Top.12}"
+                       Visibility="{Binding IsSameLanguage, Converter={StaticResource BoolToVisibility}}" />
+          </StackPanel>
+        </Border>
+
+        <!-- Translator -->
+        <Border Style="{StaticResource SubFloat.Border.Card}" Margin="{StaticResource Margin.Bottom.24}">
+          <StackPanel>
+            <TextBlock Text="{Binding Copy.ProviderHeading}"
+                       Style="{StaticResource Translation.SectionHeading}"
+                       Margin="{StaticResource Margin.Bottom.16}" />
+
+            <RadioButton GroupName="TranslationProvider"
+                         Style="{StaticResource Translation.ChoiceCard}"
+                         IsChecked="{Binding IsLocalSelected, Mode=OneWay}"
+                         Command="{Binding SelectLocalCommand}"
+                         AutomationProperties.Name="{Binding Copy.ProviderLocal}"
+                         Margin="{StaticResource Margin.Bottom.8}">
+              <StackPanel>
+                <TextBlock Text="{Binding Copy.ProviderLocal}" Style="{StaticResource Text.BodyStrong}" />
+                <TextBlock Text="{Binding Copy.ProviderLocalDescription}" Style="{StaticResource Text.CaptionMuted}" TextWrapping="Wrap" />
+              </StackPanel>
+            </RadioButton>
+            <RadioButton GroupName="TranslationProvider"
+                         Style="{StaticResource Translation.ChoiceCard}"
+                         IsChecked="{Binding IsRemoteSelected, Mode=OneWay}"
+                         Command="{Binding SelectRemoteCommand}"
+                         AutomationProperties.Name="{Binding Copy.ProviderRemote}">
+              <StackPanel>
+                <TextBlock Text="{Binding Copy.ProviderRemote}" Style="{StaticResource Text.BodyStrong}" />
+                <TextBlock Text="{Binding Copy.ProviderRemoteDescription}" Style="{StaticResource Text.CaptionMuted}" TextWrapping="Wrap" />
+              </StackPanel>
+            </RadioButton>
+
+            <!-- OpenAI-compatible API settings -->
+            <StackPanel Margin="{StaticResource Margin.Top.24}"
+                        Visibility="{Binding IsRemoteSelected, Converter={StaticResource BoolToVisibility}}">
+              <TextBlock Text="{Binding Copy.EndpointUrl}" Style="{StaticResource Translation.FieldLabel}" />
+              <TextBox Text="{Binding EndpointUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                       Style="{StaticResource Translation.Field}"
+                       AutomationProperties.Name="{Binding Copy.EndpointUrl}"
+                       AutomationProperties.HelpText="{Binding Copy.EndpointUrlExample}" />
+              <TextBlock Text="{Binding Copy.EndpointUrlExample}" Style="{StaticResource Translation.NoteText}" />
+              <TextBlock Text="{Binding EndpointHint}"
+                         Style="{StaticResource Translation.NoteText}"
+                         Foreground="{DynamicResource Brush.Warning}" />
+
+              <TextBlock Text="{Binding Copy.EndpointModel}"
+                         Style="{StaticResource Translation.FieldLabel}"
+                         Margin="{StaticResource Margin.Top.12}" />
+              <TextBox Text="{Binding EndpointModel, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                       Style="{StaticResource Translation.Field}"
+                       AutomationProperties.Name="{Binding Copy.EndpointModel}"
+                       AutomationProperties.HelpText="{Binding Copy.EndpointModelExample}" />
+              <TextBlock Text="{Binding Copy.EndpointModelExample}" Style="{StaticResource Translation.NoteText}" />
+
+              <TextBlock Text="{Binding EndpointError}" Style="{StaticResource Translation.ErrorText}" />
+              <StackPanel Orientation="Horizontal" Margin="{StaticResource Margin.Top.12}">
+                <Button Content="{Binding Copy.EndpointSave}"
+                        Style="{StaticResource SubFloat.Button.Primary}"
+                        Command="{Binding SaveEndpointCommand}"
+                        Margin="{StaticResource Margin.Right.12}" />
+                <TextBlock Text="{Binding EndpointStatusText}"
+                           Style="{StaticResource Text.CaptionMuted}"
+                           VerticalAlignment="Center"
+                           AutomationProperties.LiveSetting="Polite" />
+              </StackPanel>
+              <TextBlock Text="{Binding Copy.EndpointUnsaved}"
+                         Style="{StaticResource Text.CaptionMuted}"
+                         Margin="{StaticResource Margin.Top.12}"
+                         Visibility="{Binding HasUnsavedEndpointChanges, Converter={StaticResource BoolToVisibility}}" />
+
+              <Separator Style="{StaticResource SubFloat.Separator}" Margin="{StaticResource Margin.Top.24}" />
+
+              <!-- API key: the stored value is never shown; only its state. -->
+              <TextBlock Text="{Binding Copy.KeyLabel}"
+                         Style="{StaticResource Translation.FieldLabel}"
+                         Margin="{StaticResource Margin.Top.24}" />
+              <TextBlock Text="{Binding KeyStatusText}"
+                         Style="{StaticResource Translation.NoteText}"
+                         AutomationProperties.LiveSetting="Polite" />
+              <Grid Margin="{StaticResource Margin.Bottom.4}">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <PasswordBox x:Name="ApiKeyBox"
+                             Grid.Column="0"
+                             MinHeight="{StaticResource Space.32}"
+                             VerticalContentAlignment="Center"
+                             Margin="{StaticResource Margin.Right.12}"
+                             FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                             AutomationProperties.Name="{Binding Copy.KeyLabel}"
+                             AutomationProperties.HelpText="{Binding Copy.KeyHint}"
+                             KeyDown="OnApiKeyBoxKeyDown" />
+                <Button Grid.Column="1"
+                        Content="{Binding KeySaveLabel}"
+                        Style="{StaticResource SubFloat.Button.Secondary}"
+                        Click="OnSaveKeyClick"
+                        Margin="{StaticResource Margin.Right.8}" />
+                <Button Grid.Column="2"
+                        Content="{Binding Copy.KeyRemove}"
+                        Style="{StaticResource SubFloat.Button.Ghost}"
+                        Command="{Binding RemoveKeyCommand}"
+                        Visibility="{Binding IsKeySaved, Converter={StaticResource BoolToVisibility}}" />
+              </Grid>
+              <TextBlock Text="{Binding Copy.KeyHint}" Style="{StaticResource Translation.NoteText}" />
+              <TextBlock Text="{Binding KeyError}" Style="{StaticResource Translation.ErrorText}" />
+
+              <Separator Style="{StaticResource SubFloat.Separator}" Margin="{StaticResource Margin.Top.16}" />
+
+              <!-- Test connection: cancellable, bounded, one state line with icon + words. -->
+              <StackPanel Orientation="Horizontal" Margin="{StaticResource Margin.Top.24}">
+                <Button Content="{Binding Copy.TestButton}"
+                        Style="{StaticResource SubFloat.Button.Secondary}"
+                        Command="{Binding TestConnectionCommand}"
+                        Margin="{StaticResource Margin.Right.8}" />
+                <Button Content="{Binding Copy.TestCancel}"
+                        Style="{StaticResource SubFloat.Button.Ghost}"
+                        Command="{Binding CancelTestCommand}"
+                        Visibility="{Binding IsTesting, Converter={StaticResource BoolToVisibility}}" />
+              </StackPanel>
+              <DockPanel Margin="{StaticResource Margin.Top.12}"
+                         AutomationProperties.LiveSetting="Polite"
+                         AutomationProperties.Name="{Binding ConnectionStatusText}">
+                <Path DockPanel.Dock="Left"
+                      Data="M3,8.5 L6.5,12 L13,4.5"
+                      Stroke="{DynamicResource Brush.Success}"
+                      StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                      StrokeStartLineCap="Round"
+                      StrokeEndLineCap="Round"
+                      Width="{StaticResource Layout.IconSize.Sm}"
+                      Height="{StaticResource Layout.IconSize.Sm}"
+                      Stretch="Uniform"
+                      VerticalAlignment="Top"
+                      Margin="{StaticResource Margin.Right.8}"
+                      Visibility="{Binding IsConnectionOk, Converter={StaticResource BoolToVisibility}}" />
+                <Path DockPanel.Dock="Left"
+                      Data="{StaticResource Geometry.State.Error}"
+                      Stroke="{DynamicResource Brush.Destructive}"
+                      StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                      Width="{StaticResource Layout.IconSize.Sm}"
+                      Height="{StaticResource Layout.IconSize.Sm}"
+                      Stretch="Uniform"
+                      VerticalAlignment="Top"
+                      Margin="{StaticResource Margin.Right.8}"
+                      Visibility="{Binding IsConnectionProblem, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock Text="{Binding ConnectionStatusText}"
+                           Style="{StaticResource Text.Body}"
+                           TextWrapping="Wrap" />
+              </DockPanel>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+
+        <!-- Glossary -->
+        <Border Style="{StaticResource SubFloat.Border.Card}">
+          <StackPanel>
+            <DockPanel Margin="{StaticResource Margin.Bottom.4}">
+              <TextBlock DockPanel.Dock="Right"
+                         Text="{Binding GlossaryCountText}"
+                         Style="{StaticResource Text.TabularMuted}"
+                         VerticalAlignment="Center" />
+              <TextBlock Text="{Binding Copy.GlossaryHeading}" Style="{StaticResource Translation.SectionHeading}" />
+            </DockPanel>
+            <TextBlock Text="{Binding Copy.GlossaryDescription}"
+                       Style="{StaticResource Text.CaptionMuted}"
+                       TextWrapping="Wrap"
+                       Margin="{StaticResource Margin.Bottom.16}" />
+
+            <TextBlock Text="{Binding Copy.GlossaryEmpty}"
+                       Style="{StaticResource Text.Muted}"
+                       TextWrapping="Wrap"
+                       Margin="{StaticResource Margin.Bottom.16}"
+                       Visibility="{Binding IsGlossaryEmpty, Converter={StaticResource BoolToVisibility}}" />
+
+            <ItemsControl ItemsSource="{Binding GlossaryEntries}"
+                          Focusable="False"
+                          Margin="{StaticResource Margin.Bottom.16}"
+                          Visibility="{Binding IsGlossaryEmpty, Converter={StaticResource InverseBoolToVisibility}}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate DataType="{x:Type local:GlossaryRowViewModel}">
+                  <Border BorderBrush="{DynamicResource Brush.Border}"
+                          BorderThickness="{StaticResource Border.Thickness.Hairline}"
+                          CornerRadius="{StaticResource Radius.Control}"
+                          Padding="{StaticResource Padding.8}"
+                          Margin="{StaticResource Margin.Bottom.8}">
+                    <Grid>
+                      <!-- Read mode -->
+                      <Grid Visibility="{Binding IsEditing, Converter={StaticResource InverseBoolToVisibility}}">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="*" />
+                          <ColumnDefinition Width="*" />
+                          <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   Text="{Binding Source}"
+                                   Style="{StaticResource Text.BodyStrong}"
+                                   TextTrimming="CharacterEllipsis"
+                                   ToolTip="{Binding Source}"
+                                   VerticalAlignment="Center"
+                                   Margin="{StaticResource Margin.Right.12}" />
+                        <TextBlock Grid.Column="1"
+                                   Text="{Binding Target}"
+                                   Style="{StaticResource Text.Body}"
+                                   TextTrimming="CharacterEllipsis"
+                                   ToolTip="{Binding Target}"
+                                   VerticalAlignment="Center"
+                                   Margin="{StaticResource Margin.Right.12}" />
+                        <StackPanel Grid.Column="2" Orientation="Horizontal">
+                          <Button Content="{Binding DataContext.Copy.GlossaryEdit, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                  Style="{StaticResource SubFloat.Button.Ghost}"
+                                  Command="{Binding DataContext.BeginEditGlossaryCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                  CommandParameter="{Binding}"
+                                  Margin="{StaticResource Margin.Right.4}" />
+                          <Button Content="{Binding DataContext.Copy.GlossaryRemove, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                  Style="{StaticResource SubFloat.Button.Ghost}"
+                                  Command="{Binding DataContext.RemoveGlossaryEntryCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                  CommandParameter="{Binding}" />
+                        </StackPanel>
+                      </Grid>
+
+                      <!-- Edit mode -->
+                      <StackPanel Visibility="{Binding IsEditing, Converter={StaticResource BoolToVisibility}}">
+                        <Grid>
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                          </Grid.ColumnDefinitions>
+                          <TextBox Grid.Column="0"
+                                   Text="{Binding EditSource, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                   Style="{StaticResource Translation.Field}"
+                                   Margin="{StaticResource Margin.Right.8}"
+                                   AutomationProperties.Name="{Binding DataContext.Copy.GlossarySource, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                          <TextBox Grid.Column="1"
+                                   Text="{Binding EditTarget, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                   Style="{StaticResource Translation.Field}"
+                                   AutomationProperties.Name="{Binding DataContext.Copy.GlossaryTarget, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                        </Grid>
+                        <TextBlock Text="{Binding EditError}" Style="{StaticResource Translation.ErrorText}" />
+                        <StackPanel Orientation="Horizontal" Margin="{StaticResource Margin.Top.12}">
+                          <Button Content="{Binding DataContext.Copy.GlossarySave, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                  Style="{StaticResource SubFloat.Button.Secondary}"
+                                  Command="{Binding DataContext.SaveGlossaryEditCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                  CommandParameter="{Binding}"
+                                  Margin="{StaticResource Margin.Right.8}" />
+                          <Button Content="{Binding DataContext.Copy.GlossaryCancel, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                  Style="{StaticResource SubFloat.Button.Ghost}"
+                                  Command="{Binding DataContext.CancelGlossaryEditCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                  CommandParameter="{Binding}" />
+                        </StackPanel>
+                      </StackPanel>
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <!-- Add a term -->
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0" Margin="{StaticResource Margin.Right.8}">
+                <TextBlock Text="{Binding Copy.GlossarySource}" Style="{StaticResource Translation.FieldLabel}" />
+                <TextBox Text="{Binding NewGlossarySource, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                         Style="{StaticResource Translation.Field}"
+                         AutomationProperties.Name="{Binding Copy.GlossarySource}" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Margin="{StaticResource Margin.Right.8}">
+                <TextBlock Text="{Binding Copy.GlossaryTarget}" Style="{StaticResource Translation.FieldLabel}" />
+                <TextBox Text="{Binding NewGlossaryTarget, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                         Style="{StaticResource Translation.Field}"
+                         AutomationProperties.Name="{Binding Copy.GlossaryTarget}" />
+              </StackPanel>
+              <Button Grid.Column="2"
+                      Content="{Binding Copy.GlossaryAdd}"
+                      Style="{StaticResource SubFloat.Button.Secondary}"
+                      Command="{Binding AddGlossaryEntryCommand}"
+                      VerticalAlignment="Bottom"
+                      Margin="{StaticResource Margin.Bottom.4}" />
+            </Grid>
+            <TextBlock Text="{Binding GlossaryError}" Style="{StaticResource Translation.ErrorText}" />
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+
+    <!-- Consent dialog (modal within the page): shown once per non-loopback origin before anything is saved. -->
+    <Grid x:Name="ConsentLayer"
+          Visibility="{Binding IsConsentDialogOpen, Converter={StaticResource BoolToVisibility}}"
+          IsVisibleChanged="OnConsentLayerVisibleChanged">
+      <Grid.InputBindings>
+        <KeyBinding Key="Escape" Command="{Binding DeclineConsentCommand}" />
+      </Grid.InputBindings>
+      <Border Background="{DynamicResource Brush.Background}" Opacity="0.8" />
+      <Border Style="{StaticResource SubFloat.Border.Dialog}"
+              MaxWidth="480"
+              Margin="{StaticResource Padding.24}"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center"
+              AutomationProperties.Name="{Binding ConsentTitle}"
+              KeyboardNavigation.TabNavigation="Cycle"
+              KeyboardNavigation.DirectionalNavigation="Cycle">
+        <StackPanel>
+          <Path Data="{StaticResource Geometry.Notice.Remote}"
+                Stroke="{DynamicResource Brush.Warning}"
+                StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                Width="{StaticResource Layout.IconSize.Md}"
+                Height="{StaticResource Layout.IconSize.Md}"
+                Stretch="Uniform"
+                HorizontalAlignment="Left"
+                Margin="{StaticResource Margin.Bottom.12}" />
+          <TextBlock Text="{Binding ConsentTitle}"
+                     Style="{StaticResource Text.Subtitle}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.12}" />
+          <TextBlock Text="{Binding Copy.ConsentBody}"
+                     Style="{StaticResource Text.Body}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.24}" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="ConsentDeclineButton"
+                    Content="{Binding Copy.ConsentDecline}"
+                    Style="{StaticResource SubFloat.Button.Secondary}"
+                    Command="{Binding DeclineConsentCommand}"
+                    Margin="{StaticResource Margin.Right.8}" />
+            <Button Content="{Binding Copy.ConsentAccept}"
+                    Style="{StaticResource SubFloat.Button.Primary}"
+                    Command="{Binding AcceptConsentCommand}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Grid>
+  </Grid>
+</UserControl>

@@ -1,0 +1,1080 @@
+using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using SubFloat.App.Features.Shell;
+using SubFloat.Core.Languages;
+using SubFloat.Core.Localization;
+using SubFloat.Core.Settings;
+
+namespace SubFloat.App.Features.TranslationPreferences;
+
+/// <summary>One entry of a language picker.</summary>
+public sealed partial class LanguageOptionViewModel(string code, string label) : ObservableObject
+{
+    public string Code { get; } = code;
+
+    [ObservableProperty]
+    private string _label = label;
+}
+
+/// <summary>One glossary row with an inline edit buffer.</summary>
+public sealed partial class GlossaryRowViewModel(string source, string target) : ObservableObject
+{
+    [ObservableProperty]
+    private string _source = source;
+
+    [ObservableProperty]
+    private string _target = target;
+
+    [ObservableProperty]
+    private bool _isEditing;
+
+    [ObservableProperty]
+    private string _editSource = source;
+
+    [ObservableProperty]
+    private string _editTarget = target;
+
+    [ObservableProperty]
+    private string _editError = string.Empty;
+}
+
+/// <summary>
+/// Translation page: language pair, translator choice (on this PC / OpenAI-compatible API), endpoint with one-time
+/// consent for non-loopback hosts, API key status (never the value), "Test connection" and the glossary.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Every change is written through <see cref="IShellController.UpdateSettingsAsync"/> as a field-scoped edit applied to
+/// the controller's latest settings, so concurrent changes from other surfaces are never overwritten, and the
+/// controller applies them live (no restart). Writes happen only on explicit user actions; nothing polls.
+/// </para>
+/// <para>
+/// The API key goes straight from the input to <see cref="ISecretStore"/> on a worker thread. The view model keeps no
+/// copy: it exposes only <see cref="IsKeySaved"/>. Store errors show fixed copy, never exception text.
+/// </para>
+/// <para>
+/// "Test connection" is cancellable, bounded by <see cref="TestTimeout"/> on the injected <see cref="TimeProvider"/>,
+/// and cancelled on <see cref="Dispose"/>.
+/// </para>
+/// </remarks>
+public sealed partial class TranslationSettingsViewModel : ObservableObject, IDisposable
+{
+    /// <summary>Upper bound for one connection test (the engine itself stops a single attempt after 8 s).</summary>
+    public static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(10);
+
+    private const string Area = TranslationPageCopy.Area;
+
+    private readonly IShellController _controller;
+    private readonly Localizer _localizer;
+    private readonly ISecretStore _secrets;
+    private readonly ITranslationConnectionTester _tester;
+    private readonly IUiDispatcher _dispatcher;
+    private readonly TimeProvider _time;
+    private readonly Lock _gate = new();
+    private readonly CancellationTokenSource _disposeCts = new();
+    private readonly HashSet<string> _editingSources = new(StringComparer.Ordinal);
+
+    private TranslationSettings _persisted = new();
+    private string _persistedSource = LanguageSettings.AutoDetect;
+    private string _persistedTarget = LanguageCatalog.DefaultTargetCode;
+    private ConnectionTestRequest? _pendingConsent;
+    private CancellationTokenSource? _testCts;
+    private long _testGeneration;
+    private long _appliedSettingsVersion = -1;
+    private long _appliedCultureVersion;
+    private bool _remoteSelectionPending;
+    private bool _suppressWrites;
+    private bool _disposed;
+
+    public TranslationSettingsViewModel(
+        IShellController controller,
+        Localizer localizer,
+        ISecretStore secrets,
+        ITranslationConnectionTester tester,
+        IUiDispatcher dispatcher,
+        TimeProvider? timeProvider = null)
+    {
+        _controller = controller ?? throw new ArgumentNullException(nameof(controller));
+        _localizer = localizer ?? throw new ArgumentNullException(nameof(localizer));
+        _secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
+        _tester = tester ?? throw new ArgumentNullException(nameof(tester));
+        _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
+        _time = timeProvider ?? TimeProvider.System;
+
+        _copy = TranslationPageCopy.Create(_localizer);
+        SourceLanguages = new ObservableCollection<LanguageOptionViewModel>(
+            LanguageCatalog.SourceLanguages.Select(l => new LanguageOptionViewModel(l.Code, l.GetDisplayName(_localizer))));
+        TargetLanguages = new ObservableCollection<LanguageOptionViewModel>(
+            LanguageCatalog.TargetLanguages.Select(l => new LanguageOptionViewModel(l.Code, l.GetDisplayName(_localizer))));
+        RefreshDerivedText();
+
+        _localizer.CultureChanged += OnLocalizerCultureChanged;
+        _controller.SettingsChanged += OnControllerSettingsChanged;
+    }
+
+    public ObservableCollection<LanguageOptionViewModel> SourceLanguages { get; }
+
+    public ObservableCollection<LanguageOptionViewModel> TargetLanguages { get; }
+
+    public ObservableCollection<GlossaryRowViewModel> GlossaryEntries { get; } = [];
+
+    /// <summary>The newest language write (tests await it; the UI does not need to).</summary>
+    public Task PendingWrite { get; private set; } = Task.CompletedTask;
+
+    public string KeySaveLabel => IsKeySaved ? Copy.KeyReplace : Copy.KeySave;
+
+    [ObservableProperty]
+    private TranslationPageCopy _copy;
+
+    [ObservableProperty]
+    private string _selectedSourceCode = LanguageSettings.AutoDetect;
+
+    [ObservableProperty]
+    private string _selectedTargetCode = LanguageCatalog.DefaultTargetCode;
+
+    [ObservableProperty]
+    private bool _isSameLanguage;
+
+    [ObservableProperty]
+    private bool _isLocalSelected = true;
+
+    [ObservableProperty]
+    private bool _isRemoteSelected;
+
+    [ObservableProperty]
+    private string _endpointUrl = string.Empty;
+
+    [ObservableProperty]
+    private string _endpointModel = string.Empty;
+
+    [ObservableProperty]
+    private string _endpointError = string.Empty;
+
+    [ObservableProperty]
+    private string _endpointHint = string.Empty;
+
+    [ObservableProperty]
+    private string _endpointStatusText = string.Empty;
+
+    [ObservableProperty]
+    private bool _hasUnsavedEndpointChanges;
+
+    [ObservableProperty]
+    private string _saveErrorText = string.Empty;
+
+    [ObservableProperty]
+    private bool _isConsentDialogOpen;
+
+    [ObservableProperty]
+    private string _consentTitle = string.Empty;
+
+    [ObservableProperty]
+    private bool _isRemoteIndicatorVisible;
+
+    [ObservableProperty]
+    private string _remoteIndicatorText = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(KeySaveLabel))]
+    [NotifyCanExecuteChangedFor(nameof(RemoveKeyCommand))]
+    private bool _isKeySaved;
+
+    [ObservableProperty]
+    private string _keyStatusText = string.Empty;
+
+    [ObservableProperty]
+    private string _keyError = string.Empty;
+
+    [ObservableProperty]
+    private ConnectionTestState _connectionState;
+
+    [ObservableProperty]
+    private string _connectionStatusText = string.Empty;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(CancelTestCommand))]
+    private bool _isTesting;
+
+    [ObservableProperty]
+    private bool _isConnectionOk;
+
+    [ObservableProperty]
+    private bool _isConnectionProblem;
+
+    [ObservableProperty]
+    private string _newGlossarySource = string.Empty;
+
+    [ObservableProperty]
+    private string _newGlossaryTarget = string.Empty;
+
+    [ObservableProperty]
+    private string _glossaryError = string.Empty;
+
+    [ObservableProperty]
+    private string _glossaryCountText = string.Empty;
+
+    [ObservableProperty]
+    private bool _isGlossaryEmpty = true;
+
+    /// <summary>Copy for a connection state in the current culture (empty for <see cref="ConnectionTestState.Idle"/>).</summary>
+    public static string DescribeConnectionState(Localizer localizer, ConnectionTestState state)
+    {
+        ArgumentNullException.ThrowIfNull(localizer);
+        string? key = state switch
+        {
+            ConnectionTestState.Testing => "Test_Testing",
+            ConnectionTestState.Ok => "Test_Ok",
+            ConnectionTestState.Timeout => "Test_Timeout",
+            ConnectionTestState.KeyRejected => "Test_KeyRejected",
+            ConnectionTestState.HttpRefused => "Test_HttpRefused",
+            ConnectionTestState.NetworkError => "Test_NetworkError",
+            ConnectionTestState.InvalidEndpoint => "Test_InvalidEndpoint",
+            ConnectionTestState.EndpointError => "Test_EndpointError",
+            ConnectionTestState.Cancelled => "Test_Cancelled",
+            _ => null,
+        };
+
+        return key is null ? string.Empty : localizer.Format(Area, key, (int)TestTimeout.TotalSeconds);
+    }
+
+    public async Task LoadAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        SettingsSnapshot snapshot = await _controller.GetSettingsSnapshotAsync().ConfigureAwait(false);
+        bool keySaved = await Task.Run(ReadKeySaved).ConfigureAwait(false);
+
+        RunOnUi(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (TryClaimSnapshot(snapshot.Version))
+            {
+                ApplySnapshot(snapshot.Settings);
+            }
+
+            IsKeySaved = keySaved;
+            RefreshKeyText();
+        });
+    }
+
+    /// <summary>
+    /// Stores the key typed into the password box. The caller clears the box afterwards; the value is not kept here.
+    /// </summary>
+    /// <returns><c>true</c> when the key was stored.</returns>
+    public async Task<bool> SaveApiKeyAsync(string? raw)
+    {
+        KeyProblem problem = TranslationInputRules.ValidateKey(raw, out string trimmed);
+        if (problem != KeyProblem.None)
+        {
+            RunOnUi(() => KeyError = _localizer[Area, problem switch
+            {
+                KeyProblem.Empty => "Key_ErrorEmpty",
+                KeyProblem.TooLong => "Key_ErrorTooLong",
+                _ => "Key_ErrorInvalid",
+            }]);
+            return false;
+        }
+
+        var secret = new Secret(trimmed);
+        bool stored = await Task.Run(() => TryStore(secret)).ConfigureAwait(false);
+        RunOnUi(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (stored)
+            {
+                IsKeySaved = true;
+                KeyError = string.Empty;
+                ResetConnectionState();
+            }
+            else
+            {
+                KeyError = _localizer[Area, "Key_SaveFailed"];
+            }
+
+            RefreshKeyText();
+        });
+
+        return stored;
+    }
+
+    public void ApplyCultureChanged(CultureChangedEventArgs e)
+    {
+        ArgumentNullException.ThrowIfNull(e);
+        lock (_gate)
+        {
+            if (_disposed || e.Version <= _appliedCultureVersion)
+            {
+                return;
+            }
+
+            _appliedCultureVersion = e.Version;
+        }
+
+        RunOnUi(() =>
+        {
+            lock (_gate)
+            {
+                if (_disposed || e.Version < _appliedCultureVersion)
+                {
+                    return;
+                }
+            }
+
+            Copy = TranslationPageCopy.Create(_localizer);
+            OnPropertyChanged(nameof(KeySaveLabel));
+            RefreshLanguageLabels();
+            RefreshDerivedText();
+            RefreshKeyText();
+            ConnectionStatusText = DescribeConnectionState(_localizer, ConnectionState);
+        });
+    }
+
+    public override string ToString() => nameof(TranslationSettingsViewModel);
+
+    public void Dispose()
+    {
+        CancellationTokenSource? test;
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            test = _testCts;
+            _testCts = null;
+            _pendingConsent = null;
+        }
+
+        _localizer.CultureChanged -= OnLocalizerCultureChanged;
+        _controller.SettingsChanged -= OnControllerSettingsChanged;
+        try
+        {
+            _disposeCts.Cancel();
+            test?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+
+        _disposeCts.Dispose();
+    }
+
+    // ------------------------------------------------------------------ provider and endpoint
+
+    [RelayCommand]
+    private async Task SelectLocalAsync()
+    {
+        SetProviderSelection(remote: false);
+        CloseConsentDialog();
+        if (_persisted.Provider != TranslationProvider.Local)
+        {
+            await WriteAsync(s => s.Translation.Provider = TranslationProvider.Local).ConfigureAwait(false);
+        }
+    }
+
+    [RelayCommand]
+    private async Task SelectRemoteAsync()
+    {
+        SetProviderSelection(remote: true);
+        if (_persisted.Provider == TranslationProvider.OpenAiCompatible && _persisted.ConsentGiven)
+        {
+            return;
+        }
+
+        string url = _persisted.Endpoint.BaseUrl;
+        string model = _persisted.Endpoint.Model;
+        if (HasUnsavedEndpointChanges || TranslationInputRules.ValidateEndpoint(url, model) != EndpointProblem.None)
+        {
+            // Nothing usable is saved yet: show the form and wait for "Save and use".
+            return;
+        }
+
+        await ActivateAsync(new ConnectionTestRequest(url, model)).ConfigureAwait(false);
+    }
+
+    [RelayCommand]
+    private async Task SaveEndpointAsync()
+    {
+        EndpointStatusText = string.Empty;
+        string url = EndpointUrl.Trim();
+        string model = EndpointModel.Trim();
+        EndpointProblem problem = TranslationInputRules.ValidateEndpoint(url, model);
+        EndpointError = problem switch
+        {
+            EndpointProblem.Required => _localizer[Area, "Endpoint_ErrorRequired"],
+            EndpointProblem.Invalid => _localizer[Area, "Endpoint_ErrorInvalid"],
+            EndpointProblem.ModelRequired => _localizer[Area, "Endpoint_ErrorModel"],
+            _ => string.Empty,
+        };
+
+        if (problem != EndpointProblem.None)
+        {
+            return;
+        }
+
+        SetProviderSelection(remote: true);
+        await ActivateAsync(new ConnectionTestRequest(url, model)).ConfigureAwait(false);
+    }
+
+    [RelayCommand]
+    private async Task AcceptConsentAsync()
+    {
+        ConnectionTestRequest? pending;
+        lock (_gate)
+        {
+            pending = _pendingConsent;
+            _pendingConsent = null;
+        }
+
+        IsConsentDialogOpen = false;
+        if (pending is not null)
+        {
+            await WriteActivationAsync(pending).ConfigureAwait(false);
+        }
+    }
+
+    [RelayCommand]
+    private void DeclineConsent()
+    {
+        CloseConsentDialog();
+        EndpointStatusText = _localizer[Area, "Endpoint_NotSavedConsent"];
+    }
+
+    private async Task ActivateAsync(ConnectionTestRequest target)
+    {
+        bool needsDialog = TranslationInputRules.RequiresConsent(target.BaseUrl)
+            && !(_persisted.ConsentGiven && TranslationInputRules.IsSameOrigin(_persisted.Endpoint.BaseUrl, target.BaseUrl));
+        if (!needsDialog)
+        {
+            await WriteActivationAsync(target).ConfigureAwait(false);
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _pendingConsent = target;
+        }
+
+        ConsentTitle = _localizer.Format(Area, "Consent_Title", TranslationInputRules.HostOf(target.BaseUrl));
+        IsConsentDialogOpen = true;
+    }
+
+    private async Task WriteActivationAsync(ConnectionTestRequest target)
+    {
+        // ConsentGiven is also set for loopback hosts: the pipeline only uses a remote translator with it, and saving
+        // an address on this PC is the user's explicit choice (no dialog, no remote indicator for loopback).
+        bool ok = await WriteAsync(s =>
+        {
+            s.Translation.Provider = TranslationProvider.OpenAiCompatible;
+            s.Translation.Endpoint.BaseUrl = target.BaseUrl;
+            s.Translation.Endpoint.Model = target.Model;
+            s.Translation.ConsentGiven = true;
+        }).ConfigureAwait(false);
+
+        if (ok)
+        {
+            RunOnUi(() => EndpointStatusText = _localizer[Area, "Endpoint_Saved"]);
+        }
+    }
+
+    private void CloseConsentDialog()
+    {
+        lock (_gate)
+        {
+            _pendingConsent = null;
+        }
+
+        IsConsentDialogOpen = false;
+    }
+
+    private void SetProviderSelection(bool remote)
+    {
+        _remoteSelectionPending = remote && _persisted.Provider != TranslationProvider.OpenAiCompatible;
+        IsRemoteSelected = remote;
+        IsLocalSelected = !remote;
+    }
+
+    partial void OnEndpointUrlChanged(string value)
+    {
+        EndpointError = string.Empty;
+        EndpointHint = TranslationInputRules.IsPlainHttpBeyondThisNetwork(value) ? _localizer[Area, "Endpoint_HttpNote"] : string.Empty;
+        RefreshUnsaved();
+    }
+
+    partial void OnEndpointModelChanged(string value)
+    {
+        EndpointError = string.Empty;
+        RefreshUnsaved();
+    }
+
+    private void RefreshUnsaved() =>
+        HasUnsavedEndpointChanges = !string.Equals(EndpointUrl.Trim(), _persisted.Endpoint.BaseUrl, StringComparison.Ordinal)
+            || !string.Equals(EndpointModel.Trim(), _persisted.Endpoint.Model, StringComparison.Ordinal);
+
+    // ------------------------------------------------------------------ API key
+
+    [RelayCommand(CanExecute = nameof(IsKeySaved))]
+    private async Task RemoveKeyAsync()
+    {
+        bool removed = await Task.Run(TryRemoveKey).ConfigureAwait(false);
+        RunOnUi(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (removed)
+            {
+                IsKeySaved = false;
+                KeyError = string.Empty;
+                ResetConnectionState();
+            }
+            else
+            {
+                KeyError = _localizer[Area, "Key_RemoveFailed"];
+            }
+
+            RefreshKeyText();
+        });
+    }
+
+    private bool ReadKeySaved()
+    {
+        try
+        {
+            return _secrets.Contains(SecretNames.TranslationApiKey);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
+    private bool TryStore(Secret secret)
+    {
+        try
+        {
+            _secrets.Set(SecretNames.TranslationApiKey, secret);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Deliberately not logged or shown: a store's message is outside the no-secret guarantee.
+            return false;
+        }
+    }
+
+    private bool TryRemoveKey()
+    {
+        try
+        {
+            _secrets.Remove(SecretNames.TranslationApiKey);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
+    private void RefreshKeyText() =>
+        KeyStatusText = _localizer[Area, IsKeySaved ? "Key_StatusSaved" : "Key_StatusNotSet"];
+
+    // ------------------------------------------------------------------ test connection
+
+    [RelayCommand]
+    private async Task TestConnectionAsync()
+    {
+        string url = EndpointUrl.Trim();
+        string model = EndpointModel.Trim();
+        if (TranslationInputRules.ValidateEndpoint(url, model) != EndpointProblem.None)
+        {
+            SetConnectionState(ConnectionTestState.InvalidEndpoint);
+            return;
+        }
+
+        CancellationTokenSource run;
+        CancellationTokenSource? previous;
+        long generation;
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            previous = _testCts;
+            run = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+            _testCts = run;
+            generation = ++_testGeneration;
+        }
+
+        previous?.Cancel();
+        SetConnectionState(ConnectionTestState.Testing);
+
+        ConnectionTestState result;
+        using (var timeout = new CancellationTokenSource(TestTimeout, _time))
+        using (var linked = CancellationTokenSource.CreateLinkedTokenSource(run.Token, timeout.Token))
+        {
+            try
+            {
+                result = await _tester.TestAsync(new ConnectionTestRequest(url, model), linked.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested && !run.IsCancellationRequested)
+            {
+                result = ConnectionTestState.Timeout;
+            }
+            catch (OperationCanceledException)
+            {
+                result = ConnectionTestState.Cancelled;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                result = ConnectionTestState.EndpointError;
+            }
+        }
+
+        lock (_gate)
+        {
+            if (ReferenceEquals(_testCts, run))
+            {
+                _testCts = null;
+            }
+        }
+
+        run.Dispose();
+        RunOnUi(() =>
+        {
+            lock (_gate)
+            {
+                if (_disposed || generation != _testGeneration)
+                {
+                    return;
+                }
+            }
+
+            SetConnectionState(result);
+        });
+    }
+
+    [RelayCommand(CanExecute = nameof(IsTesting))]
+    private void CancelTest()
+    {
+        CancellationTokenSource? run;
+        lock (_gate)
+        {
+            run = _testCts;
+        }
+
+        try
+        {
+            run?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void SetConnectionState(ConnectionTestState state)
+    {
+        ConnectionState = state;
+        IsTesting = state == ConnectionTestState.Testing;
+        IsConnectionOk = state == ConnectionTestState.Ok;
+        IsConnectionProblem = state is not (ConnectionTestState.Idle or ConnectionTestState.Testing or ConnectionTestState.Ok);
+        ConnectionStatusText = DescribeConnectionState(_localizer, state);
+    }
+
+    private void ResetConnectionState()
+    {
+        if (!IsTesting)
+        {
+            SetConnectionState(ConnectionTestState.Idle);
+        }
+    }
+
+    // ------------------------------------------------------------------ glossary
+
+    [RelayCommand]
+    private async Task AddGlossaryEntryAsync()
+    {
+        string source = NewGlossarySource.Trim();
+        string target = NewGlossaryTarget.Trim();
+        GlossaryProblem problem = TranslationInputRules.ValidateGlossary(source, target, _persisted.Glossary);
+        GlossaryError = DescribeGlossaryProblem(problem);
+        if (problem != GlossaryProblem.None)
+        {
+            return;
+        }
+
+        bool ok = await WriteAsync(s =>
+        {
+            List<GlossaryEntry> list = s.Translation.Glossary;
+            if (TranslationInputRules.ValidateGlossary(source, target, list) == GlossaryProblem.None)
+            {
+                list.Add(new GlossaryEntry { Source = source, Target = target });
+            }
+        }).ConfigureAwait(false);
+
+        if (ok)
+        {
+            RunOnUi(() =>
+            {
+                NewGlossarySource = string.Empty;
+                NewGlossaryTarget = string.Empty;
+            });
+        }
+    }
+
+    [RelayCommand]
+    private void BeginEditGlossary(GlossaryRowViewModel? row)
+    {
+        if (row is null)
+        {
+            return;
+        }
+
+        row.EditSource = row.Source;
+        row.EditTarget = row.Target;
+        row.EditError = string.Empty;
+        row.IsEditing = true;
+        _editingSources.Add(row.Source);
+    }
+
+    [RelayCommand]
+    private void CancelGlossaryEdit(GlossaryRowViewModel? row)
+    {
+        if (row is null)
+        {
+            return;
+        }
+
+        _editingSources.Remove(row.Source);
+        row.IsEditing = false;
+        row.EditSource = row.Source;
+        row.EditTarget = row.Target;
+        row.EditError = string.Empty;
+    }
+
+    [RelayCommand]
+    private async Task SaveGlossaryEditAsync(GlossaryRowViewModel? row)
+    {
+        if (row is null)
+        {
+            return;
+        }
+
+        string original = row.Source;
+        string source = row.EditSource.Trim();
+        string target = row.EditTarget.Trim();
+        GlossaryProblem problem = TranslationInputRules.ValidateGlossary(source, target, _persisted.Glossary, original);
+        row.EditError = DescribeGlossaryProblem(problem);
+        if (problem != GlossaryProblem.None)
+        {
+            return;
+        }
+
+        _editingSources.Remove(original);
+        bool ok = await WriteAsync(s =>
+        {
+            GlossaryEntry? entry = s.Translation.Glossary.Find(e => string.Equals(e.Source, original, StringComparison.Ordinal));
+            if (entry is not null
+                && TranslationInputRules.ValidateGlossary(source, target, s.Translation.Glossary, original) == GlossaryProblem.None)
+            {
+                entry.Source = source;
+                entry.Target = target;
+            }
+        }).ConfigureAwait(false);
+
+        RunOnUi(() =>
+        {
+            if (!ok)
+            {
+                _editingSources.Add(original);
+                return;
+            }
+
+            row.IsEditing = false;
+            foreach (GlossaryRowViewModel candidate in GlossaryEntries)
+            {
+                if (string.Equals(candidate.Source, source, StringComparison.Ordinal) && !_editingSources.Contains(source))
+                {
+                    candidate.IsEditing = false;
+                }
+            }
+        });
+    }
+
+    [RelayCommand]
+    private async Task RemoveGlossaryEntryAsync(GlossaryRowViewModel? row)
+    {
+        if (row is null)
+        {
+            return;
+        }
+
+        string source = row.Source;
+        _editingSources.Remove(source);
+        await WriteAsync(s => s.Translation.Glossary.RemoveAll(e => string.Equals(e.Source, source, StringComparison.Ordinal)))
+            .ConfigureAwait(false);
+    }
+
+    private string DescribeGlossaryProblem(GlossaryProblem problem) => problem switch
+    {
+        GlossaryProblem.Required => _localizer[Area, "Glossary_ErrorRequired"],
+        GlossaryProblem.TooLong => _localizer.Format(Area, "Glossary_ErrorTooLong", TranslationInputRules.MaxGlossaryTermChars),
+        GlossaryProblem.Duplicate => _localizer[Area, "Glossary_ErrorDuplicate"],
+        GlossaryProblem.Full => _localizer.Format(Area, "Glossary_ErrorFull", TranslationInputRules.MaxGlossaryEntries),
+        _ => string.Empty,
+    };
+
+    private void RebuildGlossaryRows()
+    {
+        var previous = GlossaryEntries.ToDictionary(r => r.Source, StringComparer.Ordinal);
+        GlossaryEntries.Clear();
+        foreach (GlossaryEntry entry in _persisted.Glossary)
+        {
+            var row = new GlossaryRowViewModel(entry.Source, entry.Target ?? string.Empty);
+            if (_editingSources.Contains(entry.Source) && previous.TryGetValue(entry.Source, out GlossaryRowViewModel? old) && old.IsEditing)
+            {
+                row.EditSource = old.EditSource;
+                row.EditTarget = old.EditTarget;
+                row.IsEditing = true;
+            }
+
+            GlossaryEntries.Add(row);
+        }
+
+        _editingSources.IntersectWith(_persisted.Glossary.Select(e => e.Source));
+        IsGlossaryEmpty = GlossaryEntries.Count == 0;
+        GlossaryCountText = _localizer.Format(Area, "Glossary_Count", GlossaryEntries.Count, TranslationInputRules.MaxGlossaryEntries);
+    }
+
+    // ------------------------------------------------------------------ languages
+
+    partial void OnSelectedSourceCodeChanged(string value)
+    {
+        if (_suppressWrites)
+        {
+            return;
+        }
+
+        LanguageInfo? language = LanguageCatalog.FindByCode(value);
+        if (language is null || !LanguageCatalog.SourceLanguages.Contains(language))
+        {
+            RevertLanguageSelection();
+            return;
+        }
+
+        string code = language.Code;
+        RefreshSameLanguage();
+        PendingWrite = WriteAsync(s => s.Languages.Source = code);
+    }
+
+    partial void OnSelectedTargetCodeChanged(string value)
+    {
+        if (_suppressWrites)
+        {
+            return;
+        }
+
+        LanguageInfo? language = LanguageCatalog.FindByCode(value);
+        if (language is null || !LanguageCatalog.TargetLanguages.Contains(language))
+        {
+            RevertLanguageSelection();
+            return;
+        }
+
+        string code = language.Code;
+        RefreshSameLanguage();
+        PendingWrite = WriteAsync(s => s.Languages.Target = code);
+    }
+
+    private void RevertLanguageSelection()
+    {
+        _suppressWrites = true;
+        try
+        {
+            SelectedSourceCode = _persistedSource;
+            SelectedTargetCode = _persistedTarget;
+        }
+        finally
+        {
+            _suppressWrites = false;
+        }
+
+        RefreshSameLanguage();
+    }
+
+    private void RefreshSameLanguage() =>
+        IsSameLanguage = !string.Equals(SelectedSourceCode, LanguageSettings.AutoDetect, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(SelectedSourceCode, SelectedTargetCode, StringComparison.OrdinalIgnoreCase);
+
+    private void RefreshLanguageLabels()
+    {
+        foreach (LanguageOptionViewModel option in SourceLanguages.Concat(TargetLanguages))
+        {
+            option.Label = LanguageCatalog.FindByCode(option.Code)?.GetDisplayName(_localizer) ?? option.Code;
+        }
+    }
+
+    // ------------------------------------------------------------------ settings snapshots and plumbing
+
+    private void OnLocalizerCultureChanged(object? sender, CultureChangedEventArgs e) => ApplyCultureChanged(e);
+
+    private void OnControllerSettingsChanged(SettingsSnapshot snapshot)
+    {
+        if (!TryClaimSnapshot(snapshot.Version))
+        {
+            return;
+        }
+
+        RunOnUi(() =>
+        {
+            lock (_gate)
+            {
+                if (_disposed || snapshot.Version < _appliedSettingsVersion)
+                {
+                    return;
+                }
+            }
+
+            ApplySnapshot(snapshot.Settings);
+        });
+    }
+
+    private bool TryClaimSnapshot(long version)
+    {
+        lock (_gate)
+        {
+            if (_disposed || version <= _appliedSettingsVersion)
+            {
+                return false;
+            }
+
+            _appliedSettingsVersion = version;
+            return true;
+        }
+    }
+
+    private void ApplySnapshot(AppSettings settings)
+    {
+        bool formWasClean = !HasUnsavedEndpointChanges;
+        TranslationSettings translation = settings.Translation;
+        _persisted = new TranslationSettings
+        {
+            Provider = translation.Provider,
+            ModelId = translation.ModelId,
+            ConsentGiven = translation.ConsentGiven,
+            Endpoint = new TranslationEndpoint
+            {
+                BaseUrl = translation.Endpoint?.BaseUrl ?? string.Empty,
+                Model = translation.Endpoint?.Model ?? string.Empty,
+            },
+            Glossary = (translation.Glossary ?? []).Select(e => new GlossaryEntry { Source = e.Source, Target = e.Target }).ToList(),
+        };
+        _persistedSource = settings.Languages.Source;
+        _persistedTarget = settings.Languages.Target;
+
+        _suppressWrites = true;
+        try
+        {
+            SelectedSourceCode = _persistedSource;
+            SelectedTargetCode = _persistedTarget;
+            if (formWasClean)
+            {
+                EndpointUrl = _persisted.Endpoint.BaseUrl;
+                EndpointModel = _persisted.Endpoint.Model;
+            }
+        }
+        finally
+        {
+            _suppressWrites = false;
+        }
+
+        RefreshSameLanguage();
+        RefreshUnsaved();
+        if (_persisted.Provider == TranslationProvider.OpenAiCompatible)
+        {
+            _remoteSelectionPending = false;
+            SetProviderSelection(remote: true);
+        }
+        else
+        {
+            // Keep a remote choice the user is still filling in; otherwise mirror the saved provider.
+            SetProviderSelection(remote: _remoteSelectionPending);
+        }
+
+        RebuildGlossaryRows();
+        RefreshDerivedText();
+    }
+
+    private void RefreshDerivedText()
+    {
+        IsRemoteIndicatorVisible = RemoteEndpointPolicy.IsNonLoopbackRemoteActive(_persisted);
+        RemoteIndicatorText = IsRemoteIndicatorVisible
+            ? _localizer.Format(Area, "Remote_Indicator", TranslationInputRules.HostOf(_persisted.Endpoint.BaseUrl))
+            : string.Empty;
+        EndpointHint = TranslationInputRules.IsPlainHttpBeyondThisNetwork(EndpointUrl) ? _localizer[Area, "Endpoint_HttpNote"] : string.Empty;
+        GlossaryCountText = _localizer.Format(Area, "Glossary_Count", GlossaryEntries.Count, TranslationInputRules.MaxGlossaryEntries);
+        if (_pendingConsent is { } pending)
+        {
+            ConsentTitle = _localizer.Format(Area, "Consent_Title", TranslationInputRules.HostOf(pending.BaseUrl));
+        }
+    }
+
+    private async Task<bool> WriteAsync(Action<AppSettings> edit)
+    {
+        if (_disposed)
+        {
+            return false;
+        }
+
+        try
+        {
+            await _controller.UpdateSettingsAsync(edit).ConfigureAwait(false);
+            RunOnUi(() => SaveErrorText = string.Empty);
+            return true;
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            RunOnUi(() => SaveErrorText = _localizer[Area, "Save_Failed"]);
+            return false;
+        }
+    }
+
+    private void RunOnUi(Action action)
+    {
+        if (_dispatcher.CheckAccess())
+        {
+            action();
+        }
+        else
+        {
+            _dispatcher.InvokeAsync(action);
+        }
+    }
+}

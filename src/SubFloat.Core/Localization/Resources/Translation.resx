@@ -1,0 +1,219 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="Nav_Title" xml:space="preserve">
+    <value>Translation</value>
+  </data>
+  <data name="Page_Heading" xml:space="preserve">
+    <value>Translation</value>
+  </data>
+  <data name="Page_Description" xml:space="preserve">
+    <value>Choose the languages and how captions are translated.</value>
+  </data>
+  <data name="Languages_Heading" xml:space="preserve">
+    <value>Languages</value>
+  </data>
+  <data name="Languages_Source" xml:space="preserve">
+    <value>Spoken language</value>
+  </data>
+  <data name="Languages_Target" xml:space="preserve">
+    <value>Translate into</value>
+  </data>
+  <data name="Languages_SameNote" xml:space="preserve">
+    <value>Both languages are the same, so captions show the original line only.</value>
+  </data>
+  <data name="Provider_Heading" xml:space="preserve">
+    <value>Translator</value>
+  </data>
+  <data name="Provider_Local" xml:space="preserve">
+    <value>On this PC</value>
+  </data>
+  <data name="Provider_LocalDescription" xml:space="preserve">
+    <value>Free and works offline. Nothing leaves this device.</value>
+  </data>
+  <data name="Provider_Remote" xml:space="preserve">
+    <value>OpenAI-compatible API</value>
+  </data>
+  <data name="Provider_RemoteDescription" xml:space="preserve">
+    <value>Use your own server or key. Caption text is sent to the address you enter.</value>
+  </data>
+  <data name="Endpoint_Url" xml:space="preserve">
+    <value>Server address</value>
+  </data>
+  <data name="Endpoint_UrlExample" xml:space="preserve">
+    <value>For example https://api.example.com/v1, or http://localhost:11434/v1 for a server on this PC.</value>
+  </data>
+  <data name="Endpoint_Model" xml:space="preserve">
+    <value>Model name</value>
+  </data>
+  <data name="Endpoint_ModelExample" xml:space="preserve">
+    <value>The exact name your server expects.</value>
+  </data>
+  <data name="Endpoint_Save" xml:space="preserve">
+    <value>Save and use</value>
+  </data>
+  <data name="Endpoint_ErrorRequired" xml:space="preserve">
+    <value>Enter a server address.</value>
+  </data>
+  <data name="Endpoint_ErrorInvalid" xml:space="preserve">
+    <value>Use an http or https address without a user name, ? or #.</value>
+  </data>
+  <data name="Endpoint_ErrorModel" xml:space="preserve">
+    <value>Enter the model name your server expects.</value>
+  </data>
+  <data name="Endpoint_HttpNote" xml:space="preserve">
+    <value>Plain http works only for this PC or your local network. Use https for other addresses.</value>
+  </data>
+  <data name="Endpoint_Saved" xml:space="preserve">
+    <value>Saved. Captions now use this server.</value>
+  </data>
+  <data name="Endpoint_NotSavedConsent" xml:space="preserve">
+    <value>Not saved. Nothing was sent.</value>
+  </data>
+  <data name="Endpoint_Unsaved" xml:space="preserve">
+    <value>You have changes that are not saved yet.</value>
+  </data>
+  <data name="Save_Failed" xml:space="preserve">
+    <value>Could not save the setting. Try again.</value>
+  </data>
+  <data name="Key_Label" xml:space="preserve">
+    <value>API key</value>
+  </data>
+  <data name="Key_StatusSaved" xml:space="preserve">
+    <value>Saved on this PC, encrypted for your Windows account.</value>
+  </data>
+  <data name="Key_StatusNotSet" xml:space="preserve">
+    <value>Not set. Some servers work without a key.</value>
+  </data>
+  <data name="Key_Save" xml:space="preserve">
+    <value>Save key</value>
+  </data>
+  <data name="Key_Replace" xml:space="preserve">
+    <value>Replace key</value>
+  </data>
+  <data name="Key_Remove" xml:space="preserve">
+    <value>Remove key</value>
+  </data>
+  <data name="Key_Hint" xml:space="preserve">
+    <value>The key is never shown again after you save it.</value>
+  </data>
+  <data name="Key_ErrorEmpty" xml:space="preserve">
+    <value>Paste a key first.</value>
+  </data>
+  <data name="Key_ErrorInvalid" xml:space="preserve">
+    <value>The key contains spaces or characters that are not allowed.</value>
+  </data>
+  <data name="Key_ErrorTooLong" xml:space="preserve">
+    <value>This key is too long.</value>
+  </data>
+  <data name="Key_SaveFailed" xml:space="preserve">
+    <value>Could not save the key. Try again.</value>
+  </data>
+  <data name="Key_RemoveFailed" xml:space="preserve">
+    <value>Could not remove the key. Try again.</value>
+  </data>
+  <data name="Test_Button" xml:space="preserve">
+    <value>Test connection</value>
+  </data>
+  <data name="Test_Cancel" xml:space="preserve">
+    <value>Stop test</value>
+  </data>
+  <data name="Test_Testing" xml:space="preserve">
+    <value>Testing the connection…</value>
+  </data>
+  <data name="Test_Ok" xml:space="preserve">
+    <value>Connected. The server answered.</value>
+  </data>
+  <data name="Test_Timeout" xml:space="preserve">
+    <value>No answer within {0} seconds. Check the address and that the server is running.</value>
+  </data>
+  <data name="Test_KeyRejected" xml:space="preserve">
+    <value>The server refused the key. Check it or save a new one.</value>
+  </data>
+  <data name="Test_HttpRefused" xml:space="preserve">
+    <value>Plain http is not allowed for this address. Use https.</value>
+  </data>
+  <data name="Test_NetworkError" xml:space="preserve">
+    <value>Could not reach the server. Check the address and your network.</value>
+  </data>
+  <data name="Test_InvalidEndpoint" xml:space="preserve">
+    <value>Check the server address and model name.</value>
+  </data>
+  <data name="Test_EndpointError" xml:space="preserve">
+    <value>The server answered with an error. Check the model name or try again later.</value>
+  </data>
+  <data name="Test_Cancelled" xml:space="preserve">
+    <value>Test stopped.</value>
+  </data>
+  <data name="Remote_Indicator" xml:space="preserve">
+    <value>Text leaves this device: captions are sent to {0}.</value>
+  </data>
+  <data name="Consent_Title" xml:space="preserve">
+    <value>Send caption text to {0}?</value>
+  </data>
+  <data name="Consent_Body" xml:space="preserve">
+    <value>To translate, SubFloat sends the text of each caption to this server. Audio is never sent. A notice stays visible while this is on, and you can switch back to translation on this PC at any time.</value>
+  </data>
+  <data name="Consent_Accept" xml:space="preserve">
+    <value>Allow and use</value>
+  </data>
+  <data name="Consent_Decline" xml:space="preserve">
+    <value>Don't send</value>
+  </data>
+  <data name="Glossary_Heading" xml:space="preserve">
+    <value>Glossary</value>
+  </data>
+  <data name="Glossary_Description" xml:space="preserve">
+    <value>Names and terms that should always be translated the same way.</value>
+  </data>
+  <data name="Glossary_Source" xml:space="preserve">
+    <value>Term</value>
+  </data>
+  <data name="Glossary_Target" xml:space="preserve">
+    <value>Translation</value>
+  </data>
+  <data name="Glossary_Add" xml:space="preserve">
+    <value>Add term</value>
+  </data>
+  <data name="Glossary_Edit" xml:space="preserve">
+    <value>Edit</value>
+  </data>
+  <data name="Glossary_Save" xml:space="preserve">
+    <value>Save term</value>
+  </data>
+  <data name="Glossary_Cancel" xml:space="preserve">
+    <value>Discard changes</value>
+  </data>
+  <data name="Glossary_Remove" xml:space="preserve">
+    <value>Remove</value>
+  </data>
+  <data name="Glossary_Empty" xml:space="preserve">
+    <value>No terms yet. Add names you want translated the same way every time.</value>
+  </data>
+  <data name="Glossary_Count" xml:space="preserve">
+    <value>{0} of {1} terms</value>
+  </data>
+  <data name="Glossary_ErrorRequired" xml:space="preserve">
+    <value>Enter both the term and its translation.</value>
+  </data>
+  <data name="Glossary_ErrorTooLong" xml:space="preserve">
+    <value>Keep each term to {0} characters or fewer.</value>
+  </data>
+  <data name="Glossary_ErrorDuplicate" xml:space="preserve">
+    <value>This term is already in the glossary.</value>
+  </data>
+  <data name="Glossary_ErrorFull" xml:space="preserve">
+    <value>The glossary is full ({0} terms). Remove a term to add another.</value>
+  </data>
+</root>
