@@ -6,8 +6,9 @@ FAST_FILTER := Category!=LocalLlm&Category!=ModelBase&Category!=AudioDevice&Cate
 LINUX_FILTER := Category!=AudioDevice&Category!=Gpu
 HYGIENE ?= scripts/hygiene.sh
 BENCH_ARGS ?=
+PWSH ?= pwsh
 
-.PHONY: setup build build-win clean test test-fast test-all lint format hygiene bench
+.PHONY: setup build build-win clean test test-fast test-all lint format hygiene bench publish pack
 .DEFAULT_GOAL := build
 
 setup:
@@ -57,3 +58,10 @@ hygiene:
 
 bench:
 	dotnet run --project tools/SubFloat.Bench -c Release -- $(BENCH_ARGS)
+
+# Release packaging (SPEC 4.8): output in artifacts/. Needs PowerShell 7 (pwsh); the smoke test runs on Windows only.
+publish:
+	$(PWSH) -NoLogo -NoProfile -File ./build.ps1 -Task Publish
+
+pack:
+	$(PWSH) -NoLogo -NoProfile -File ./build.ps1 -Task Pack
