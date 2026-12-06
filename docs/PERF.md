@@ -72,7 +72,7 @@ On Windows (extra arguments are forwarded only for `-Task Bench`; use `--help` r
 | Environment | CPU model | Cores | OS / Arch | Runtime | Notes |
 |---|---|---:|---|---|---|
 | Linux VPS (KVM) | Intel Xeon Processor (Skylake, IBRS) | 4 logical (2 physical) | Ubuntu 26.04.1 LTS (X64) | .NET 10.0.15 | CPU-only; calm-host runs measured at 1-min load 1.85–4.18, 3.2–4.0 GB RAM available |
-| GitHub Actions `windows-latest` | GitHub-hosted runner (`windows-2025` image, 4 vCPU) | 4 logical | Microsoft Windows Server 2025 (`10.0.26100.0`, X64) | .NET 10 | Debug idle RAM/CPU & render-loop probe measured in run `47687617105` (see §5); Release `SubFloat.Bench` not yet measured |
+| GitHub Actions `windows-latest` | GitHub-hosted runner (`windows-2025` image, 4 vCPU) | 4 logical | Microsoft Windows Server 2025 (`10.0.26100.0`, X64) | .NET 10 | Release & Debug tray-only idle RAM/CPU and render-loop probe measured in run `47697723378` (see §5); active streaming Release `SubFloat.Bench` not yet measured |
 | Desktop Windows PC (CPU + Vulkan GPU) | *Not yet measured* | - | - | - | To be populated from manual hardware testing |
 
 ---
@@ -358,17 +358,41 @@ Command: `make bench BENCH_ARGS="--model whisper-tiny --auto-audio-ctx=false --f
 
 ---
 
-## 5. Automated CI Windows Idle RAM, CPU & Render-Loop Measurement (Debug Build)
+## 5. Automated CI Windows Tray-Only Idle RAM, CPU & Render-Loop Measurement
 
-Measured automatically on GitHub Actions `windows-latest` (`CI Windows` run `47687617105`, commit `5b43f78360568e0a6ace240291cb87bd517898aa`, `ui` job, `2026-12-06T18:51:41Z`) against `SubFloat.exe` compiled in **Debug** configuration (`Microsoft Windows NT 10.0.26100.0`, 4 logical processors). Subtitles were switched off with no speech or translation model loaded; the process settled for 3 s and was observed over a 5 s window (`ram-metrics.json`):
+Measured automatically on GitHub Actions `windows-latest` (`CI Windows` run `47697723378`, `main` commit `5bb4c2ac7cebce65b8e9c5b6c15c4ca1c064774c`, GitHub-hosted `windows-2025` runner, 4 vCPU, `Microsoft Windows NT 10.0.26100.0`, X64) in true tray-only idle (`visibleWindowCount = 0`, subtitles OFF, no speech or translation model bytes loaded):
 
-| Metric | Measured Value | CI Gate / Ceiling | Notes |
+- **Release self-contained tray-only idle** (`package` job smoke, `Test-SubFloatPackage.ps1 -Smoke`, 3 s settle, subtitles OFF, length-matched model placeholder so zero model bytes are read).
+- **Debug tray-only idle** (`ui` job, `ram-metrics.json`, 3 s settle + 5.01 s observation window, `visibleWindowCount = 0`, subtitles OFF, no model bytes loaded).
+
+| Scenario / Metric | Build | Measured Value | CI Gate / Ceiling | Notes |
+|---|---|---:|---:|---|
+| Tray-only idle Working Set (`WorkingSet`) | Release self-contained | **83.85 MB** | - | 3 s settle, subtitles OFF, no model bytes loaded |
+| Tray-only idle Private Memory (`Private`) | Release self-contained | **24.86 MB** | - | `Paged = 24.86 MB` |
+| Tray-only idle loaded modules | Release self-contained | **140** | `WpfUiLoaded = False`, `NativeAsrCt2Audio = 0` | `WpfUiLoaded = False`, `NativeAsrCt2Audio = 0` |
+| Tray-only idle Working Set (`idleWorkingSetMb`) | Debug | **84.94 MB** | `<= 160 MB` | 3 s settle + 5.01 s window, `visibleWindowCount = 0` |
+| Tray-only idle Private Memory (`idlePrivateMemoryMb`) | Debug | **25.54 MB** | - | `idlePagedMemoryMb = 25.54 MB` |
+| Startup live managed objects (`startupManagedHeapMb`) | Debug | **4.53 MB** | - | Measured via `GC.GetTotalMemory(false)` at startup (live managed objects, not committed heap) |
+| Tray-only idle CPU (`idleCpuPercent`, 5.01 s window) | Debug | **0.00%** | `<= 2.0%` | Zero polling timers while idle |
+| Tray-only idle loaded modules | Debug | **140** | `wpfUiLoaded = false`, `nativeAsrCt2AudioModules = []` | `153.21 MB` mapped virtual image size (mostly shared read-only OS/WPF/.NET framework pages, not private RAM); `wpfUiLoaded = false`, `nativeAsrCt2AudioModules = []` (`0`) |
+| Idle overlay render-loop probe (2.0 s) | Debug | `layoutUpdates = 0`, `geometryBuildDelta = 0`, `compositionRenderingSubscribers = 0` | `0` / `0` / `0` | Static bilingual caption in test overlay, reduced motion on (`DemoE2eFlaUiTests`) |
+
+### Tray-only idle module breakdown (Debug, 140 modules, `153.21 MB` mapped virtual image size)
+
+Mapped image size reflects virtual address mappings (mostly shared read-only OS, WPF, and .NET framework DLLs), not resident private RAM (~25 MB Private is app-committed memory):
+
+| Category | Module Count | Mapped Image | Representative Modules / Notes |
 |---|---:|---:|---|
-| Idle Working Set (`idleWorkingSetMb`) | **139.55 MB** | `<= 160 MB` | Debug build (untrimmed, unoptimized JIT); Release physical-hardware target is ~30–60 MB |
-| Idle Private Memory (`idlePrivateMemoryMb`) | **61.39 MB** | - | `idlePagedMemoryMb = 61.39 MB` |
-| Idle CPU (`idleCpuPercent`, 5 s window) | **0.00%** | `<= 2.0%` | Zero polling timers while idle |
-| Idle overlay render-loop probe (2.0 s) | `layoutUpdates = 0`, `geometryBuildDelta = 0`, `compositionRenderingSubscribers = 0` | `0` / `0` / `0` | Static bilingual caption snapshot over 2.0 s (`DemoE2eFlaUiTests`) |
+| `windowsOsAndOther` | 42 | 53.34 MB | `windows.storage`, `SHELL32`, `KERNELBASE`, `combase`, `icu` (OS and tray shell floor) |
+| `dotnetRuntimeAndBcl` | 75 | 49.02 MB | `System.Private.CoreLib`, `System.Private.Xml`, `coreclr`, `System.Security.Cryptography`, `clrjit`, `System.Text.Json` |
+| `wpfDirectXAndWarp` | 13 | 46.75 MB | `PresentationFramework`, `PresentationCore`, `d3d10warp`, `D3DCompiler_47` (WPF floor + headless CI software rendering) |
+| `subFloat` | 6 | 3.04 MB | `SubFloat.dll` and application assemblies |
+| `trayAndMvvm` | 4 | 1.05 MB | `H.NotifyIcon`, `Velopack` |
+| `wpfUi` | 0 | 0.00 MB | Deferred until first Settings or Setup window |
+| `nativeAsrCt2Audio` | 0 | 0.00 MB | Deferred until captions start |
 
-*Unit note: memory values reported as `MB` in `ram-metrics.json` are binary `MiB` (`bytes / 1,048,576`), consistent with `SubFloat.Bench`.*
+*Unit note: memory values reported as `MB` in `ram-metrics.json` and the Release smoke output are binary `MiB` (`bytes / 1,048,576`), consistent with `SubFloat.Bench`.*
 
-> **Scope note:** These CI Windows values verify idle CPU discipline, zero continuous WPF render loops, and bounded Debug-build working set on the hosted runner. Release-build idle/active RAM on a physical Windows desktop and Vulkan GPU decode latency have **not yet been measured** on physical hardware (tracked in [`docs/MANUAL-TEST.md`](MANUAL-TEST.md)).
+> **Methodology honesty note:** An earlier CI Debug reading (`139.55 MB` Working Set / `61.39 MB` Private Memory from run `47687617105`) had no ASR model configured, so the first-run Setup window auto-opened (loading WPF-UI and rendering a visible window). The measurements above reflect the true tray-only idle state (`visibleWindowCount = 0`) after deferring WPF-UI theme/control dictionaries, tray context menu resources, and speech-runtime construction until first use. Because the earlier reading included a visible Setup window, the `-54.6 MB` Working Set difference reflects both the measurement scenario fix and lazy-loading changes rather than code changes alone.
+
+> **Scope note:** These CI Windows values verify true tray-only idle RAM in both Release self-contained and Debug builds, `0.00%` idle CPU, zero continuous WPF render loops, and deferred loading of WPF-UI and speech/audio modules on the hosted runner (where software WARP rendering is active). Physical Windows desktop idle RAM on real GPU hardware (Release target ~30–60 MB), active streaming Release benchmarks, and Vulkan GPU decode latency have **not yet been measured** on physical hardware (tracked in [`docs/MANUAL-TEST.md`](MANUAL-TEST.md)).

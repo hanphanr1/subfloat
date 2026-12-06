@@ -33,6 +33,8 @@ First public release of SubFloat — live bilingual captions on Windows, Vietnam
   70% plate opacity, and Dark, Light, and High-Contrast themes with reduced-motion support.
 - **System tray and global hotkeys:** shape-differentiated tray status icons, tray menu, and rebindable
   global hotkeys (`Ctrl+Alt+C`, `Ctrl+Alt+L`, `Ctrl+Alt+M`, `Ctrl+Alt+P`) with conflict detection.
+- **Lazy startup loading:** WPF-UI theme and control dictionaries, tray context menu resources, and speech-runtime
+  setup are deferred until first window display, menu open, or caption start to keep tray-only idle memory low.
 - **First-run setup and model manager:** one-click Vietnamese/English switching, license acceptance gate, resumable
   HTTPS downloads with progress/ETA and SHA-256 verification, and progressive caption startup.
 - **Local history and export:** crash-safe disk-backed JSONL session storage with configurable retention (default 30

@@ -63,8 +63,8 @@ flowchart LR
 
 - **Yêu cầu hệ thống:** Windows 10 (bản dựng 19041 / phiên bản 2004 trở lên để dùng tính năng thu âm theo từng ứng dụng) hoặc Windows 11, kiến trúc x64.
 - **Tải bản phát hành:** tải gói dựng sẵn tại trang [GitHub Releases](https://github.com/hanphanr1/subfloat/releases) cho `v0.1.0`:
-  - `SubFloat-0.1.0-win-x64-Setup.exe` (~96.4 MiB / 101,057,816 byte) — bộ cài đặt cho từng người dùng, không cần quyền quản trị viên.
-  - `SubFloat-0.1.0-win-x64-Portable.zip` (~89.2 MiB / 93,547,136 byte) — gói di động giải nén là chạy.
+  - `SubFloat-0.1.0-win-x64-Setup.exe` (~96.4 MiB / 101,066,008 byte) — bộ cài đặt cho từng người dùng, không cần quyền quản trị viên.
+  - `SubFloat-0.1.0-win-x64-Portable.zip` (~89.2 MiB / 93,555,328 byte) — gói di động giải nén là chạy.
   - `SHA256SUMS.txt` — mã băm SHA-256 để đối chiếu tính toàn vẹn tệp tải về.
 - **Cảnh báo Windows SmartScreen:** bản phát hành `v0.1.0` chưa được ký số nên Windows Defender SmartScreen có thể hiển thị cảnh báo. Hãy kiểm tra mã băm SHA-256 trước khi chạy bằng PowerShell, sau đó chọn **Thông tin thêm → Vẫn chạy** (**More info → Run anyway**):
   ```powershell
@@ -136,18 +136,17 @@ Mọi phím tắt đều có thể gán lại trong **Phím tắt** (hỗ trợ 
 
 *Lưu ý mô hình mặc định:* `whisper-small-q5_1` (mặc định) chưa được đo hiệu năng bằng `SubFloat.Bench`; hãy kỳ vọng độ trễ trên CPU cao hơn so với `whisper-base`.
 
-#### 2. RAM và CPU lúc rảnh trên `CI Windows` (bản dựng Debug)
+#### 2. RAM và CPU lúc rảnh trên `CI Windows` (khay hệ thống, không mở cửa sổ)
 
-Đo tự động trên GitHub Actions `windows-latest` (`Microsoft Windows Server 2025`, build `10.0.26100`, 4 vCPU, **bản dựng Debug**, phụ đề đang tắt và không nạp mô hình, cửa sổ quan sát 5 giây sau 3 giây ổn định):
+Đo tự động trên GitHub Actions `windows-latest` (`CI Windows` lượt chạy `47697723378`, `Microsoft Windows Server 2025`, build `10.0.26100`, 4 vCPU, trạng thái rảnh chỉ nằm trên khay hệ thống với `0` cửa sổ hiển thị, phụ đề đang tắt và không nạp dữ liệu mô hình):
 
-| Chỉ số (CI Windows, bản dựng Debug) | Giá trị đo | Giới hạn CI |
-|---|---:|---:|
-| Working Set lúc rảnh (`idleWorkingSetMb`) | 139.55 MB | <= 160 MB |
-| Private Memory lúc rảnh (`idlePrivateMemoryMb`) | 61.39 MB | - |
-| CPU lúc rảnh (`idleCpuPercent`, cửa sổ 5 giây) | 0.00% | <= 2.0% |
-| Kiểm tra vòng lặp vẽ khi rảnh (2.0 giây; phụ đề song ngữ tĩnh trên lớp phủ kiểm thử, bật giảm chuyển động) | `layoutUpdates = 0`, `geometryBuildDelta = 0`, `compositionRenderingSubscribers = 0` | 0 / 0 / 0 |
+| Kịch bản (`CI Windows` `47697723378`) | Working Set | Private Memory | CPU / Kiểm tra bổ sung | Giới hạn CI |
+|---|---:|---:|---|---|
+| **Release tự đóng gói** (chỉ khay hệ thống, 3 giây ổn định) | 83.85 MB | 24.86 MB | `WpfUiLoaded = false`, `0` mô-đun ASR/dịch/âm thanh | `WpfUiLoaded = false`, `0` mô-đun ASR/dịch/âm thanh |
+| **Debug** (chỉ khay hệ thống, 3 giây ổn định + cửa sổ 5 giây) | 84.94 MB | 25.54 MB | `0.00%` CPU, `WpfUiLoaded = false`, `0` mô-đun ASR/dịch/âm thanh | `<= 160 MB` WS, `<= 2.0%` CPU |
+| Kiểm tra vòng lặp vẽ khi rảnh (2.0 giây; phụ đề song ngữ tĩnh trên lớp phủ kiểm thử, bật giảm chuyển động) | - | - | `layoutUpdates = 0`, `geometryBuildDelta = 0`, `compositionRenderingSubscribers = 0` | `0 / 0 / 0` |
 
-> **Lưu ý trung thực:** Các số liệu Windows trên được đo từ **bản dựng Debug** trên máy chủ CI tự động (mục tiêu bản dựng Release trên máy Windows vật lý là ~30–60 MB Working Set khi rảnh). Hiệu năng bản dựng Release trên máy tính Windows vật lý và độ trễ GPU Vulkan **chưa được đo trên phần cứng thực tế**. Phương pháp đo, cấu hình phần cứng và toàn bộ nhật ký gốc nằm trong [docs/PERF.md](docs/PERF.md).
+> **Lưu ý trung thực:** Các giá trị `MB` ở trên là `MiB` nhị phân (`byte / 1,048,576`). Khoảng ~25 MB Private Memory là bộ nhớ do chính ứng dụng cấp phát; phần Working Set còn lại chủ yếu là các trang dùng chung của hệ điều hành Windows, WPF và .NET (trên máy chủ CI không có GPU còn nạp thêm trình dựng phần mềm WARP). Số đo trên máy tính Windows vật lý (GPU thực không dùng WARP; mục tiêu rảnh Release là ~30–60 MB), kiểm chuẩn luồng trực tiếp bản Release và độ trễ GPU Vulkan **chưa được đo trên phần cứng thực tế** (theo dõi tại [docs/MANUAL-TEST.md](docs/MANUAL-TEST.md)). Phương pháp đo, cấu hình phần cứng, phân rã mô-đun và nhật ký gốc nằm trong [docs/PERF.md](docs/PERF.md).
 
 ### Quyền riêng tư và bảo mật
 
@@ -217,7 +216,7 @@ SubFloat is a Windows tray application that listens to any audio playing on your
 - **Vietnamese-first bilingual caption overlay:** always on top, click-through lock mode without focus theft, drag/resize/8 px magnetic snap, per-monitor placement (Per-Monitor-V2 DPI), **Dual** / **Source-only** / **Translation-only** modes, bundled **Be Vietnam Pro** font with full Vietnamese tone-mark coverage and CJK fallback, and text outline forced on whenever plate opacity is below 70%.
 - **Offline speech recognition:** `whisper.cpp` via `Whisper.net` with continuous streaming coverage, automatic model downgrade when CPU decode falls behind real time, and optional experimental Vulkan GPU acceleration with automatic CPU fallback.
 - **RAM-light offline neural translation:** Helsinki-NLP Opus-MT models via CTranslate2 (`int8`) with repetition/degeneration guards; models load on demand when captions start and release memory when stopped.
-- **Optional OpenAI-compatible remote translation:** disabled by default; supports local or remote OpenAI-compatible endpoints, requires explicit one-time consent for non-loopback hosts, shows a persistent remote indicator while active, and encrypts API keys with Windows DPAPI.
+- **Optional OpenAI-compatible remote translation:** disabled by default; supports local or remote OpenAI-compatible endpoints, requires explicit one-time consent for non-loopback hosts (LAN included), shows a persistent remote indicator while active, and encrypts API keys with Windows DPAPI.
 - **Everyday controls:** Dark, Light, and High-Contrast themes, shape-differentiated tray status icons, customizable global hotkeys, and searchable local transcript history with `.txt`, `.srt`, and `.vtt` export.
 
 ### Real screenshots
@@ -255,8 +254,8 @@ flowchart LR
 
 - **System requirements:** Windows 10 (build 19041 / version 2004 or newer for per-application capture) or Windows 11, x64.
 - **Download packages:** pre-built packages are published on [GitHub Releases](https://github.com/hanphanr1/subfloat/releases) for `v0.1.0`:
-  - `SubFloat-0.1.0-win-x64-Setup.exe` (~96.4 MiB / 101,057,816 bytes) — per-user installer, no administrator rights required.
-  - `SubFloat-0.1.0-win-x64-Portable.zip` (~89.2 MiB / 93,547,136 bytes) — extract-and-run portable archive.
+  - `SubFloat-0.1.0-win-x64-Setup.exe` (~96.4 MiB / 101,066,008 bytes) — per-user installer, no administrator rights required.
+  - `SubFloat-0.1.0-win-x64-Portable.zip` (~89.2 MiB / 93,555,328 bytes) — extract-and-run portable archive.
   - `SHA256SUMS.txt` — SHA-256 checksums for verifying downloaded packages.
 - **Windows SmartScreen:** `v0.1.0` binaries are not code-signed, so Windows Defender SmartScreen may display a warning. Verify the SHA-256 hash in PowerShell first, then select **More info -> Run anyway**:
   ```powershell
@@ -328,18 +327,17 @@ Measured with `SubFloat.Bench` on a Linux KVM VPS (Intel Xeon Skylake, 4 logical
 
 *Default model note:* `whisper-small-q5_1` (default) has not been benchmarked yet; expect higher latency than `whisper-base` on CPU.
 
-#### 2. Idle RAM and CPU on `CI Windows` (Debug build)
+#### 2. Idle RAM and CPU on `CI Windows` (tray-only, no visible windows)
 
-Measured automatically on GitHub Actions `windows-latest` (`Microsoft Windows Server 2025`, build `10.0.26100`, 4 vCPU, **Debug build**, subtitles off with no model loaded, 5 s observation window after 3 s settle):
+Measured automatically on GitHub Actions `windows-latest` (`CI Windows` run `47697723378`, `Microsoft Windows Server 2025`, build `10.0.26100`, 4 vCPU, true tray-only idle with `0` visible windows, subtitles off, and no model bytes loaded):
 
-| Metric (CI Windows, Debug build) | Measured value | CI ceiling |
-|---|---:|---:|
-| Idle working set (`idleWorkingSetMb`) | 139.55 MB | <= 160 MB |
-| Idle private memory (`idlePrivateMemoryMb`) | 61.39 MB | - |
-| Idle CPU (`idleCpuPercent`, 5 s window) | 0.00% | <= 2.0% |
-| Idle render-loop probe (2.0 s; static bilingual caption in test overlay, reduced motion on) | `layoutUpdates = 0`, `geometryBuildDelta = 0`, `compositionRenderingSubscribers = 0` | 0 / 0 / 0 |
+| Scenario (`CI Windows` `47697723378`) | Working Set | Private Memory | CPU / Additional checks | CI gate |
+|---|---:|---:|---|---|
+| **Release self-contained** (tray-only, 3 s settle) | 83.85 MB | 24.86 MB | `WpfUiLoaded = false`, `0` ASR/translation/audio modules | `WpfUiLoaded = false`, `0` ASR/translation/audio modules |
+| **Debug** (tray-only, 3 s settle + 5 s window) | 84.94 MB | 25.54 MB | `0.00%` CPU, `WpfUiLoaded = false`, `0` ASR/translation/audio modules | `<= 160 MB` WS, `<= 2.0%` CPU |
+| Idle render-loop probe (2.0 s; static bilingual caption in test overlay, reduced motion on) | - | - | `layoutUpdates = 0`, `geometryBuildDelta = 0`, `compositionRenderingSubscribers = 0` | `0 / 0 / 0` |
 
-> **Measurement honesty note:** The Windows figures above come from an automated CI **Debug** build (Release idle working-set target on physical Windows hardware is ~30–60 MB). Physical Windows desktop Release benchmarks and Vulkan GPU latency **have not yet been measured on real hardware**. Full methodology, hardware specs, and verbatim benchmark outputs are recorded in [docs/PERF.md](docs/PERF.md).
+> **Measurement honesty note:** `MB` values above are binary `MiB` (`bytes / 1,048,576`). Roughly ~25 MB of Private Memory is app-committed memory; the remaining Working Set is mostly shared Windows, WPF, and .NET framework pages (plus WARP software rendering on headless CI runners). Physical Windows desktop idle RAM (real GPU without WARP software rendering; Release target ~30–60 MB), active streaming Release benchmarks, and Vulkan GPU latency **have not yet been measured on real hardware** (tracked in [docs/MANUAL-TEST.md](docs/MANUAL-TEST.md)). Full methodology, hardware specs, module breakdown, and verbatim benchmark outputs are recorded in [docs/PERF.md](docs/PERF.md).
 
 ### Privacy and security
 
