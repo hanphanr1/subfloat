@@ -534,7 +534,7 @@ public sealed class TrayController : IDisposable
                 return refreshTask;
             }
 
-            refreshTask = RunCoalescedRefreshLoopAsync();
+            refreshTask = Task.Run(RunCoalescedRefreshLoopAsync);
             return refreshTask;
         }
     }
@@ -933,7 +933,7 @@ public sealed class TrayController : IDisposable
     private string GetRegisteredGestureTextLocked(HotkeyAction action)
     {
         HotkeyRegistrationEntry entry = hotkeys.GetEntry(action);
-        if (entry.IsRegistered)
+        if (entry.Status == HotkeyRegistrationStatus.Registered)
         {
             return entry.DisplayGesture;
         }

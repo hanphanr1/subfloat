@@ -329,6 +329,58 @@ public sealed class TrayMenuControllerTests
     }
 
     [Fact]
+    public async Task Synchronous_settings_source_does_not_wedge_subsequent_refreshes()
+    {
+        var commands = new ScriptedTrayCommandTarget();
+        using var tray = new TrayController(
+            new Localizer(),
+            commands,
+            new FakeAppShell(),
+            new TrayNavigationService(),
+            new StaticProcessCaptureAvailability(supported: true));
+
+        await tray.RefreshSettingsAsync(TestContext.Current.CancellationToken).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.False(tray.IsRemoteEndpointActive);
+
+        commands.Settings.Translation.Provider = TranslationProvider.OpenAiCompatible;
+        commands.Settings.Translation.ConsentGiven = true;
+        commands.Settings.Translation.Endpoint.BaseUrl = "https://api.example.com/v1";
+
+        await tray.RefreshSettingsAsync(TestContext.Current.CancellationToken).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.True(tray.IsRemoteEndpointActive);
+    }
+
+    [Fact]
+    public void Throwing_navigation_handler_does_not_escape_left_click_and_notifies_remaining_handlers()
+    {
+        var nav = new TrayNavigationService();
+        using var tray = new TrayController(
+            new Localizer(),
+            new RecordingTrayCommandTarget(),
+            new FakeAppShell(),
+            nav,
+            new StaticProcessCaptureAvailability(supported: true));
+
+        using IDisposable failing = nav.RegisterHandler(
+            _ => throw new InvalidOperationException("window creation failed"),
+            TrayNavigationTarget.MainWindow);
+
+        bool handledOnlyFailing = true;
+        Exception? ex1 = Record.Exception(() => handledOnlyFailing = tray.HandleLeftClick());
+        Assert.Null(ex1);
+        Assert.False(handledOnlyFailing);
+
+        List<TrayNavigationTarget> healthyHits = [];
+        using IDisposable healthy = nav.RegisterHandler(healthyHits.Add, TrayNavigationTarget.MainWindow);
+
+        bool handledWithSecond = false;
+        Exception? ex2 = Record.Exception(() => handledWithSecond = tray.HandleLeftClick());
+        Assert.Null(ex2);
+        Assert.True(handledWithSecond);
+        Assert.Equal([TrayNavigationTarget.MainWindow], healthyHits);
+    }
+
+    [Fact]
     public async Task Application_audio_capture_is_hidden_when_unsupported_and_navigates_when_no_process_selected()
     {
         var localizer = new Localizer();
@@ -704,6 +756,8 @@ public sealed class TrayMenuControllerTests
 
     private sealed class ScriptedTrayCommandTarget : ITrayCommandTarget
     {
+        public AppSettings Settings { get; } = new();
+
         public bool FailAllSelections { get; set; }
 
         public Task? NextSelectionGate { get; set; }
@@ -726,7 +780,7 @@ public sealed class TrayMenuControllerTests
 
         public Task SetTargetLanguageAsync(string languageCode) => RunSelection();
 
-        public Task<AppSettings> GetSettingsAsync() => Task.FromResult(new AppSettings());
+        public Task<AppSettings> GetSettingsAsync() => Task.FromResult(Settings);
 
         private Task RunSelection() =>
             FailAllSelections

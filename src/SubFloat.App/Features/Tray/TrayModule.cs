@@ -25,7 +25,8 @@ internal sealed class TrayModule : IFeatureModule
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(context);
 
-        services.AddSingleton<ITrayNavigationService, TrayNavigationService>();
+        services.AddSingleton<ITrayNavigationService>(sp => new TrayNavigationService(
+            sp.GetService<ILogger<TrayNavigationService>>()));
         services.AddSingleton<IProcessCaptureAvailability, WindowsProcessCaptureAvailability>();
         services.AddSingleton<ITaskbarThemeSource, WindowsTaskbarThemeSource>();
         services.AddSingleton<ITrayCommandTarget>(sp => new AppControllerTrayCommandTarget(

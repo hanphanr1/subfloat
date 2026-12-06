@@ -129,8 +129,9 @@ internal sealed class TrayHostService : IHostedService, IDisposable
 
         Style? contextMenuStyle = menuResources["SubFloat.TrayContextMenu"] as Style;
         menuItemStyle = menuResources["SubFloat.TrayMenuItem"] as Style;
-        separatorStyle = menuResources["SubFloat.Separator"] as Style
-            ?? hostResources?["SubFloat.Separator"] as Style;
+        separatorStyle = Application.Current?.TryFindResource("SubFloat.Separator") as Style
+            ?? hostResources?["SubFloat.Separator"] as Style
+            ?? menuResources["SubFloat.Separator"] as Style;
 
         contextMenu = new ContextMenu
         {

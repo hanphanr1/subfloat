@@ -1,3 +1,6 @@
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
 namespace SubFloat.App.Features.Tray;
 
 /// <summary>Navigation targets requested from the system tray (left-click, menu items, or conflict fix).</summary>
@@ -35,14 +38,19 @@ public interface ITrayNavigationService
     /// </summary>
     IDisposable RegisterHandler(Action<TrayNavigationTarget> handler, params TrayNavigationTarget[] targets);
 
-    /// <summary>Requests navigation to <paramref name="target"/>. Returns <see langword="true"/> if at least one handler ran.</summary>
+    /// <summary>
+    /// Requests navigation to <paramref name="target"/>. Handler exceptions are caught and logged so one failing
+    /// listener cannot crash the UI thread or skip other listeners. Returns <see langword="true"/> if at least one
+    /// handler succeeded.
+    /// </summary>
     bool RequestNavigation(TrayNavigationTarget target);
 }
 
-public sealed class TrayNavigationService : ITrayNavigationService
+public sealed class TrayNavigationService(ILogger<TrayNavigationService>? logger = null) : ITrayNavigationService
 {
     private static readonly TrayNavigationTarget[] AllTargets = Enum.GetValues<TrayNavigationTarget>();
 
+    private readonly ILogger logger = logger ?? NullLogger<TrayNavigationService>.Instance;
     private readonly Lock gate = new();
     private readonly List<Action<TrayNavigationTarget>> genericHandlers = [];
     private readonly Dictionary<TrayNavigationTarget, List<Action<TrayNavigationTarget>>> targetedHandlers = [];
@@ -153,12 +161,21 @@ public sealed class TrayNavigationService : ITrayNavigationService
             }
         }
 
+        bool anySucceeded = false;
         for (int i = 0; i < snapshot.Length; i++)
         {
-            snapshot[i](target);
+            try
+            {
+                snapshot[i](target);
+                anySucceeded = true;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Tray navigation handler failed for {Target}.", target);
+            }
         }
 
-        return true;
+        return anySucceeded;
     }
 
     private void Unregister(Action<TrayNavigationTarget> handler, TrayNavigationTarget[] targets)
@@ -182,7 +199,17 @@ public sealed class TrayNavigationService : ITrayNavigationService
         }
     }
 
-    private void NotifyAvailabilityChanged() => AvailabilityChanged?.Invoke(this, EventArgs.Empty);
+    private void NotifyAvailabilityChanged()
+    {
+        try
+        {
+            AvailabilityChanged?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Tray navigation availability subscriber failed.");
+        }
+    }
 
     private sealed class Registration(
         TrayNavigationService owner,
