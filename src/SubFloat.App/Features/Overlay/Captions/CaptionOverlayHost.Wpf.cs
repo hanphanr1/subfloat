@@ -93,15 +93,19 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        // Started off a UI thread (a headless host), there is nothing to draw on: stay inert.
+        Thread thread = Thread.CurrentThread;
+        Dispatcher? dispatcher = Dispatcher.FromThread(thread)
+            ?? (thread.GetApartmentState() == ApartmentState.STA ? Dispatcher.CurrentDispatcher : null);
         lock (_gate)
         {
-            if (_started)
+            if (_started || _stopped || dispatcher is null)
             {
                 return Task.CompletedTask;
             }
 
             _started = true;
-            _dispatcher = Dispatcher.CurrentDispatcher;
+            _dispatcher = dispatcher;
         }
 
         _controller.StateChanged += OnStateChanged;
