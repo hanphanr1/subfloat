@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - '.config/dotnet-tools.json'
       - '.editorconfig'
       - '.gitattributes'
       - '.github/workflows/ci-windows.yml'
@@ -18,6 +19,7 @@ on:
       - 'tests/SubFloat.App.Tests/**'
       - 'tests/SubFloat.Engines.Tests/**'
       - 'tests/fixtures/**'
+      - 'THIRD_PARTY_NOTICES.md'
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -354,3 +356,51 @@ jobs:
         with:
           name: windows-test-results
           path: tests/**/TestResults/*.trx
+
+  package:
+    # Release files (SPEC 4.8, AC19): Setup.exe + portable zip + SHA256SUMS.txt, checked and smoke-tested.
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          global-json-file: global.json
+
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-package-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Packages.props', '**/*.csproj', '.config/dotnet-tools.json') }}
+          restore-keys: nuget-package-${{ runner.os }}-
+
+      # Publish, vpk pack, rename, checksums, package check and the unzipped portable --self-test smoke.
+      - name: Pack
+        run: ./build.ps1 -Task Pack
+
+      - name: List portable zip
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zipPath = Get-ChildItem artifacts/release -Filter '*-Portable.zip' | Select-Object -First 1 -ExpandProperty FullName
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $zip.Entries | Sort-Object FullName | ForEach-Object { '{0,12}  {1}' -f $_.Length, $_.FullName }
+          }
+          finally {
+            $zip.Dispose()
+          }
+
+      - name: Upload release files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: subfloat-win-x64-release
+          path: artifacts/release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
