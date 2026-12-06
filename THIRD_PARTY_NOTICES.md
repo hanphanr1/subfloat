@@ -12,19 +12,11 @@ Direct and transitive packages resolved across `src/SubFloat.App`, `src/SubFloat
 
 | Package | Version | Licence | Copyright / Authors | Source |
 |---|---|---|---|---|
-| `CommunityToolkit.HighPerformance` | 8.4.2 | MIT | Copyright (c) .NET Foundation and Contributors | https://github.com/CommunityToolkit/dotnet |
 | `CommunityToolkit.Mvvm` | 8.4.2 | MIT | Copyright (c) .NET Foundation and Contributors | https://github.com/CommunityToolkit/dotnet |
 | `H.GeneratedIcons.System.Drawing` | 2.4.1 | MIT | Copyright (c) havendv | https://github.com/HavenDV/H.NotifyIcon |
 | `H.NotifyIcon` | 2.4.1 | MIT | Copyright (c) havendv | https://github.com/HavenDV/H.NotifyIcon |
 | `H.NotifyIcon.Wpf` | 2.4.1 | MIT | Copyright (c) havendv | https://github.com/HavenDV/H.NotifyIcon |
-| `LLamaSharp` | 0.30.0 | MIT | Copyright (c) SciSharp STACK and Contributors | https://github.com/SciSharp/LLamaSharp |
-| `LLamaSharp.Backend.Cpu` | 0.30.0 | MIT | Copyright (c) 2023 The llama.cpp Authors | https://github.com/SciSharp/LLamaSharp |
-| `LLamaSharp.Backend.Vulkan` | 0.30.0 | MIT | Copyright (c) 2023 The llama.cpp Authors | https://github.com/SciSharp/LLamaSharp |
-| `LLamaSharp.Backend.Vulkan.Linux` | 0.30.0 | MIT | Copyright (c) 2023 The llama.cpp Authors | https://github.com/SciSharp/LLamaSharp |
-| `LLamaSharp.Backend.Vulkan.Windows` | 0.30.0 | MIT | Copyright (c) 2023 The llama.cpp Authors | https://github.com/SciSharp/LLamaSharp |
-| `Microsoft.Bcl.AsyncInterfaces` | 10.0.13 | MIT | Copyright (c) Microsoft Corporation | https://dot.net/ |
-| `Microsoft.Bcl.Memory` | 10.0.13 | MIT | Copyright (c) Microsoft Corporation | https://dot.net/ |
-| `Microsoft.Extensions.AI.Abstractions` | 10.11.0 | MIT | Copyright (c) Microsoft Corporation | https://dot.net/ |
+| `Microsoft.Extensions.AI.Abstractions` | 10.2.0 | MIT | Copyright (c) Microsoft Corporation | https://dot.net/ |
 | `Microsoft.Extensions.Configuration` | 10.0.15 | MIT | Copyright (c) Microsoft Corporation | https://dot.net/ |
 | `Microsoft.Extensions.Configuration.Abstractions` | 10.0.15 | MIT | Copyright (c) Microsoft Corporation | https://dot.net/ |
 | `Microsoft.Extensions.Configuration.Binder` | 10.0.15 | MIT | Copyright (c) Microsoft Corporation | https://dot.net/ |
@@ -60,9 +52,7 @@ Direct and transitive packages resolved across `src/SubFloat.App`, `src/SubFloat
 | `NAudio.WinMM` | 3.3.0 | MIT | Copyright (c) 2026 Mark Heath | https://naudio.github.io/NAudio/ |
 | `System.Diagnostics.EventLog` | 10.0.15 | MIT | Copyright (c) Microsoft Corporation | https://dot.net/ |
 | `System.Drawing.Common` | 10.0.0 | MIT | Copyright (c) Microsoft Corporation | https://github.com/dotnet/winforms |
-| `System.Interactive.Async` | 7.0.1 | MIT | Copyright (c) .NET Foundation and Contributors | https://github.com/dotnet/reactive |
-| `System.Linq.Async` | 7.0.1 | MIT | Copyright (c) .NET Foundation and Contributors | https://github.com/dotnet/reactive |
-| `System.Numerics.Tensors` | 10.0.13 | MIT | Copyright (c) Microsoft Corporation | https://dot.net/ |
+| `System.Numerics.Tensors` | 9.0.0 | MIT | Copyright (c) Microsoft Corporation | https://dot.net/ |
 | `Velopack` | 1.2.161 | MIT | Copyright (c) Velopack Ltd | https://github.com/velopack/velopack |
 | `Whisper.net` | 1.9.1 | MIT | Copyright (c) 2024 Sandro Hanea | https://github.com/sandrohanea/whisper.net |
 | `Whisper.net.Runtime` | 1.9.1 | MIT | Copyright (c) 2024 Sandro Hanea | https://github.com/sandrohanea/whisper.net |
@@ -81,6 +71,7 @@ Used only in automated test suites (`tests/**`) and build-time packaging (`.conf
 | `FlaUI.UIA3` | 5.0.0 | MIT | Copyright (c) 2016-2024 Roman Baeriswyl (Roemer) | https://github.com/FlaUI/FlaUI |
 | `Interop.UIAutomationClient` | 10.19041.0 | MIT | Copyright (c) 2019-2020 Roman Baeriswyl (Roemer) | https://github.com/Roemer/UIAutomation-Interop |
 | `Microsoft.ApplicationInsights` | 2.23.0 | MIT | Copyright (c) Microsoft Corporation | https://github.com/microsoft/ApplicationInsights-dotnet |
+| `Microsoft.Bcl.AsyncInterfaces` | 6.0.0 | MIT | Copyright (c) Microsoft Corporation | https://dot.net/ |
 | `Microsoft.CodeCoverage` | 18.12.0 | MIT | Copyright (c) Microsoft Corporation | https://github.com/microsoft/vstest |
 | `Microsoft.NET.Test.Sdk` | 18.12.0 | MIT | Copyright (c) Microsoft Corporation | https://github.com/microsoft/vstest |
 | `Microsoft.Testing.Extensions.Telemetry` | 2.5.2 | MIT | Copyright (c) Microsoft Corporation | https://github.com/microsoft/testfx |

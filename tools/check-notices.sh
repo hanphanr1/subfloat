@@ -186,8 +186,8 @@ collect_resolved_packages() {
     done < <(sed -n 's/.*<Project[[:space:]]\+Path="\([^"]*\)".*/\1/p' "$SOLUTION_FILE")
 
     # 3. Isolated temporary restore for any Windows-conditioned projects (e.g. SubFloat.Engines
-    #    with IncludeWindowsRuntimes=true) so Windows-only transitive packages such as
-    #    LLamaSharp.Backend.Vulkan.Windows are always verified even in Linux restore states.
+    #    with IncludeWindowsRuntimes=true) so Windows-conditioned packages such as
+    #    Whisper.net.Runtime.Vulkan (and their transitive deps) are always verified even in Linux restore states.
     collect_windows_conditioned_packages "$work_dir" "$tmp_out"
 
     # 4. Top-level centrally managed packages.
@@ -464,13 +464,13 @@ run_self_test() {
         return 1
     fi
 
-    # 3. Removing a Windows-only transitive package must fail even in a Linux restore state.
+    # 3. Removing a Windows-conditioned package must fail even in a Linux restore state.
     local missing_win_pkg_notices="$scratch/notices-missing-win-pkg.md"
-    grep -v '`LLamaSharp.Backend.Vulkan.Windows`' "$NOTICES_FILE" > "$missing_win_pkg_notices"
+    grep -v '`Whisper.net.Runtime.Vulkan`' "$NOTICES_FILE" > "$missing_win_pkg_notices"
     out="" rc=0
     out="$(verify_notices_against_lists "$missing_win_pkg_notices" "$resolved_file" "$models_file" "$scratch" 2>&1)" || rc=$?
-    if (( rc == 0 )) || [[ "$out" != *'LLamaSharp.Backend.Vulkan.Windows'* ]]; then
-        printf 'check-notices: self-test FAILED (removing LLamaSharp.Backend.Vulkan.Windows exited %d).\n%s\n' "$rc" "$out" >&2
+    if (( rc == 0 )) || [[ "$out" != *'Whisper.net.Runtime.Vulkan'* ]]; then
+        printf 'check-notices: self-test FAILED (removing Whisper.net.Runtime.Vulkan exited %d).\n%s\n' "$rc" "$out" >&2
         return 1
     fi
 

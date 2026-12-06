@@ -6,14 +6,11 @@
 
   <ItemGroup>
     <ProjectReference Include="../SubFloat.Core/SubFloat.Core.csproj" />
-    <PackageReference Include="LLamaSharp" />
-    <PackageReference Include="LLamaSharp.Backend.Cpu" />
     <PackageReference Include="Whisper.net" />
     <PackageReference Include="Whisper.net.Runtime" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(IncludeWindowsRuntimes)' == 'true'">
-    <PackageReference Include="LLamaSharp.Backend.Vulkan" />
     <PackageReference Include="Whisper.net.Runtime.Vulkan" />
   </ItemGroup>
 
