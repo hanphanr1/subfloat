@@ -55,6 +55,299 @@ jobs:
       - name: Test
         run: ./build.ps1 -Task Test
 
+      - name: Check audio endpoints
+        id: audio-endpoints
+        shell: pwsh
+        timeout-minutes: 1
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Write-Host "Runner OS: $([System.Environment]::OSVersion.VersionString)"
+
+          foreach ($svcName in @('AudioEndpointBuilder', 'Audiosrv')) {
+            try {
+              $svc = Get-Service -Name $svcName -ErrorAction Stop
+              Write-Host "Service ${svcName}: initial status=$($svc.Status), startType=$($svc.StartType)"
+              if ($svc.StartType -eq 'Disabled') {
+                try {
+                  Set-Service -Name $svcName -StartupType Manual -ErrorAction Stop
+                  Write-Host "Service ${svcName}: updated startType to Manual"
+                }
+                catch {
+                  Write-Host "Service ${svcName}: could not change startType (non-fatal): $($_.Exception.Message)"
+                }
+              }
+              if ($svc.Status -ne 'Running') {
+                $svc.Start()
+                $svc.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Running, [TimeSpan]::FromSeconds(10))
+              }
+              $svc.Refresh()
+              Write-Host "Service ${svcName}: final status=$($svc.Status)"
+            }
+            catch {
+              Write-Host "Service ${svcName}: start attempt failed (non-fatal): $($_.Exception.Message)"
+            }
+          }
+
+          $probeSource = @'
+          using System;
+          using System.Runtime.InteropServices;
+
+          public sealed class AudioEndpointProbeResult
+          {
+              public int RenderActiveCount;
+              public int RenderAllCount;
+              public int CaptureActiveCount;
+              public int CaptureAllCount;
+              public bool HasDefaultRender;
+              public int RenderEnumHResult;
+              public int CaptureEnumHResult;
+              public int DefaultRenderHResult;
+              public string Error;
+          }
+
+          public static class AudioEndpointProbe
+          {
+              private const uint DeviceStateActive = 0x00000001;
+              private const uint DeviceStateAll = 0x0000000F;
+              private const int FlowRender = 0;
+              private const int FlowCapture = 1;
+              private const int RoleMultimedia = 1;
+
+              [ComImport]
+              [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")]
+              [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+              private interface IMMDeviceEnumerator
+              {
+                  [PreserveSig]
+                  int EnumAudioEndpoints(int dataFlow, uint dwStateMask, out IMMDeviceCollection ppDevices);
+
+                  [PreserveSig]
+                  int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
+
+                  [PreserveSig]
+                  int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string pwstrId, out IMMDevice ppDevice);
+
+                  [PreserveSig]
+                  int RegisterEndpointNotificationCallback(IntPtr pClient);
+
+                  [PreserveSig]
+                  int UnregisterEndpointNotificationCallback(IntPtr pClient);
+              }
+
+              [ComImport]
+              [Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E")]
+              [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+              private interface IMMDeviceCollection
+              {
+                  [PreserveSig]
+                  int GetCount(out uint pcDevices);
+
+                  [PreserveSig]
+                  int Item(uint nDevice, out IMMDevice ppDevice);
+              }
+
+              [ComImport]
+              [Guid("D666063F-1587-4E43-81F1-B948E807363F")]
+              [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+              private interface IMMDevice
+              {
+                  [PreserveSig]
+                  int Activate(ref Guid iid, uint dwClsCtx, IntPtr pActivationParams, out IntPtr ppInterface);
+
+                  [PreserveSig]
+                  int OpenPropertyStore(uint stgmAccess, out IntPtr ppProperties);
+
+                  [PreserveSig]
+                  int GetId([MarshalAs(UnmanagedType.LPWStr)] out string ppstrId);
+
+                  [PreserveSig]
+                  int GetState(out uint pdwState);
+              }
+
+              public static AudioEndpointProbeResult Run()
+              {
+                  var result = new AudioEndpointProbeResult();
+                  IMMDeviceEnumerator enumerator = null;
+                  try
+                  {
+                      Type clsidType = Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E"), true);
+                      enumerator = (IMMDeviceEnumerator)Activator.CreateInstance(clsidType);
+
+                      result.RenderEnumHResult = CountEndpoints(enumerator, FlowRender, DeviceStateActive, out result.RenderActiveCount);
+                      CountEndpoints(enumerator, FlowRender, DeviceStateAll, out result.RenderAllCount);
+
+                      result.CaptureEnumHResult = CountEndpoints(enumerator, FlowCapture, DeviceStateActive, out result.CaptureActiveCount);
+                      CountEndpoints(enumerator, FlowCapture, DeviceStateAll, out result.CaptureAllCount);
+
+                      IMMDevice defaultRender = null;
+                      try
+                      {
+                          result.DefaultRenderHResult = enumerator.GetDefaultAudioEndpoint(FlowRender, RoleMultimedia, out defaultRender);
+                          result.HasDefaultRender = (result.DefaultRenderHResult == 0 && defaultRender != null);
+                      }
+                      finally
+                      {
+                          if (defaultRender != null)
+                          {
+                              Marshal.ReleaseComObject(defaultRender);
+                          }
+                      }
+                  }
+                  catch (Exception ex)
+                  {
+                      result.Error = ex.GetType().Name + ": " + ex.Message;
+                  }
+                  finally
+                  {
+                      if (enumerator != null)
+                      {
+                          Marshal.ReleaseComObject(enumerator);
+                      }
+                  }
+
+                  return result;
+              }
+
+              private static int CountEndpoints(IMMDeviceEnumerator enumerator, int flow, uint stateMask, out int count)
+              {
+                  count = 0;
+                  IMMDeviceCollection collection = null;
+                  try
+                  {
+                      int hr = enumerator.EnumAudioEndpoints(flow, stateMask, out collection);
+                      if (hr != 0 || collection == null)
+                      {
+                          return hr;
+                      }
+
+                      uint rawCount;
+                      hr = collection.GetCount(out rawCount);
+                      if (hr == 0)
+                      {
+                          count = checked((int)rawCount);
+                      }
+
+                      return hr;
+                  }
+                  finally
+                  {
+                      if (collection != null)
+                      {
+                          Marshal.ReleaseComObject(collection);
+                      }
+                  }
+              }
+          }
+          '@
+
+          $renderCount = 0
+          $renderAllCount = 0
+          $captureCount = 0
+          $captureAllCount = 0
+          $hasDefaultRender = $false
+
+          try {
+            Add-Type -TypeDefinition $probeSource -Language CSharp -ErrorAction Stop
+            $probe = [AudioEndpointProbe]::Run()
+            $renderCount = [int]$probe.RenderActiveCount
+            $renderAllCount = [int]$probe.RenderAllCount
+            $captureCount = [int]$probe.CaptureActiveCount
+            $captureAllCount = [int]$probe.CaptureAllCount
+            $hasDefaultRender = [bool]$probe.HasDefaultRender
+
+            Write-Host ("WASAPI probe HRESULTs: renderEnum=0x{0:X8}, captureEnum=0x{1:X8}, defaultRender=0x{2:X8}" -f $probe.RenderEnumHResult, $probe.CaptureEnumHResult, $probe.DefaultRenderHResult)
+            if (-not [string]::IsNullOrWhiteSpace($probe.Error)) {
+              Write-Host "WASAPI probe error (non-fatal): $($probe.Error)"
+            }
+          }
+          catch {
+            Write-Host "WASAPI probe setup failed (non-fatal): $($_.Exception.Message)"
+          }
+
+          $hasRenderEndpoint = if ($renderCount -gt 0) { 'true' } else { 'false' }
+          $hasDefaultRenderText = if ($hasDefaultRender) { 'true' } else { 'false' }
+
+          Write-Host "SUBFLOAT_CI_RENDER_ENDPOINTS=$renderCount"
+          Write-Host "SUBFLOAT_CI_CAPTURE_ENDPOINTS=$captureCount"
+          Write-Host "SUBFLOAT_CI_RENDER_ENDPOINTS_ALL=$renderAllCount"
+          Write-Host "SUBFLOAT_CI_CAPTURE_ENDPOINTS_ALL=$captureAllCount"
+          Write-Host "SUBFLOAT_CI_DEFAULT_RENDER=$hasDefaultRenderText"
+
+          if ($renderCount -eq 0) {
+            Write-Host "Checking inbox Windows audio devices and driver store (read-only, no downloads):"
+            try {
+              $soundDevices = @(Get-CimInstance -ClassName Win32_SoundDevice -ErrorAction Stop)
+              Write-Host "Win32_SoundDevice count: $($soundDevices.Count)"
+              foreach ($dev in $soundDevices | Select-Object -First 10) {
+                Write-Host "  SoundDevice: Name=$($dev.Name); Status=$($dev.Status); StatusInfo=$($dev.StatusInfo)"
+              }
+            }
+            catch {
+              Write-Host "Win32_SoundDevice query failed (non-fatal): $($_.Exception.Message)"
+            }
+
+            try {
+              $pnpAudio = @(Get-PnpDevice -Class 'MEDIA', 'AudioEndpoint' -ErrorAction SilentlyContinue)
+              Write-Host "PnP MEDIA/AudioEndpoint device count: $($pnpAudio.Count)"
+              foreach ($dev in $pnpAudio | Select-Object -First 10) {
+                Write-Host "  PnpDevice: Class=$($dev.Class); Status=$($dev.Status); Present=$($dev.Present); FriendlyName=$($dev.FriendlyName)"
+              }
+            }
+            catch {
+              Write-Host "Get-PnpDevice query failed (non-fatal): $($_.Exception.Message)"
+            }
+
+            try {
+              $rawDrivers = (& pnputil.exe /enum-drivers 2>&1 | Out-String)
+              $pnpExit = $LASTEXITCODE
+              $global:LASTEXITCODE = 0
+              Write-Host "pnputil /enum-drivers exit code: $pnpExit"
+              $blocks = @($rawDrivers -split '(?:\r?\n){2,}' | Where-Object { $_ -match '(?im)(Class Name\s*:\s*(MEDIA|AudioEndpoint|AudioProcessingObject)|virtual|vbaudio|sysvad)' })
+              Write-Host "Matching audio/virtual driver store entries: $($blocks.Count)"
+              foreach ($block in $blocks | Select-Object -First 10) {
+                Write-Host "  ---"
+                Write-Host $block.Trim()
+              }
+            }
+            catch {
+              $global:LASTEXITCODE = 0
+              Write-Host "pnputil query failed (non-fatal): $($_.Exception.Message)"
+            }
+          }
+
+          @(
+            "render_endpoints=$renderCount"
+            "capture_endpoints=$captureCount"
+            "has_default_render=$hasDefaultRenderText"
+            "has_render_endpoint=$hasRenderEndpoint"
+          ) | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8NoBOM -Append
+
+          $global:LASTEXITCODE = 0
+
+      - name: Run AudioDevice tests
+        if: ${{ steps.audio-endpoints.outputs.has_render_endpoint == 'true' }}
+        shell: pwsh
+        timeout-minutes: 2
+        env:
+          RENDER_ENDPOINTS: ${{ steps.audio-endpoints.outputs.render_endpoints }}
+        run: |
+          Write-Host "SUBFLOAT_CI_AUDIO_DEVICE_TESTS=run (render endpoints: $env:RENDER_ENDPOINTS)"
+          dotnet test tests/SubFloat.App.Tests --no-build --filter "Category=AudioDevice" --blame-hang-timeout 60s --logger "trx;LogFileName=audio-device.trx"
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Skip AudioDevice tests
+        if: ${{ steps.audio-endpoints.outputs.has_render_endpoint != 'true' }}
+        shell: pwsh
+        timeout-minutes: 1
+        env:
+          RENDER_ENDPOINTS: ${{ steps.audio-endpoints.outputs.render_endpoints }}
+          CAPTURE_ENDPOINTS: ${{ steps.audio-endpoints.outputs.capture_endpoints }}
+        run: |
+          Write-Host "SUBFLOAT_CI_AUDIO_DEVICE_TESTS=skipped (render endpoints: $env:RENDER_ENDPOINTS, capture endpoints: $env:CAPTURE_ENDPOINTS)"
+          Write-Host "No active Windows render audio endpoint was found on this hosted runner; Category=AudioDevice tests were skipped."
+
       - name: Upload test results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
