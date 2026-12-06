@@ -238,38 +238,52 @@ public sealed class DesignTokenContractTests
     }
 
     [Fact]
-    public void App_xaml_preserves_explicit_shutdown_and_merges_wpf_ui_and_design_dictionaries()
+    public void App_xaml_preserves_explicit_shutdown_merges_lightweight_design_dictionaries_without_duplicates_and_defers_wpf_ui()
     {
         XDocument app = XDocument.Load(DesignTestPaths.AppXamlPath);
         Assert.Equal("SubFloat.App.App", app.Root!.Attribute(Xaml + "Class")?.Value);
         Assert.Equal("OnExplicitShutdown", app.Root!.Attribute("ShutdownMode")?.Value);
 
+        // RAM-light startup (SPEC §4.9): heavy WPF-UI dictionaries are merged lazily by ThemeManager.EnsureWpfUiResourcesLoaded
+        // before MainWindow or SetupWindow opens, never eagerly at tray-idle startup.
         string raw = File.ReadAllText(DesignTestPaths.AppXamlPath);
-        Assert.Contains("ThemesDictionary", raw, StringComparison.Ordinal);
-        Assert.Contains("ControlsDictionary", raw, StringComparison.Ordinal);
+        Assert.DoesNotContain("ThemesDictionary", raw, StringComparison.Ordinal);
+        Assert.DoesNotContain("ControlsDictionary", raw, StringComparison.Ordinal);
 
         string[] requiredSources =
         [
             "Design/Tokens.Dark.xaml",
-            "Design/Typography.xaml",
-            "Design/Layout.xaml",
             "Design/Motion.xaml",
             "Design/Icons.xaml",
             "Design/Controls.xaml",
         ];
 
-        HashSet<string> mergedSources = app.Descendants(Wpf + "ResourceDictionary")
+        List<string> mergedSources = app.Descendants(Wpf + "ResourceDictionary")
             .Select(e => e.Attribute("Source")?.Value)
             .Where(s => !string.IsNullOrWhiteSpace(s))
             .Select(s => s!.Replace('\\', '/'))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .ToList();
 
+        Assert.Equal(mergedSources.Count, mergedSources.Distinct(StringComparer.OrdinalIgnoreCase).Count());
         foreach (string required in requiredSources)
         {
             Assert.True(
                 mergedSources.Any(s => s.EndsWith(required, StringComparison.OrdinalIgnoreCase)),
                 $"App.xaml must merge '{required}'.");
         }
+
+        // Design/Controls.xaml already merges Typography.xaml and Layout.xaml; App.xaml must not duplicate them.
+        Assert.DoesNotContain(mergedSources, s => s.EndsWith("Design/Typography.xaml", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(mergedSources, s => s.EndsWith("Design/Layout.xaml", StringComparison.OrdinalIgnoreCase));
+
+        XDocument controls = XDocument.Load(Path.Combine(DesignTestPaths.DesignDir, "Controls.xaml"));
+        HashSet<string> controlsMerged = controls.Descendants(Wpf + "ResourceDictionary")
+            .Select(e => e.Attribute("Source")?.Value)
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s!.Replace('\\', '/'))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("Typography.xaml", controlsMerged);
+        Assert.Contains("Layout.xaml", controlsMerged);
     }
 
     [Fact]

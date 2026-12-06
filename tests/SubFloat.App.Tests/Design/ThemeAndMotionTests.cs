@@ -54,6 +54,33 @@ public sealed class ThemeAndMotionTests
     }
 
     [Theory]
+    [InlineData("Design/Tokens.Dark.xaml", true, ResolvedTheme.Dark)]
+    [InlineData("pack://application:,,,/SubFloat;component/Design/Tokens.Light.xaml", true, ResolvedTheme.Light)]
+    [InlineData("Design\\Tokens.HighContrast.xaml", true, ResolvedTheme.HighContrast)]
+    [InlineData("Design/Controls.xaml", false, ResolvedTheme.Dark)]
+    [InlineData("", false, ResolvedTheme.Dark)]
+    [InlineData(null, false, ResolvedTheme.Dark)]
+    public void Theme_resolver_detects_token_and_wpf_ui_controls_dictionary_paths(
+        string? source,
+        bool expectedMatched,
+        ResolvedTheme expectedTheme)
+    {
+        bool matched = ThemeResolver.TryGetThemeFromTokenDictionaryPath(source, out ResolvedTheme actual);
+        Assert.Equal(expectedMatched, matched);
+        Assert.Equal(expectedTheme, actual);
+        Assert.Equal(expectedMatched, ThemeResolver.IsTokenDictionaryPath(source));
+    }
+
+    [Fact]
+    public void Wpf_ui_controls_dictionary_path_detection_matches_canonical_uri()
+    {
+        Assert.True(ThemeResolver.IsWpfUiControlsDictionaryPath(ThemeResolver.WpfUiControlsPackUriString));
+        Assert.True(ThemeResolver.IsWpfUiControlsDictionaryPath("pack://application:,,,/Wpf.Ui;component/Resources/Wpf.Ui.xaml"));
+        Assert.False(ThemeResolver.IsWpfUiControlsDictionaryPath(ThemeResolver.GetWpfUiThemePackUriString(ResolvedTheme.Dark)));
+        Assert.False(ThemeResolver.IsWpfUiControlsDictionaryPath(null));
+    }
+
+    [Theory]
     [InlineData(0x00, 0x00, 0x00, false)] // High Contrast Black / Aquatic
     [InlineData(0x20, 0x20, 0x20, false)] // Dusk-style dark custom scheme
     [InlineData(0xFF, 0xFF, 0xFF, true)] // High Contrast White

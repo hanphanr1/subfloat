@@ -21,6 +21,7 @@ public static class ThemeResolver
     public const string HighContrastDictionaryPath = "Design/Tokens.HighContrast.xaml";
 
     public const string WpfUiThemePackPrefix = "pack://application:,,,/Wpf.Ui;component/Resources/Theme/";
+    public const string WpfUiControlsPackUriString = "pack://application:,,,/Wpf.Ui;component/Resources/Wpf.Ui.xaml";
 
     public static ResolvedTheme Resolve(ThemePreference preference, bool isSystemHighContrast, bool isSystemLight)
     {
@@ -80,7 +81,7 @@ public static class ThemeResolver
         return normalized.Contains("Wpf.Ui;component/Resources/Theme/", StringComparison.OrdinalIgnoreCase);
     }
 
-    public static bool IsTokenDictionaryPath(string? source)
+    public static bool IsWpfUiControlsDictionaryPath(string? source)
     {
         if (string.IsNullOrWhiteSpace(source))
         {
@@ -88,8 +89,40 @@ public static class ThemeResolver
         }
 
         string normalized = source.Replace('\\', '/');
-        return normalized.EndsWith(DarkDictionaryPath, StringComparison.OrdinalIgnoreCase)
-            || normalized.EndsWith(LightDictionaryPath, StringComparison.OrdinalIgnoreCase)
-            || normalized.EndsWith(HighContrastDictionaryPath, StringComparison.OrdinalIgnoreCase);
+        return normalized.Contains("Wpf.Ui;component/Resources/Wpf.Ui.xaml", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsTokenDictionaryPath(string? source) =>
+        TryGetThemeFromTokenDictionaryPath(source, out _);
+
+    public static bool TryGetThemeFromTokenDictionaryPath(string? source, out ResolvedTheme theme)
+    {
+        if (string.IsNullOrWhiteSpace(source))
+        {
+            theme = ResolvedTheme.Dark;
+            return false;
+        }
+
+        string normalized = source.Replace('\\', '/');
+        if (normalized.EndsWith(DarkDictionaryPath, StringComparison.OrdinalIgnoreCase))
+        {
+            theme = ResolvedTheme.Dark;
+            return true;
+        }
+
+        if (normalized.EndsWith(LightDictionaryPath, StringComparison.OrdinalIgnoreCase))
+        {
+            theme = ResolvedTheme.Light;
+            return true;
+        }
+
+        if (normalized.EndsWith(HighContrastDictionaryPath, StringComparison.OrdinalIgnoreCase))
+        {
+            theme = ResolvedTheme.HighContrast;
+            return true;
+        }
+
+        theme = ResolvedTheme.Dark;
+        return false;
     }
 }

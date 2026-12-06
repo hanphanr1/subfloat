@@ -124,6 +124,7 @@ public sealed class WpfThemeApplier : IThemeApplier, IDisposable
     private readonly Lock _gate = new();
     private ThemePreference _preference = ThemePreference.Dark;
     private ResolvedTheme _current = ResolvedTheme.Dark;
+    private bool _currentIsLightHighContrast;
     private bool _hasApplied;
     private bool _disposed;
 
@@ -193,18 +194,22 @@ public sealed class WpfThemeApplier : IThemeApplier, IDisposable
         ResolvedTheme resolved = app is null
             ? ThemeResolver.Resolve(preference, isSystemHighContrast: false, isSystemLight: false)
             : ThemeManager.ResolveCurrent(preference);
+        bool isLightHighContrast = app is not null && resolved == ResolvedTheme.HighContrast && ThemeManager.IsSystemHighContrastLight();
 
         bool shouldApply;
         lock (_gate)
         {
-            // Skip redundant BAML dictionary reloads when unrelated WM_SETTINGCHANGE events fire.
-            shouldApply = !_hasApplied || _current != resolved;
+            // Skip redundant BAML dictionary reloads on startup (when App.xaml already matches) and on unrelated WM_SETTINGCHANGE events.
+            shouldApply = !_hasApplied
+                ? app is not null && !ThemeManager.HasMatchingTheme(app.Resources, resolved, isLightHighContrast)
+                : _current != resolved || _currentIsLightHighContrast != isLightHighContrast;
             _hasApplied = true;
+            _currentIsLightHighContrast = isLightHighContrast;
         }
 
         if (shouldApply && app is not null)
         {
-            ThemeManager.ApplyTo(app.Resources, resolved);
+            ThemeManager.ApplyTo(app.Resources, resolved, isLightHighContrast);
         }
 
         UpdateCurrent(resolved);

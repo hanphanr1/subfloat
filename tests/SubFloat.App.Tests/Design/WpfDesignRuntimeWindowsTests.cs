@@ -206,6 +206,62 @@ public sealed class WpfDesignRuntimeWindowsTests
     }
 
     [Fact]
+    public void Lazy_wpf_ui_merge_preserves_pre_window_theme_polarity_is_idempotent_and_keeps_amber_checkbox_precedence()
+    {
+        RunOnSta(() =>
+        {
+            EnsurePackScheme();
+
+            // Simulate the RAM-light App.xaml startup state (no WPF-UI dictionaries loaded yet).
+            var root = new ResourceDictionary();
+            root.MergedDictionaries.Add(new ResourceDictionary { Source = ThemeManager.GetPackUri("Design/Tokens.Dark.xaml") });
+            root.MergedDictionaries.Add(new ResourceDictionary { Source = ThemeManager.GetPackUri("Design/Motion.xaml") });
+            root.MergedDictionaries.Add(new ResourceDictionary { Source = ThemeManager.GetPackUri("Design/Icons.xaml") });
+            root.MergedDictionaries.Add(new ResourceDictionary { Source = ThemeManager.GetPackUri("Design/Controls.xaml") });
+
+            Assert.True(ThemeManager.HasMatchingTheme(root, ResolvedTheme.Dark));
+            Assert.False(ThemeManager.HasMatchingTheme(root, ResolvedTheme.Light));
+
+            // Switch to High Contrast White BEFORE any chrome window opens (still without WPF-UI merged).
+            ThemeManager.ApplyTo(root, ResolvedTheme.HighContrast, isLightHighContrast: true);
+            Assert.Equal(4, root.MergedDictionaries.Count);
+            Assert.True(ThemeManager.HasMatchingTheme(root, ResolvedTheme.HighContrast, isLightHighContrast: true));
+            Assert.False(ThemeManager.HasMatchingTheme(root, ResolvedTheme.HighContrast, isLightHighContrast: false));
+
+            // First MainWindow/SetupWindow open lazily inserts WPF-UI theme (HCWhite) + ControlsDictionary at indices 0..1.
+            ThemeManager.EnsureWpfUiResourcesLoaded(root);
+            Assert.Equal(6, root.MergedDictionaries.Count);
+            Assert.Equal(
+                ThemeResolver.GetWpfUiThemePackUriString(ResolvedTheme.HighContrast, isLightHighContrast: true),
+                root.MergedDictionaries[0].Source?.OriginalString);
+            Assert.IsType<ControlsDictionary>(root.MergedDictionaries[1]);
+            Assert.EndsWith(
+                ThemeResolver.HighContrastDictionaryPath,
+                root.MergedDictionaries[2].Source?.OriginalString ?? string.Empty,
+                StringComparison.OrdinalIgnoreCase);
+
+            // Second call is an idempotent no-op.
+            ThemeManager.EnsureWpfUiResourcesLoaded(root);
+            Assert.Equal(6, root.MergedDictionaries.Count);
+
+            // Switch to Dark after WPF-UI is loaded and verify our Controls.xaml amber CheckBox still overrides WPF-UI.
+            ThemeManager.ApplyTo(root, ResolvedTheme.Dark);
+            Assert.True(ThemeManager.HasMatchingTheme(root, ResolvedTheme.Dark));
+            Assert.Equal(
+                ThemeResolver.GetWpfUiThemePackUriString(ResolvedTheme.Dark),
+                root.MergedDictionaries[0].Source?.OriginalString);
+
+            var panel = new Grid { Resources = root };
+            var checkBox = new CheckBox { Content = "Lưu lịch sử", IsChecked = true };
+            panel.Children.Add(checkBox);
+            Assert.True(checkBox.ApplyTemplate());
+            Border checkBoxBox = Assert.IsType<Border>(checkBox.Template.FindName("CheckBoxBox", checkBox));
+            Color accent = Assert.IsType<SolidColorBrush>(root[DesignTokenKeys.Brushes.Accent]).Color;
+            Assert.Equal(accent, Assert.IsType<SolidColorBrush>(checkBoxBox.Background).Color);
+        });
+    }
+
+    [Fact]
     public void Motion_animations_are_frozen_interruptible_and_honour_reduced_motion()
     {
         RunOnSta(() =>

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Shell;
+using SubFloat.App.Design;
 
 namespace SubFloat.App.Features.Shell;
 
@@ -13,6 +14,7 @@ public partial class MainWindow : Window
     public MainWindow(ShellViewModel viewModel)
     {
         _viewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
+        ThemeManager.EnsureWpfUiResourcesLoaded(Application.Current?.Resources);
         DataContext = viewModel;
         InitializeComponent();
 
