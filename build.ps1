@@ -30,7 +30,8 @@ try {
             Invoke-DotNet test tests/SubFloat.App.Tests --filter 'FullyQualifiedName~.UiSmoke.' --logger trx
         }
         'Bench' {
-            Invoke-DotNet run --project tools/SubFloat.Bench -c Release -- @BenchArgs
+            # Quoted: a bare -- would end PowerShell's own argument parsing instead of reaching dotnet run.
+            Invoke-DotNet run --project tools/SubFloat.Bench -c Release '--' @BenchArgs
         }
         'Publish' {
             Write-Output 'Publish is added in LC-42.'
