@@ -15,10 +15,11 @@ namespace SubFloat.App.Features.Controller;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Threading: every command is asynchronous, runs its work off the caller's thread and never blocks it, and commands are
-/// serialised (one at a time, in arrival order). Commands are idempotent: starting a running session, pausing a paused
-/// one, or setting the current mode does nothing. <see cref="StopAsync"/> and <see cref="DisposeAsync"/> cancel a load
-/// or download in progress first, so they never wait for a model to finish loading.
+/// Threading: every command is asynchronous, runs its work on the thread pool (never on the caller's thread) and never
+/// blocks the caller, and commands run one at a time in strict arrival order (a serial queue). Commands are idempotent:
+/// starting a running session, pausing a paused one, or setting the current mode does nothing.
+/// <see cref="StopAsync"/> and <see cref="DisposeAsync"/> cancel a load in progress the moment they are called, and a
+/// start queued before them is skipped without loading anything, so they never wait for a model to load.
 /// </para>
 /// <para>
 /// <see cref="StateChanged"/> is raised outside every lock, on the thread that caused the change (a command, the
@@ -50,7 +51,14 @@ public sealed class AppController : IAsyncDisposable
     private readonly ICaptionPipelineFactory pipelines;
     private readonly ILogger logger;
 
-    // Command state: changed only while holding `gate`.
+    // Command queue: commands run one after another in arrival order. A stop or dispose bumps `stopEpoch` when it is
+    // queued; a command queued before that bump finds its operation cancelled and skips any load or download.
+    private readonly Lock queueGate = new();
+    private Task tail = Task.CompletedTask;
+    private long stopEpoch;
+    private Operation? running;
+
+    // Command state: changed only while holding `gate` (commands, and the download task between model files).
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly CancellationTokenSource lifetime = new();
     private AppSettings settings = new();
@@ -60,8 +68,9 @@ public sealed class AppController : IAsyncDisposable
     private DownloadJob? download;
     private int cellsPerLine = new CaptionPipelineOptions().CellsPerLine;
 
-    // Cancels the load or download a command is running; replaced after each cancel.
-    private CancellationTokenSource operation = new();
+    // The operation of the command holding `gate`: cancelled by a later stop or dispose, and when the controller ends.
+    private CancellationToken operationToken;
+    private long operationTicket;
 
     // Published state.
     private readonly Lock stateGate = new();
@@ -131,11 +140,7 @@ public sealed class AppController : IAsyncDisposable
     public Task StartAsync() => RunAsync(StartCoreAsync);
 
     /// <summary>Switches subtitles off and releases every model, the source and the pipeline.</summary>
-    public Task StopAsync()
-    {
-        CancelOperation();
-        return RunAsync(StopCoreAsync, rejectWhenDisposed: false);
-    }
+    public Task StopAsync() => Enqueue(StopCoreAsync, rejectWhenDisposed: false, stops: true);
 
     public Task PauseAsync() => RunAsync(PauseCoreAsync, rejectWhenDisposed: false);
 
@@ -289,23 +294,14 @@ public sealed class AppController : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        CancelOperation();
-        await gate.WaitAsync().ConfigureAwait(false);
-        try
+        // Cancel first: a load in progress or queued, and the download, end now instead of after the queue drains.
+        // The cancel runs on the thread pool so no cancellation callback runs on the caller's thread.
+        ThreadPool.UnsafeQueueUserWorkItem(static cts => cts.Cancel(), lifetime, preferLocal: false);
+        await Enqueue(async () =>
         {
-            if (disposed)
-            {
-                return;
-            }
-
             disposed = true;
             await StopCoreAsync().ConfigureAwait(false);
-            lifetime.Cancel();
-        }
-        finally
-        {
-            gate.Release();
-        }
+        }, rejectWhenDisposed: false, stops: true, initialize: false).ConfigureAwait(false);
 
         Task[] pending;
         lock (backgroundGate)
@@ -323,12 +319,47 @@ public sealed class AppController : IAsyncDisposable
         }
     }
 
-    /// <summary>Runs a command on the thread pool (never inline on the caller's UI thread), serialised by the gate.</summary>
     private Task RunAsync(Func<Task> command, bool rejectWhenDisposed = true) =>
-        Task.Run(() => RunCoreAsync(command, rejectWhenDisposed));
+        Enqueue(command, rejectWhenDisposed, stops: false);
 
-    private async Task RunCoreAsync(Func<Task> command, bool rejectWhenDisposed)
+    /// <summary>
+    /// Queues <paramref name="command"/> behind every command queued before it. Nothing runs on the caller's thread:
+    /// the command starts on the thread pool once its predecessor has finished (failed or not). A stopping command
+    /// cancels the running operation at once and supersedes every command already queued.
+    /// </summary>
+    private Task Enqueue(Func<Task> command, bool rejectWhenDisposed, bool stops, bool initialize = true)
     {
+        Operation? cancel = null;
+        Task queued;
+        lock (queueGate)
+        {
+            if (stops)
+            {
+                stopEpoch++;
+                cancel = running;
+                if (cancel is not null)
+                {
+                    cancel.Users++; // Kept alive until the cancel below has run.
+                }
+            }
+
+            queued = RunQueuedAsync(tail, command, stopEpoch, rejectWhenDisposed, initialize);
+            tail = queued;
+        }
+
+        if (cancel is not null)
+        {
+            // Off the caller's thread: cancellation callbacks of the load must not run on the UI thread.
+            ThreadPool.UnsafeQueueUserWorkItem(static state => state.owner.CancelAndRelease(state.op), (owner: this, op: cancel), preferLocal: false);
+        }
+
+        return queued;
+    }
+
+    private async Task RunQueuedAsync(Task previous, Func<Task> command, long ticket, bool rejectWhenDisposed, bool initialize)
+    {
+        // Always continue on the thread pool: never inline on the caller's (UI) thread, never on its context.
+        await previous.ConfigureAwait(ConfigureAwaitOptions.ForceYielding | ConfigureAwaitOptions.SuppressThrowing);
         await gate.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -342,17 +373,83 @@ public sealed class AppController : IAsyncDisposable
                 return;
             }
 
-            if (!initialized)
+            if (initialize && !initialized)
             {
                 initialized = true;
                 Initialize();
             }
 
-            await command().ConfigureAwait(false);
+            BeginOperation(ticket);
+            try
+            {
+                await command().ConfigureAwait(false);
+            }
+            finally
+            {
+                EndOperation();
+            }
         }
         finally
         {
             gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Opens the cancellable operation of the work holding <c>gate</c>. It is born cancelled when a stop or dispose was
+    /// queued after <paramref name="ticket"/> was taken, or when the controller is ending.
+    /// </summary>
+    private void BeginOperation(long ticket)
+    {
+        var op = new Operation(CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token));
+        lock (queueGate)
+        {
+            if (ticket != stopEpoch)
+            {
+                op.Source.Cancel(); // No callbacks are registered yet: nothing external runs under the lock.
+            }
+
+            running = op;
+        }
+
+        operationToken = op.Source.Token;
+        operationTicket = ticket;
+    }
+
+    private void EndOperation()
+    {
+        Operation? op;
+        lock (queueGate)
+        {
+            op = running;
+            running = null;
+        }
+
+        operationToken = CancellationToken.None;
+        if (op is not null)
+        {
+            Release(op);
+        }
+    }
+
+    private void CancelAndRelease(Operation op)
+    {
+        op.Source.Cancel(); // Still alive: this cancel holds a use, so no dispose can race it.
+        Release(op);
+    }
+
+    /// <summary>Drops one use; the last one disposes the source, which unregisters it from <c>lifetime</c>.</summary>
+    private void Release(Operation op)
+    {
+        bool last;
+        lock (queueGate)
+        {
+            last = --op.Users == 0;
+        }
+
+        if (last)
+        {
+            op.Source.Dispose();
         }
     }
 
@@ -391,9 +488,15 @@ public sealed class AppController : IAsyncDisposable
 
     private async Task StartCoreAsync()
     {
-        if (session is { } running)
+        if (operationToken.IsCancellationRequested)
         {
-            if (running.Paused)
+            // A stop or dispose was queued after this command: load nothing.
+            return;
+        }
+
+        if (session is { } current)
+        {
+            if (current.Paused)
             {
                 await ResumeCoreAsync().ConfigureAwait(false);
             }
@@ -424,7 +527,7 @@ public sealed class AppController : IAsyncDisposable
         }
 
         Publish(s => s with { Status = AppStatus.Loading, Issue = null, TranslationIssue = null });
-        CancellationToken token = operation.Token;
+        CancellationToken token = operationToken;
         LoadedTranscriber asr;
         try
         {
@@ -475,6 +578,14 @@ public sealed class AppController : IAsyncDisposable
     {
         CaptionPipelineOptions options = CaptionPipelineOptions.FromSettings(settings) with { CellsPerLine = cellsPerLine };
         TranslatorKind? kind = options.Translator;
+        if (kind is { } wanted && (wanted == TranslatorKind.Local ? s.Local : s.Remote) is not null)
+        {
+            // A rebuild that kept the loaded translator (same translation settings): reuse it and its badge.
+            options = options with { Translator = s.Options.Translator };
+            await StartPipelineAsync(s, options, token).ConfigureAwait(false);
+            return;
+        }
+
         s.TranslationIssue = null;
         if (options.SourceLanguage is { } spoken && string.Equals(spoken, options.TargetLanguage, StringComparison.OrdinalIgnoreCase))
         {
@@ -528,7 +639,11 @@ public sealed class AppController : IAsyncDisposable
             }
         }
 
-        options = options with { Translator = kind };
+        await StartPipelineAsync(s, options with { Translator = kind }, token).ConfigureAwait(false);
+    }
+
+    private async Task StartPipelineAsync(Session s, CaptionPipelineOptions options, CancellationToken token)
+    {
         s.Options = options;
         s.TranslationKey = TranslationKey(settings);
         s.SourceKey = SourceKey(settings);
@@ -581,8 +696,9 @@ public sealed class AppController : IAsyncDisposable
 
     private async Task PauseCoreAsync()
     {
-        if (session is not { Paused: false, Pipeline: { } pipeline } s)
+        if (session is not { Paused: false, Pipeline: { } pipeline } s || State.Status == AppStatus.Error)
         {
+            // Nothing to pause, or captions stopped on an error: keep the error and its fix on screen.
             return;
         }
 
@@ -624,14 +740,18 @@ public sealed class AppController : IAsyncDisposable
         await StartCoreAsync().ConfigureAwait(false);
     }
 
-    private async Task RebuildPipelineAsync(Session s)
+    /// <summary>A new pipeline for the session's speech model; translators are reloaded unless the caller keeps them.</summary>
+    private async Task RebuildPipelineAsync(Session s, bool reloadTranslators = true)
     {
         s.PendingRebuild = false;
         Task drained = await TearDownPipelineAsync(s).ConfigureAwait(false);
-        await ReleaseAfterAsync(drained, s.Local, s.Remote).ConfigureAwait(false);
-        s.Local = null;
-        s.Remote = null;
-        CancellationToken token = operation.Token;
+        if (reloadTranslators)
+        {
+            await ReleaseAfterAsync(drained, s.Local, s.Remote).ConfigureAwait(false);
+            s.Local = null;
+            s.Remote = null;
+        }
+        CancellationToken token = operationToken;
         try
         {
             await BuildPipelineAsync(s, token).ConfigureAwait(false);
@@ -658,6 +778,7 @@ public sealed class AppController : IAsyncDisposable
         }
 
         string sourceBefore = SourceKey(settings);
+        HistorySettings historyBefore = settings.History;
         settings = next;
         Save();
         Publish(s => s with { Mode = next.Captions.Mode, OverlayLocked = next.Overlay.Locked });
@@ -677,6 +798,13 @@ public sealed class AppController : IAsyncDisposable
             }
 
             return;
+        }
+
+        // History first, whatever else changes: switching it off stops writes on the running session at once.
+        bool historyChanged = historyBefore.Enabled != next.History.Enabled || historyBefore.RetentionDays != next.History.RetentionDays;
+        if (historyChanged && s.Pipeline is { } recording)
+        {
+            recording.ApplyHistory(Clone(next).History);
         }
 
         if (!string.Equals(AsrKey(next), s.AsrKey, StringComparison.Ordinal))
@@ -710,6 +838,19 @@ public sealed class AppController : IAsyncDisposable
             }
 
             await RebuildPipelineAsync(s).ConfigureAwait(false);
+            return;
+        }
+
+        if (!historyBefore.Enabled && next.History.Enabled)
+        {
+            // The running session started without a history file; a new pipeline on the same engines opens one now.
+            if (s.Paused)
+            {
+                s.PendingRebuild = true;
+                return;
+            }
+
+            await RebuildPipelineAsync(s, reloadTranslators: false).ConfigureAwait(false);
             return;
         }
 
@@ -756,7 +897,7 @@ public sealed class AppController : IAsyncDisposable
 
     private async Task DownloadCoreAsync()
     {
-        if (download is not null)
+        if (download is not null || operationToken.IsCancellationRequested)
         {
             return;
         }
@@ -775,7 +916,7 @@ public sealed class AppController : IAsyncDisposable
             string? spoken = CaptionPipelineOptions.FromSettings(settings).SourceLanguage;
             foreach (string pack in TranslationPacks.Required(settings.Translation.ModelId, spoken, settings.Languages.Target, catalog))
             {
-                if (!IsReady(pack) && Readiness(pack) != ModelReadiness.Unavailable && LicenceAccepted(pack))
+                if (Readiness(pack) is not (ModelReadiness.Ready or ModelReadiness.Unavailable) && LicenceAccepted(pack))
                 {
                     batch.Add(pack);
                 }
@@ -788,7 +929,7 @@ public sealed class AppController : IAsyncDisposable
             return;
         }
 
-        var job = new DownloadJob(batch, speechMissing, CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token));
+        var job = new DownloadJob(batch, speechMissing, CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token), operationTicket);
         download = job;
         DownloadStatus initial = new(batch[0], 1, batch.Count, ModelDownloadPhase.Starting, 0, catalog.FindById(batch[0])?.TotalBytes ?? 0, 0, null);
         if (speechMissing)
@@ -820,7 +961,7 @@ public sealed class AppController : IAsyncDisposable
                 failure = ex;
             }
 
-            if (!await EnterAsync().ConfigureAwait(false))
+            if (!await EnterAsync(job.Ticket).ConfigureAwait(false))
             {
                 return;
             }
@@ -848,11 +989,11 @@ public sealed class AppController : IAsyncDisposable
             }
             finally
             {
-                gate.Release();
+                Leave();
             }
         }
 
-        if (!await EnterAsync().ConfigureAwait(false))
+        if (!await EnterAsync(job.Ticket).ConfigureAwait(false))
         {
             return;
         }
@@ -869,7 +1010,12 @@ public sealed class AppController : IAsyncDisposable
             job.Active = false;
             job.Cancellation.Dispose();
             Publish(s => s with { Download = null });
-            if (session is { TranslationIssue.Code: AppIssueCode.TranslationModelMissing } s)
+
+            // The packs are on disk now: retranslate a session that runs without its local translator (pack missing,
+            // or an earlier download of it failed).
+            if (session is { } s && (s.TranslationIssue?.Code is AppIssueCode.TranslationModelMissing
+                    or AppIssueCode.DownloadFailed or AppIssueCode.DiskFull ||
+                (WantsLocalTranslation(settings) && s.Options.Translator is null)))
             {
                 if (s.Paused)
                 {
@@ -883,7 +1029,7 @@ public sealed class AppController : IAsyncDisposable
         }
         finally
         {
-            gate.Release();
+            Leave();
         }
     }
 
@@ -1154,8 +1300,11 @@ public sealed class AppController : IAsyncDisposable
             TaskScheduler.Default);
     }
 
-    /// <summary>Enters the command gate from background work; false once the controller is disposed.</summary>
-    private async Task<bool> EnterAsync()
+    /// <summary>
+    /// Enters the command gate from background work, with an operation superseded by any stop queued after
+    /// <paramref name="ticket"/>; false once the controller is disposed. Pair with <see cref="Leave"/>.
+    /// </summary>
+    private async Task<bool> EnterAsync(long ticket)
     {
         try
         {
@@ -1172,13 +1321,14 @@ public sealed class AppController : IAsyncDisposable
             return false;
         }
 
+        BeginOperation(ticket);
         return true;
     }
 
-    private void CancelOperation()
+    private void Leave()
     {
-        // Not disposed: it owns no timer or wait handle, and a command may still read its token.
-        Interlocked.Exchange(ref operation, new CancellationTokenSource()).Cancel();
+        EndOperation();
+        gate.Release();
     }
 
     private void CancelDownload()
@@ -1287,6 +1437,14 @@ public sealed class AppController : IAsyncDisposable
 
     private bool IsReady(string modelId) => Readiness(modelId) == ModelReadiness.Ready;
 
+    /// <summary>The settings ask for the on-device translator (and the spoken language differs from the target).</summary>
+    private static bool WantsLocalTranslation(AppSettings s)
+    {
+        CaptionPipelineOptions options = CaptionPipelineOptions.FromSettings(s);
+        return options.Translator == TranslatorKind.Local &&
+            !(options.SourceLanguage is { } spoken && string.Equals(spoken, options.TargetLanguage, StringComparison.OrdinalIgnoreCase));
+    }
+
     private bool LicenceAccepted(string modelId) =>
         catalog.FindById(modelId) is { } entry && new LicenceAcceptanceStore(settings).HasAccepted(entry);
 
@@ -1300,10 +1458,13 @@ public sealed class AppController : IAsyncDisposable
         return $"{t.Provider}|{t.ModelId}|{t.ConsentGiven}|{t.Endpoint.BaseUrl}|{t.Endpoint.Model}|{s.Languages.Source}|{s.Languages.Target}";
     }
 
+    /// <summary>What identifies the capture: only the fields the chosen source kind uses (see <see cref="AudioRouting"/>).</summary>
     private static string SourceKey(AppSettings s)
     {
         AudioSettings a = s.Audio;
-        return $"{a.Source}|{a.DeviceId}|{a.ProcessId}|{a.ProcessName}|{a.IncludeChildren}";
+        return a.Source == AudioSourceKind.Application
+            ? $"{a.Source}|{a.ProcessId}|{a.ProcessName}|{a.IncludeChildren}"
+            : $"{a.Source}|{AudioRouting.DeviceIdFor(a)}";
     }
 
     /// <summary>One "subtitles on" session: the loaded engines and the pipeline built on them.</summary>
@@ -1340,9 +1501,21 @@ public sealed class AppController : IAsyncDisposable
         public bool PendingRebuild { get; set; }
     }
 
-    private sealed class DownloadJob(List<string> batch, bool speechPending, CancellationTokenSource cancellation)
+    /// <summary>The cancellable operation of the work holding the gate. <see cref="Users"/> is guarded by <c>queueGate</c>.</summary>
+    private sealed class Operation(CancellationTokenSource source)
+    {
+        public CancellationTokenSource Source { get; } = source;
+
+        /// <summary>The owner plus every cancel in flight.</summary>
+        public int Users { get; set; } = 1;
+    }
+
+    private sealed class DownloadJob(List<string> batch, bool speechPending, CancellationTokenSource cancellation, long ticket)
     {
         public IReadOnlyList<string> Batch { get; } = batch;
+
+        /// <summary>The stop epoch of the command that started the download: a later stop supersedes its auto-start.</summary>
+        public long Ticket { get; } = ticket;
 
         public CancellationTokenSource Cancellation { get; } = cancellation;
 
@@ -1363,15 +1536,11 @@ public sealed class AppController : IAsyncDisposable
     {
         public void Report(ModelDownloadProgress value)
         {
-            if (!job.Active)
-            {
-                return;
-            }
-
             var status = new DownloadStatus(
                 job.Batch[index], index + 1, job.Batch.Count, value.Phase, value.BytesDownloaded, value.TotalBytes,
                 value.BytesPerSecond, value.EstimatedRemaining);
-            owner.Publish(s => s with { Download = status });
+            // Re-checked under the state lock: a report racing a cancel or finish never brings the progress back.
+            owner.Publish(s => job.Active ? s with { Download = status } : s);
         }
     }
 }

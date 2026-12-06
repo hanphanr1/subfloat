@@ -379,4 +379,195 @@ public sealed class AppControllerCommandTests
         Assert.NotNull(loadingThread);
         Assert.NotEqual(caller, loadingThread);
     }
+
+    [Fact]
+    public async Task Unawaited_commands_run_in_arrival_order()
+    {
+        await using var rig = new ControllerRig();
+        CaptionMode[] modes = [.. Enumerable.Range(0, 30).Select(i => (CaptionMode)(i % 3))];
+        Assert.Equal(CaptionMode.Source, modes[0]); // Differs from the Dual default, so every command saves.
+
+        Task[] commands = [.. modes.Select(m => rig.Controller.SetModeAsync(m))];
+        await Task.WhenAll(commands).WaitAsync(ControllerRig.Bound, Token);
+
+        Assert.Equal(modes, rig.Settings.SavedModes);
+        Assert.Equal(modes[^1], rig.Controller.State.Mode);
+    }
+
+    [Fact]
+    public async Task Stop_then_start_ends_running_and_start_then_stop_ends_off()
+    {
+        await using var rig = new ControllerRig();
+
+        Task stop = rig.Controller.StopAsync();
+        Task start = rig.Controller.StartAsync();
+        await Task.WhenAll(stop, start).WaitAsync(ControllerRig.Bound, Token);
+        await rig.WaitForAsync(s => s.Status == AppStatus.Silence);
+        Assert.Single(rig.Transcribers.Loads);
+
+        start = rig.Controller.StartAsync();
+        stop = rig.Controller.StopAsync();
+        await Task.WhenAll(start, stop).WaitAsync(ControllerRig.Bound, Token);
+        Assert.Equal(AppStatus.Off, rig.Controller.State.Status);
+        Assert.Equal(1, rig.Transcribers.Releases);
+    }
+
+    [Fact]
+    public async Task Stop_cancels_a_queued_start_before_it_loads_anything()
+    {
+        await using var rig = new ControllerRig();
+        using var blocker = new QueueBlocker(rig.Controller);
+        await blocker.EnteredAsync();
+
+        Task start = rig.Controller.StartAsync();
+        Task stop = rig.Controller.StopAsync();
+        blocker.Release();
+        await Task.WhenAll(start, stop).WaitAsync(ControllerRig.Bound, Token);
+
+        Assert.Empty(rig.Transcribers.Loads);
+        Assert.Empty(rig.Pipelines.Created);
+        Assert.DoesNotContain(AppStatus.Loading, rig.Statuses());
+        Assert.Equal(AppStatus.Off, rig.Controller.State.Status);
+    }
+
+    [Fact]
+    public async Task Dispose_cancels_a_queued_start_before_it_loads_anything()
+    {
+        var rig = new ControllerRig();
+        using var blocker = new QueueBlocker(rig.Controller);
+        await blocker.EnteredAsync();
+
+        Task start = rig.Controller.StartAsync();
+        Task dispose = rig.Controller.DisposeAsync().AsTask();
+        blocker.Release();
+        await Task.WhenAll(start, dispose).WaitAsync(ControllerRig.Bound, Token);
+
+        Assert.Empty(rig.Transcribers.Loads);
+        Assert.Empty(rig.Pipelines.Created);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => rig.Controller.StartAsync());
+    }
+
+    [Fact]
+    public async Task Dispose_during_a_slow_load_cancels_it_without_waiting()
+    {
+        var rig = new ControllerRig();
+        rig.Transcribers.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task start = rig.Controller.StartAsync();
+        await rig.WaitForAsync(s => s.Status == AppStatus.Loading);
+
+        await rig.Controller.DisposeAsync().AsTask().WaitAsync(ControllerRig.Bound, Token);
+        await start.WaitAsync(ControllerRig.Bound, Token);
+
+        Assert.Empty(rig.Pipelines.Created);
+        Assert.Equal(0, rig.Transcribers.Releases);
+    }
+
+    [Fact]
+    public async Task Turning_history_off_while_running_stops_writes_at_once_without_a_rebuild()
+    {
+        await using var rig = new ControllerRig();
+        await rig.StartListeningAsync();
+
+        await rig.Controller.UpdateSettingsAsync(s => s.History.Enabled = false).WaitAsync(ControllerRig.Bound, Token);
+
+        Assert.False(Assert.Single(rig.Pipeline.AppliedHistory).Enabled);
+        Assert.Single(rig.Pipelines.Created);
+        Assert.False(rig.Settings.Current.History.Enabled);
+        Assert.Equal(AppStatus.Silence, rig.Controller.State.Status);
+    }
+
+    [Fact]
+    public async Task Turning_history_on_while_running_opens_a_history_session_on_the_loaded_engines()
+    {
+        var settings = new AppSettings();
+        settings.History.Enabled = false;
+        await using var rig = new ControllerRig(settings);
+        await rig.StartListeningAsync();
+        FakePipeline first = rig.Pipeline;
+
+        await rig.Controller.UpdateSettingsAsync(s => s.History.Enabled = true).WaitAsync(ControllerRig.Bound, Token);
+
+        Assert.True(Assert.Single(first.AppliedHistory).Enabled);
+        Assert.True(first.Disposed);
+        Assert.Equal([false, true], rig.Pipelines.HistoryEnabled);
+        await rig.WaitForAsync(s => s.Status == AppStatus.Silence);
+        Assert.Single(rig.Transcribers.Loads);
+        Assert.Single(rig.Translators.Loads); // The translator is kept, not reloaded.
+        Assert.Same(first.Local, rig.Pipeline.Local);
+        Assert.Equal(0, rig.Translators.Releases);
+    }
+
+    [Fact]
+    public async Task Turning_history_on_while_paused_applies_on_resume()
+    {
+        var settings = new AppSettings();
+        settings.History.Enabled = false;
+        await using var rig = new ControllerRig(settings);
+        await rig.StartListeningAsync();
+        await rig.Controller.PauseAsync().WaitAsync(ControllerRig.Bound, Token);
+
+        await rig.Controller.UpdateSettingsAsync(s => s.History.Enabled = true).WaitAsync(ControllerRig.Bound, Token);
+        Assert.Single(rig.Pipelines.Created);
+        Assert.Equal(AppStatus.Paused, rig.Controller.State.Status);
+
+        await rig.Controller.ResumeAsync().WaitAsync(ControllerRig.Bound, Token);
+        Assert.Equal([false, true], rig.Pipelines.HistoryEnabled);
+        await rig.WaitForAsync(s => s.Status == AppStatus.Silence);
+    }
+
+    [Fact]
+    public async Task Changing_the_microphone_id_does_not_touch_system_audio_capture()
+    {
+        await using var rig = new ControllerRig();
+        await rig.StartListeningAsync();
+
+        await rig.Controller.UpdateSettingsAsync(s => s.Audio.DeviceId = "mic-2").WaitAsync(ControllerRig.Bound, Token);
+
+        Assert.Equal(0, rig.Pipeline.Swaps);
+        Assert.Single(rig.Sources.Created);
+        Assert.Equal("mic-2", rig.Settings.Current.Audio.DeviceId);
+    }
+
+    [Fact]
+    public async Task Changing_the_microphone_id_swaps_a_running_microphone()
+    {
+        var settings = new AppSettings();
+        settings.Audio.Source = AudioSourceKind.Microphone;
+        await using var rig = new ControllerRig(settings);
+        await rig.StartListeningAsync();
+
+        await rig.Controller.UpdateSettingsAsync(s => s.Audio.DeviceId = "mic-2").WaitAsync(ControllerRig.Bound, Token);
+
+        Assert.Equal(1, rig.Pipeline.Swaps);
+        Assert.Equal("mic-2", rig.Sources.Created[^1].Settings.DeviceId);
+        Assert.True(rig.Sources.Created[0].Disposed);
+    }
+
+    /// <summary>Holds the command queue with a settings edit that waits (bounded) until released.</summary>
+    private sealed class QueueBlocker : IDisposable
+    {
+        private readonly ManualResetEventSlim entered = new();
+        private readonly ManualResetEventSlim release = new();
+
+        public QueueBlocker(AppController controller) =>
+            Command = controller.UpdateSettingsAsync(_ =>
+            {
+                entered.Set();
+                release.Wait(ControllerRig.Bound);
+            });
+
+        public Task Command { get; }
+
+        public async Task EnteredAsync() =>
+            await Task.Run(() => Assert.True(entered.Wait(ControllerRig.Bound)), Token).WaitAsync(ControllerRig.Bound, Token);
+
+        public void Release() => release.Set();
+
+        public void Dispose()
+        {
+            release.Set();
+            entered.Dispose();
+            release.Dispose();
+        }
+    }
 }

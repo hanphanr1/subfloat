@@ -110,6 +110,7 @@ internal sealed class FakeSettings(AppSettings initial) : IControllerSettings
 {
     private readonly Lock gate = new();
     private AppSettings current = Clone(initial);
+    private readonly List<CaptionMode> savedModes = [];
     private int saves;
 
     public AppSettings Current
@@ -134,6 +135,18 @@ internal sealed class FakeSettings(AppSettings initial) : IControllerSettings
         }
     }
 
+    /// <summary>The caption mode of every save, in save order.</summary>
+    public IReadOnlyList<CaptionMode> SavedModes
+    {
+        get
+        {
+            lock (gate)
+            {
+                return [.. savedModes];
+            }
+        }
+    }
+
     public AppSettings Load()
     {
         lock (gate)
@@ -147,6 +160,7 @@ internal sealed class FakeSettings(AppSettings initial) : IControllerSettings
         lock (gate)
         {
             saves++;
+            savedModes.Add(settings.Captions.Mode);
             current = Clone(settings);
         }
     }
@@ -169,6 +183,9 @@ internal sealed class FakeInventory : IModelInventory
 
     /// <summary>When set, downloads of this id fail with the exception.</summary>
     public Dictionary<string, Exception> Failures { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>The progress sink of the latest download, to send a late report after it ended.</summary>
+    public IProgress<ModelDownloadProgress>? LastProgress { get; private set; }
 
     public IReadOnlyList<string> Downloads
     {
@@ -213,18 +230,26 @@ internal sealed class FakeInventory : IModelInventory
         lock (gate)
         {
             downloads.Add(modelId);
+            LastProgress = progress;
         }
 
         progress.Report(new ModelDownloadProgress(modelId, ModelDownloadPhase.Downloading, 50, 100, 10, TimeSpan.FromSeconds(5)));
         progress.Report(new ModelDownloadProgress(modelId, ModelDownloadPhase.Verifying, 100, 100, 0, null));
-        TaskCompletionSource? hold = Holds.TryGetValue(modelId, out TaskCompletionSource? own) ? own : Hold;
+        TaskCompletionSource? hold;
+        Exception? failure;
+        lock (gate)
+        {
+            hold = Holds.TryGetValue(modelId, out TaskCompletionSource? own) ? own : Hold;
+            failure = Failures.TryGetValue(modelId, out Exception? planned) ? planned : null;
+        }
+
         if (hold is not null)
         {
             await hold.Task.WaitAsync(cancellationToken);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        if (Failures.TryGetValue(modelId, out Exception? failure))
+        if (failure is not null)
         {
             throw failure;
         }
@@ -444,6 +469,8 @@ internal sealed class FakePipeline(CaptionPipelineOptions options, ITranslator? 
 
     public ITranslator? Remote { get; } = remote;
 
+    public List<HistorySettings> AppliedHistory { get; } = [];
+
     public IAudioSource? Source { get; private set; }
 
     public int Starts { get; private set; }
@@ -517,6 +544,8 @@ internal sealed class FakePipeline(CaptionPipelineOptions options, ITranslator? 
         return Task.CompletedTask;
     }
 
+    public void ApplyHistory(HistorySettings history) => AppliedHistory.Add(history);
+
     /// <summary>A drain that has not completed, to simulate a provider call that ignores cancellation.</summary>
     public Task? DrainOverride { get; set; }
 
@@ -565,6 +594,19 @@ internal sealed class FakePipeline(CaptionPipelineOptions options, ITranslator? 
 internal sealed class FakePipelineFactory : ICaptionPipelineFactory
 {
     private readonly List<FakePipeline> created = [];
+    private readonly List<bool> historyEnabled = [];
+
+    /// <summary><see cref="HistorySettings.Enabled"/> of every pipeline created, in order.</summary>
+    public IReadOnlyList<bool> HistoryEnabled
+    {
+        get
+        {
+            lock (created)
+            {
+                return [.. historyEnabled];
+            }
+        }
+    }
 
     public IReadOnlyList<FakePipeline> Created
     {
@@ -584,6 +626,7 @@ internal sealed class FakePipelineFactory : ICaptionPipelineFactory
         lock (created)
         {
             created.Add(pipeline);
+            historyEnabled.Add(history.Enabled);
         }
 
         return pipeline;

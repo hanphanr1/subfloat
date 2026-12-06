@@ -81,6 +81,27 @@ public sealed class RealPipelineTests : IDisposable
         Assert.Equal(AppIssueCode.FileUnreadable, error.Issue!.Code);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task History_settings_reach_the_real_store_before_the_session_opens(bool createdWith, bool appliedLater)
+    {
+        string history = Path.Combine(root, "history");
+        string file = Path.Combine(root, "not-audio.wav");
+        await File.WriteAllBytesAsync(file, "this is not a RIFF file"u8.ToArray(), TestContext.Current.CancellationToken);
+        var factory = new CaptionPipelineFactory(TimeProvider.System, history);
+        await using ICaptionPipeline pipeline = factory.Create(
+            new SilentTranscriber(), new CaptionPipelineOptions(), null, null, new HistorySettings { Enabled = createdWith });
+
+        pipeline.ApplyHistory(new HistorySettings { Enabled = appliedLater });
+        await pipeline.StartAsync(new FileAudioSource(file, TimeProvider.System, speed: double.PositiveInfinity), title: null)
+            .WaitAsync(ControllerRig.Bound, TestContext.Current.CancellationToken);
+        await pipeline.StopAsync().WaitAsync(ControllerRig.Bound, TestContext.Current.CancellationToken);
+
+        // A disabled store never touches the disk; an enabled one creates the folder for the session file at start.
+        Assert.Equal(appliedLater, Directory.Exists(history));
+    }
+
     /// <summary>Plays one file through the Core file source and records what the controller asked it to classify.</summary>
     private sealed class FileSourceFactory(string path) : IAudioSourceFactory
     {

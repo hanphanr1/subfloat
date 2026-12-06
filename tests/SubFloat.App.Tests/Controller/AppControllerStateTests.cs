@@ -462,4 +462,76 @@ public sealed class AppControllerStateTests
         Assert.Equal(GpuProbeResult.Failed, rig.Settings.Current.Compute.GpuProbe.Result);
         Assert.Equal("fp-1", rig.Settings.Current.Compute.GpuProbe.RuntimeFingerprint);
     }
+
+    [Theory]
+    [InlineData(ModelDownloadErrorKind.NetworkError, AppIssueCode.DownloadFailed)]
+    [InlineData(ModelDownloadErrorKind.DiskFull, AppIssueCode.DiskFull)]
+    public async Task A_failed_pack_download_retried_successfully_switches_translation_on(ModelDownloadErrorKind kind, AppIssueCode badge)
+    {
+        await using var rig = new ControllerRig();
+        rig.Models.Set("opus-mt-en-vi", ModelReadiness.Missing);
+        rig.Models.Failures["opus-mt-en-vi"] = new ModelDownloadException(kind, "opus-mt-en-vi", "failed");
+        await rig.StartListeningAsync();
+        Assert.Equal(AppIssueCode.TranslationModelMissing, rig.Controller.State.TranslationIssue?.Code);
+
+        await rig.Controller.DownloadModelsAsync().WaitAsync(ControllerRig.Bound, Token);
+        AppState failed = await rig.WaitForAsync(s => s.Download is null && s.TranslationIssue?.Code == badge);
+        Assert.Equal(AppStatus.Silence, failed.Status);
+        Assert.Empty(rig.Translators.Loads);
+
+        rig.Models.Failures.Clear();
+        Assert.True(await rig.Controller.ExecuteFixAsync(AppIssue.FixFor(badge) == AppFixAction.RetryDownload
+            ? AppFixAction.RetryDownload : AppFixAction.DownloadModel).WaitAsync(ControllerRig.Bound, Token));
+
+        await rig.WaitForAsync(s => s.Download is null && s.TranslationIssue is null && s.Status == AppStatus.Silence);
+        Assert.Equal([TranslatorKind.Local], rig.Translators.Loads);
+        Assert.Equal(TranslatorKind.Local, rig.Pipeline.Options.Translator);
+        Assert.Equal(2, rig.Pipelines.Created.Count);
+        Assert.Single(rig.Transcribers.Loads);
+    }
+
+    [Fact]
+    public async Task A_progress_report_after_cancel_does_not_bring_the_download_back()
+    {
+        await using var rig = new ControllerRig(modelsReady: false);
+        rig.Models.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await rig.Controller.DownloadModelsAsync().WaitAsync(ControllerRig.Bound, Token);
+        await rig.WaitForAsync(s => s.Download is { Phase: ModelDownloadPhase.Verifying });
+
+        await rig.Controller.CancelDownloadAsync().WaitAsync(ControllerRig.Bound, Token);
+        rig.Models.LastProgress!.Report(new ModelDownloadProgress("whisper-small-q5_1", ModelDownloadPhase.Downloading, 70, 100, 10, null));
+
+        Assert.Null(rig.Controller.State.Download);
+        Assert.Equal(AppStatus.SetupRequired, rig.Controller.State.Status);
+    }
+
+    [Fact]
+    public async Task A_progress_report_after_the_download_finished_does_not_bring_it_back()
+    {
+        await using var rig = new ControllerRig(modelsReady: false);
+        await rig.Controller.DownloadModelsAsync().WaitAsync(ControllerRig.Bound, Token);
+        // Translation on means the pack finished too (the job ended before the rebuild).
+        await rig.WaitForAsync(s => s.Status == AppStatus.Silence && s.Download is null && s.TranslationIssue is null);
+        Assert.Equal(["whisper-small-q5_1", "opus-mt-en-vi"], rig.Models.Downloads);
+
+        rig.Models.LastProgress!.Report(new ModelDownloadProgress("opus-mt-en-vi", ModelDownloadPhase.Downloading, 70, 100, 10, null));
+
+        Assert.Null(rig.Controller.State.Download);
+    }
+
+    [Fact]
+    public async Task Pause_during_an_error_keeps_the_error_and_its_fix()
+    {
+        await using var rig = new ControllerRig();
+        await rig.StartListeningAsync();
+        rig.Sources.Created[^1].End(new DeviceGoneException());
+        AppState error = await rig.WaitForAsync(s => s.Status == AppStatus.Error);
+
+        await rig.Controller.PauseAsync().WaitAsync(ControllerRig.Bound, Token);
+        await rig.Controller.TogglePauseAsync().WaitAsync(ControllerRig.Bound, Token);
+
+        Assert.Equal(AppStatus.Error, rig.Controller.State.Status);
+        Assert.Equal(error.Issue, rig.Controller.State.Issue);
+        Assert.Equal(0, rig.Pipeline.Pauses);
+    }
 }

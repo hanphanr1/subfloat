@@ -122,6 +122,12 @@ public interface ICaptionPipeline : IAsyncDisposable
 
     Task ApplyOptionsAsync(CaptionPipelineOptions options);
 
+    /// <summary>
+    /// Applies the history settings to the running session's store at once: switched off, nothing more is written.
+    /// A session that started with history off keeps not recording; a new pipeline opens a history file.
+    /// </summary>
+    void ApplyHistory(HistorySettings history);
+
     /// <summary>Completes once every provider call has returned; await before releasing a model.</summary>
     Task WhenProviderCallsDrained();
 }

@@ -25,10 +25,10 @@ public sealed class CaptionPipelineFactory(TimeProvider time, string historyDire
     {
         ArgumentNullException.ThrowIfNull(history);
         var store = new HistoryStore(historyDirectory, time, history.Enabled);
-        return new Adapter(new CaptionPipeline(transcriber, time, options, localTranslator, remoteTranslator, store));
+        return new Adapter(new CaptionPipeline(transcriber, time, options, localTranslator, remoteTranslator, store), store);
     }
 
-    private sealed class Adapter(CaptionPipeline pipeline) : ICaptionPipeline
+    private sealed class Adapter(CaptionPipeline pipeline, HistoryStore history) : ICaptionPipeline
     {
         public event Action<CaptionPipelineState>? StateChanged
         {
@@ -51,6 +51,8 @@ public sealed class CaptionPipelineFactory(TimeProvider time, string historyDire
         public Task SwapSourceAsync(IAudioSource source) => pipeline.SwapSourceAsync(source);
 
         public Task ApplyOptionsAsync(CaptionPipelineOptions options) => pipeline.ApplyOptionsAsync(options);
+
+        public void ApplyHistory(HistorySettings settings) => history.ApplySettings(settings);
 
         public Task WhenProviderCallsDrained() => pipeline.WhenProviderCallsDrained();
 
