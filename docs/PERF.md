@@ -20,8 +20,8 @@ FileAudioSource (1.00x real-time) -> Resampler -> SpeechSegmenter (VAD)
 - **Audio fixtures:** 6 committed 16 kHz mono PCM16 WAV files (`en_weather_forecast`, `en_kitchen_recipe`, `en_library_schedule`, `en_pauses_segments`, `vi_morning_market`, `vi_train_station`), 53.82 s total audio, with recorded `speechOnsetMs` and `expectedSegments` in `tests/fixtures/speech/scripts.json`.
 - **Playback speed:** `1.00x` (real-time simulation via `FileAudioSource` paced on `TimeProvider.System`).
 - **Build configuration:** `Release` (`make bench` runs `dotnet run --project tools/SubFloat.Bench -c Release --`).
-- **Bench default ASR settings:** `whisper-tiny`, 2 CPU threads, `AutoScaleAudioContext = true`, `MinAudioContextSize = 256`, `VadEndSilenceMs = 500`, `Temperature = 0`, `TemperatureInc = 0`.
-  > **Engine default note:** `WhisperTranscriberOptions` currently ships with `AutoScaleAudioContext = false` and `MinAudioContextSize = 64` (full 1500-step encoder context). With those current engine defaults, `whisper-tiny` misses the AC4 latency target and hard bound (see §3 and §4.4). AC4 is met only with `audio_ctx` scaling enabled (`min 256`); flipping the engine default is tracked as follow-up item **LC-22b**.
+- **Default ASR settings (engine & bench):** `whisper-tiny`, 2 CPU threads, `AutoScaleAudioContext = true`, `MinAudioContextSize = 256`, `VadEndSilenceMs = 500`, `Temperature = 0`, `TemperatureInc = 0`.
+  > **Engine default note:** `WhisperTranscriberOptions` defaults to `AutoScaleAudioContext = true` and `MinAudioContextSize = 256` (updated by LC-22b so the shipped engine matches the measured `audio_ctx`-scaled configuration). The pre-LC-22b unscaled default (`AutoScaleAudioContext = false`, full 1500-step encoder context) missed the AC4 latency target and hard bound on CPU; see the unscaled comparison row in §3 and verbatim run in §4.4.
 - **Optional local translation:** `--local-translator=opus-mt-ct2` runs `OpusMtTranslator` (CTranslate2 `int8`, 2 intra-op threads, 1 inter-op thread, greedy decoding, target `vi`; Vietnamese fixtures trigger same-language skip per the presentation contract).
 
 ### Metric definitions
@@ -41,7 +41,7 @@ FileAudioSource (1.00x real-time) -> Resampler -> SpeechSegmenter (VAD)
 ```bash
 export SUBFLOAT_MODEL_DIR=/path/to/subfloat-models
 
-# Bench default run (whisper-tiny, auto audio_ctx on [min 256], source-only, 1.00x)
+# Default run (whisper-tiny, auto audio_ctx on [min 256], source-only, 1.00x)
 make bench
 
 # With local Opus-MT CTranslate2 int8 translator
@@ -49,7 +49,7 @@ export SUBFLOAT_CT2_MODEL_DIR=/path/to/opus-mt-ct2-packs
 export SUBFLOAT_CT2_NATIVE=/path/to/libsubfloat_ct2.so
 make bench BENCH_ARGS="--local-translator=opus-mt-ct2"
 
-# Alternate ASR model or current unscaled engine-default comparison
+# Alternate ASR model or unscaled (pre-LC-22b default) comparison
 make bench BENCH_ARGS="--model whisper-base"
 make bench BENCH_ARGS="--model whisper-tiny --auto-audio-ctx=false --fixture en_weather_forecast,en_kitchen_recipe,en_pauses_segments"
 
@@ -79,18 +79,18 @@ On Windows (extra arguments are forwarded only for `-Task Bench`; use `--help` r
 
 ## 3. Summary Results (Linux VPS — Intel Xeon Skylake, 4 logical / 2 physical cores)
 
-Each p95 below is computed from a single-shot run over `n = 6` fixtures (`n = 3` for the unscaled engine-default comparison); sample counts are shown in brackets.
+Each p95 below is computed from a single-shot run over `n = 6` fixtures (`n = 3` for the unscaled pre-LC-22b comparison); sample counts are shown in brackets.
 
 | Run | ASR Model | Translator | Audio (s) | First Partial (AC4) p50 / p95 | AC4 Hard Bound (`<= 2500 ms`) | VAD->1st Partial p50 / p95 | End->Final p50 / p95 | Final->Trans p50 / p95 | Stream RTF | Decode RTF p50 / p95 | Peak RSS (MB) | Post-Unload RSS (MB) | Dropped / Errors |
 |---|---|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Bench default (`make bench`) | `whisper-tiny` (2T, ctx >= 256) | `none` | 53.82 | **630.2 / 771.8 ms** (`n=6`) | **PASSED** (6/6; max 784.2 ms) | 643.4 / 692.2 ms (`n=8`) | 615.7 / 2021.7 ms (`n=11`) | - | **0.740** | 0.124 / 0.400 (`n=95`) | 383.0 | 252.7 | 0 / 0 |
+| Engine & bench default (`make bench`) | `whisper-tiny` (2T, ctx >= 256) | `none` | 53.82 | **630.2 / 771.8 ms** (`n=6`) | **PASSED** (6/6; max 784.2 ms) | 643.4 / 692.2 ms (`n=8`) | 615.7 / 2021.7 ms (`n=11`) | - | **0.740** | 0.124 / 0.400 (`n=95`) | 383.0 | 252.7 | 0 / 0 |
 | Local MT (`--local-translator=opus-mt-ct2`) | `whisper-tiny` (2T, ctx >= 256) | `opus-mt-ct2` (2T, `vi`) | 53.82 | **647.2 / 795.8 ms** (`n=6`) | **PASSED** (6/6; max 815.5 ms) | 672.5 / 695.0 ms (`n=8`) | 742.2 / 2160.1 ms (`n=11`) | **435.7 / 674.8 ms** (`n=6`) | **0.758** | 0.137 / 0.448 (`n=96`) | 329.6 | 78.6 | 0 / 0 |
 | Larger ASR (`--model whisper-base`) | `whisper-base` (2T, ctx >= 256) | `none` | 53.82 | **921.8 / 1041.2 ms** (`n=6`) | **PASSED** (6/6; max 1055.1 ms) | 939.4 / 969.8 ms (`n=8`) | 1365.1 / 2861.5 ms (`n=10`) | - | **0.952** | 0.230 / 0.858 (`n=67`) | 442.1 | 234.4 | 0 / 0 |
-| Current engine default (`--auto-audio-ctx=false`) | `whisper-tiny` (2T, ctx 1500) | `none` | 29.58 | 2800.9 / 5718.8 ms (`n=3`) | **MISSED** (2/3 fixtures > 2500 ms; max 6043.0 ms) | 2581.9 / 2660.6 ms (`n=2`) | 3863.6 / 5785.8 ms (`n=6`) | - | 1.238 | 1.058 / 4.168 (`n=14`) | 413.5 | 252.3 | 0 / 0 |
+| Unscaled (`AutoScaleAudioContext = false`, pre-LC-22b default) | `whisper-tiny` (2T, ctx 1500) | `none` | 29.58 | 2800.9 / 5718.8 ms (`n=3`) | **MISSED** (2/3 fixtures > 2500 ms; max 6043.0 ms) | 2581.9 / 2660.6 ms (`n=2`) | 3863.6 / 5785.8 ms (`n=6`) | - | 1.238 | 1.058 / 4.168 (`n=14`) | 413.5 | 252.3 | 0 / 0 |
 
 ### AC4 status and run-to-run variance
 
-- **Bench default (`whisper-tiny`, `auto audio_ctx: on, min 256`):**
+- **Engine & bench default (`whisper-tiny`, `auto audio_ctx: on, min 256`):**
   - Calm host (`load1 = 4.18`, §4.1): AC4 hard bound (`<= 2500 ms`) **PASSED on 6/6 fixtures** (`p50 = 630.2 ms`, `p95 = 771.8 ms [n = 6]`, `max = 784.2 ms`), meeting both the `<= 1500 ms` product target and the `<= 2500 ms` hard bound.
   - Under noisier shared-VPS load observed in an earlier run (`load1 = 4.49`, right after a fresh Release build): AC4 hard bound was **MISSED on 1/6 fixtures** (`en_weather_forecast = 2626.5 ms`; `p50 = 734.1 ms`, `p95 = 2159.8 ms [n = 6]`). Independent fresh-process checks on `en_weather_forecast` measured `744–953 ms`, showing that outlier was host/run-to-run variance rather than a deterministic cold-start penalty.
 - **Local MT (`whisper-tiny` + `opus-mt-ct2`, `auto audio_ctx: on, min 256`):**
@@ -98,9 +98,9 @@ Each p95 below is computed from a single-shot run over `n = 6` fixtures (`n = 3`
   - Under higher concurrent VPS load observed in an earlier run (`load1 = 4.80`): AC4 hard bound was **MISSED on 2/6 fixtures** (`vi_morning_market = 4207 ms`; `p50 = 1152.8 ms`, `p95 = 3534.2 ms [n = 6]`, streaming RTF `1.025`).
 - **Larger ASR (`whisper-base`, `auto audio_ctx: on, min 256`):**
   - Calm host (`load1 = 1.85`, §4.3): AC4 hard bound **PASSED on 6/6 fixtures** (`p50 = 921.8 ms`, `p95 = 1041.2 ms [n = 6]`, `max = 1055.1 ms`), streaming RTF `0.952`.
-- **Current engine default (`WhisperTranscriberOptions`: `AutoScaleAudioContext = false`, `MinAudioContextSize = 64`, §4.4):**
+- **Unscaled (`AutoScaleAudioContext = false`, pre-LC-22b default, §4.4):**
   - Calm host (`load1 = 1.85`, §4.4): AC4 hard bound **MISSED on 2/3 fixtures** (`en_weather_forecast = 2801 ms`, `en_pauses_segments = 6043 ms`; `en_kitchen_recipe = 2459 ms`; `p50 = 2800.9 ms`, `p95 = 5718.8 ms [n = 3]`, streaming RTF `1.238`). Under moderate load (`load1 = 5.02` in an earlier run), it **MISSED on 3/3 fixtures** (`p50 = 2887.0 ms`, `p95 = 4288.9 ms [n = 3]`).
-  - Enabling `AutoScaleAudioContext = true` with `MinAudioContextSize = 256` reduces first-partial p50 by **~4.4x** (`2800.9 ms -> 630.2 ms`) and brings streaming RTF well below real time (`1.238 -> 0.740`), while avoiding the greedy repetition stalls observed at `MinAudioContextSize = 64`. Flipping the engine default in `src/SubFloat.Engines` is tracked as follow-up item **LC-22b**.
+  - Enabling `AutoScaleAudioContext = true` with `MinAudioContextSize = 256` (the `WhisperTranscriberOptions` default since LC-22b) reduces first-partial p50 from `2800.9 ms` (`n = 3` unscaled subset) to `630.2 ms` (`n = 6` full set; ~4.4x reduction, with similar per-fixture gains on the 3 shared fixtures) and brings streaming RTF well below real time (`1.238 -> 0.740`).
 
 ### Memory footprint and unload behavior
 
@@ -113,7 +113,7 @@ Each p95 below is computed from a single-shot run over `n = 6` fixtures (`n = 3`
 
 ## 4. Verbatim Benchmark Outputs
 
-### 4.1 Bench default `make bench` (`whisper-tiny`, `auto audio_ctx: on, min 256`, source-only)
+### 4.1 Engine & bench default `make bench` (`whisper-tiny`, `auto audio_ctx: on, min 256`, source-only)
 
 Command: `make bench` (host load1 `4.18`, available RAM `3196 MB`).
 
@@ -288,7 +288,7 @@ Command: `make bench BENCH_ARGS="--model whisper-base"` (host load1 `1.85`, avai
 | `vi_train_station` | vi | 6.88 | 1/1 | 937 | 976 | 1872 | - | 8 | 1.042 | 0.251 | 0 | 0 | 0 |
 ```
 
-### 4.4 Current engine default comparison (`--auto-audio-ctx=false`)
+### 4.4 Unscaled comparison (`--auto-audio-ctx=false`, pre-LC-22b default)
 
 Command: `make bench BENCH_ARGS="--model whisper-tiny --auto-audio-ctx=false --fixture en_weather_forecast,en_kitchen_recipe,en_pauses_segments"` (host load1 `1.85`, available RAM `3969 MB`).
 
