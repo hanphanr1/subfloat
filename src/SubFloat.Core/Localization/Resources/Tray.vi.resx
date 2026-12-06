@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="Menu_StartCaptions" xml:space="preserve">
+    <value>Bắt đầu phụ đề</value>
+  </data>
+  <data name="Menu_StartSetup" xml:space="preserve">
+    <value>Bắt đầu cài đặt</value>
+  </data>
+  <data name="Menu_Pause" xml:space="preserve">
+    <value>Tạm dừng</value>
+  </data>
+  <data name="Menu_Resume" xml:space="preserve">
+    <value>Tiếp tục nghe</value>
+  </data>
+  <data name="Menu_Loading" xml:space="preserve">
+    <value>Đang nạp mô hình…</value>
+  </data>
+  <data name="Menu_Downloading" xml:space="preserve">
+    <value>Đang tải mô hình…</value>
+  </data>
+  <data name="Menu_ShowOverlay" xml:space="preserve">
+    <value>Hiện phụ đề nổi</value>
+  </data>
+  <data name="Menu_LockPosition" xml:space="preserve">
+    <value>Khóa vị trí</value>
+  </data>
+  <data name="Menu_Mode" xml:space="preserve">
+    <value>Chế độ</value>
+  </data>
+  <data name="Menu_Mode_Source" xml:space="preserve">
+    <value>Chỉ phụ đề gốc</value>
+  </data>
+  <data name="Menu_Mode_Translation" xml:space="preserve">
+    <value>Chỉ bản dịch</value>
+  </data>
+  <data name="Menu_Mode_Dual" xml:space="preserve">
+    <value>Song ngữ</value>
+  </data>
+  <data name="Menu_AudioSource" xml:space="preserve">
+    <value>Nguồn âm thanh</value>
+  </data>
+  <data name="Menu_Audio_System" xml:space="preserve">
+    <value>Âm thanh hệ thống</value>
+  </data>
+  <data name="Menu_Audio_Microphone" xml:space="preserve">
+    <value>Micrô</value>
+  </data>
+  <data name="Menu_Audio_Application" xml:space="preserve">
+    <value>Một ứng dụng…</value>
+  </data>
+  <data name="Menu_SourceLanguage" xml:space="preserve">
+    <value>Ngôn ngữ nguồn</value>
+  </data>
+  <data name="Menu_TargetLanguage" xml:space="preserve">
+    <value>Ngôn ngữ đích</value>
+  </data>
+  <data name="Menu_HotkeyConflict_Single" xml:space="preserve">
+    <value>Đổi phím tắt ({0})</value>
+  </data>
+  <data name="Menu_HotkeyConflict_Multiple" xml:space="preserve">
+    <value>Đổi phím tắt ({0} xung đột)</value>
+  </data>
+  <data name="Menu_History" xml:space="preserve">
+    <value>Lịch sử</value>
+  </data>
+  <data name="Menu_Settings" xml:space="preserve">
+    <value>Cài đặt</value>
+  </data>
+  <data name="Menu_Quit" xml:space="preserve">
+    <value>Thoát</value>
+  </data>
+  <data name="Tooltip_RemoteIndicator" xml:space="preserve">
+    <value>Văn bản được gửi ra khỏi thiết bị này</value>
+  </data>
+  <data name="Tooltip_HotkeyConflict_Single" xml:space="preserve">
+    <value>Phím tắt {0} đang được một ứng dụng khác sử dụng.</value>
+  </data>
+  <data name="Tooltip_HotkeyConflict_Multiple" xml:space="preserve">
+    <value>{0} phím tắt chưa đăng ký được.</value>
+  </data>
+  <data name="Hotkey_Action_ShowHideCaptions" xml:space="preserve">
+    <value>Hiện hoặc ẩn phụ đề</value>
+  </data>
+  <data name="Hotkey_Action_ToggleLock" xml:space="preserve">
+    <value>Khóa hoặc mở khóa vị trí</value>
+  </data>
+  <data name="Hotkey_Action_CycleMode" xml:space="preserve">
+    <value>Đổi chế độ phụ đề</value>
+  </data>
+  <data name="Hotkey_Action_PauseResume" xml:space="preserve">
+    <value>Tạm dừng hoặc tiếp tục phụ đề</value>
+  </data>
+  <data name="Hotkey_Conflict_Taken" xml:space="preserve">
+    <value>Phím tắt {0} đang được một ứng dụng khác sử dụng.</value>
+  </data>
+  <data name="Hotkey_Conflict_Duplicate" xml:space="preserve">
+    <value>Phím tắt {0} đã được gán cho {1}.</value>
+  </data>
+  <data name="Hotkey_Conflict_Invalid" xml:space="preserve">
+    <value>Phím tắt {0} không được hỗ trợ hoặc dành riêng cho Windows.</value>
+  </data>
+  <data name="Hotkey_Conflict_Failed" xml:space="preserve">
+    <value>Windows không thể đăng ký phím tắt {0}.</value>
+  </data>
+  <data name="Hotkey_Fix_Change" xml:space="preserve">
+    <value>Đổi phím tắt</value>
+  </data>
+</root>

@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="Menu_StartCaptions" xml:space="preserve">
+    <value>Start captions</value>
+  </data>
+  <data name="Menu_StartSetup" xml:space="preserve">
+    <value>Start setup</value>
+  </data>
+  <data name="Menu_Pause" xml:space="preserve">
+    <value>Pause</value>
+  </data>
+  <data name="Menu_Resume" xml:space="preserve">
+    <value>Resume listening</value>
+  </data>
+  <data name="Menu_Loading" xml:space="preserve">
+    <value>Loading model…</value>
+  </data>
+  <data name="Menu_Downloading" xml:space="preserve">
+    <value>Downloading model…</value>
+  </data>
+  <data name="Menu_ShowOverlay" xml:space="preserve">
+    <value>Show overlay</value>
+  </data>
+  <data name="Menu_LockPosition" xml:space="preserve">
+    <value>Lock position</value>
+  </data>
+  <data name="Menu_Mode" xml:space="preserve">
+    <value>Mode</value>
+  </data>
+  <data name="Menu_Mode_Source" xml:space="preserve">
+    <value>Original only</value>
+  </data>
+  <data name="Menu_Mode_Translation" xml:space="preserve">
+    <value>Translation only</value>
+  </data>
+  <data name="Menu_Mode_Dual" xml:space="preserve">
+    <value>Dual</value>
+  </data>
+  <data name="Menu_AudioSource" xml:space="preserve">
+    <value>Audio source</value>
+  </data>
+  <data name="Menu_Audio_System" xml:space="preserve">
+    <value>System audio</value>
+  </data>
+  <data name="Menu_Audio_Microphone" xml:space="preserve">
+    <value>Microphone</value>
+  </data>
+  <data name="Menu_Audio_Application" xml:space="preserve">
+    <value>Single application…</value>
+  </data>
+  <data name="Menu_SourceLanguage" xml:space="preserve">
+    <value>Source language</value>
+  </data>
+  <data name="Menu_TargetLanguage" xml:space="preserve">
+    <value>Target language</value>
+  </data>
+  <data name="Menu_HotkeyConflict_Single" xml:space="preserve">
+    <value>Change hotkey ({0})</value>
+  </data>
+  <data name="Menu_HotkeyConflict_Multiple" xml:space="preserve">
+    <value>Change hotkeys ({0} conflicts)</value>
+  </data>
+  <data name="Menu_History" xml:space="preserve">
+    <value>History</value>
+  </data>
+  <data name="Menu_Settings" xml:space="preserve">
+    <value>Settings</value>
+  </data>
+  <data name="Menu_Quit" xml:space="preserve">
+    <value>Quit</value>
+  </data>
+  <data name="Tooltip_RemoteIndicator" xml:space="preserve">
+    <value>Text leaves this device</value>
+  </data>
+  <data name="Tooltip_HotkeyConflict_Single" xml:space="preserve">
+    <value>Hotkey {0} is already used by another app.</value>
+  </data>
+  <data name="Tooltip_HotkeyConflict_Multiple" xml:space="preserve">
+    <value>{0} hotkeys could not be registered.</value>
+  </data>
+  <data name="Hotkey_Action_ShowHideCaptions" xml:space="preserve">
+    <value>Show or hide captions</value>
+  </data>
+  <data name="Hotkey_Action_ToggleLock" xml:space="preserve">
+    <value>Lock or unlock overlay</value>
+  </data>
+  <data name="Hotkey_Action_CycleMode" xml:space="preserve">
+    <value>Switch caption mode</value>
+  </data>
+  <data name="Hotkey_Action_PauseResume" xml:space="preserve">
+    <value>Pause or resume captions</value>
+  </data>
+  <data name="Hotkey_Conflict_Taken" xml:space="preserve">
+    <value>Hotkey {0} is already used by another app.</value>
+  </data>
+  <data name="Hotkey_Conflict_Duplicate" xml:space="preserve">
+    <value>Hotkey {0} is already assigned to {1}.</value>
+  </data>
+  <data name="Hotkey_Conflict_Invalid" xml:space="preserve">
+    <value>Hotkey {0} is not supported or is reserved by Windows.</value>
+  </data>
+  <data name="Hotkey_Conflict_Failed" xml:space="preserve">
+    <value>Windows could not register hotkey {0}.</value>
+  </data>
+  <data name="Hotkey_Fix_Change" xml:space="preserve">
+    <value>Change hotkey</value>
+  </data>
+</root>
