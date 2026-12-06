@@ -82,6 +82,9 @@ internal static class BenchRunner
                 long totalDroppedAudioFrames = 0;
                 long totalDroppedFinalSegments = 0;
                 long totalDroppedNotices = 0;
+                int totalSlowStateCount = 0;
+                int totalErrorCount = 0;
+                int totalDrainTimeouts = 0;
                 double maxObservedPeakRssMb = Math.Max(
                     asrLoadedMem.PeakRssMb,
                     translatorLoadedMem?.PeakRssMb ?? 0);
@@ -111,6 +114,13 @@ internal static class BenchRunner
                     totalDroppedAudioFrames += run.Result.DroppedAudioFrames;
                     totalDroppedFinalSegments += run.Result.DroppedFinalSegments;
                     totalDroppedNotices += run.Result.DroppedNotices;
+                    totalSlowStateCount += run.Result.SlowStateCount;
+                    totalErrorCount += run.Result.ErrorCount;
+                    if (run.Result.DrainTimedOut)
+                    {
+                        totalDrainTimeouts++;
+                    }
+
                     maxObservedPeakRssMb = Math.Max(maxObservedPeakRssMb, run.Result.PeakRssMb);
 
                     if (run.Result.FirstPartialAfterScriptOnsetMs is { } fpScript)
@@ -165,6 +175,9 @@ internal static class BenchRunner
                     TotalDroppedAudioFrames: totalDroppedAudioFrames,
                     TotalDroppedFinalSegments: totalDroppedFinalSegments,
                     TotalDroppedNotices: totalDroppedNotices,
+                    TotalSlowStateCount: totalSlowStateCount,
+                    TotalErrorCount: totalErrorCount,
+                    TotalDrainTimeouts: totalDrainTimeouts,
                     FirstPartialAfterScriptOnsetMs: PercentileMath.Compute(allFirstPartialAfterScriptMs, decimals: 1),
                     VadOnsetToFirstPartialMs: PercentileMath.Compute(allVadOnsetToFirstPartialMs, decimals: 1),
                     EndOfSpeechToFinalMs: PercentileMath.Compute(allEndOfSpeechToFinalMs, decimals: 1),
@@ -315,9 +328,20 @@ internal static class BenchRunner
 
         startStamp = timeProvider.GetTimestamp();
         await pipeline.StartAsync(source, title: fixture.Id).ConfigureAwait(false);
-        await sourceEndedTcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-        await DrainAfterSourceEndedAsync(
+        TimeSpan sourceEndTimeout = ComputeFixtureTimeout(fixture.DurationSeconds, options.Speed, options.FixtureTimeoutSeconds);
+        try
+        {
+            await sourceEndedTcs.Task.WaitAsync(sourceEndTimeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            await pipeline.StopAsync().ConfigureAwait(false);
+            throw new TimeoutException(
+                $"Fixture '{fixture.Id}' timed out waiting for SourceEnded after {sourceEndTimeout.TotalSeconds:F1} s.");
+        }
+
+        bool drainTimedOut = await DrainAfterSourceEndedAsync(
             pipeline,
             transcriber,
             translator,
@@ -402,6 +426,7 @@ internal static class BenchRunner
             DroppedNotices: metrics.DroppedNotices,
             SlowStateCount: Volatile.Read(ref slowStateCount),
             ErrorCount: Volatile.Read(ref errorCount),
+            DrainTimedOut: drainTimedOut,
             PeakRssMb: memAfterFixture.PeakRssMb);
 
         return new FixtureRunAccumulator(
@@ -428,7 +453,20 @@ internal static class BenchRunner
         return false;
     }
 
-    private static async Task DrainAfterSourceEndedAsync(
+    private static TimeSpan ComputeFixtureTimeout(double audioSeconds, double speed, double? explicitTimeoutSeconds)
+    {
+        if (explicitTimeoutSeconds is { } explicitSeconds)
+        {
+            return TimeSpan.FromSeconds(explicitSeconds);
+        }
+
+        double playbackSeconds = double.IsPositiveInfinity(speed)
+            ? Math.Max(30.0, audioSeconds * 2.0)
+            : audioSeconds / speed;
+        return TimeSpan.FromSeconds(Math.Max(30.0, playbackSeconds + 30.0));
+    }
+
+    private static async Task<bool> DrainAfterSourceEndedAsync(
         CaptionPipeline pipeline,
         BenchMeteringTranscriber transcriber,
         BenchMeteringTranslator? translator,
@@ -470,11 +508,13 @@ internal static class BenchRunner
             }
             else if (timeProvider.GetElapsedTime(quietStart) >= DrainQuietWindow)
             {
-                return;
+                return false;
             }
 
             await Task.Delay(DrainPollStep, cancellationToken).ConfigureAwait(false);
         }
+
+        return true;
     }
 
     private sealed record FixtureRunAccumulator(

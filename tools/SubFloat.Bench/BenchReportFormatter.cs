@@ -70,7 +70,7 @@ internal static class BenchReportFormatter
         sb.AppendLine(CultureInfo.InvariantCulture,
             $"- **Streaming real-time factor (total decode / total audio):** `{sum.StreamingRtf:F3}` ({sum.TotalDecodeSeconds:F2} s decode across {sum.TotalDecodeCalls} calls / {sum.TotalAudioSeconds:F2} s audio; wall {sum.TotalWallSeconds:F2} s)");
         sb.AppendLine(CultureInfo.InvariantCulture,
-            $"- **Segments:** {sum.TotalFinalSegments} finals, {sum.TotalTranslatedSegments} translated; dropped frames: {sum.TotalDroppedAudioFrames}, dropped finals: {sum.TotalDroppedFinalSegments}, dropped notices: {sum.TotalDroppedNotices}");
+            $"- **Segments:** {sum.TotalFinalSegments} finals, {sum.TotalTranslatedSegments} translated; dropped frames: {sum.TotalDroppedAudioFrames}, dropped finals: {sum.TotalDroppedFinalSegments}, dropped notices: {sum.TotalDroppedNotices}; slow states: {sum.TotalSlowStateCount}, errors: {sum.TotalErrorCount}, drain timeouts: {sum.TotalDrainTimeouts}");
         sb.AppendLine();
 
         sb.AppendLine("### Memory (RSS / Managed Heap)");
@@ -91,8 +91,8 @@ internal static class BenchReportFormatter
 
         sb.AppendLine("### Per-Fixture Breakdown");
         sb.AppendLine();
-        sb.AppendLine("| Fixture | Lang | Audio (s) | Segs | 1st Partial (ms) | VAD->1st (ms) | End->Final (ms) | Trans (ms) | Decodes | Stream RTF | Decode RTF p50 | Dropped |");
-        sb.AppendLine("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+        sb.AppendLine("| Fixture | Lang | Audio (s) | Segs | 1st Partial (ms) | VAD->1st (ms) | End->Final (ms) | Trans (ms) | Decodes | Stream RTF | Decode RTF p50 | Dropped | Slow | Errors |");
+        sb.AppendLine("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
         foreach (FixtureBenchResult f in report.Fixtures)
         {
             string segText = f.ExpectedSegments is { } exp
@@ -106,9 +106,12 @@ internal static class BenchReportFormatter
             string trans = FormatNullable(f.FinalToTranslationMs.P50, "F0");
             string rtfP50 = FormatNullable(f.PerDecodeRtf.P50, "F3");
             long dropped = f.DroppedAudioFrames + f.DroppedFinalSegments;
+            string errorCell = f.DrainTimedOut
+                ? string.Create(CultureInfo.InvariantCulture, $"{f.ErrorCount} (drain-timeout)")
+                : string.Create(CultureInfo.InvariantCulture, $"{f.ErrorCount}");
 
             sb.AppendLine(CultureInfo.InvariantCulture,
-                $"| `{f.Id}` | {f.Language} | {f.AudioSeconds:F2} | {segText} | {fpScript} | {vadFp} | {endFinal} | {trans} | {f.DecodeCalls} | {f.StreamingRtf:F3} | {rtfP50} | {dropped} |");
+                $"| `{f.Id}` | {f.Language} | {f.AudioSeconds:F2} | {segText} | {fpScript} | {vadFp} | {endFinal} | {trans} | {f.DecodeCalls} | {f.StreamingRtf:F3} | {rtfP50} | {dropped} | {f.SlowStateCount} | {errorCell} |");
         }
 
         return sb.ToString();

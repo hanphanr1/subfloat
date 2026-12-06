@@ -56,6 +56,13 @@ try
             break;
     }
 
+    if (report.Summary.TotalErrorCount > 0 || report.Summary.TotalDrainTimeouts > 0)
+    {
+        Console.Error.WriteLine(
+            $"Benchmark completed with pipeline failures (errors: {report.Summary.TotalErrorCount}, drain timeouts: {report.Summary.TotalDrainTimeouts}).");
+        return 3;
+    }
+
     return 0;
 }
 catch (OperationCanceledException) when (cts.IsCancellationRequested)

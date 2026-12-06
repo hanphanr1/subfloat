@@ -55,6 +55,9 @@ internal sealed record BenchSummary(
     long TotalDroppedAudioFrames,
     long TotalDroppedFinalSegments,
     long TotalDroppedNotices,
+    int TotalSlowStateCount,
+    int TotalErrorCount,
+    int TotalDrainTimeouts,
     PercentileStats FirstPartialAfterScriptOnsetMs,
     PercentileStats VadOnsetToFirstPartialMs,
     PercentileStats EndOfSpeechToFinalMs,
@@ -88,6 +91,7 @@ internal sealed record FixtureBenchResult(
     long DroppedNotices,
     int SlowStateCount,
     int ErrorCount,
+    bool DrainTimedOut,
     double PeakRssMb);
 
 internal sealed record BenchReport(

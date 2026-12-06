@@ -1,6 +1,7 @@
 param(
     [ValidateSet('Build', 'Test', 'TestUi', 'Bench', 'Publish', 'Pack')]
     [string]$Task = 'Build',
+    # Forwarded to SubFloat.Bench only when -Task Bench (use --help rather than -h in PowerShell).
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$BenchArgs = @()
 )

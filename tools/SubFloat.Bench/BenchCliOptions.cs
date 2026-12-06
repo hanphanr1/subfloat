@@ -63,6 +63,8 @@ internal sealed record BenchCliOptions
 
     public int VadEndSilenceMs { get; init; } = DefaultVadEndSilenceMs;
 
+    public double? FixtureTimeoutSeconds { get; init; }
+
     public string? JsonOutputPath { get; init; }
 
     public string? MarkdownOutputPath { get; init; }
@@ -97,6 +99,7 @@ internal sealed record BenchCliOptions
           --source-lang <code>         Override source language (or 'auto')
           --target-lang <code>         Target translation language (default: vi)
           --vad-end-ms <int>           VAD end-of-speech silence in ms, 300..800 (default: 500)
+          --fixture-timeout <seconds>  Max wait per fixture for SourceEnded (default: audio/speed + 30 s)
           --json <path>                Write JSON report to file
           --markdown <path>            Write Markdown report to file
           --format <markdown|json|both> Output format printed to stdout (default: markdown)
@@ -127,6 +130,7 @@ internal sealed record BenchCliOptions
         string? sourceLang = null;
         string targetLang = DefaultTargetLanguage;
         int vadEndMs = DefaultVadEndSilenceMs;
+        double? fixtureTimeoutSec = null;
         string? jsonPath = null;
         string? markdownPath = null;
         OutputFormat format = OutputFormat.Markdown;
@@ -441,6 +445,24 @@ internal sealed record BenchCliOptions
 
                     break;
 
+                case "--fixture-timeout":
+                    string? timeoutArg = TakeValue(key, out error);
+                    if (error is not null)
+                    {
+                        return false;
+                    }
+
+                    if (!double.TryParse(timeoutArg, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedTimeout)
+                        || !double.IsFinite(parsedTimeout)
+                        || parsedTimeout <= 0)
+                    {
+                        error = $"Invalid --fixture-timeout '{timeoutArg}'. Expected a positive finite number of seconds.";
+                        return false;
+                    }
+
+                    fixtureTimeoutSec = parsedTimeout;
+                    break;
+
                 case "--json":
                     jsonPath = TakeValue(key, out error);
                     if (error is not null)
@@ -520,6 +542,7 @@ internal sealed record BenchCliOptions
             SourceLanguageOverride = sourceLang,
             TargetLanguage = targetLang,
             VadEndSilenceMs = vadEndMs,
+            FixtureTimeoutSeconds = fixtureTimeoutSec,
             JsonOutputPath = jsonPath,
             MarkdownOutputPath = markdownPath,
             Format = format,
