@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
 
-namespace SubFloat.App.Features.CaptionSettings;
+namespace SubFloat.App.Features.CaptionPreferences;
 
 /// <summary>
 /// High-contrast caption line element shared by the settings live preview (LC-34) and overlay (LC-31).

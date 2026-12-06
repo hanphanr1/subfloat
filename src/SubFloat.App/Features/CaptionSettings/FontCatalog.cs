@@ -1,4 +1,4 @@
-namespace SubFloat.App.Features.CaptionSettings;
+namespace SubFloat.App.Features.CaptionPreferences;
 
 /// <summary>One selectable caption font with Vietnamese diacritic coverage metadata.</summary>
 public sealed record CaptionFontEntry(

@@ -2,7 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using SubFloat.App.Hosting;
 
-namespace SubFloat.App.Features.CaptionSettings;
+namespace SubFloat.App.Features.CaptionPreferences;
 
 /// <summary>Registers the Captions settings navigation page and caption font catalog provider.</summary>
 internal sealed class CaptionSettingsModule : IFeatureModule

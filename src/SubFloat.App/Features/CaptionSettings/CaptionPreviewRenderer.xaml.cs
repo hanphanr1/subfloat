@@ -5,7 +5,7 @@ using System.Windows.Media;
 using SubFloat.App.Design;
 using SubFloat.Core.Captions.Presentation;
 
-namespace SubFloat.App.Features.CaptionSettings;
+namespace SubFloat.App.Features.CaptionPreferences;
 
 /// <summary>
 /// Reusable caption renderer consuming <see cref="CaptionPresentationSnapshot"/> and <see cref="CaptionRenderStyle"/>.

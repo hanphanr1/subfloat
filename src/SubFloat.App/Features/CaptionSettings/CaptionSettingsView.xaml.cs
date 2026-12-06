@@ -2,7 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 
-namespace SubFloat.App.Features.CaptionSettings;
+namespace SubFloat.App.Features.CaptionPreferences;
 
 /// <summary>Captions settings page hosting appearance controls, position presets, and the live preview renderer.</summary>
 public partial class CaptionSettingsView : UserControl

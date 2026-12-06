@@ -9,7 +9,7 @@ using SubFloat.Core.Localization;
 using SubFloat.Core.Settings;
 using CaptionSettingsModel = SubFloat.Core.Settings.CaptionSettings;
 
-namespace SubFloat.App.Features.CaptionSettings;
+namespace SubFloat.App.Features.CaptionPreferences;
 
 /// <summary>Selectable overlay position preset chip (non-drag alternative, SPEC §5.4 gate item 9).</summary>
 public sealed partial class PositionPresetOptionViewModel(OverlayPreset preset, string label) : ObservableObject

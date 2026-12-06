@@ -3,7 +3,7 @@ using System.Windows;
 using System.Windows.Media;
 using SubFloat.App.Design;
 
-namespace SubFloat.App.Features.CaptionSettings;
+namespace SubFloat.App.Features.CaptionPreferences;
 
 /// <summary>
 /// Lists the bundled default caption font (<c>Be Vietnam Pro</c>) first, followed by installed Windows

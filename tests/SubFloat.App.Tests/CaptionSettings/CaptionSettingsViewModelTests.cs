@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Xml.Linq;
-using SubFloat.App.Features.CaptionSettings;
+using SubFloat.App.Features.CaptionPreferences;
 using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.Shell;
 using SubFloat.App.Tests.Design;
@@ -14,7 +14,7 @@ using SubFloat.Core.Translation.Primitives;
 using Xunit;
 using CaptionSettingsModel = SubFloat.Core.Settings.CaptionSettings;
 
-namespace SubFloat.App.Tests.CaptionSettings;
+namespace SubFloat.App.Tests.CaptionPreferences;
 
 public sealed class CaptionSettingsViewModelTests
 {

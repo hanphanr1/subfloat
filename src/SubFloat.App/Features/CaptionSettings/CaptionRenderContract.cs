@@ -3,7 +3,7 @@ using SubFloat.Core.Captions.Presentation;
 using SubFloat.Core.Settings;
 using CaptionSettingsModel = SubFloat.Core.Settings.CaptionSettings;
 
-namespace SubFloat.App.Features.CaptionSettings;
+namespace SubFloat.App.Features.CaptionPreferences;
 
 /// <summary>Preview scene backdrops letting the user check caption readability (SPEC §5.2).</summary>
 public enum CaptionPreviewBackdrop

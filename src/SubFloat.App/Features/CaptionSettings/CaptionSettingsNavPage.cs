@@ -2,7 +2,7 @@ using SubFloat.App.Features.Shell;
 using SubFloat.App.Hosting;
 using SubFloat.Core.Localization;
 
-namespace SubFloat.App.Features.CaptionSettings;
+namespace SubFloat.App.Features.CaptionPreferences;
 
 /// <summary>Navigation descriptor for the Captions settings page (Order 20). Builds its view lazily on navigation.</summary>
 public sealed class CaptionSettingsNavPage : INavPage
