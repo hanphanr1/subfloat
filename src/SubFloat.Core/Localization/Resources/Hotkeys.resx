@@ -67,7 +67,7 @@
     <value>Press shortcut…</value>
   </data>
   <data name="Capture_ModifiersHeld" xml:space="preserve">
-    <value>Hold key: {0}+…</value>
+    <value>Holding {0}+…</value>
   </data>
   <data name="Capture_NotSet" xml:space="preserve">
     <value>Not set</value>

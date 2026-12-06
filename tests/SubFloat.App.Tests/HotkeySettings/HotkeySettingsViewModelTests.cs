@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using SubFloat.App.Features.HotkeyPreferences;
@@ -413,5 +414,194 @@ public sealed class HotkeySettingsViewModelTests
 
         Assert.True(viewViolations.Count == 0, "HotkeySettingsView violations:\n" + string.Join('\n', viewViolations));
         Assert.True(captureViolations.Count == 0, "HotkeyCaptureControl violations:\n" + string.Join('\n', captureViolations));
+    }
+
+    [Fact]
+    public void Module_nav_page_does_not_retain_disposed_view_models_in_root_provider()
+    {
+        using var backend = new TestHotkeyBackend();
+        using var hotkeyService = new GlobalHotkeyService(backend);
+        var services = new ServiceCollection();
+        services.AddSingleton<IShellController>(new FakeShellController());
+        services.AddSingleton<IGlobalHotkeyService>(hotkeyService);
+        services.AddSingleton(new Localizer());
+        services.AddSingleton<IUiDispatcher>(new InlineUiDispatcher());
+
+        var module = new HotkeySettingsModule();
+        var context = new AppLaunchContext(
+            CommandLineOptions.Default,
+            AppPaths.Resolve(AppContext.BaseDirectory, Path.Combine(Path.GetTempPath(), "subfloat-hotkeys-gc-test")),
+            "0.1.0");
+        module.ConfigureServices(services, context);
+
+        using ServiceProvider provider = services.BuildServiceProvider();
+        INavPage page = Assert.Single(provider.GetServices<INavPage>());
+
+        var refs = new List<WeakReference>(50);
+        for (int i = 0; i < 50; i++)
+        {
+            refs.Add(CreateAndDisposePage(page));
+        }
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        int alive = refs.Count(r => r.IsAlive);
+        Assert.Equal(0, alive);
+    }
+
+    [Fact]
+    public async Task BeginCapture_suspends_global_hotkeys_and_restores_on_cancel_assign_and_dispose()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var (vm, _, service, backend, _) = CreateFixture();
+        using (service)
+        {
+            var fired = new List<HotkeyAction>();
+            service.ActionTriggered += fired.Add;
+
+            Assert.Equal(4, backend.ActiveCount);
+
+            // While recording: 0 active registrations in OS backend, so in-use combos cannot fire actions.
+            vm.BeginCapture(HotkeyAction.ShowHideCaptions);
+            Assert.Equal(0, backend.ActiveCount);
+            backend.SimulatePress(GlobalHotkeyService.GetHotkeyId(HotkeyAction.PauseResume));
+            Assert.Empty(fired);
+
+            // Cancel restores all 4 hotkeys.
+            vm.CancelCapture();
+            Assert.Equal(4, backend.ActiveCount);
+
+            // Invalid key during capture restores all 4 hotkeys.
+            vm.BeginCapture(HotkeyAction.ShowHideCaptions);
+            Assert.Equal(0, backend.ActiveCount);
+            await vm.HandleCapturedKeyAsync(HotkeyAction.ShowHideCaptions, HotkeyModifiers.Alt, HotkeyKey.F4, isModifierKey: false).WaitAsync(Bound, ct);
+            Assert.Equal(4, backend.ActiveCount);
+
+            // Duplicate rejection restores all 4 hotkeys.
+            vm.BeginCapture(HotkeyAction.ShowHideCaptions);
+            Assert.Equal(0, backend.ActiveCount);
+            HotkeyAssignOutcome dup = await vm.HandleCapturedKeyAsync(
+                HotkeyAction.ShowHideCaptions,
+                HotkeyModifiers.Control | HotkeyModifiers.Alt,
+                HotkeyKey.P,
+                isModifierKey: false).WaitAsync(Bound, ct);
+            Assert.Equal(HotkeyAssignOutcome.RejectedDuplicate, dup);
+            Assert.Equal(4, backend.ActiveCount);
+
+            // Successful assign restores all 4 hotkeys with the new binding.
+            vm.BeginCapture(HotkeyAction.ShowHideCaptions);
+            Assert.Equal(0, backend.ActiveCount);
+            HotkeyAssignOutcome assigned = await vm.HandleCapturedKeyAsync(
+                HotkeyAction.ShowHideCaptions,
+                HotkeyModifiers.Control | HotkeyModifiers.Shift,
+                HotkeyKey.C,
+                isModifierKey: false).WaitAsync(Bound, ct);
+            Assert.Equal(HotkeyAssignOutcome.Assigned, assigned);
+            Assert.Equal(4, backend.ActiveCount);
+
+            // Closing/disposing mid-capture restores all 4 hotkeys.
+            vm.BeginCapture(HotkeyAction.ToggleLock);
+            Assert.Equal(0, backend.ActiveCount);
+            vm.Dispose();
+            Assert.Equal(4, backend.ActiveCount);
+        }
+    }
+
+    [Fact]
+    public async Task ConflictTaken_does_not_overwrite_working_shortcut_in_settings_across_restart()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var taken = HotkeyGesture.Parse("Ctrl+Alt+K");
+        var (vm, controller, service, _, _) = CreateFixture(configureBackend: b => b.BlockGesture(taken));
+        using (service)
+        using (vm)
+        {
+            HotkeyAssignOutcome outcome = await vm.AssignGestureAsync(HotkeyAction.ShowHideCaptions, taken).WaitAsync(Bound, ct);
+            Assert.Equal(HotkeyAssignOutcome.ConflictTaken, outcome);
+            Assert.Equal("Ctrl+Alt+C", controller.CurrentSettings.Hotkeys.ShowHideCaptions);
+
+            // Simulate restart with the same blocked OS gesture: working shortcut still registers cleanly.
+            using var restartedBackend = new TestHotkeyBackend();
+            restartedBackend.BlockGesture(taken);
+            using var restartedService = new GlobalHotkeyService(restartedBackend);
+            HotkeyRegistrationSnapshot afterRestart = restartedService.ApplySettings(controller.CurrentSettings.Hotkeys);
+            HotkeyRegistrationEntry entry = afterRestart.GetEntry(HotkeyAction.ShowHideCaptions);
+            Assert.Equal(HotkeyRegistrationStatus.Registered, entry.Status);
+            Assert.Equal(HotkeyDefaults.ShowHideCaptions, entry.Gesture);
+        }
+    }
+
+    [Fact]
+    public async Task Rapid_concurrent_assign_same_gesture_to_two_rows_never_persists_duplicate()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using var backend = new TestHotkeyBackend();
+        using var service = new GlobalHotkeyService(backend);
+        var inner = new FakeShellController(new AppSettings());
+        var gated = new GatedTestShellController(inner)
+        {
+            WriteGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+        };
+        service.ApplySettings(inner.CurrentSettings.Hotkeys);
+
+        var loc = new Localizer();
+        loc.SetCulture("en");
+        using var vm = new HotkeySettingsViewModel(gated, service, loc, new InlineUiDispatcher());
+
+        HotkeyGesture gesture = HotkeyGesture.Parse("Ctrl+Alt+K");
+        Task<HotkeyAssignOutcome> first = vm.AssignGestureAsync(HotkeyAction.ShowHideCaptions, gesture);
+        Task<HotkeyAssignOutcome> second = vm.AssignGestureAsync(HotkeyAction.ToggleLock, gesture);
+
+        gated.WriteGate.TrySetResult();
+        HotkeyAssignOutcome[] outcomes = await Task.WhenAll(first, second).WaitAsync(Bound, ct);
+
+        Assert.Contains(HotkeyAssignOutcome.Assigned, outcomes);
+        Assert.Contains(HotkeyAssignOutcome.RejectedDuplicate, outcomes);
+        Assert.NotEqual(inner.CurrentSettings.Hotkeys.ShowHideCaptions, inner.CurrentSettings.Hotkeys.ToggleLock);
+    }
+
+    [Fact]
+    public async Task External_settings_change_during_in_flight_write_is_reconciled_and_write_faults_are_contained()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using var backend = new TestHotkeyBackend();
+        using var service = new GlobalHotkeyService(backend);
+        var inner = new FakeShellController(new AppSettings());
+        var gated = new GatedTestShellController(inner)
+        {
+            WriteGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+        };
+        service.ApplySettings(inner.CurrentSettings.Hotkeys);
+
+        var loc = new Localizer();
+        loc.SetCulture("en");
+        using var vm = new HotkeySettingsViewModel(gated, service, loc, new InlineUiDispatcher());
+
+        Task<HotkeyAssignOutcome> write = vm.AssignGestureAsync(HotkeyAction.CycleMode, HotkeyGesture.Parse("Ctrl+Shift+M"));
+        await inner.UpdateSettingsAsync(s => s.Hotkeys.PauseResume = "Ctrl+Shift+P").WaitAsync(Bound, ct);
+        gated.WriteGate.TrySetResult();
+        await write.WaitAsync(Bound, ct);
+
+        Assert.Equal("Ctrl+Shift+M", vm.GetRow(HotkeyAction.CycleMode).GestureDisplay);
+        Assert.Equal("Ctrl+Shift+P", vm.GetRow(HotkeyAction.PauseResume).GestureDisplay);
+
+        // Simulated write fault must not throw or leave settings/OS out of sync.
+        gated.WriteGate = null;
+        gated.NextWriteException = new InvalidOperationException("Simulated write error");
+        Exception? ex = await Record.ExceptionAsync(() =>
+            vm.AssignGestureAsync(HotkeyAction.ToggleLock, HotkeyGesture.Parse("Ctrl+Shift+L")).WaitAsync(Bound, ct));
+        Assert.Null(ex);
+        Assert.Equal("Ctrl+Alt+L", vm.GetRow(HotkeyAction.ToggleLock).GestureDisplay);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference CreateAndDisposePage(INavPage page)
+    {
+        object content = page.CreateContent();
+        var weak = new WeakReference(content);
+        ((IDisposable)content).Dispose();
+        return weak;
     }
 }

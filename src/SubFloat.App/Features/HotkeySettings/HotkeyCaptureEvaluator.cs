@@ -42,6 +42,11 @@ public static class HotkeyCaptureEvaluator
                 modifiers);
         }
 
+        if (key == HotkeyKey.Tab && (modifiers == HotkeyModifiers.None || modifiers == HotkeyModifiers.Shift))
+        {
+            return new HotkeyCaptureResult(HotkeyCaptureOutcome.ExitFocus, HotkeyGesture.Empty, HotkeyModifiers.None);
+        }
+
         if (modifiers == HotkeyModifiers.None)
         {
             if (key == HotkeyKey.Escape)
@@ -52,11 +57,6 @@ public static class HotkeyCaptureEvaluator
             if (key is HotkeyKey.Backspace or HotkeyKey.Delete)
             {
                 return new HotkeyCaptureResult(HotkeyCaptureOutcome.Cleared, HotkeyGesture.Empty, HotkeyModifiers.None);
-            }
-
-            if (key == HotkeyKey.Tab)
-            {
-                return new HotkeyCaptureResult(HotkeyCaptureOutcome.ExitFocus, HotkeyGesture.Empty, HotkeyModifiers.None);
             }
         }
 

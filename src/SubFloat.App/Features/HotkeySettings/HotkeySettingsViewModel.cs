@@ -99,11 +99,11 @@ internal sealed record InlineValidationError(
     HotkeyAction? ConflictingAction = null);
 
 /// <summary>
-/// View model for the Hotkeys settings page (LC-35): displays all 4 global shortcuts (SPEC §4.8), records new
-/// key combinations via <see cref="HotkeyCaptureEvaluator"/>, rejects duplicates without breaking existing bindings,
-/// persists changes via <see cref="IShellController.UpdateSettingsAsync"/> and applies them immediately via
-/// <see cref="IGlobalHotkeyService.Rebind"/> / <see cref="IGlobalHotkeyService.ApplySettings"/>.
-/// Enforces monotonic version guards on <see cref="HotkeyRegistrationSnapshot.Version"/>,
+/// View model for the Hotkeys settings page (LC-35): displays all 4 global shortcuts (SPEC §4.8), suspends global OS
+/// hotkeys while recording so in-use combos reach the capture field instead of firing actions, rejects duplicates
+/// before modifying settings, binds via <see cref="IGlobalHotkeyService.Rebind"/> BEFORE persisting so OS-rejected
+/// combos never overwrite a working shortcut, and restores global hotkeys on every exit path including
+/// <see cref="Dispose"/>. Enforces monotonic version guards on <see cref="HotkeyRegistrationSnapshot.Version"/>,
 /// <see cref="SettingsSnapshot.Version"/>, and <see cref="CultureChangedEventArgs.Version"/>.
 /// </summary>
 public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposable
@@ -123,11 +123,14 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
     private readonly Localizer _localizer;
     private readonly IUiDispatcher _dispatcher;
     private readonly Lock _syncGate = new();
+    private readonly SemaphoreSlim _operationGate = new(1, 1);
 
     private long _appliedCultureVersion;
     private long _appliedSettingsVersion;
     private long _appliedHotkeyVersion;
     private int _inFlightWriteCount;
+    private SettingsSnapshot? _deferredExternalSnapshot;
+    private bool _hotkeysSuspended;
     private bool _disposed;
 
     public HotkeySettingsViewModel(
@@ -242,7 +245,16 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
             return;
         }
 
-        SettingsSnapshot snapshot = await _controller.GetSettingsSnapshotAsync().ConfigureAwait(false);
+        SettingsSnapshot snapshot;
+        try
+        {
+            snapshot = await _controller.GetSettingsSnapshotAsync().ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
         HotkeyRegistrationSnapshot hotkeySnap = _hotkeyService.Snapshot;
 
         _dispatcher.InvokeAsync(() =>
@@ -260,7 +272,7 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
                     ApplySettingsToRows(snapshot.Settings.Hotkeys);
                 }
 
-                if (hotkeySnap.Version > _appliedHotkeyVersion)
+                if (!_hotkeysSuspended && hotkeySnap.Version > _appliedHotkeyVersion)
                 {
                     _appliedHotkeyVersion = hotkeySnap.Version;
                     ApplySnapshotToRows(hotkeySnap);
@@ -291,9 +303,38 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
 
     public void BeginCapture(HotkeyAction action)
     {
-        if (_disposed)
+        bool shouldSuspend = false;
+        lock (_syncGate)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (!_hotkeysSuspended)
+            {
+                _hotkeysSuspended = true;
+                shouldSuspend = true;
+            }
+        }
+
+        if (shouldSuspend)
+        {
+            // Suspend OS global hotkeys while recording so pressing an in-use combo reaches HotkeyCaptureControl
+            // instead of firing the app action via WM_HOTKEY (MAJOR-2).
+            try
+            {
+                _hotkeyService.UnregisterAll();
+            }
+            catch (ObjectDisposedException)
+            {
+                lock (_syncGate)
+                {
+                    _hotkeysSuspended = false;
+                }
+
+                return;
+            }
         }
 
         for (int i = 0; i < Rows.Count; i++)
@@ -329,7 +370,13 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
             }
         }
 
-        if (changed)
+        HotkeyRegistrationSnapshot? resumed = ResumeHotkeysIfSuspended();
+        if (resumed is not null)
+        {
+            ApplyHotkeySnapshot(resumed);
+        }
+
+        if (changed || resumed is not null)
         {
             RefreshRowPresentation();
         }
@@ -384,34 +431,24 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
                 return HotkeyAssignOutcome.Cancelled;
 
             case HotkeyCaptureOutcome.Cleared:
-                CancelCapture();
                 return await ClearHotkeyAsync(action).ConfigureAwait(false);
 
             case HotkeyCaptureOutcome.RejectedRequiresModifier:
-                row.IsRecording = false;
-                row.HeldModifiers = HotkeyModifiers.None;
-                row.InlineError = new InlineValidationError(
+                EndRecordingWithInlineError(row, new InlineValidationError(
                     InlineValidationKind.RequiresModifier,
-                    evaluation.RawAttemptedText ?? string.Empty);
-                RefreshRowPresentation();
+                    evaluation.RawAttemptedText ?? string.Empty));
                 return HotkeyAssignOutcome.RejectedInvalid;
 
             case HotkeyCaptureOutcome.RejectedReserved:
-                row.IsRecording = false;
-                row.HeldModifiers = HotkeyModifiers.None;
-                row.InlineError = new InlineValidationError(
+                EndRecordingWithInlineError(row, new InlineValidationError(
                     InlineValidationKind.Reserved,
-                    evaluation.RawAttemptedText ?? string.Empty);
-                RefreshRowPresentation();
+                    evaluation.RawAttemptedText ?? string.Empty));
                 return HotkeyAssignOutcome.RejectedInvalid;
 
             case HotkeyCaptureOutcome.RejectedUnsupportedKey:
-                row.IsRecording = false;
-                row.HeldModifiers = HotkeyModifiers.None;
-                row.InlineError = new InlineValidationError(
+                EndRecordingWithInlineError(row, new InlineValidationError(
                     InlineValidationKind.UnsupportedKey,
-                    evaluation.RawAttemptedText ?? string.Empty);
-                RefreshRowPresentation();
+                    evaluation.RawAttemptedText ?? string.Empty));
                 return HotkeyAssignOutcome.RejectedInvalid;
 
             case HotkeyCaptureOutcome.Captured:
@@ -434,59 +471,90 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
             return await ClearHotkeyAsync(action).ConfigureAwait(false);
         }
 
-        HotkeyRowViewModel row = GetRow(action);
-        row.IsRecording = false;
-        row.HeldModifiers = HotkeyModifiers.None;
-
-        // Reject duplicates against any other configured or active action BEFORE modifying settings or OS hotkeys.
-        if (TryFindDuplicateOwner(action, gesture, out HotkeyAction owner))
-        {
-            row.InlineError = new InlineValidationError(InlineValidationKind.Duplicate, gesture.ToString(), owner);
-            RefreshRowPresentation();
-            return HotkeyAssignOutcome.RejectedDuplicate;
-        }
-
-        row.InlineError = null;
-        string canonical = gesture.ToString();
-
-        lock (_syncGate)
-        {
-            _inFlightWriteCount++;
-        }
-
-        HotkeyRegistrationSnapshot snap;
+        await _operationGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            await _controller.UpdateSettingsAsync(s => SetSettingsGesture(s.Hotkeys, action, canonical)).ConfigureAwait(false);
-            lock (_syncGate)
+            if (_disposed)
             {
-                _appliedSettingsVersion = Math.Max(_appliedSettingsVersion, _controller.SettingsVersion);
+                return HotkeyAssignOutcome.None;
             }
 
-            snap = _hotkeyService.Rebind(action, gesture);
+            HotkeyRowViewModel row = GetRow(action);
+            ClearRecordingFlagsOnUi();
+
+            // Reject duplicates against any other configured or active action BEFORE modifying OS hotkeys or settings.
+            if (TryFindDuplicateOwner(action, gesture, out HotkeyAction owner))
+            {
+                HotkeyRegistrationSnapshot? resumedDup = ResumeHotkeysIfSuspended();
+                if (resumedDup is not null)
+                {
+                    ApplyHotkeySnapshot(resumedDup);
+                }
+
+                SetInlineErrorOnUi(row, new InlineValidationError(InlineValidationKind.Duplicate, gesture.ToString(), owner));
+                return HotkeyAssignOutcome.RejectedDuplicate;
+            }
+
+            // If hotkeys were suspended for capture, restore the previous working bindings first so Rebind can both
+            // validate OS availability and populate RestoredGesture if the new combo is taken (MAJOR-2 + MAJOR-3).
+            _ = ResumeHotkeysIfSuspended();
+
+            HotkeyRegistrationSnapshot snap;
+            try
+            {
+                snap = _hotkeyService.Rebind(action, gesture);
+            }
+            catch (ObjectDisposedException)
+            {
+                return HotkeyAssignOutcome.None;
+            }
+
+            HotkeyRegistrationEntry entry = snap.GetEntry(action);
+
+            // MAJOR-3: Persist the new gesture ONLY when OS registration succeeded. On conflict or failure, keep the
+            // working shortcut in settings so a restart never loses it, while surfacing the conflict + RestoredGesture.
+            if (entry.Status == HotkeyRegistrationStatus.Registered)
+            {
+                string canonical = gesture.ToString();
+                bool saved = await PersistHotkeySettingsAsync(
+                    s => SetSettingsGesture(s.Hotkeys, action, canonical)).ConfigureAwait(false);
+
+                if (saved)
+                {
+                    row.ConfiguredGesture = gesture;
+                    row.ConfiguredRawGesture = canonical;
+                    row.InlineError = null;
+                }
+                else if (!_disposed)
+                {
+                    // Persistence failed unexpectedly: keep OS registrations aligned with persisted settings.
+                    HotkeyRegistrationSnapshot? rolledBack = TryApplyHotkeySettings(_controller.CurrentSettings.Hotkeys);
+                    if (rolledBack is not null)
+                    {
+                        snap = rolledBack;
+                    }
+
+                    await ResyncFromControllerSafeAsync().ConfigureAwait(false);
+                }
+            }
+
+            ApplyHotkeySnapshot(snap);
+            SyncSettingsAndRefreshOnUi(_controller.CurrentSettings.Hotkeys);
+
+            return entry.Status switch
+            {
+                HotkeyRegistrationStatus.Registered => HotkeyAssignOutcome.Assigned,
+                HotkeyRegistrationStatus.ConflictTaken => HotkeyAssignOutcome.ConflictTaken,
+                HotkeyRegistrationStatus.ConflictDuplicate => HotkeyAssignOutcome.RejectedDuplicate,
+                HotkeyRegistrationStatus.InvalidGesture => HotkeyAssignOutcome.RejectedInvalid,
+                HotkeyRegistrationStatus.RegistrationFailed => HotkeyAssignOutcome.RegistrationFailed,
+                _ => HotkeyAssignOutcome.None,
+            };
         }
         finally
         {
-            lock (_syncGate)
-            {
-                _inFlightWriteCount = Math.Max(0, _inFlightWriteCount - 1);
-            }
+            _operationGate.Release();
         }
-
-        HotkeySettingsModel latestSettings = _controller.CurrentSettings.Hotkeys;
-        ApplyHotkeySnapshot(snap);
-        SyncSettingsAndRefreshOnUi(latestSettings);
-
-        HotkeyRegistrationEntry entry = snap.GetEntry(action);
-        return entry.Status switch
-        {
-            HotkeyRegistrationStatus.Registered => HotkeyAssignOutcome.Assigned,
-            HotkeyRegistrationStatus.ConflictTaken => HotkeyAssignOutcome.ConflictTaken,
-            HotkeyRegistrationStatus.ConflictDuplicate => HotkeyAssignOutcome.RejectedDuplicate,
-            HotkeyRegistrationStatus.InvalidGesture => HotkeyAssignOutcome.RejectedInvalid,
-            HotkeyRegistrationStatus.RegistrationFailed => HotkeyAssignOutcome.RegistrationFailed,
-            _ => HotkeyAssignOutcome.None,
-        };
     }
 
     public async Task<HotkeyAssignOutcome> ClearHotkeyAsync(HotkeyAction action)
@@ -496,39 +564,53 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
             return HotkeyAssignOutcome.None;
         }
 
-        HotkeyRowViewModel row = GetRow(action);
-        row.IsRecording = false;
-        row.HeldModifiers = HotkeyModifiers.None;
-        row.InlineError = null;
-
-        lock (_syncGate)
-        {
-            _inFlightWriteCount++;
-        }
-
-        HotkeyRegistrationSnapshot snap;
+        await _operationGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            await _controller.UpdateSettingsAsync(s => SetSettingsGesture(s.Hotkeys, action, string.Empty)).ConfigureAwait(false);
-            lock (_syncGate)
+            if (_disposed)
             {
-                _appliedSettingsVersion = Math.Max(_appliedSettingsVersion, _controller.SettingsVersion);
+                return HotkeyAssignOutcome.None;
             }
 
-            snap = _hotkeyService.Rebind(action, HotkeyGesture.Empty);
+            HotkeyRowViewModel row = GetRow(action);
+            ClearRecordingFlagsOnUi();
+            row.InlineError = null;
+
+            bool wasSuspended = ConsumeSuspendedFlag();
+
+            bool saved = await PersistHotkeySettingsAsync(
+                s => SetSettingsGesture(s.Hotkeys, action, string.Empty)).ConfigureAwait(false);
+
+            HotkeyRegistrationSnapshot? snap;
+            if (saved)
+            {
+                row.ConfiguredGesture = HotkeyGesture.Empty;
+                row.ConfiguredRawGesture = string.Empty;
+                snap = wasSuspended
+                    ? TryApplyHotkeySettings(_controller.CurrentSettings.Hotkeys)
+                    : TryRebind(action, HotkeyGesture.Empty);
+            }
+            else
+            {
+                snap = wasSuspended ? TryApplyHotkeySettings(_controller.CurrentSettings.Hotkeys) : null;
+                if (!_disposed)
+                {
+                    await ResyncFromControllerSafeAsync().ConfigureAwait(false);
+                }
+            }
+
+            if (snap is not null)
+            {
+                ApplyHotkeySnapshot(snap);
+            }
+
+            SyncSettingsAndRefreshOnUi(_controller.CurrentSettings.Hotkeys);
+            return saved ? HotkeyAssignOutcome.Cleared : HotkeyAssignOutcome.None;
         }
         finally
         {
-            lock (_syncGate)
-            {
-                _inFlightWriteCount = Math.Max(0, _inFlightWriteCount - 1);
-            }
+            _operationGate.Release();
         }
-
-        HotkeySettingsModel latestSettings = _controller.CurrentSettings.Hotkeys;
-        ApplyHotkeySnapshot(snap);
-        SyncSettingsAndRefreshOnUi(latestSettings);
-        return HotkeyAssignOutcome.Cleared;
     }
 
     public async Task RestoreDefaultsAsync()
@@ -538,23 +620,23 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
             return;
         }
 
-        CancelCapture();
-        for (int i = 0; i < Rows.Count; i++)
-        {
-            Rows[i].InlineError = null;
-        }
-
-        var defaults = new HotkeySettingsModel();
-
-        lock (_syncGate)
-        {
-            _inFlightWriteCount++;
-        }
-
-        HotkeyRegistrationSnapshot snap;
+        await _operationGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            await _controller.UpdateSettingsAsync(s =>
+            if (_disposed)
+            {
+                return;
+            }
+
+            ClearRecordingFlagsOnUi();
+            _ = ConsumeSuspendedFlag();
+            for (int i = 0; i < Rows.Count; i++)
+            {
+                Rows[i].InlineError = null;
+            }
+
+            var defaults = new HotkeySettingsModel();
+            bool saved = await PersistHotkeySettingsAsync(s =>
             {
                 s.Hotkeys.ShowHideCaptions = defaults.ShowHideCaptions;
                 s.Hotkeys.ToggleLock = defaults.ToggleLock;
@@ -562,28 +644,36 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
                 s.Hotkeys.PauseResume = defaults.PauseResume;
             }).ConfigureAwait(false);
 
-            lock (_syncGate)
+            HotkeySettingsModel target = saved ? defaults : _controller.CurrentSettings.Hotkeys;
+            HotkeyRegistrationSnapshot? snap = TryApplyHotkeySettings(target);
+
+            if (saved)
             {
-                _appliedSettingsVersion = Math.Max(_appliedSettingsVersion, _controller.SettingsVersion);
+                ApplySettingsToRows(defaults);
+            }
+            else if (!_disposed)
+            {
+                await ResyncFromControllerSafeAsync().ConfigureAwait(false);
             }
 
-            snap = _hotkeyService.ApplySettings(defaults);
+            if (snap is not null)
+            {
+                ApplyHotkeySnapshot(snap);
+            }
+
+            SyncSettingsAndRefreshOnUi(target);
         }
         finally
         {
-            lock (_syncGate)
-            {
-                _inFlightWriteCount = Math.Max(0, _inFlightWriteCount - 1);
-            }
+            _operationGate.Release();
         }
-
-        ApplyHotkeySnapshot(snap);
-        SyncSettingsAndRefreshOnUi(defaults);
     }
 
     /// <summary>
     /// Applies a hotkey registration snapshot with strict monotonic <see cref="HotkeyRegistrationSnapshot.Version"/>
     /// guarding (LC-33 r3 NIT-3) so stale out-of-order deliveries never overwrite newer status.
+    /// While capture is temporarily suspending global hotkeys, the transient Unbound snapshot advances the version
+    /// without clearing non-recording rows' visual badges.
     /// </summary>
     public void ApplyHotkeySnapshot(HotkeyRegistrationSnapshot snapshot)
     {
@@ -596,13 +686,17 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
             }
 
             _appliedHotkeyVersion = snapshot.Version;
+            if (_hotkeysSuspended)
+            {
+                return;
+            }
         }
 
         _dispatcher.InvokeAsync(() =>
         {
             lock (_syncGate)
             {
-                if (_disposed || snapshot.Version < _appliedHotkeyVersion)
+                if (_disposed || _hotkeysSuspended || snapshot.Version < _appliedHotkeyVersion)
                 {
                     return;
                 }
@@ -643,6 +737,7 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
 
     public void Dispose()
     {
+        bool shouldRestore;
         lock (_syncGate)
         {
             if (_disposed)
@@ -651,11 +746,223 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
             }
 
             _disposed = true;
+            _deferredExternalSnapshot = null;
+            shouldRestore = _hotkeysSuspended;
+            _hotkeysSuspended = false;
         }
 
         _localizer.CultureChanged -= OnLocalizerCultureChanged;
         _controller.SettingsChanged -= OnControllerSettingsChanged;
         _hotkeyService.SnapshotChanged -= OnHotkeySnapshotChanged;
+
+        if (shouldRestore)
+        {
+            // Guarantee global hotkeys never stay unregistered when the page is closed or navigated away mid-capture.
+            _ = TryApplyHotkeySettings(_controller.CurrentSettings.Hotkeys);
+        }
+    }
+
+    private void EndRecordingWithInlineError(HotkeyRowViewModel row, InlineValidationError error)
+    {
+        row.IsRecording = false;
+        row.HeldModifiers = HotkeyModifiers.None;
+
+        HotkeyRegistrationSnapshot? resumed = ResumeHotkeysIfSuspended();
+        if (resumed is not null)
+        {
+            ApplyHotkeySnapshot(resumed);
+        }
+
+        SetInlineErrorOnUi(row, error);
+    }
+
+    private void ClearRecordingFlagsOnUi()
+    {
+        _dispatcher.InvokeAsync(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            for (int i = 0; i < Rows.Count; i++)
+            {
+                Rows[i].IsRecording = false;
+                Rows[i].HeldModifiers = HotkeyModifiers.None;
+            }
+        });
+    }
+
+    private void SetInlineErrorOnUi(HotkeyRowViewModel row, InlineValidationError error)
+    {
+        _dispatcher.InvokeAsync(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            row.IsRecording = false;
+            row.HeldModifiers = HotkeyModifiers.None;
+            row.InlineError = error;
+            RefreshRowPresentation();
+        });
+    }
+
+    private bool ConsumeSuspendedFlag()
+    {
+        lock (_syncGate)
+        {
+            bool was = _hotkeysSuspended;
+            _hotkeysSuspended = false;
+            return was;
+        }
+    }
+
+    private HotkeyRegistrationSnapshot? ResumeHotkeysIfSuspended()
+    {
+        if (!ConsumeSuspendedFlag())
+        {
+            return null;
+        }
+
+        return TryApplyHotkeySettings(_controller.CurrentSettings.Hotkeys);
+    }
+
+    private HotkeyRegistrationSnapshot? TryApplyHotkeySettings(HotkeySettingsModel settings)
+    {
+        try
+        {
+            return _hotkeyService.ApplySettings(settings);
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+    }
+
+    private HotkeyRegistrationSnapshot? TryRebind(HotkeyAction action, HotkeyGesture gesture)
+    {
+        try
+        {
+            return _hotkeyService.Rebind(action, gesture);
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+    }
+
+    private async Task<bool> PersistHotkeySettingsAsync(Action<AppSettings> edit)
+    {
+        lock (_syncGate)
+        {
+            if (_disposed)
+            {
+                return false;
+            }
+
+            _inFlightWriteCount++;
+        }
+
+        bool succeeded = false;
+        try
+        {
+            await _controller.UpdateSettingsAsync(edit).ConfigureAwait(false);
+            lock (_syncGate)
+            {
+                _appliedSettingsVersion = Math.Max(_appliedSettingsVersion, _controller.SettingsVersion);
+            }
+
+            succeeded = true;
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or OperationCanceledException)
+        {
+            // Expected during shutdown or superseded stop.
+        }
+        catch (Exception)
+        {
+            // Handled via caller resync; never escape to dispatcher crash handler.
+        }
+        finally
+        {
+            SettingsSnapshot? deferred = null;
+            lock (_syncGate)
+            {
+                _inFlightWriteCount = Math.Max(0, _inFlightWriteCount - 1);
+                if (_inFlightWriteCount == 0 && !_disposed && _deferredExternalSnapshot is not null)
+                {
+                    deferred = _deferredExternalSnapshot;
+                    _deferredExternalSnapshot = null;
+                }
+            }
+
+            if (deferred is not null)
+            {
+                ReconcileDeferredSnapshot(deferred);
+            }
+        }
+
+        return succeeded;
+    }
+
+    private void ReconcileDeferredSnapshot(SettingsSnapshot deferred)
+    {
+        long latestVersion = Math.Max(deferred.Version, _controller.SettingsVersion);
+        AppSettings latestSettings = _controller.SettingsVersion >= deferred.Version
+            ? _controller.CurrentSettings
+            : deferred.Settings;
+
+        lock (_syncGate)
+        {
+            if (_disposed || _inFlightWriteCount > 0)
+            {
+                return;
+            }
+
+            _appliedSettingsVersion = Math.Max(_appliedSettingsVersion, latestVersion);
+        }
+
+        _dispatcher.InvokeAsync(() =>
+        {
+            lock (_syncGate)
+            {
+                if (_disposed || _inFlightWriteCount > 0 || latestVersion < _appliedSettingsVersion)
+                {
+                    return;
+                }
+            }
+
+            ApplySettingsToRows(latestSettings.Hotkeys);
+            RefreshRowPresentation();
+        });
+    }
+
+    private async Task ResyncFromControllerSafeAsync()
+    {
+        try
+        {
+            SettingsSnapshot snapshot = await _controller.GetSettingsSnapshotAsync().ConfigureAwait(false);
+            _dispatcher.InvokeAsync(() =>
+            {
+                lock (_syncGate)
+                {
+                    if (_disposed || _inFlightWriteCount > 0 || snapshot.Version < _appliedSettingsVersion)
+                    {
+                        return;
+                    }
+
+                    _appliedSettingsVersion = Math.Max(_appliedSettingsVersion, snapshot.Version);
+                }
+
+                ApplySettingsToRows(snapshot.Settings.Hotkeys);
+                RefreshRowPresentation();
+            });
+        }
+        catch (Exception)
+        {
+            // Controller disposed during teardown.
+        }
     }
 
     private bool TryFindDuplicateOwner(HotkeyAction targetAction, HotkeyGesture candidate, out HotkeyAction owner)
@@ -932,8 +1239,18 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
     {
         lock (_syncGate)
         {
-            if (_disposed || snapshot.Version <= _appliedSettingsVersion || _inFlightWriteCount > 0)
+            if (_disposed || snapshot.Version <= _appliedSettingsVersion)
             {
+                return;
+            }
+
+            if (_inFlightWriteCount > 0)
+            {
+                if (_deferredExternalSnapshot is null || snapshot.Version > _deferredExternalSnapshot.Version)
+                {
+                    _deferredExternalSnapshot = snapshot;
+                }
+
                 return;
             }
 

@@ -33,10 +33,13 @@ public sealed class HotkeyCaptureEvaluatorTests
     }
 
     [Fact]
-    public void Tab_without_modifiers_exits_focus_for_keyboard_accessibility()
+    public void Tab_and_ShiftTab_exit_focus_for_keyboard_accessibility()
     {
         HotkeyCaptureResult tab = HotkeyCaptureEvaluator.Evaluate(HotkeyModifiers.None, HotkeyKey.Tab, isModifierKey: false);
         Assert.Equal(HotkeyCaptureOutcome.ExitFocus, tab.Outcome);
+
+        HotkeyCaptureResult shiftTab = HotkeyCaptureEvaluator.Evaluate(HotkeyModifiers.Shift, HotkeyKey.Tab, isModifierKey: false);
+        Assert.Equal(HotkeyCaptureOutcome.ExitFocus, shiftTab.Outcome);
     }
 
     [Theory]

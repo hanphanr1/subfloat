@@ -11,6 +11,6 @@ internal sealed partial class HotkeySettingsModule
 
     private sealed class WpfHotkeySettingsViewFactory(IServiceProvider services) : IHotkeySettingsViewFactory
     {
-        public object CreateView() => new HotkeySettingsView(services.GetRequiredService<HotkeySettingsViewModel>());
+        public object CreateView() => new HotkeySettingsView(CreateViewModel(services));
     }
 }

@@ -12,6 +12,8 @@ namespace SubFloat.App.Features.HotkeyPreferences;
 /// <summary>
 /// Registers the Hotkeys settings navigation page (Order 60) and tray navigation handler.
 /// Registration only: creates no WPF controls until the user visits the page.
+/// View models are constructed directly by the page factory (never registered as transient <see cref="IDisposable"/>
+/// in the root <see cref="IServiceProvider"/>) so closed pages are collected immediately (SPEC §4.9 RAM-light).
 /// </summary>
 internal sealed partial class HotkeySettingsModule : IFeatureModule
 {
@@ -19,12 +21,6 @@ internal sealed partial class HotkeySettingsModule : IFeatureModule
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(context);
-
-        services.AddTransient(sp => new HotkeySettingsViewModel(
-            sp.GetRequiredService<IShellController>(),
-            sp.GetRequiredService<IGlobalHotkeyService>(),
-            sp.GetRequiredService<Localizer>(),
-            sp.GetRequiredService<IUiDispatcher>()));
 
         RegisterViewFactory(services);
         services.TryAddSingleton<IHotkeySettingsViewFactory, HeadlessHotkeySettingsViewFactory>();
@@ -34,10 +30,16 @@ internal sealed partial class HotkeySettingsModule : IFeatureModule
             sp.GetService<IMainWindowService>()));
     }
 
+    internal static HotkeySettingsViewModel CreateViewModel(IServiceProvider sp) => new(
+        sp.GetRequiredService<IShellController>(),
+        sp.GetRequiredService<IGlobalHotkeyService>(),
+        sp.GetRequiredService<Localizer>(),
+        sp.GetRequiredService<IUiDispatcher>());
+
     partial void RegisterViewFactory(IServiceCollection services);
 
     private sealed class HeadlessHotkeySettingsViewFactory(IServiceProvider services) : IHotkeySettingsViewFactory
     {
-        public object CreateView() => services.GetRequiredService<HotkeySettingsViewModel>();
+        public object CreateView() => CreateViewModel(services);
     }
 }

@@ -4,7 +4,7 @@
              Focusable="True"
              FocusVisualStyle="{StaticResource FocusVisual.Accent}"
              MinHeight="{StaticResource Space.32}"
-             MinWidth="168"
+             MinWidth="160"
              Cursor="Hand"
              SnapsToDevicePixels="True"
              UseLayoutRounding="True"

@@ -104,8 +104,8 @@ public partial class HotkeyCaptureControl : UserControl
 
         (HotkeyModifiers modifiers, HotkeyKey key, bool isModifierKey) = WpfHotkeyKeyMapper.Map(e);
 
-        // Allow unmodified Tab to move focus out of the capture field (keyboard accessibility).
-        if (!isModifierKey && modifiers == HotkeyModifiers.None && key == HotkeyKey.Tab)
+        // Allow unmodified Tab and Shift+Tab to move focus out of the capture field (SPEC §5.4 gate 9).
+        if (!isModifierKey && key == HotkeyKey.Tab && (modifiers == HotkeyModifiers.None || modifiers == HotkeyModifiers.Shift))
         {
             owner.CancelCapture();
             return;
