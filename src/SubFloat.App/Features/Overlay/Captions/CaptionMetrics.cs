@@ -76,7 +76,7 @@ public static class CaptionMetrics
 
     /// <summary>SPEC §5.2: whenever the plate is below 70 % opacity the outline is drawn, whatever the setting says.</summary>
     public static bool IsOutlineDrawn(bool outlineSetting, double plateOpacity) =>
-        outlineSetting || plateOpacity < SettingsLimits.ForcedOutlineBelowPlateOpacity;
+        outlineSetting || ClampPlateOpacity(plateOpacity) < SettingsLimits.ForcedOutlineBelowPlateOpacity;
 
     /// <summary>
     /// Whole-pixel line slot for a font: the font's line spacing (at least <see cref="MinLineSpacingEm"/>) plus room for

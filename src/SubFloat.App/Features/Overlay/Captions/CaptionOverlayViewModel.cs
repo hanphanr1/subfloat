@@ -46,6 +46,10 @@ public sealed class CaptionOverlayViewModel
     private readonly CaptionMotionKind[] _translationMotion = new CaptionMotionKind[CaptionMetrics.LinesPerTrack];
 
     private bool _hasPresenter;
+    private bool _overlayVisible;
+    private bool _presenterBadge;
+    private bool _appTranslationIssue;
+    private bool _hasExplicitSettings;
     private long _lastSequence;
     private long _cultureVersion;
     private string? _pillReason;
@@ -97,6 +101,9 @@ public sealed class CaptionOverlayViewModel
 
     public CaptionMotionKind BadgeMotion { get; private set; }
 
+    /// <summary>The last call cleared every slot at once (captions stopped): drop fading lines without motion.</summary>
+    public bool LinesReset { get; private set; }
+
     public string DragHintText { get; private set; } = string.Empty;
 
     public string LockButtonText { get; private set; } = string.Empty;
@@ -122,12 +129,16 @@ public sealed class CaptionOverlayViewModel
     public CaptionChanges DetachPresenter(CaptionMode mode)
     {
         _hasPresenter = false;
+        _overlayVisible = false;
+        _presenterBadge = false;
         _lastSequence = 0;
         ResetMotions();
-        CaptionChanges changes = SetMode(mode);
-        changes |= ClearTrack(_source) | ClearTrack(_translation);
+        LinesReset = true;
+        CaptionChanges changes = SetMode(mode) | CaptionChanges.Lines;
+        ClearTrack(_source);
+        ClearTrack(_translation);
         changes |= SetPill(CaptionPillKind.None, null, null, animate: false);
-        changes |= SetBadge(false, animate: false);
+        changes |= UpdateBadge(animate: false);
         changes |= UpdatePlate(animate: false);
         return changes;
     }
@@ -152,13 +163,31 @@ public sealed class CaptionOverlayViewModel
         bool badge = pill.IsVisible && pill.Kind == CaptionPillKind.TranslationUnavailable;
         CaptionPillKind pillKind = pill.IsVisible && !badge ? pill.Kind : CaptionPillKind.None;
         changes |= SetPill(pillKind, pill.ReasonCode, null, animate: true);
-        changes |= SetBadge(badge, animate: true);
 
         // Keyboard actions (the mode hotkey) never animate.
         bool hotkey = snapshot.SourceTransition == CaptionTrackTransition.ModeChanged
             || snapshot.TranslationTransition == CaptionTrackTransition.ModeChanged;
+        _overlayVisible = visible;
+        _presenterBadge = badge;
+        changes |= UpdateBadge(animate: !hotkey);
         changes |= UpdatePlate(animate: !hotkey);
         return changes;
+    }
+
+    /// <summary>
+    /// The controller's "translation unavailable" (no translator loaded: pack downloading, missing or failed). It shows
+    /// the same badge as a presenter-level translation failure.
+    /// </summary>
+    public CaptionChanges SetAppTranslationIssue(bool unavailable)
+    {
+        if (unavailable == _appTranslationIssue)
+        {
+            return CaptionChanges.None;
+        }
+
+        ResetMotions();
+        _appTranslationIssue = unavailable;
+        return UpdateBadge(animate: true);
     }
 
     /// <summary>The pill while no presenter exists (loading, an app-level error); <paramref name="text"/> overrides the copy.</summary>
@@ -174,9 +203,23 @@ public sealed class CaptionOverlayViewModel
         return changes | SetPill(kind == CaptionPillKind.TranslationUnavailable ? CaptionPillKind.None : kind, null, text, animate: true);
     }
 
+    /// <summary>Applies caption appearance; without a presenter (a preview) it also applies the mode.</summary>
     public CaptionChanges ApplySettings(CaptionSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        _hasExplicitSettings = true;
+        return ApplySettingsCore(settings);
+    }
+
+    /// <summary>Settings read at startup: ignored when newer ones were already applied through <see cref="ApplySettings"/>.</summary>
+    public CaptionChanges ApplyStartupSettings(CaptionSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        return _hasExplicitSettings ? CaptionChanges.None : ApplySettingsCore(settings);
+    }
+
+    private CaptionChanges ApplySettingsCore(CaptionSettings settings)
+    {
         ResetMotions();
         double fontSize = CaptionMetrics.ClampFontSize(settings.FontSize);
         string family = string.IsNullOrWhiteSpace(settings.FontFamily) ? DefaultFontFamily : settings.FontFamily.Trim();
@@ -184,6 +227,11 @@ public sealed class CaptionOverlayViewModel
         bool outline = CaptionMetrics.IsOutlineDrawn(settings.Outline, plate);
 
         CaptionChanges changes = CaptionChanges.None;
+        if (!_hasPresenter)
+        {
+            changes |= SetMode(settings.Mode);
+        }
+
         if (fontSize != FontSize || !string.Equals(family, FontFamily, StringComparison.Ordinal))
         {
             FontSize = fontSize;
@@ -241,19 +289,10 @@ public sealed class CaptionOverlayViewModel
     public int CellsPerLine(double captionWidth, double cellEm) =>
         CaptionMetrics.CellsPerLine(captionWidth, _padding, CaptionMetrics.CellFontSize(Mode, FontSize), cellEm);
 
-    private static CaptionChanges ClearTrack(CaptionLine[] lines)
+    private static void ClearTrack(CaptionLine[] lines)
     {
-        CaptionChanges changes = CaptionChanges.None;
-        for (int i = 0; i < lines.Length; i++)
-        {
-            if (!lines[i].IsEmpty)
-            {
-                lines[i] = CaptionLine.Empty;
-                changes = CaptionChanges.Lines;
-            }
-        }
-
-        return changes;
+        lines[0] = CaptionLine.Empty;
+        lines[1] = CaptionLine.Empty;
     }
 
     private static CaptionChanges ApplyTrack(
@@ -316,8 +355,9 @@ public sealed class CaptionOverlayViewModel
         return CaptionChanges.Pill;
     }
 
-    private CaptionChanges SetBadge(bool visible, bool animate)
+    private CaptionChanges UpdateBadge(bool animate)
     {
+        bool visible = _hasPresenter && _overlayVisible && Mode != CaptionMode.Source && (_presenterBadge || _appTranslationIssue);
         if (visible == IsBadgeVisible)
         {
             return CaptionChanges.None;
@@ -356,6 +396,7 @@ public sealed class CaptionOverlayViewModel
         PlateMotion = CaptionMotionKind.None;
         PillMotion = CaptionMotionKind.None;
         BadgeMotion = CaptionMotionKind.None;
+        LinesReset = false;
     }
 
     private void ResolveTexts()
