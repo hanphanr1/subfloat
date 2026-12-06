@@ -64,13 +64,36 @@ public sealed class WpfDesignRuntimeWindowsTests
             Assert.Equal(Color.FromRgb(0x8A, 0x5A, 0x00), Assert.IsType<Color>(root[DesignTokenKeys.Colors.Accent]));
             Assert.Equal(Color.FromRgb(0xFA, 0xFA, 0xFA), Assert.IsType<SolidColorBrush>(surfaceConsumer.Background).Color);
 
-            ThemeManager.ApplyTo(root, ResolvedTheme.HighContrast);
+            ThemeManager.ApplyTo(root, ResolvedTheme.HighContrast, isLightHighContrast: true);
+            Assert.Equal(countBefore, root.MergedDictionaries.Count);
+            ResourceDictionary hcWhiteThemesDict = root.MergedDictionaries[0];
+            Assert.NotSame(lightThemesDict, hcWhiteThemesDict);
+            Assert.EndsWith("/HCWhite.xaml", hcWhiteThemesDict.Source?.OriginalString ?? "", StringComparison.Ordinal);
+            Assert.EndsWith(ThemeResolver.HighContrastDictionaryPath, root.MergedDictionaries[2].Source?.OriginalString ?? "", StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(Visibility.Collapsed, Assert.IsType<Visibility>(root["Theme.HighContrastMarker"]));
+
+            ThemeManager.ApplyTo(root, ResolvedTheme.HighContrast, isLightHighContrast: false);
             Assert.Equal(countBefore, root.MergedDictionaries.Count);
             ResourceDictionary hcThemesDict = root.MergedDictionaries[0];
-            Assert.NotSame(lightThemesDict, hcThemesDict);
-            Assert.Equal(ThemeResolver.GetWpfUiThemePackUriString(ResolvedTheme.HighContrast), hcThemesDict.Source?.OriginalString);
+            Assert.NotSame(hcWhiteThemesDict, hcThemesDict);
+            Assert.Equal(ThemeResolver.GetWpfUiThemePackUriString(ResolvedTheme.HighContrast, isLightHighContrast: false), hcThemesDict.Source?.OriginalString);
+            Assert.EndsWith("/HCBlack.xaml", hcThemesDict.Source?.OriginalString ?? "", StringComparison.Ordinal);
             Assert.EndsWith(ThemeResolver.HighContrastDictionaryPath, root.MergedDictionaries[2].Source?.OriginalString ?? "", StringComparison.OrdinalIgnoreCase);
             Assert.Equal(SystemColors.WindowColor, Assert.IsType<SolidColorBrush>(surfaceConsumer.Background).Color);
+
+            // High Contrast: a disabled primary button drops translucency for the legible system GrayText pair.
+            var disabledPrimary = new Button { Content = "Bắt đầu phụ đề", IsEnabled = false, Style = Assert.IsType<Style>(root["SubFloat.Button.Primary"]) };
+            host.Children.Add(disabledPrimary);
+            Assert.True(disabledPrimary.ApplyTemplate());
+            Border primaryRoot = Assert.IsType<Border>(disabledPrimary.Template.FindName("RootBorder", disabledPrimary));
+            Assert.Equal(1.0, primaryRoot.Opacity);
+            Assert.Equal(SystemColors.GrayTextColor, Assert.IsType<SolidColorBrush>(disabledPrimary.Foreground).Color);
+
+            // The default overload follows the active Windows scheme's polarity.
+            ThemeManager.ApplyTo(root, ResolvedTheme.HighContrast);
+            Assert.Equal(
+                ThemeResolver.GetWpfUiThemePackUriString(ResolvedTheme.HighContrast, ThemeManager.IsSystemHighContrastLight()),
+                root.MergedDictionaries[0].Source?.OriginalString);
 
             ThemeManager.ApplyTo(root, ResolvedTheme.Dark);
             Assert.Equal(countBefore, root.MergedDictionaries.Count);
@@ -79,6 +102,8 @@ public sealed class WpfDesignRuntimeWindowsTests
             Assert.Equal(ThemeResolver.GetWpfUiThemePackUriString(ResolvedTheme.Dark), darkThemesDict.Source?.OriginalString);
             Assert.Equal(Color.FromRgb(0x12, 0x12, 0x14), Assert.IsType<Color>(root[DesignTokenKeys.Colors.Background]));
             Assert.Equal(Color.FromRgb(0x12, 0x12, 0x14), Assert.IsType<SolidColorBrush>(surfaceConsumer.Background).Color);
+            Assert.Null(root["Theme.HighContrastMarker"]);
+            Assert.Equal(0.45, primaryRoot.Opacity, precision: 2);
         });
     }
 

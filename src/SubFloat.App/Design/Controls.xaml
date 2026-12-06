@@ -61,17 +61,22 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="Button">
-          <Border x:Name="RootBorder"
-                  Background="{TemplateBinding Background}"
-                  BorderBrush="{TemplateBinding BorderBrush}"
-                  BorderThickness="{TemplateBinding BorderThickness}"
-                  CornerRadius="{StaticResource Radius.Control}"
-                  Padding="{TemplateBinding Padding}"
-                  SnapsToDevicePixels="True">
-            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
-                              RecognizesAccessKey="True" />
-          </Border>
+          <Grid>
+            <Border x:Name="RootBorder"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="{StaticResource Radius.Control}"
+                    Padding="{TemplateBinding Padding}"
+                    SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                RecognizesAccessKey="True" />
+            </Border>
+            <Border x:Name="HighContrastMarker"
+                    Visibility="{DynamicResource Theme.HighContrastMarker}"
+                    IsHitTestVisible="False" />
+          </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="RootBorder" Property="Background" Value="{DynamicResource Brush.Accent.Hover}" />
@@ -82,6 +87,17 @@
             <Trigger Property="IsEnabled" Value="False">
               <Setter TargetName="RootBorder" Property="Opacity" Value="0.45" />
             </Trigger>
+            <!-- High Contrast: no translucency; disabled uses the system GrayText pair so it stays legible. -->
+            <MultiTrigger>
+              <MultiTrigger.Conditions>
+                <Condition Property="IsEnabled" Value="False" />
+                <Condition SourceName="HighContrastMarker" Property="Visibility" Value="Collapsed" />
+              </MultiTrigger.Conditions>
+              <Setter TargetName="RootBorder" Property="Opacity" Value="1" />
+              <Setter TargetName="RootBorder" Property="Background" Value="{DynamicResource Brush.Surface}" />
+              <Setter TargetName="RootBorder" Property="BorderBrush" Value="{DynamicResource Brush.MutedForeground}" />
+              <Setter Property="Foreground" Value="{DynamicResource Brush.MutedForeground}" />
+            </MultiTrigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value>
@@ -107,17 +123,22 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="Button">
-          <Border x:Name="RootBorder"
-                  Background="{TemplateBinding Background}"
-                  BorderBrush="{TemplateBinding BorderBrush}"
-                  BorderThickness="{TemplateBinding BorderThickness}"
-                  CornerRadius="{StaticResource Radius.Control}"
-                  Padding="{TemplateBinding Padding}"
-                  SnapsToDevicePixels="True">
-            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
-                              RecognizesAccessKey="True" />
-          </Border>
+          <Grid>
+            <Border x:Name="RootBorder"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="{StaticResource Radius.Control}"
+                    Padding="{TemplateBinding Padding}"
+                    SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                RecognizesAccessKey="True" />
+            </Border>
+            <Border x:Name="HighContrastMarker"
+                    Visibility="{DynamicResource Theme.HighContrastMarker}"
+                    IsHitTestVisible="False" />
+          </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="RootBorder" Property="Background" Value="{DynamicResource Brush.Popover}" />
@@ -129,6 +150,17 @@
             <Trigger Property="IsEnabled" Value="False">
               <Setter TargetName="RootBorder" Property="Opacity" Value="0.45" />
             </Trigger>
+            <!-- High Contrast: no translucency; disabled uses the system GrayText pair so it stays legible. -->
+            <MultiTrigger>
+              <MultiTrigger.Conditions>
+                <Condition Property="IsEnabled" Value="False" />
+                <Condition SourceName="HighContrastMarker" Property="Visibility" Value="Collapsed" />
+              </MultiTrigger.Conditions>
+              <Setter TargetName="RootBorder" Property="Opacity" Value="1" />
+              <Setter TargetName="RootBorder" Property="Background" Value="{DynamicResource Brush.Surface}" />
+              <Setter TargetName="RootBorder" Property="BorderBrush" Value="{DynamicResource Brush.MutedForeground}" />
+              <Setter Property="Foreground" Value="{DynamicResource Brush.MutedForeground}" />
+            </MultiTrigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value>
@@ -308,6 +340,10 @@
                               HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                               VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
                               RecognizesAccessKey="True" />
+            <Border x:Name="HighContrastMarker"
+                    Grid.ColumnSpan="2"
+                    Visibility="{DynamicResource Theme.HighContrastMarker}"
+                    IsHitTestVisible="False" />
           </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
@@ -326,6 +362,18 @@
             <Trigger Property="IsEnabled" Value="False">
               <Setter TargetName="RootGrid" Property="Opacity" Value="0.45" />
             </Trigger>
+            <MultiTrigger>
+              <MultiTrigger.Conditions>
+                <Condition Property="IsEnabled" Value="False" />
+                <Condition SourceName="HighContrastMarker" Property="Visibility" Value="Collapsed" />
+              </MultiTrigger.Conditions>
+              <Setter TargetName="RootGrid" Property="Opacity" Value="1" />
+              <Setter TargetName="CheckBoxBox" Property="Background" Value="{DynamicResource Brush.Surface}" />
+              <Setter TargetName="CheckBoxBox" Property="BorderBrush" Value="{DynamicResource Brush.MutedForeground}" />
+              <Setter TargetName="CheckGlyph" Property="Stroke" Value="{DynamicResource Brush.MutedForeground}" />
+              <Setter TargetName="IndeterminateGlyph" Property="Stroke" Value="{DynamicResource Brush.MutedForeground}" />
+              <Setter Property="Foreground" Value="{DynamicResource Brush.MutedForeground}" />
+            </MultiTrigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value>

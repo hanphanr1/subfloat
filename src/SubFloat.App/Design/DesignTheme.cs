@@ -45,20 +45,29 @@ public static class ThemeResolver
     };
 
     /// <summary>
-    /// Returns the actual theme resource filename shipped in WPF-UI 4.x (<c>Dark</c>, <c>Light</c>, or <c>HCBlack</c>).
-    /// WPF-UI 4.3.0 ships <c>hc1/hc2/hcblack/hcwhite.baml</c> rather than <c>highcontrast.baml</c>, so setting
-    /// <c>ThemesDictionary.Theme = ApplicationTheme.HighContrast</c> throws <see cref="System.IO.IOException"/>.
-    /// SubFloat's <c>Design/Tokens.HighContrast.xaml</c> overrides all chrome brushes with dynamic <c>SystemColors</c>.
+    /// Returns the actual theme resource filename shipped in WPF-UI 4.x (<c>Dark</c>, <c>Light</c>, <c>HCBlack</c> or
+    /// <c>HCWhite</c>). WPF-UI 4.3.0 ships <c>hc1/hc2/hcblack/hcwhite.baml</c> rather than <c>highcontrast.baml</c>, so
+    /// setting <c>ThemesDictionary.Theme = ApplicationTheme.HighContrast</c> throws <see cref="System.IO.IOException"/>.
+    /// High Contrast picks the WPF-UI polarity that matches the active scheme (light window colour = <c>HCWhite</c>) so
+    /// WPF-UI controls never render dark on a light High-Contrast window (or the reverse). SubFloat's
+    /// <c>Design/Tokens.HighContrast.xaml</c> overrides all chrome brushes with dynamic <c>SystemColors</c>.
     /// </summary>
-    public static string GetWpfUiThemeResourceName(ResolvedTheme theme) => theme switch
+    public static string GetWpfUiThemeResourceName(ResolvedTheme theme, bool isLightHighContrast = false) => theme switch
     {
         ResolvedTheme.Light => "Light",
-        ResolvedTheme.HighContrast => "HCBlack",
+        ResolvedTheme.HighContrast => isLightHighContrast ? "HCWhite" : "HCBlack",
         _ => "Dark",
     };
 
-    public static string GetWpfUiThemePackUriString(ResolvedTheme theme) =>
-        $"{WpfUiThemePackPrefix}{GetWpfUiThemeResourceName(theme)}.xaml";
+    public static string GetWpfUiThemePackUriString(ResolvedTheme theme, bool isLightHighContrast = false) =>
+        $"{WpfUiThemePackPrefix}{GetWpfUiThemeResourceName(theme, isLightHighContrast)}.xaml";
+
+    /// <summary>
+    /// True when a High-Contrast scheme's window background is light (e.g. "Desert" / High Contrast White), using
+    /// WCAG relative luminance so custom schemes are classified by what the user actually sees.
+    /// </summary>
+    public static bool IsLightHighContrastBackground(byte red, byte green, byte blue) =>
+        ColorContrast.RelativeLuminance(new SrgbColor(byte.MaxValue, red, green, blue)) > 0.5;
 
     public static bool IsWpfUiThemeDictionaryPath(string? source)
     {

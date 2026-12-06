@@ -11,13 +11,20 @@ namespace SubFloat.App.Tests.Design;
 public sealed class ThemeAndMotionTests
 {
     [Theory]
-    [InlineData(ResolvedTheme.Dark, "Dark")]
-    [InlineData(ResolvedTheme.Light, "Light")]
-    [InlineData(ResolvedTheme.HighContrast, "HCBlack")]
-    public void Wpf_ui_theme_uri_maps_to_a_real_baml_resource_inside_wpf_ui_assembly(ResolvedTheme theme, string expectedName)
+    [InlineData(ResolvedTheme.Dark, false, "Dark")]
+    [InlineData(ResolvedTheme.Dark, true, "Dark")]
+    [InlineData(ResolvedTheme.Light, false, "Light")]
+    [InlineData(ResolvedTheme.Light, true, "Light")]
+    [InlineData(ResolvedTheme.HighContrast, false, "HCBlack")]
+    [InlineData(ResolvedTheme.HighContrast, true, "HCWhite")]
+    public void Wpf_ui_theme_uri_maps_to_a_real_baml_resource_inside_wpf_ui_assembly(
+        ResolvedTheme theme,
+        bool isLightHighContrast,
+        string expectedName)
     {
-        Assert.Equal(expectedName, ThemeResolver.GetWpfUiThemeResourceName(theme));
-        string uri = ThemeResolver.GetWpfUiThemePackUriString(theme);
+        Assert.Equal(expectedName, ThemeResolver.GetWpfUiThemeResourceName(theme, isLightHighContrast));
+        string uri = ThemeResolver.GetWpfUiThemePackUriString(theme, isLightHighContrast);
+        Assert.EndsWith($"/{expectedName}.xaml", uri, StringComparison.Ordinal);
         Assert.True(ThemeResolver.IsWpfUiThemeDictionaryPath(uri));
 
         string wpfUiDll = LocateWpfUiDll();
@@ -44,6 +51,16 @@ public sealed class ThemeAndMotionTests
         ResolvedTheme expected)
     {
         Assert.Equal(expected, ThemeResolver.Resolve(preference, systemHighContrast, systemLight));
+    }
+
+    [Theory]
+    [InlineData(0x00, 0x00, 0x00, false)] // High Contrast Black / Aquatic
+    [InlineData(0x20, 0x20, 0x20, false)] // Dusk-style dark custom scheme
+    [InlineData(0xFF, 0xFF, 0xFF, true)] // High Contrast White
+    [InlineData(0xFF, 0xFA, 0xEF, true)] // Desert
+    public void High_contrast_polarity_follows_window_background_luminance(byte red, byte green, byte blue, bool expectedLight)
+    {
+        Assert.Equal(expectedLight, ThemeResolver.IsLightHighContrastBackground(red, green, blue));
     }
 
     [Fact]

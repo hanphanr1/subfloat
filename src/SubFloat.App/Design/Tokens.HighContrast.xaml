@@ -55,6 +55,13 @@
   <SolidColorBrush x:Key="Brush.Overlay.Plate" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
   <SolidColorBrush x:Key="Brush.Overlay.Outline" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
 
+  <!--
+    High-Contrast marker consumed by Controls.xaml templates (HighContrastMarker element): only this dictionary
+    defines it, so the marker is Collapsed exactly while High Contrast is applied and Visible (default) otherwise.
+    Disabled controls then switch from translucency to the system GrayText pair, which stays legible.
+  -->
+  <Visibility x:Key="Theme.HighContrastMarker">Collapsed</Visibility>
+
   <!-- WPF-UI theme bridge for High-Contrast mode. -->
   <Color x:Key="SystemAccentColor">#F2B84B</Color>
   <SolidColorBrush x:Key="ApplicationBackgroundBrush" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />

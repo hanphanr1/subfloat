@@ -496,8 +496,8 @@ internal sealed class UiScreenshotGenerator
                 RenderWindow(window, 96.0, $"page-{pageId}-dark-100.png");
             }
 
-            // 2. All 8 pages in Light at 100%.
-            _wpf.ApplyTheme(ResolvedTheme.Light);
+            // 2. All 8 pages in Light at 100%. Select Light through the shell so the sidebar theme picker shows it too.
+            WaitForTaskPumped(shellVm.SelectThemeAsync(ThemePreference.Light));
             foreach (string pageId in pageIds)
             {
                 Assert.True(shellVm.Navigate(pageId), $"Failed to navigate to page '{pageId}'.");
@@ -506,7 +506,7 @@ internal sealed class UiScreenshotGenerator
             }
 
             // 3. 150% and 200% Vietnamese scaling captures (SPEC §5.4 gate 11).
-            _wpf.ApplyTheme(ResolvedTheme.Dark);
+            WaitForTaskPumped(shellVm.SelectThemeAsync(ThemePreference.Dark));
             Assert.True(shellVm.Navigate("overview"));
             PumpPageLoad(shellVm);
             RenderWindow(window, 144.0, "scale-overview-vi-dark-150.png");
@@ -561,20 +561,10 @@ internal sealed class UiScreenshotGenerator
                 RenderWindow(window, 96.0, fileName);
             }
 
-            // 5. High-Contrast Dark and High-Contrast Light captures.
+            // 5. High-Contrast Dark and High-Contrast Light captures (distinct polarity, WPF-UI HCBlack vs HCWhite).
             smokeController.SetState(new AppState(++v, AppStatus.Listening, null, null, null, CaptionMode.Dual, true, true));
-            _wpf.ApplyTheme(ResolvedTheme.HighContrast);
-            ResourceDictionary hcDark = UiSmokeWpfHost.CreateHighContrastSystemColorOverrides(darkScheme: true);
-            window.Resources.MergedDictionaries.Add(hcDark);
-            _wpf.Pump();
-            RenderWindow(window, 96.0, "theme-highcontrast-dark.png");
-            window.Resources.MergedDictionaries.Remove(hcDark);
-
-            ResourceDictionary hcLight = UiSmokeWpfHost.CreateHighContrastSystemColorOverrides(darkScheme: false);
-            window.Resources.MergedDictionaries.Add(hcLight);
-            _wpf.Pump();
-            RenderWindow(window, 96.0, "theme-highcontrast-light.png");
-            window.Resources.MergedDictionaries.Remove(hcLight);
+            RenderHighContrast(window, darkScheme: true, "theme-highcontrast-dark.png");
+            RenderHighContrast(window, darkScheme: false, "theme-highcontrast-light.png");
 
             _wpf.ApplyTheme(ResolvedTheme.Dark);
             _wpf.CloseTrackedWindows();
@@ -582,6 +572,31 @@ internal sealed class UiScreenshotGenerator
         finally
         {
             WaitForTaskPumped(host.DisposeAsync().AsTask());
+        }
+    }
+
+    /// <summary>
+    /// Captures <paramref name="window"/> under a simulated Windows High-Contrast scheme. The SystemColors overrides go
+    /// into <see cref="Application.Resources"/> BEFORE the High-Contrast token dictionary is (re)loaded, so every
+    /// app-level token brush resolves the simulated scheme; they are always removed again so later captures and tests
+    /// are unaffected.
+    /// </summary>
+    private void RenderHighContrast(Window window, bool darkScheme, string fileName)
+    {
+        ResourceDictionary appResources = Application.Current!.Resources;
+        ResourceDictionary overrides = UiSmokeWpfHost.CreateHighContrastSystemColorOverrides(darkScheme);
+        appResources.MergedDictionaries.Add(overrides);
+        try
+        {
+            _wpf.ApplyTheme(ResolvedTheme.HighContrast, isLightHighContrast: !darkScheme);
+            _wpf.Pump();
+            RenderWindow(window, 96.0, fileName);
+        }
+        finally
+        {
+            appResources.MergedDictionaries.Remove(overrides);
+            _wpf.ApplyTheme(ResolvedTheme.Dark);
+            _wpf.Pump();
         }
     }
 
@@ -1024,6 +1039,12 @@ internal sealed class UiScreenshotGenerator
 
     private Window CreateStandaloneHostWindow(UIElement content, double width, double height)
     {
+        // RenderWindow captures window.Content, so the themed page background must live on the content root itself
+        // (a bare UserControl is transparent and would render dark-theme text over a white PNG).
+        var themedRoot = new Border { Child = content };
+        themedRoot.SetResourceReference(Border.BackgroundProperty, DesignTokenKeys.Brushes.Background);
+        themedRoot.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, DesignTokenKeys.Brushes.Foreground);
+
         var window = new Window
         {
             WindowStyle = WindowStyle.None,
@@ -1034,10 +1055,10 @@ internal sealed class UiScreenshotGenerator
             Height = height,
             Left = 60,
             Top = 40,
-            Background = (Brush)Application.Current!.FindResource(DesignTokenKeys.Brushes.Surface),
-            Foreground = (Brush)Application.Current.FindResource(DesignTokenKeys.Brushes.Foreground),
-            Content = content,
+            Content = themedRoot,
         };
+        window.SetResourceReference(Control.BackgroundProperty, DesignTokenKeys.Brushes.Background);
+        window.SetResourceReference(Control.ForegroundProperty, DesignTokenKeys.Brushes.Foreground);
         _wpf.Track(window);
         window.Show();
         _wpf.Pump();

@@ -246,6 +246,28 @@ public static class UiSmokeManifest
         return hue is >= 190.0 and <= 250.0;
     }
 
+    /// <summary>Mean WCAG relative luminance of opaque pixels (sampled), 0 = black, 1 = white.</summary>
+    public static double MeanRelativeLuminance(ReadOnlySpan<byte> bgraPixels, int width, int height)
+    {
+        int pixels = Math.Min(width * height, bgraPixels.Length / 4);
+        int step = Math.Max(1, pixels / 65_536);
+        double sum = 0;
+        int sampled = 0;
+        for (int p = 0; p < pixels; p += step)
+        {
+            int offset = p * 4;
+            if (bgraPixels[offset + 3] < 250)
+            {
+                continue;
+            }
+
+            sum += ColorContrast.RelativeLuminance(new SrgbColor(byte.MaxValue, bgraPixels[offset + 2], bgraPixels[offset + 1], bgraPixels[offset]));
+            sampled++;
+        }
+
+        return sampled == 0 ? double.NaN : sum / sampled;
+    }
+
     /// <summary>
     /// Probes WCAG 2.1 contrast of rendered caption text pixels against the plate background inside
     /// <paramref name="plateRect"/> of a BGRA32 image (SPEC §5.4 gate 8).

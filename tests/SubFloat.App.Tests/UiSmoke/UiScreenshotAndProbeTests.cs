@@ -1,5 +1,6 @@
 using System.IO;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using SubFloat.App.Design;
 using SubFloat.App.Tests.Infrastructure;
 using Xunit;
@@ -190,5 +191,27 @@ public sealed class UiScreenshotAndProbeTests(UiSmokeWpfHost wpf)
             TestContext.Current.TestOutputHelper?.WriteLine($"Accent hue probe [{fileName}]: saturated blue pixels={bluePixels}");
             Assert.True(bluePixels == 0, $"{fileName} contains {bluePixels} saturated blue pixels (second accent hue, SPEC §5.4 gate 1).");
         }
+    }
+
+    [Fact]
+    public void High_contrast_dark_and_light_captures_have_distinct_dark_and_light_polarity()
+    {
+        Generator.EnsureAllScreenshotsGenerated();
+
+        string darkPath = Path.Combine(UiSmokePaths.ScreenshotsDir, "theme-highcontrast-dark.png");
+        string lightPath = Path.Combine(UiSmokePaths.ScreenshotsDir, "theme-highcontrast-light.png");
+        Assert.NotEqual(
+            Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(darkPath))),
+            Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(lightPath))));
+
+        byte[] dark = UiSmokeWpfHost.LoadPngAsBgra(darkPath, out int darkWidth, out int darkHeight);
+        byte[] light = UiSmokeWpfHost.LoadPngAsBgra(lightPath, out int lightWidth, out int lightHeight);
+        double darkMean = UiSmokeManifest.MeanRelativeLuminance(dark, darkWidth, darkHeight);
+        double lightMean = UiSmokeManifest.MeanRelativeLuminance(light, lightWidth, lightHeight);
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"High-contrast polarity: dark mean luminance={darkMean:F3}, light mean luminance={lightMean:F3}");
+
+        Assert.True(darkMean < 0.3, $"theme-highcontrast-dark.png should be predominantly dark (mean luminance {darkMean:F3}).");
+        Assert.True(lightMean > 0.6, $"theme-highcontrast-light.png should be predominantly light (mean luminance {lightMean:F3}).");
     }
 }

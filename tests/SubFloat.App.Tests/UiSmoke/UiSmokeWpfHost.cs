@@ -160,18 +160,23 @@ public sealed class UiSmokeWpfHost : IDisposable
         Dispatcher.PushFrame(frame);
     }
 
-    public void ApplyTheme(ResolvedTheme theme)
+    public void ApplyTheme(ResolvedTheme theme) => ApplyTheme(theme, isLightHighContrast: false);
+
+    /// <summary>Applies a theme with an explicit High-Contrast polarity (never reads the runner's OS colours).</summary>
+    public void ApplyTheme(ResolvedTheme theme, bool isLightHighContrast)
     {
         ResourceDictionary? root = Application.Current?.Resources;
         if (root is not null)
         {
-            ThemeManager.ApplyTo(root, theme);
+            ThemeManager.ApplyTo(root, theme, isLightHighContrast);
         }
     }
 
     /// <summary>
-    /// Creates a theme-override <see cref="ResourceDictionary"/> simulating Windows High Contrast Black or White
-    /// on a specific window without mutating OS system settings.
+    /// Creates a <see cref="SystemColors"/> override <see cref="ResourceDictionary"/> simulating Windows High Contrast
+    /// Black or White without mutating OS settings. Merge it into <see cref="Application.Resources"/> (not a window):
+    /// <c>Tokens.HighContrast.xaml</c> brushes live at application level and resolve their dynamic
+    /// <c>SystemColors</c> keys there.
     /// </summary>
     public static ResourceDictionary CreateHighContrastSystemColorOverrides(bool darkScheme)
     {
