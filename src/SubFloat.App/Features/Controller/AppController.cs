@@ -35,11 +35,24 @@ namespace SubFloat.App.Features.Controller;
 /// captions run, see <see cref="CaptionSessionLog"/>). Bounds: one session, one download batch (at most one speech model plus two packs), and
 /// a fixed set of issue codes; states carry ids and numbers only, never transcript text, paths or exception messages.
 /// </para>
+/// <para>
+/// Speed: when the pipeline reports Slow with a recent decode real-time factor above
+/// <see cref="AutoDowngradeRealTimeFactor"/> and a faster speech model is installed, the controller switches to it on
+/// its command queue (never on the pipeline worker or the UI thread), saves the choice and logs it. Each model is left
+/// at most once per run, switches are at least <see cref="AutoDowngradeCooldown"/> apart and never go back up, so
+/// they cannot oscillate. Without a faster model installed, Slow carries the one-click fix to get one.
+/// </para>
 /// </remarks>
 public sealed class AppController : IAsyncDisposable
 {
     /// <summary>How long stop waits for in-flight decodes before releasing the model on a background task instead.</summary>
     public static readonly TimeSpan DrainBudget = TimeSpan.FromSeconds(2);
+
+    /// <summary>Sustained decode real-time factor above which an installed faster speech model is switched to.</summary>
+    public const double AutoDowngradeRealTimeFactor = 0.8;
+
+    /// <summary>Minimum time between two automatic model switches, so a fresh model gets a fair measurement.</summary>
+    public static readonly TimeSpan AutoDowngradeCooldown = TimeSpan.FromSeconds(30);
 
     private static readonly TimeSpan DisposeBudget = TimeSpan.FromSeconds(4);
 
@@ -69,6 +82,11 @@ public sealed class AppController : IAsyncDisposable
     private Session? session;
     private DownloadJob? download;
     private int cellsPerLine = new CaptionPipelineOptions().CellsPerLine;
+
+    // Automatic speech-model downgrades: each model is left at most once per run of the app, and never upgraded
+    // automatically, so switches cannot ping-pong. Bounded by the number of speech models in the catalog.
+    private readonly HashSet<string> autoDowngradedFrom = new(StringComparer.Ordinal);
+    private long? lastAutoDowngrade;
 
     // The operation of the command holding `gate`: cancelled by a later stop or dispose, and when the controller ends.
     private CancellationToken operationToken;
@@ -559,7 +577,10 @@ public sealed class AppController : IAsyncDisposable
             Save();
         }
 
-        var created = new Session(asr, AsrKey(settings), SuggestSmallerModel(asrId));
+        string? fasterInstalled = autoDowngradedFrom.Contains(asrId)
+            ? null
+            : AsrModelAdvisor.Faster(catalog, asrId, IsReady, installedOnly: true);
+        var created = new Session(asr, AsrKey(settings), SuggestSmallerModel(asrId), fasterInstalled);
         session = created;
         try
         {
@@ -684,7 +705,8 @@ public sealed class AppController : IAsyncDisposable
 
         s.Pipeline = pipeline;
         s.Source = source;
-        pipeline.StateChanged += pipelineState => OnPipelineState(s, current, pipelineState);
+        s.PipelineHandler = pipelineState => OnPipelineState(s, current, pipelineState);
+        pipeline.StateChanged += s.PipelineHandler;
         Publish(st => st with { TranslationIssue = s.TranslationIssue });
         s.Log?.Dispose();
         s.Log = new CaptionSessionLog(logger, time, pipeline.GetMetrics, options.Translator?.ToString() ?? "none");
@@ -1135,33 +1157,61 @@ public sealed class AppController : IAsyncDisposable
     }
 
     /// <summary>The largest published speech model smaller than <paramref name="current"/>, preferring one on disk.</summary>
-    private string? SuggestSmallerModel(string current)
+    private string? SuggestSmallerModel(string current) =>
+        AsrModelAdvisor.Faster(catalog, current, IsReady, installedOnly: false);
+
+    /// <summary>
+    /// Runs on the pipeline worker when it reports Slow: if decoding is sustained above
+    /// <see cref="AutoDowngradeRealTimeFactor"/> and a faster model is installed, queues one switch to it. Never blocks.
+    /// </summary>
+    private void TryAutoDowngrade(Session s)
     {
-        long currentBytes = catalog.FindById(current)?.TotalBytes ?? long.MaxValue;
-        string? installed = null;
-        string? any = null;
-        long installedBytes = -1;
-        long anyBytes = -1;
-        foreach (ModelCatalogEntry entry in catalog.GetByRole(ModelRole.Asr))
+        if (s.FasterInstalled is not { } faster || s.Pipeline is not { } pipeline)
         {
-            long bytes = entry.TotalBytes;
-            if (!entry.IsPublished || bytes >= currentBytes)
-            {
-                continue;
-            }
-
-            if (bytes > anyBytes)
-            {
-                (any, anyBytes) = (entry.Id, bytes);
-            }
-
-            if (bytes > installedBytes && IsReady(entry.Id))
-            {
-                (installed, installedBytes) = (entry.Id, bytes);
-            }
+            return;
         }
 
-        return installed ?? any;
+        double factor;
+        try
+        {
+            factor = pipeline.GetMetrics()?.Decodes.RecentRealTimeFactor ?? 0;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning("Reading decode metrics failed ({Error}).", ex.GetType().Name);
+            return;
+        }
+
+        if (factor > AutoDowngradeRealTimeFactor && s.TryQueueAutoDowngrade())
+        {
+            Track(RunAsync(() => AutoDowngradeCoreAsync(s, faster, factor), rejectWhenDisposed: false));
+        }
+    }
+
+    private async Task AutoDowngradeCoreAsync(Session s, string faster, double factor)
+    {
+        string from = settings.Asr.ModelId;
+        if (!ReferenceEquals(session, s) || s.Paused || operationToken.IsCancellationRequested ||
+            autoDowngradedFrom.Contains(from) || !IsReady(faster))
+        {
+            return;
+        }
+
+        if (lastAutoDowngrade is { } last && time.GetElapsedTime(last) < AutoDowngradeCooldown)
+        {
+            // Too soon after the last switch to judge this model: a later Slow report may try again.
+            s.ReleaseAutoDowngrade();
+            return;
+        }
+
+        autoDowngradedFrom.Add(from);
+        lastAutoDowngrade = time.GetTimestamp();
+        logger.LogInformation(
+            "Auto-downgraded ASR model from {FromModelId} to {ToModelId} due to sustained RTF {RealTimeFactor:0.00} (limit {Limit:0.00}).",
+            from, faster, factor, AutoDowngradeRealTimeFactor);
+        AppSettings next = Clone(settings);
+        next.Asr.ModelId = faster;
+        await ApplySettingsCoreAsync(next).ConfigureAwait(false);
     }
 
     /// <summary>Maps a pipeline snapshot to the app state. Runs on the pipeline worker; never blocks.</summary>
@@ -1188,6 +1238,7 @@ public sealed class AppController : IAsyncDisposable
         if (status == AppStatus.Slow)
         {
             s.Log?.ReportSlow();
+            TryAutoDowngrade(s);
         }
 
         if (issue is { Code: not AppIssueCode.SlowDecoding and not AppIssueCode.SourceEnded } error)
@@ -1253,6 +1304,13 @@ public sealed class AppController : IAsyncDisposable
         ObservedAudioSource? source = s.Source;
         s.Pipeline = null;
         s.Source = null;
+        if (pipeline is not null && s.PipelineHandler is { } handler)
+        {
+            // The pipeline must not keep the session (and through it the released models) reachable.
+            pipeline.StateChanged -= handler;
+        }
+
+        s.PipelineHandler = null;
         if (pipeline is null)
         {
             if (source is not null)
@@ -1516,14 +1574,26 @@ public sealed class AppController : IAsyncDisposable
     }
 
     /// <summary>One "subtitles on" session: the loaded engines and the pipeline built on them.</summary>
-    private sealed class Session(LoadedTranscriber asr, string asrKey, string? smallerModel)
+    private sealed class Session(LoadedTranscriber asr, string asrKey, string? smallerModel, string? fasterInstalled)
     {
+        private int autoDowngradeQueued;
+
         public LoadedTranscriber Asr { get; } = asr;
 
         public string AsrKey { get; } = asrKey;
 
         /// <summary>The slow hint's suggestion, computed once per session (not on the pipeline worker).</summary>
         public string? SmallerModel { get; } = smallerModel;
+
+        /// <summary>An installed faster model to switch to automatically when decoding stays slow, if allowed.</summary>
+        public string? FasterInstalled { get; } = fasterInstalled;
+
+        public Action<CaptionPipelineState>? PipelineHandler { get; set; }
+
+        /// <summary>True for the first call only: at most one automatic switch is queued per session.</summary>
+        public bool TryQueueAutoDowngrade() => Interlocked.Exchange(ref autoDowngradeQueued, 1) == 0;
+
+        public void ReleaseAutoDowngrade() => Interlocked.Exchange(ref autoDowngradeQueued, 0);
 
         public LoadedTranslator? Local { get; set; }
 

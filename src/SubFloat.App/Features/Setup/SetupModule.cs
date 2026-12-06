@@ -39,10 +39,11 @@ internal sealed class SetupModule : IFeatureModule
                     AppController appController = sp.GetRequiredService<AppController>();
                     IMainWindowService? mainWindow = sp.GetService<IMainWindowService>();
                     ILogger? logger = sp.GetService<ILoggerFactory>()?.CreateLogger("SubFloat.Setup");
+                    IShellController shell = sp.GetRequiredService<IShellController>();
                     var viewModel = new SetupViewModel(
                         sp.GetRequiredService<ModelCatalog>(),
                         sp.GetRequiredService<IModelTransferService>(),
-                        sp.GetRequiredService<IShellController>(),
+                        shell,
                         sp.GetRequiredService<Localizer>(),
                         sp.GetRequiredService<IModelLinkOpener>(),
                         sp.GetRequiredService<IUiDispatcher>(),
@@ -57,7 +58,8 @@ internal sealed class SetupModule : IFeatureModule
                             }
 
                             _ = RunObservedBackgroundHandoffAsync(appController, logger);
-                        });
+                        },
+                        hardware: HardwareProfile.Detect(shell.CurrentSettings.Compute));
                     return new WpfSetupWindowHost(new SetupWindow(viewModel));
                 });
             return coordinator;

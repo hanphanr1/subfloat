@@ -64,10 +64,11 @@ public sealed partial class SetupLanguageOptionViewModel(string code, string lab
 /// <summary>Selectable speech model option on Setup Step 2 with size, licence, and licence link.</summary>
 public sealed partial class SetupSpeechOptionViewModel : ObservableObject
 {
-    public SetupSpeechOptionViewModel(ModelCatalogEntry entry, bool isInstalled, Localizer localizer)
+    public SetupSpeechOptionViewModel(ModelCatalogEntry entry, bool isInstalled, Localizer localizer, bool? isRecommended = null)
     {
         Entry = entry ?? throw new ArgumentNullException(nameof(entry));
         _isInstalled = isInstalled;
+        IsRecommended = isRecommended ?? entry.IsDefault;
         RefreshLocalizedText(localizer);
     }
 
@@ -83,7 +84,8 @@ public sealed partial class SetupSpeechOptionViewModel : ObservableObject
 
     public string Attribution => Entry.Attribution;
 
-    public bool IsRecommended => Entry.IsDefault;
+    /// <summary>The model sized for this machine (see <see cref="AsrModelAdvisor"/>), not just the catalog default.</summary>
+    public bool IsRecommended { get; }
 
     [ObservableProperty]
     private bool _isInstalled;

@@ -1,5 +1,6 @@
 using System.IO;
 using System.Runtime.CompilerServices;
+using Microsoft.Extensions.Logging;
 using SubFloat.App.Features.Controller;
 using SubFloat.Core.Audio;
 using SubFloat.Core.Captions.Presentation;
@@ -17,7 +18,7 @@ internal sealed class ControllerRig : IAsyncDisposable
 {
     public static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
-    public ControllerRig(AppSettings? settings = null, bool modelsReady = true)
+    public ControllerRig(AppSettings? settings = null, bool modelsReady = true, ILogger<AppController>? logger = null)
     {
         settings ??= new AppSettings();
         Catalog = ModelCatalog.LoadDefault();
@@ -35,7 +36,7 @@ internal sealed class ControllerRig : IAsyncDisposable
             }
         }
 
-        Controller = new AppController(Settings, Models, Catalog, Transcribers, Translators, Sources, Pipelines);
+        Controller = new AppController(Settings, Models, Catalog, Transcribers, Translators, Sources, Pipelines, logger);
         Controller.StateChanged += s =>
         {
             lock (History)
@@ -277,10 +278,23 @@ internal sealed class FakeTranscriberFactory : ITranscriberFactory
 {
     private int releases;
     private readonly List<string> loads = [];
+    private readonly List<WeakReference> instances = [];
 
     public Exception? Failure { get; set; }
 
     public TaskCompletionSource? Hold { get; set; }
+
+    /// <summary>How many loaded speech engines are still reachable (call after a full collection).</summary>
+    public int Alive
+    {
+        get
+        {
+            lock (loads)
+            {
+                return instances.Count(instance => instance.IsAlive);
+            }
+        }
+    }
 
     public GpuProbeRecord? Probe { get; set; }
 
@@ -317,7 +331,13 @@ internal sealed class FakeTranscriberFactory : ITranscriberFactory
             throw failure;
         }
 
-        return new LoadedTranscriber(new SilentTranscriber(), () =>
+        var transcriber = new SilentTranscriber();
+        lock (loads)
+        {
+            instances.Add(new WeakReference(transcriber));
+        }
+
+        return new LoadedTranscriber(transcriber, () =>
         {
             Interlocked.Increment(ref releases);
             Released.TrySetResult();
@@ -490,6 +510,13 @@ internal sealed class FakePipeline(CaptionPipelineOptions options, ITranslator? 
     public CaptionPipelineState State { get; private set; } = new(CaptionPipelineStatus.Stopped);
 
     public CaptionPresenter? Presenter => null;
+
+    /// <summary>What <see cref="GetMetrics"/> reports; null like a pipeline that keeps no counters.</summary>
+    public CaptionPipelineMetrics? Metrics { get; set; }
+
+    public bool HasStateSubscribers => StateChanged is not null;
+
+    public CaptionPipelineMetrics? GetMetrics() => Metrics;
 
     public void Emit(CaptionPipelineState state)
     {

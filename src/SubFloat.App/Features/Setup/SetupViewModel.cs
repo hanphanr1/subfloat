@@ -67,7 +67,8 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         TimeProvider? timeProvider = null,
         Action? requestClose = null,
         Action? openMainWindow = null,
-        Action? handoffBackgroundDownload = null)
+        Action? handoffBackgroundDownload = null,
+        HardwareProfile? hardware = null)
     {
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         _transferService = transferService ?? throw new ArgumentNullException(nameof(transferService));
@@ -95,6 +96,10 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
             TargetLanguages.Add(new SetupLanguageOptionViewModel(lang.Code, ResolveLanguageDisplay(lang)));
         }
 
+        // A budget CPU-only or 8 GiB machine cannot run the accurate default in real time: recommend what it can.
+        string? recommendedSpeechId = hardware is { } profile
+            ? AsrModelAdvisor.Recommend(_catalog, profile)
+            : _catalog.GetDefault(ModelRole.Asr)?.Id;
         SpeechOptions = [];
         foreach (ModelCatalogEntry entry in _catalog.GetByRole(ModelRole.Asr))
         {
@@ -104,7 +109,8 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
             }
 
             bool installed = _transferService.GetInstallInfo(entry).IsInstalled;
-            SpeechOptions.Add(new SetupSpeechOptionViewModel(entry, installed, _localizer));
+            bool recommended = string.Equals(entry.Id, recommendedSpeechId, StringComparison.Ordinal);
+            SpeechOptions.Add(new SetupSpeechOptionViewModel(entry, installed, _localizer, recommended));
         }
 
         RequiredTranslationPacks = [];
@@ -118,7 +124,16 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
             : initial.Languages.Target;
 
         string defaultSpeechId = initial.Asr.ModelId;
-        if (!SpeechOptions.Any(o => string.Equals(o.Id, defaultSpeechId, StringComparison.OrdinalIgnoreCase)))
+        SetupSpeechOptionViewModel? configured = SpeechOptions.FirstOrDefault(o => string.Equals(o.Id, defaultSpeechId, StringComparison.OrdinalIgnoreCase));
+        bool untouchedDefault = configured is { IsInstalled: false } &&
+            string.Equals(defaultSpeechId, new AppSettings().Asr.ModelId, StringComparison.OrdinalIgnoreCase);
+        if ((configured is null || untouchedDefault) && recommendedSpeechId is not null &&
+            SpeechOptions.Any(o => string.Equals(o.Id, recommendedSpeechId, StringComparison.Ordinal)))
+        {
+            // First run (or the factory model never installed): start from the model sized for this machine.
+            defaultSpeechId = recommendedSpeechId;
+        }
+        else if (configured is null)
         {
             defaultSpeechId = _catalog.GetDefault(ModelRole.Asr)?.Id ?? SpeechOptions.FirstOrDefault()?.Id ?? string.Empty;
         }
