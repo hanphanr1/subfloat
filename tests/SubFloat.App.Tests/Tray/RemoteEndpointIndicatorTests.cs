@@ -51,12 +51,15 @@ public sealed class RemoteEndpointIndicatorTests
     [Theory]
     [InlineData("http://127.0.0.1:11434/v1")]
     [InlineData("http://127.0.0.42:8080/v1")]
+    [InlineData("http://127.1:8080/v1")]
+    [InlineData("http://2130706433:8080/v1")]
     [InlineData("http://localhost:11434/v1")]
     [InlineData("http://LOCALHOST:1234/v1")]
-    [InlineData("http://sub.localhost:1234/v1")]
     [InlineData("http://[::1]:11434/v1")]
+    [InlineData("http://[0:0:0:0:0:0:0:1]:8080/v1")]
     [InlineData("https://127.0.0.1/v1")]
     [InlineData("http://[::ffff:127.0.0.1]:8080/v1")]
+    [InlineData("http://[::ffff:7f00:1]:8080/v1")]
     public void Loopback_endpoints_do_not_trigger_remote_indicator(string baseUrl)
     {
         var settings = new TranslationSettings
@@ -72,6 +75,12 @@ public sealed class RemoteEndpointIndicatorTests
     [Theory]
     [InlineData("https://api.example.com/v1")]
     [InlineData("https://translate.contoso.invalid/v1")]
+    [InlineData("https://api.localhost/v1")]
+    [InlineData("http://localhost.:8080/v1")]
+    [InlineData("https://127.0.0.1.nip.io/v1")]
+    [InlineData("http://0.0.0.0:8080/v1")]
+    [InlineData("http://[::]:8080/v1")]
+    [InlineData("http://[fe80::1]:8080/v1")]
     [InlineData("http://192.168.1.10:1234/v1")]
     [InlineData("http://10.0.0.5:11434/v1")]
     [InlineData("https://203.0.113.10/v1")]
@@ -85,5 +94,20 @@ public sealed class RemoteEndpointIndicatorTests
         };
 
         Assert.True(RemoteEndpointIndicator.IsNonLoopbackActive(settings));
+    }
+
+    [Theory]
+    [InlineData("not a url")]
+    [InlineData("ftp://api.example.com/v1")]
+    public void Disallowed_or_unparseable_urls_are_not_active(string baseUrl)
+    {
+        var settings = new TranslationSettings
+        {
+            Provider = TranslationProvider.OpenAiCompatible,
+            ConsentGiven = true,
+            Endpoint = new TranslationEndpoint { BaseUrl = baseUrl },
+        };
+
+        Assert.False(RemoteEndpointIndicator.IsNonLoopbackActive(settings));
     }
 }

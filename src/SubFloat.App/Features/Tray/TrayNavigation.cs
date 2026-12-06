@@ -13,18 +13,190 @@ public enum TrayNavigationTarget
 
 /// <summary>
 /// Decoupled navigation bus between the tray (LC-33) and the main window / setup shell (LC-34, LC-35, LC-37, LC-38).
+/// Tracks which targets currently have registered handlers so the tray never exposes clickable inert items.
 /// </summary>
 public interface ITrayNavigationService
 {
-    /// <summary>Raised outside internal locks whenever the user asks to open a window or settings page from the tray.</summary>
+    /// <summary>
+    /// Raised outside internal locks whenever any navigation target is requested. Subscribing marks all targets as
+    /// handled; prefer <see cref="RegisterHandler"/> when handling only specific targets.
+    /// </summary>
     event Action<TrayNavigationTarget>? NavigationRequested;
 
-    void RequestNavigation(TrayNavigationTarget target);
+    /// <summary>Raised outside internal locks whenever <see cref="CanNavigate"/> changes for any target.</summary>
+    event EventHandler? AvailabilityChanged;
+
+    /// <summary>True when at least one handler is registered for <paramref name="target"/>.</summary>
+    bool CanNavigate(TrayNavigationTarget target);
+
+    /// <summary>
+    /// Registers <paramref name="handler"/> for <paramref name="targets"/> (or all targets when none are specified).
+    /// Dispose the returned token to unregister.
+    /// </summary>
+    IDisposable RegisterHandler(Action<TrayNavigationTarget> handler, params TrayNavigationTarget[] targets);
+
+    /// <summary>Requests navigation to <paramref name="target"/>. Returns <see langword="true"/> if at least one handler ran.</summary>
+    bool RequestNavigation(TrayNavigationTarget target);
 }
 
 public sealed class TrayNavigationService : ITrayNavigationService
 {
-    public event Action<TrayNavigationTarget>? NavigationRequested;
+    private static readonly TrayNavigationTarget[] AllTargets = Enum.GetValues<TrayNavigationTarget>();
 
-    public void RequestNavigation(TrayNavigationTarget target) => NavigationRequested?.Invoke(target);
+    private readonly Lock gate = new();
+    private readonly List<Action<TrayNavigationTarget>> genericHandlers = [];
+    private readonly Dictionary<TrayNavigationTarget, List<Action<TrayNavigationTarget>>> targetedHandlers = [];
+
+    public event Action<TrayNavigationTarget>? NavigationRequested
+    {
+        add
+        {
+            if (value is null)
+            {
+                return;
+            }
+
+            lock (gate)
+            {
+                genericHandlers.Add(value);
+            }
+
+            NotifyAvailabilityChanged();
+        }
+        remove
+        {
+            if (value is null)
+            {
+                return;
+            }
+
+            bool removed;
+            lock (gate)
+            {
+                removed = genericHandlers.Remove(value);
+            }
+
+            if (removed)
+            {
+                NotifyAvailabilityChanged();
+            }
+        }
+    }
+
+    public event EventHandler? AvailabilityChanged;
+
+    public bool CanNavigate(TrayNavigationTarget target)
+    {
+        lock (gate)
+        {
+            if (genericHandlers.Count > 0)
+            {
+                return true;
+            }
+
+            return targetedHandlers.TryGetValue(target, out List<Action<TrayNavigationTarget>>? list) && list.Count > 0;
+        }
+    }
+
+    public IDisposable RegisterHandler(Action<TrayNavigationTarget> handler, params TrayNavigationTarget[] targets)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        TrayNavigationTarget[] effective = targets is { Length: > 0 } ? targets : AllTargets;
+
+        lock (gate)
+        {
+            foreach (TrayNavigationTarget target in effective)
+            {
+                if (!targetedHandlers.TryGetValue(target, out List<Action<TrayNavigationTarget>>? list))
+                {
+                    list = [];
+                    targetedHandlers[target] = list;
+                }
+
+                list.Add(handler);
+            }
+        }
+
+        NotifyAvailabilityChanged();
+        return new Registration(this, handler, effective);
+    }
+
+    public bool RequestNavigation(TrayNavigationTarget target)
+    {
+        Action<TrayNavigationTarget>[] snapshot;
+        lock (gate)
+        {
+            int count = genericHandlers.Count;
+            if (targetedHandlers.TryGetValue(target, out List<Action<TrayNavigationTarget>>? list))
+            {
+                count += list.Count;
+            }
+
+            if (count == 0)
+            {
+                return false;
+            }
+
+            snapshot = new Action<TrayNavigationTarget>[count];
+            int idx = 0;
+            if (list is not null)
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    snapshot[idx++] = list[i];
+                }
+            }
+
+            for (int i = 0; i < genericHandlers.Count; i++)
+            {
+                snapshot[idx++] = genericHandlers[i];
+            }
+        }
+
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            snapshot[i](target);
+        }
+
+        return true;
+    }
+
+    private void Unregister(Action<TrayNavigationTarget> handler, TrayNavigationTarget[] targets)
+    {
+        bool changed = false;
+        lock (gate)
+        {
+            foreach (TrayNavigationTarget target in targets)
+            {
+                if (targetedHandlers.TryGetValue(target, out List<Action<TrayNavigationTarget>>? list)
+                    && list.Remove(handler))
+                {
+                    changed = true;
+                }
+            }
+        }
+
+        if (changed)
+        {
+            NotifyAvailabilityChanged();
+        }
+    }
+
+    private void NotifyAvailabilityChanged() => AvailabilityChanged?.Invoke(this, EventArgs.Empty);
+
+    private sealed class Registration(
+        TrayNavigationService owner,
+        Action<TrayNavigationTarget> handler,
+        TrayNavigationTarget[] targets) : IDisposable
+    {
+        private int disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) == 0)
+            {
+                owner.Unregister(handler, targets);
+            }
+        }
+    }
 }

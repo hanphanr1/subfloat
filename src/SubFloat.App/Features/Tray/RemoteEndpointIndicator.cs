@@ -33,6 +33,11 @@ public static class RemoteEndpointIndicator
         return !IsLoopbackHost(uri.DnsSafeHost);
     }
 
+    /// <summary>
+    /// Returns <see langword="true"/> only for the exact host name <c>localhost</c> or a loopback IP literal
+    /// (<c>127.0.0.0/8</c>, <c>::1</c>, or IPv4-mapped loopback). Subdomains such as <c>*.localhost</c> are treated
+    /// as non-loopback because Windows DNS / hosts files do not guarantee they resolve locally.
+    /// </summary>
     public static bool IsLoopbackHost(string? host)
     {
         if (string.IsNullOrWhiteSpace(host))
@@ -41,8 +46,7 @@ public static class RemoteEndpointIndicator
         }
 
         string trimmed = host.Trim().Trim('[', ']');
-        if (string.Equals(trimmed, "localhost", StringComparison.OrdinalIgnoreCase)
-            || trimmed.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(trimmed, "localhost", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }

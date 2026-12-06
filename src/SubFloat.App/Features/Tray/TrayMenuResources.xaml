@@ -1,5 +1,8 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <ResourceDictionary.MergedDictionaries>
+    <ResourceDictionary Source="pack://application:,,,/SubFloat;component/Design/Controls.xaml" />
+  </ResourceDictionary.MergedDictionaries>
 
   <!--
     Operate-mode system tray ContextMenu styles (SPEC §5.1, §5.3, §5.4).

@@ -15,9 +15,11 @@ namespace SubFloat.App.Features.Tray;
 
 /// <summary>
 /// Hosts the WPF <see cref="TaskbarIcon"/> and token-styled <see cref="ContextMenu"/> on the UI thread.
-/// Left-click opens the main window; right-click opens the live menu (SPEC §5.3). Cleanly no-ops in headless
-/// hosts (<c>--self-test</c>, non-UI tests) and removes the tray icon on <see cref="Application.Exit"/> and
-/// <see cref="StopAsync"/>. Zero polling timers.
+/// Left-click opens the main window; right-click opens the live menu (SPEC §5.3). Calls
+/// <c>ForceCreate(enablesEfficiencyMode: false)</c> so the real-time caption pipeline never gets throttled to
+/// Idle priority / EcoQoS. Rebuilds WPF menu items lazily when the menu opens instead of on every speech/silence
+/// transition. Cleanly no-ops in headless hosts (<c>--self-test</c>, non-UI tests) and removes the tray icon on
+/// <see cref="Application.Exit"/> and <see cref="StopAsync"/>. Zero polling timers.
 /// </summary>
 internal sealed class TrayHostService : IHostedService, IDisposable
 {
@@ -55,41 +57,31 @@ internal sealed class TrayHostService : IHostedService, IDisposable
         this.logger = logger ?? NullLogger<TrayHostService>.Instance;
     }
 
-    public async Task StartAsync(CancellationToken cancellationToken)
+    /// <summary>True while the native taskbar icon exists and has not been disposed.</summary>
+    internal bool IsIconCreated => taskbarIcon is { IsDisposed: false };
+
+    public Task StartAsync(CancellationToken cancellationToken)
     {
         Application? app = Application.Current;
         if (app is null)
         {
             // Headless host (--self-test / non-UI tests): create no tray icon or Win32 resources.
-            return;
+            return Task.CompletedTask;
         }
 
         attachedApp = app;
-        uiDispatcher = app.Dispatcher;
         app.Exit += OnApplicationExit;
+        return StartCoreAsync(app.Dispatcher, app.Resources, cancellationToken);
+    }
 
-        if (taskbarTheme is WindowsTaskbarThemeSource windowsTheme)
-        {
-            windowsTheme.Start();
-        }
-
-        LoadTrayMenuStyles(app);
-        CreateTaskbarIcon();
-
-        trayController.Updated += ScheduleUiRefresh;
-        taskbarTheme.Changed += OnThemeChanged;
-        localizedAppState.Changed += OnLocalizedStateChanged;
-
-        // Apply initial state immediately, then initialize controller + refresh settings off UI thread.
-        ApplyLatestOnUiThread();
-
-        await appController.InitializeAsync().WaitAsync(cancellationToken).ConfigureAwait(true);
-        await trayController.RefreshSettingsAsync(cancellationToken).ConfigureAwait(true);
-
-        if (Volatile.Read(ref disposed) == 0)
-        {
-            ApplyLatestOnUiThread();
-        }
+    /// <summary>
+    /// Runs the full production startup path on an explicit STA <see cref="Dispatcher"/> and theme
+    /// <see cref="ResourceDictionary"/> without mutating the process-global <see cref="Application.Current"/> singleton.
+    /// </summary>
+    internal Task StartForTestingAsync(Dispatcher dispatcher, ResourceDictionary? hostResources, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dispatcher);
+        return StartCoreAsync(dispatcher, hostResources, cancellationToken);
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
@@ -100,7 +92,35 @@ internal sealed class TrayHostService : IHostedService, IDisposable
 
     public void Dispose() => Teardown();
 
-    private void LoadTrayMenuStyles(Application app)
+    private async Task StartCoreAsync(Dispatcher dispatcher, ResourceDictionary? hostResources, CancellationToken cancellationToken)
+    {
+        uiDispatcher = dispatcher;
+
+        if (taskbarTheme is WindowsTaskbarThemeSource windowsTheme)
+        {
+            windowsTheme.Start();
+        }
+
+        LoadTrayMenuStyles(hostResources);
+        CreateTaskbarIcon();
+
+        trayController.Updated += ScheduleUiRefresh;
+        taskbarTheme.Changed += OnThemeChanged;
+        localizedAppState.Changed += OnLocalizedStateChanged;
+
+        // Populate initial icon, tooltip, and menu items immediately; subsequent menu syncs happen lazily on open.
+        ApplyLatestOnUiThread(forceMenuSync: true);
+
+        await appController.InitializeAsync().WaitAsync(cancellationToken).ConfigureAwait(true);
+        await trayController.RefreshSettingsAsync(cancellationToken).ConfigureAwait(true);
+
+        if (Volatile.Read(ref disposed) == 0)
+        {
+            ApplyLatestOnUiThread(forceMenuSync: false);
+        }
+    }
+
+    private void LoadTrayMenuStyles(ResourceDictionary? hostResources)
     {
         var menuResources = new ResourceDictionary
         {
@@ -109,12 +129,19 @@ internal sealed class TrayHostService : IHostedService, IDisposable
 
         Style? contextMenuStyle = menuResources["SubFloat.TrayContextMenu"] as Style;
         menuItemStyle = menuResources["SubFloat.TrayMenuItem"] as Style;
-        separatorStyle = app.TryFindResource("SubFloat.Separator") as Style;
+        separatorStyle = menuResources["SubFloat.Separator"] as Style
+            ?? hostResources?["SubFloat.Separator"] as Style;
 
         contextMenu = new ContextMenu
         {
             Style = contextMenuStyle,
         };
+
+        if (hostResources is not null && Application.Current is null)
+        {
+            contextMenu.Resources.MergedDictionaries.Add(hostResources);
+        }
+
         contextMenu.Opened += OnContextMenuOpened;
     }
 
@@ -124,15 +151,19 @@ internal sealed class TrayHostService : IHostedService, IDisposable
         {
             MenuActivation = PopupActivationMode.RightClick,
             NoLeftClickDelay = true,
-            LeftClickCommand = new RelayCommand(trayController.HandleLeftClick),
+            LeftClickCommand = new RelayCommand(() => _ = trayController.HandleLeftClick()),
             ContextMenu = contextMenu,
         };
 
-        taskbarIcon.ForceCreate();
+        // Disable H.NotifyIcon's default Efficiency Mode so Windows does not throttle the process to Idle priority + EcoQoS.
+        taskbarIcon.ForceCreate(enablesEfficiencyMode: false);
     }
 
     private void OnContextMenuOpened(object sender, RoutedEventArgs e)
     {
+        // Sync lazily when the menu actually opens so frequent Silence/Listening flips never churn WPF MenuItems.
+        SyncMenuIfDirtyOnUiThread();
+
         // Event-driven settings sync on menu open so edits made in Settings pages reflect without any polling timer.
         _ = RefreshSettingsOnOpenAsync();
     }
@@ -170,12 +201,12 @@ internal sealed class TrayHostService : IHostedService, IDisposable
             Interlocked.Exchange(ref updateQueued, 0);
             if (Volatile.Read(ref disposed) == 0)
             {
-                ApplyLatestOnUiThread();
+                ApplyLatestOnUiThread(forceMenuSync: false);
             }
         });
     }
 
-    private void ApplyLatestOnUiThread()
+    private void ApplyLatestOnUiThread(bool forceMenuSync)
     {
         if (taskbarIcon is null || contextMenu is null || Volatile.Read(ref disposed) != 0)
         {
@@ -203,12 +234,29 @@ internal sealed class TrayHostService : IHostedService, IDisposable
             renderedTooltip = tooltip;
         }
 
-        TrayMenuModel model = trayController.Menu;
-        if (renderedMenuVersion != model.Version)
+        // Only rebuild WPF MenuItems on initial creation or while the menu is actually open (MINOR-4).
+        if (forceMenuSync || contextMenu.IsOpen)
         {
-            SyncMenuItems(contextMenu.Items, model.Items);
-            renderedMenuVersion = model.Version;
+            SyncMenuIfDirtyOnUiThread();
         }
+    }
+
+    private void SyncMenuIfDirtyOnUiThread()
+    {
+        if (contextMenu is null || Volatile.Read(ref disposed) != 0)
+        {
+            return;
+        }
+
+        long currentVersion = trayController.MenuVersion;
+        if (renderedMenuVersion == currentVersion)
+        {
+            return;
+        }
+
+        TrayMenuModel model = trayController.Menu;
+        SyncMenuItems(contextMenu.Items, model.Items);
+        renderedMenuVersion = model.Version;
     }
 
     private void SyncMenuItems(ItemCollection target, IReadOnlyList<TrayMenuItemModel> items)

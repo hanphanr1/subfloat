@@ -134,4 +134,77 @@ public sealed class TrayTooltipAndIconTests
             }
         }
     }
+
+    [Fact]
+    public void Tooltip_truncation_never_splits_utf16_surrogate_pairs_and_passes_fixed_seed_fuzz()
+    {
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+
+        // Place a CJK Extension B supplementary character (surrogate pair) right across the 127-char truncation edge.
+        // Prefix "SubFloat — " is 11 chars; 11 + 114 = 125, so char 125 is high surrogate and char 126 is low surrogate.
+        string boundaryStatus = new string('a', 114) + "\U00020000" + "tail";
+        string truncated = TrayTooltipFormatter.Format(
+            new StateText(boundaryStatus, null, null, null, null, null, null, null),
+            HotkeyRegistrationSnapshot.Empty,
+            remoteEndpointActive: false,
+            localizer);
+
+        Assert.InRange(truncated.Length, 1, TrayTooltipFormatter.MaxTooltipLength);
+        AssertNoUnpairedSurrogates(truncated);
+
+        // Fixed-seed fuzz across both cultures (P04).
+        var rng = new Random(33);
+        HotkeyRegistrationStatus[] statuses = Enum.GetValues<HotkeyRegistrationStatus>();
+        foreach (string culture in new[] { "vi", "en" })
+        {
+            localizer.SetCulture(culture);
+            string indicator = localizer["Tray", "Tooltip_RemoteIndicator"];
+            for (int i = 0; i < 500; i++)
+            {
+                string status = new string('x', rng.Next(0, 260));
+                var entries = new HotkeyRegistrationEntry[4];
+                for (int a = 0; a < 4; a++)
+                {
+                    HotkeyRegistrationStatus st = statuses[rng.Next(statuses.Length)];
+                    entries[a] = new HotkeyRegistrationEntry(
+                        (HotkeyAction)a,
+                        HotkeyGesture.Empty,
+                        new string('K', rng.Next(0, 60)),
+                        st,
+                        st is HotkeyRegistrationStatus.Registered or HotkeyRegistrationStatus.Unbound ? HotkeyFixAction.None : HotkeyFixAction.ChangeHotkey,
+                        ConflictingAction: st == HotkeyRegistrationStatus.ConflictDuplicate ? (HotkeyAction)((a + 1) % 4) : null);
+                }
+
+                var hk = new HotkeyRegistrationSnapshot(1, [.. entries]);
+                var stateText = new StateText(status, null, null, null, null, null, null, null);
+
+                string remoteTip = TrayTooltipFormatter.Format(stateText, hk, remoteEndpointActive: true, localizer);
+                Assert.InRange(remoteTip.Length, 1, TrayTooltipFormatter.MaxTooltipLength);
+                Assert.EndsWith(indicator, remoteTip, StringComparison.Ordinal);
+                AssertNoUnpairedSurrogates(remoteTip);
+
+                string localTip = TrayTooltipFormatter.Format(stateText, hk, remoteEndpointActive: false, localizer);
+                Assert.InRange(localTip.Length, 1, TrayTooltipFormatter.MaxTooltipLength);
+                Assert.DoesNotContain(indicator, localTip, StringComparison.Ordinal);
+                AssertNoUnpairedSurrogates(localTip);
+            }
+        }
+    }
+
+    private static void AssertNoUnpairedSurrogates(string value)
+    {
+        for (int i = 0; i < value.Length; i++)
+        {
+            if (char.IsHighSurrogate(value[i]))
+            {
+                Assert.True(i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]), $"Unpaired high surrogate at index {i}.");
+                i++;
+            }
+            else
+            {
+                Assert.False(char.IsLowSurrogate(value[i]), $"Unpaired low surrogate at index {i}.");
+            }
+        }
+    }
 }

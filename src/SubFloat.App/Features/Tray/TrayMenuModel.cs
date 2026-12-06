@@ -126,9 +126,10 @@ public sealed class AppControllerTrayCommandTarget(AppController controller) : I
 }
 
 /// <summary>
-/// Maintains the live tray presentation state (icon kind, tooltip, and SPEC §5.3 menu model) with strict monotonic
-/// version ordering across <see cref="AppState.Version"/>, <see cref="CultureChangedEventArgs.Version"/>, and
-/// <see cref="HotkeyRegistrationSnapshot.Version"/>. Zero polling timers; raises <see cref="Updated"/> outside locks.
+/// Maintains the live tray presentation state (icon kind, tooltip, and lazily built SPEC §5.3 menu model) with strict
+/// monotonic version ordering across <see cref="AppState.Version"/>, <see cref="CultureChangedEventArgs.Version"/>,
+/// and <see cref="HotkeyRegistrationSnapshot.Version"/>. Zero polling timers; coalesces settings refreshes on state
+/// transitions; never reports unconfirmed optimistic checked state; raises <see cref="Updated"/> outside locks.
 /// </summary>
 public sealed class TrayController : IDisposable
 {
@@ -144,6 +145,7 @@ public sealed class TrayController : IDisposable
     private readonly ILogger logger;
 
     private readonly Lock gate = new();
+    private readonly Lock refreshGate = new();
     private AppState appState;
     private long appliedStateVersion;
     private long appliedCultureVersion;
@@ -154,11 +156,19 @@ public sealed class TrayController : IDisposable
     private string sourceLanguage;
     private string targetLanguage;
     private bool remoteEndpointActive;
+    private long audioSelectionSeq;
+    private long sourceLangSelectionSeq;
+    private long targetLangSelectionSeq;
     private long menuVersion;
+    private bool menuDirty = true;
     private TrayIconKind iconKind;
     private string tooltipText = string.Empty;
     private TrayMenuModel menu = new(0, []);
     private bool disposed;
+
+    // Coalesced settings refresh state (at most one GetSettingsAsync in flight at a time).
+    private Task? refreshTask;
+    private bool refreshRequestedAgain;
 
     public TrayController(
         Localizer localizer,
@@ -195,9 +205,10 @@ public sealed class TrayController : IDisposable
             appliedHotkeyVersion = hotkeys.Version;
         }
 
-        RebuildLocked();
+        UpdateStatusLocked();
 
         this.localizer.CultureChanged += OnCultureChanged;
+        this.navigation.AvailabilityChanged += OnNavigationAvailabilityChanged;
         if (this.appController is not null)
         {
             this.appController.StateChanged += ApplyState;
@@ -236,13 +247,35 @@ public sealed class TrayController : IDisposable
         }
     }
 
+    /// <summary>
+    /// Lazily materialized immutable menu snapshot. Avoids allocating menu items and closures on frequent
+    /// <see cref="AppStatus.Silence"/> / <see cref="AppStatus.Listening"/> flips while the tray menu is closed.
+    /// </summary>
     public TrayMenuModel Menu
     {
         get
         {
             lock (gate)
             {
+                if (menuDirty)
+                {
+                    menu = BuildMenuLocked();
+                    menuDirty = false;
+                }
+
                 return menu;
+            }
+        }
+    }
+
+    /// <summary>Monotonic version incremented whenever menu content changes (even before <see cref="Menu"/> is materialized).</summary>
+    public long MenuVersion
+    {
+        get
+        {
+            lock (gate)
+            {
+                return menuVersion;
             }
         }
     }
@@ -257,6 +290,8 @@ public sealed class TrayController : IDisposable
             }
         }
     }
+
+    public bool CanHandleLeftClick => navigation.CanNavigate(TrayNavigationTarget.MainWindow);
 
     public long AppliedStateVersion
     {
@@ -280,8 +315,13 @@ public sealed class TrayController : IDisposable
         }
     }
 
-    /// <summary>Left-click on the tray icon opens the main window (SPEC §5.3).</summary>
-    public void HandleLeftClick() => navigation.RequestNavigation(TrayNavigationTarget.MainWindow);
+    /// <summary>
+    /// Left-click on the tray icon opens the main window when a handler is registered (SPEC §5.3).
+    /// Returns <see langword="true"/> if handled.
+    /// </summary>
+    public bool HandleLeftClick() =>
+        navigation.CanNavigate(TrayNavigationTarget.MainWindow)
+        && navigation.RequestNavigation(TrayNavigationTarget.MainWindow);
 
     /// <summary>Formats the tooltip using an externally rendered <see cref="StateText"/> (e.g. <see cref="LocalizedAppState.Text"/> read on UI dispatch).</summary>
     public string FormatTooltip(StateText stateText)
@@ -298,21 +338,19 @@ public sealed class TrayController : IDisposable
         return TrayTooltipFormatter.Format(stateText, currentHotkeys, isRemote, localizer);
     }
 
-    /// <summary>Refreshes settings-derived menu and remote-indicator state from the controller (event-driven, zero polling).</summary>
-    public async Task RefreshSettingsAsync(CancellationToken cancellationToken = default)
+    /// <summary>Refreshes settings-derived menu and remote-indicator state from the controller (event-driven, coalesced, zero polling).</summary>
+    public Task RefreshSettingsAsync(CancellationToken cancellationToken = default)
     {
-        try
+        Task active = ScheduleSettingsRefresh();
+        return cancellationToken.CanBeCanceled ? active.WaitAsync(cancellationToken) : active;
+    }
+
+    /// <summary>Awaits any currently coalesced settings refresh (for deterministic tests).</summary>
+    internal Task WhenSettingsRefreshedAsync()
+    {
+        lock (refreshGate)
         {
-            AppSettings latest = await commands.GetSettingsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-            ApplySettings(latest);
-        }
-        catch (OperationCanceledException)
-        {
-            // Shutdown or superseded refresh.
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Tray failed to refresh settings snapshot.");
+            return refreshTask ?? Task.CompletedTask;
         }
     }
 
@@ -345,7 +383,7 @@ public sealed class TrayController : IDisposable
                 sourceLanguage = nextSourceLang;
                 targetLanguage = nextTargetLang;
                 remoteEndpointActive = nextRemote;
-                RebuildLocked();
+                UpdateStatusLocked();
                 changed = true;
             }
         }
@@ -370,13 +408,19 @@ public sealed class TrayController : IDisposable
 
             appliedStateVersion = next.Version;
             appState = next;
-            RebuildLocked();
+            UpdateStatusLocked();
             changed = true;
         }
 
         if (changed)
         {
             NotifyUpdated();
+            if (appController is not null)
+            {
+                // Keep AC11 remote-endpoint indicator and settings-derived menu state fresh across state transitions
+                // (e.g. user enables an OpenAI-compatible endpoint in Settings and starts captions).
+                _ = ScheduleSettingsRefresh();
+            }
         }
     }
 
@@ -394,7 +438,7 @@ public sealed class TrayController : IDisposable
 
             appliedHotkeyVersion = next.Version;
             hotkeys = next;
-            RebuildLocked();
+            UpdateStatusLocked();
             changed = true;
         }
 
@@ -421,7 +465,11 @@ public sealed class TrayController : IDisposable
             }
 
             appliedCultureVersion = e.Version;
-            RebuildLocked();
+            UpdateStatusLocked();
+            // Materialize the menu immediately while localizer.CurrentCulture matches e.Culture so a later stale
+            // culture notification cannot alter a lazily-built menu.
+            menu = BuildMenuLocked();
+            menuDirty = false;
             changed = true;
         }
 
@@ -444,6 +492,7 @@ public sealed class TrayController : IDisposable
         }
 
         localizer.CultureChanged -= OnCultureChanged;
+        navigation.AvailabilityChanged -= OnNavigationAvailabilityChanged;
         if (appController is not null)
         {
             appController.StateChanged -= ApplyState;
@@ -455,13 +504,94 @@ public sealed class TrayController : IDisposable
         }
     }
 
-    private void RebuildLocked()
+    private void OnNavigationAvailabilityChanged(object? sender, EventArgs e)
+    {
+        lock (gate)
+        {
+            if (disposed)
+            {
+                return;
+            }
+
+            MarkMenuDirtyLocked();
+        }
+
+        NotifyUpdated();
+    }
+
+    private Task ScheduleSettingsRefresh()
+    {
+        lock (refreshGate)
+        {
+            if (Volatile.Read(ref disposed))
+            {
+                return Task.CompletedTask;
+            }
+
+            if (refreshTask is not null)
+            {
+                refreshRequestedAgain = true;
+                return refreshTask;
+            }
+
+            refreshTask = RunCoalescedRefreshLoopAsync();
+            return refreshTask;
+        }
+    }
+
+    private async Task RunCoalescedRefreshLoopAsync()
+    {
+        while (true)
+        {
+            if (Volatile.Read(ref disposed))
+            {
+                break;
+            }
+
+            try
+            {
+                AppSettings latest = await commands.GetSettingsAsync().ConfigureAwait(false);
+                ApplySettings(latest);
+            }
+            catch (OperationCanceledException)
+            {
+                // Shutdown or superseded refresh.
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Tray failed to refresh settings snapshot.");
+            }
+
+            lock (refreshGate)
+            {
+                if (refreshRequestedAgain && !Volatile.Read(ref disposed))
+                {
+                    refreshRequestedAgain = false;
+                    continue;
+                }
+
+                refreshTask = null;
+                break;
+            }
+        }
+    }
+
+    private void UpdateStatusLocked()
     {
         StateText stateText = StateCopy.Render(appState, localizer);
-
         iconKind = TrayIconResolver.ResolveKind(appState, hotkeys.HasConflicts);
         tooltipText = TrayTooltipFormatter.Format(stateText, hotkeys, remoteEndpointActive, localizer);
+        MarkMenuDirtyLocked();
+    }
 
+    private void MarkMenuDirtyLocked()
+    {
+        menuVersion++;
+        menuDirty = true;
+    }
+
+    private TrayMenuModel BuildMenuLocked()
+    {
         List<TrayMenuItemModel> items =
         [
             BuildStartPauseItemLocked(),
@@ -484,7 +614,7 @@ public sealed class TrayController : IDisposable
         items.Add(new TrayMenuItemModel(
             TrayMenuItemId.History,
             localizer[Area, "Menu_History"],
-            IsEnabled: true,
+            IsEnabled: navigation.CanNavigate(TrayNavigationTarget.History),
             IsCheckable: false,
             IsChecked: false,
             InputGestureText: string.Empty,
@@ -498,7 +628,7 @@ public sealed class TrayController : IDisposable
         items.Add(new TrayMenuItemModel(
             TrayMenuItemId.Settings,
             localizer[Area, "Menu_Settings"],
-            IsEnabled: true,
+            IsEnabled: navigation.CanNavigate(TrayNavigationTarget.Settings),
             IsCheckable: false,
             IsChecked: false,
             InputGestureText: string.Empty,
@@ -524,8 +654,7 @@ public sealed class TrayController : IDisposable
             },
             Children: []));
 
-        menuVersion++;
-        menu = new TrayMenuModel(menuVersion, items.ToImmutableArray());
+        return new TrayMenuModel(menuVersion, items.ToImmutableArray());
     }
 
     private TrayMenuItemModel BuildStartPauseItemLocked()
@@ -557,7 +686,7 @@ public sealed class TrayController : IDisposable
             AppStatus.SetupRequired => new TrayMenuItemModel(
                 TrayMenuItemId.StartPause,
                 localizer[Area, "Menu_StartSetup"],
-                IsEnabled: true,
+                IsEnabled: navigation.CanNavigate(TrayNavigationTarget.Setup),
                 IsCheckable: false,
                 IsChecked: false,
                 InputGestureText: string.Empty,
@@ -698,7 +827,7 @@ public sealed class TrayController : IDisposable
             children.Add(new TrayMenuItemModel(
                 TrayMenuItemId.AudioApplication,
                 localizer[Area, "Menu_Audio_Application"],
-                IsEnabled: true,
+                IsEnabled: hasProcessSnapshot || navigation.CanNavigate(TrayNavigationTarget.Audio),
                 IsCheckable: true,
                 IsChecked: audioSource == AudioSourceKind.Application,
                 InputGestureText: string.Empty,
@@ -789,7 +918,7 @@ public sealed class TrayController : IDisposable
         return new TrayMenuItemModel(
             TrayMenuItemId.HotkeyConflict,
             header,
-            IsEnabled: true,
+            IsEnabled: navigation.CanNavigate(TrayNavigationTarget.Hotkeys),
             IsCheckable: false,
             IsChecked: false,
             InputGestureText: string.Empty,
@@ -804,24 +933,48 @@ public sealed class TrayController : IDisposable
     private string GetRegisteredGestureTextLocked(HotkeyAction action)
     {
         HotkeyRegistrationEntry entry = hotkeys.GetEntry(action);
-        return entry.IsRegistered ? entry.DisplayGesture : string.Empty;
+        if (entry.IsRegistered)
+        {
+            return entry.DisplayGesture;
+        }
+
+        return entry.RestoredGesture is { IsEmpty: false } restored ? restored.ToString() : string.Empty;
     }
 
     private async Task SelectAudioSourceAsync(AudioSourceKind nextSource)
     {
-        await RunCommandAsync(() => commands.SetAudioSourceAsync(nextSource)).ConfigureAwait(false);
+        long seq;
         lock (gate)
         {
-            if (disposed)
-            {
-                return;
-            }
-
-            audioSource = nextSource;
-            RebuildLocked();
+            seq = ++audioSelectionSeq;
         }
 
-        NotifyUpdated();
+        bool succeeded = await RunCommandAsync(() => commands.SetAudioSourceAsync(nextSource)).ConfigureAwait(false);
+        if (!succeeded)
+        {
+            if (appController is not null)
+            {
+                _ = ScheduleSettingsRefresh();
+            }
+
+            return;
+        }
+
+        bool changed = false;
+        lock (gate)
+        {
+            if (!disposed && seq == audioSelectionSeq && audioSource != nextSource)
+            {
+                audioSource = nextSource;
+                MarkMenuDirtyLocked();
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            NotifyUpdated();
+        }
     }
 
     private Task SelectApplicationSourceAsync(bool hasProcess)
@@ -837,51 +990,92 @@ public sealed class TrayController : IDisposable
 
     private async Task SelectSourceLanguageAsync(string code)
     {
-        await RunCommandAsync(() => commands.SetSourceLanguageAsync(code)).ConfigureAwait(false);
+        long seq;
         lock (gate)
         {
-            if (disposed)
-            {
-                return;
-            }
-
-            sourceLanguage = code;
-            RebuildLocked();
+            seq = ++sourceLangSelectionSeq;
         }
 
-        NotifyUpdated();
+        bool succeeded = await RunCommandAsync(() => commands.SetSourceLanguageAsync(code)).ConfigureAwait(false);
+        if (!succeeded)
+        {
+            if (appController is not null)
+            {
+                _ = ScheduleSettingsRefresh();
+            }
+
+            return;
+        }
+
+        bool changed = false;
+        lock (gate)
+        {
+            if (!disposed && seq == sourceLangSelectionSeq && !string.Equals(sourceLanguage, code, StringComparison.OrdinalIgnoreCase))
+            {
+                sourceLanguage = code;
+                MarkMenuDirtyLocked();
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            NotifyUpdated();
+        }
     }
 
     private async Task SelectTargetLanguageAsync(string code)
     {
-        await RunCommandAsync(() => commands.SetTargetLanguageAsync(code)).ConfigureAwait(false);
+        long seq;
         lock (gate)
         {
-            if (disposed)
-            {
-                return;
-            }
-
-            targetLanguage = code;
-            RebuildLocked();
+            seq = ++targetLangSelectionSeq;
         }
 
-        NotifyUpdated();
+        bool succeeded = await RunCommandAsync(() => commands.SetTargetLanguageAsync(code)).ConfigureAwait(false);
+        if (!succeeded)
+        {
+            if (appController is not null)
+            {
+                _ = ScheduleSettingsRefresh();
+            }
+
+            return;
+        }
+
+        bool changed = false;
+        lock (gate)
+        {
+            if (!disposed && seq == targetLangSelectionSeq && !string.Equals(targetLanguage, code, StringComparison.OrdinalIgnoreCase))
+            {
+                targetLanguage = code;
+                MarkMenuDirtyLocked();
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            NotifyUpdated();
+        }
     }
 
-    private async Task RunCommandAsync(Func<Task> action)
+    private async Task<bool> RunCommandAsync(Func<Task> action)
     {
         try
         {
             await action().ConfigureAwait(false);
+            return true;
         }
         catch (OperationCanceledException)
         {
             // Shutdown or superseded command.
+            return false;
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Tray menu command failed.");
+            return false;
         }
     }
 

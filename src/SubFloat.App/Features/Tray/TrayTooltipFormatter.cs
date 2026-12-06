@@ -111,9 +111,16 @@ public static class TrayTooltipFormatter
 
         if (maxLength <= 1)
         {
-            return value[..Math.Max(0, maxLength)];
+            return maxLength == 1 && !char.IsHighSurrogate(value[0]) ? value[..1] : string.Empty;
         }
 
-        return string.Concat(value.AsSpan(0, maxLength - 1), "…");
+        int cut = maxLength - 1;
+        // Avoid leaving an unpaired UTF-16 high surrogate before the ellipsis.
+        if (cut > 0 && char.IsHighSurrogate(value[cut - 1]))
+        {
+            cut--;
+        }
+
+        return string.Concat(value.AsSpan(0, cut), "…");
     }
 }

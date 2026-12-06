@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using SubFloat.App.Design;
 using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.Hotkeys;
@@ -18,10 +19,13 @@ public sealed class TrayMenuControllerTests
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
     [Fact]
-    public async Task Menu_contains_all_spec_groups_and_has_zero_inert_items()
+    public async Task Menu_contains_all_spec_groups_and_every_enabled_leaf_has_observable_effect()
     {
         var localizer = new Localizer();
         var nav = new TrayNavigationService();
+        List<TrayNavigationTarget> navigated = [];
+        using IDisposable navRegistration = nav.RegisterHandler(navigated.Add);
+
         var shell = new FakeAppShell();
         var commands = new RecordingTrayCommandTarget();
         var processSupport = new StaticProcessCaptureAvailability(supported: true);
@@ -58,16 +62,14 @@ public sealed class TrayMenuControllerTests
             Assert.NotNull(FindItem(menu.Items, id));
         }
 
-        // Every leaf action item in the menu tree must be wired to a real action (zero inert items).
-        List<TrayNavigationTarget> navigated = [];
-        nav.NavigationRequested += navigated.Add;
-
+        // Every enabled leaf item in the menu tree must produce a real observable effect (zero inert items).
         List<TrayMenuItemModel> leaves = CollectLeaves(menu.Items);
         Assert.NotEmpty(leaves);
 
         foreach (TrayMenuItemModel leaf in leaves)
         {
             Assert.False(string.IsNullOrWhiteSpace(leaf.Header), $"Leaf item {leaf.Id} has empty header.");
+            Assert.True(leaf.IsEnabled, $"Leaf item {leaf.Id} ('{leaf.Header}') expected enabled with handlers registered.");
             Assert.NotNull(leaf.Action);
 
             int beforeCount = commands.Calls.Count + navigated.Count + shell.ExitRequests;
@@ -78,11 +80,79 @@ public sealed class TrayMenuControllerTests
     }
 
     [Fact]
+    public async Task Unregistered_navigation_targets_are_disabled_and_enable_live_when_handlers_register()
+    {
+        var localizer = new Localizer();
+        var nav = new TrayNavigationService();
+        var shell = new FakeAppShell();
+        var commands = new RecordingTrayCommandTarget();
+
+        using var controller = new TrayController(
+            localizer,
+            commands,
+            shell,
+            nav,
+            new StaticProcessCaptureAvailability(supported: true),
+            initialSettings: new AppSettings());
+
+        controller.ApplyState(new AppState(1, AppStatus.SetupRequired, AppIssue.For(AppIssueCode.ModelMissing), null, null, CaptionMode.Dual, true, true));
+        controller.ApplyHotkeys(new HotkeyRegistrationSnapshot(
+            1,
+            [
+                new(HotkeyAction.ShowHideCaptions, HotkeyDefaults.ShowHideCaptions, "Ctrl+Alt+C", HotkeyRegistrationStatus.ConflictTaken, HotkeyFixAction.ChangeHotkey, Win32ErrorCode: 1409),
+                new(HotkeyAction.ToggleLock, HotkeyDefaults.ToggleLock, "Ctrl+Alt+L", HotkeyRegistrationStatus.Registered, HotkeyFixAction.None),
+                new(HotkeyAction.CycleMode, HotkeyDefaults.CycleMode, "Ctrl+Alt+M", HotkeyRegistrationStatus.Registered, HotkeyFixAction.None),
+                new(HotkeyAction.PauseResume, HotkeyDefaults.PauseResume, "Ctrl+Alt+P", HotkeyRegistrationStatus.Registered, HotkeyFixAction.None),
+            ]));
+
+        // With zero navigation handlers registered, none of the 6 navigation-dependent entry points are clickable/inert.
+        Assert.False(controller.CanHandleLeftClick);
+        Assert.False(controller.HandleLeftClick());
+        Assert.False(FindRequired(controller.Menu.Items, TrayMenuItemId.StartPause).IsEnabled);
+        Assert.False(FindRequired(controller.Menu.Items, TrayMenuItemId.AudioApplication).IsEnabled);
+        Assert.False(FindRequired(controller.Menu.Items, TrayMenuItemId.HotkeyConflict).IsEnabled);
+        Assert.False(FindRequired(controller.Menu.Items, TrayMenuItemId.History).IsEnabled);
+        Assert.False(FindRequired(controller.Menu.Items, TrayMenuItemId.Settings).IsEnabled);
+
+        // Meanwhile every enabled leaf item still triggers a real controller command or Quit.
+        foreach (TrayMenuItemModel leaf in CollectLeaves(controller.Menu.Items).Where(i => i.IsEnabled))
+        {
+            int before = commands.Calls.Count + shell.ExitRequests;
+            await leaf.Action!().WaitAsync(Bound, TestContext.Current.CancellationToken);
+            Assert.True(commands.Calls.Count + shell.ExitRequests > before, $"Enabled item {leaf.Id} had no effect.");
+        }
+
+        // Registering handlers for Settings and MainWindow enables only those targets immediately.
+        List<TrayNavigationTarget> navigated = [];
+        int updatedEvents = 0;
+        controller.Updated += () => updatedEvents++;
+
+        using (nav.RegisterHandler(navigated.Add, TrayNavigationTarget.MainWindow, TrayNavigationTarget.Settings))
+        {
+            Assert.True(updatedEvents > 0);
+            Assert.True(controller.CanHandleLeftClick);
+            Assert.True(controller.HandleLeftClick());
+            Assert.True(FindRequired(controller.Menu.Items, TrayMenuItemId.Settings).IsEnabled);
+            Assert.False(FindRequired(controller.Menu.Items, TrayMenuItemId.History).IsEnabled);
+
+            await FindRequired(controller.Menu.Items, TrayMenuItemId.Settings).Action!().WaitAsync(Bound, TestContext.Current.CancellationToken);
+            Assert.Equal([TrayNavigationTarget.MainWindow, TrayNavigationTarget.Settings], navigated);
+        }
+
+        // Disposing the handler token disables those targets again cleanly.
+        Assert.False(controller.CanHandleLeftClick);
+        Assert.False(FindRequired(controller.Menu.Items, TrayMenuItemId.Settings).IsEnabled);
+    }
+
+    [Fact]
     public async Task Checked_and_enabled_items_reflect_live_app_state_and_settings()
     {
         var localizer = new Localizer();
         localizer.SetCulture("en");
         var nav = new TrayNavigationService();
+        List<TrayNavigationTarget> navigated = [];
+        using IDisposable navRegistration = nav.RegisterHandler(navigated.Add);
+
         var shell = new FakeAppShell();
         var commands = new RecordingTrayCommandTarget();
 
@@ -161,14 +231,101 @@ public sealed class TrayMenuControllerTests
         Assert.True(FindRequired(controller.Menu.Items, TrayMenuItemId.StartPause).IsEnabled);
 
         // SetupRequired -> Start setup routes to Setup navigation target
-        List<TrayNavigationTarget> navigated = [];
-        nav.NavigationRequested += navigated.Add;
         controller.ApplyState(new AppState(6, AppStatus.SetupRequired, AppIssue.For(AppIssueCode.ModelMissing), null, null, CaptionMode.Dual, true, true));
         TrayMenuItemModel setupStart = FindRequired(controller.Menu.Items, TrayMenuItemId.StartPause);
         Assert.Equal("Start setup", setupStart.Header);
         Assert.True(setupStart.IsEnabled);
         await setupStart.Action!().WaitAsync(Bound, TestContext.Current.CancellationToken);
         Assert.Equal([TrayNavigationTarget.Setup], navigated);
+
+        // Verify Vietnamese setup label is distinct from "Cài đặt" (Settings).
+        localizer.SetCulture("vi");
+        Assert.Equal("Bắt đầu thiết lập", FindRequired(controller.Menu.Items, TrayMenuItemId.StartPause).Header);
+        Assert.Equal("Cài đặt", FindRequired(controller.Menu.Items, TrayMenuItemId.Settings).Header);
+    }
+
+    [Fact]
+    public async Task Failed_selection_commands_keep_previous_checked_items()
+    {
+        var commands = new ScriptedTrayCommandTarget { FailAllSelections = true };
+        using var tray = new TrayController(
+            new Localizer(),
+            commands,
+            new FakeAppShell(),
+            new TrayNavigationService(),
+            new StaticProcessCaptureAvailability(supported: true));
+
+        // Failing source language command keeps "auto" checked.
+        TrayMenuItemModel jaSource = Assert.Single(FindRequired(tray.Menu.Items, TrayMenuItemId.SourceLanguage).Children, c => c.Tag == "ja");
+        await jaSource.Action!().WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Equal("auto", Assert.Single(FindRequired(tray.Menu.Items, TrayMenuItemId.SourceLanguage).Children, c => c.IsChecked).Tag);
+
+        // Failing target language command keeps "vi" checked.
+        TrayMenuItemModel enTarget = Assert.Single(FindRequired(tray.Menu.Items, TrayMenuItemId.TargetLanguage).Children, c => c.Tag == "en");
+        await enTarget.Action!().WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Equal("vi", Assert.Single(FindRequired(tray.Menu.Items, TrayMenuItemId.TargetLanguage).Children, c => c.IsChecked).Tag);
+
+        // Failing audio source command keeps System checked.
+        await FindRequired(tray.Menu.Items, TrayMenuItemId.AudioMicrophone).Action!().WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.True(FindRequired(tray.Menu.Items, TrayMenuItemId.AudioSystem).IsChecked);
+        Assert.False(FindRequired(tray.Menu.Items, TrayMenuItemId.AudioMicrophone).IsChecked);
+    }
+
+    [Fact]
+    public async Task Out_of_order_selection_completions_keep_latest_user_choice()
+    {
+        var commands = new ScriptedTrayCommandTarget();
+        using var tray = new TrayController(
+            new Localizer(),
+            commands,
+            new FakeAppShell(),
+            new TrayNavigationService(),
+            new StaticProcessCaptureAvailability(supported: true));
+
+        var slow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        commands.NextSelectionGate = slow.Task;
+        Task first = Assert.Single(FindRequired(tray.Menu.Items, TrayMenuItemId.TargetLanguage).Children, c => c.Tag == "en").Action!();
+
+        commands.NextSelectionGate = null;
+        Task second = Assert.Single(FindRequired(tray.Menu.Items, TrayMenuItemId.TargetLanguage).Children, c => c.Tag == "ja").Action!();
+
+        await second.WaitAsync(Bound, TestContext.Current.CancellationToken);
+        slow.SetResult();
+        await first.WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.Equal("ja", Assert.Single(FindRequired(tray.Menu.Items, TrayMenuItemId.TargetLanguage).Children, c => c.IsChecked).Tag);
+    }
+
+    [Fact]
+    public async Task Remote_endpoint_enabled_in_settings_updates_indicator_when_captions_start()
+    {
+        await using var rig = new ControllerRig(new AppSettings());
+        await rig.Controller.InitializeAsync().WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        using var tray = new TrayController(
+            new Localizer(),
+            new AppControllerTrayCommandTarget(rig.Controller),
+            new FakeAppShell(),
+            new TrayNavigationService(),
+            new StaticProcessCaptureAvailability(supported: true),
+            appController: rig.Controller);
+
+        Assert.False(tray.IsRemoteEndpointActive);
+
+        await rig.Controller.UpdateSettingsAsync(s =>
+        {
+            s.Translation.Provider = TranslationProvider.OpenAiCompatible;
+            s.Translation.ConsentGiven = true;
+            s.Translation.Endpoint.BaseUrl = "https://api.example.com/v1";
+        }).WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        await rig.Controller.StartAsync().WaitAsync(Bound, TestContext.Current.CancellationToken);
+        await rig.WaitForAsync(s => s.Status == AppStatus.Silence);
+        await tray.WhenSettingsRefreshedAsync().WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        // Without ever opening the context menu, the tooltip must carry the AC11 indicator once captions run.
+        Assert.True(tray.IsRemoteEndpointActive);
+        Assert.Contains("Văn bản được gửi ra khỏi thiết bị này", tray.TooltipText, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -190,7 +347,7 @@ public sealed class TrayMenuControllerTests
         Assert.Null(FindItem(unsupported.Menu.Items, TrayMenuItemId.AudioApplication));
 
         List<TrayNavigationTarget> navigated = [];
-        nav.NavigationRequested += navigated.Add;
+        using IDisposable navRegistration = nav.RegisterHandler(navigated.Add, TrayNavigationTarget.Audio);
 
         using var supportedNoProcess = new TrayController(
             localizer,
@@ -201,6 +358,7 @@ public sealed class TrayMenuControllerTests
             initialSettings: new AppSettings());
 
         TrayMenuItemModel appItem = FindRequired(supportedNoProcess.Menu.Items, TrayMenuItemId.AudioApplication);
+        Assert.True(appItem.IsEnabled);
         await appItem.Action!().WaitAsync(Bound, TestContext.Current.CancellationToken);
         Assert.Equal([TrayNavigationTarget.Audio], navigated);
         Assert.Empty(commands.Calls);
@@ -221,6 +379,9 @@ public sealed class TrayMenuControllerTests
     {
         var localizer = new Localizer();
         var nav = new TrayNavigationService();
+        List<TrayNavigationTarget> navigated = [];
+        using IDisposable navRegistration = nav.RegisterHandler(navigated.Add, TrayNavigationTarget.Hotkeys);
+
         var shell = new FakeAppShell();
         var commands = new RecordingTrayCommandTarget();
 
@@ -250,12 +411,11 @@ public sealed class TrayMenuControllerTests
         Assert.Equal("Ctrl+Alt+P", FindRequired(controller.Menu.Items, TrayMenuItemId.StartPause).InputGestureText);
         Assert.Equal(string.Empty, FindRequired(controller.Menu.Items, TrayMenuItemId.ShowOverlay).InputGestureText);
 
-        // Conflict fix item is visible and navigates to Hotkeys settings.
+        // Conflict fix item is visible, enabled, and navigates to Hotkeys settings.
         TrayMenuItemModel fixItem = FindRequired(controller.Menu.Items, TrayMenuItemId.HotkeyConflict);
+        Assert.True(fixItem.IsEnabled);
         Assert.Contains("Ctrl+Alt+C", fixItem.Header, StringComparison.Ordinal);
 
-        List<TrayNavigationTarget> navigated = [];
-        nav.NavigationRequested += navigated.Add;
         await fixItem.Action!().WaitAsync(Bound, TestContext.Current.CancellationToken);
         Assert.Equal([TrayNavigationTarget.Hotkeys], navigated);
 
@@ -275,7 +435,7 @@ public sealed class TrayMenuControllerTests
     }
 
     [Fact]
-    public void Left_click_requests_main_window()
+    public void Left_click_requests_main_window_when_handler_registered()
     {
         var localizer = new Localizer();
         var nav = new TrayNavigationService();
@@ -283,7 +443,7 @@ public sealed class TrayMenuControllerTests
         var commands = new RecordingTrayCommandTarget();
 
         List<TrayNavigationTarget> navigated = [];
-        nav.NavigationRequested += navigated.Add;
+        using IDisposable registration = nav.RegisterHandler(navigated.Add, TrayNavigationTarget.MainWindow);
 
         using var controller = new TrayController(
             localizer,
@@ -293,7 +453,8 @@ public sealed class TrayMenuControllerTests
             new StaticProcessCaptureAvailability(supported: true),
             initialSettings: new AppSettings());
 
-        controller.HandleLeftClick();
+        Assert.True(controller.CanHandleLeftClick);
+        Assert.True(controller.HandleLeftClick());
         Assert.Equal([TrayNavigationTarget.MainWindow], navigated);
     }
 
@@ -355,6 +516,23 @@ public sealed class TrayMenuControllerTests
         controller.ApplyHotkeys(snap4);
         controller.ApplyHotkeys(snap2);
         Assert.Null(FindItem(controller.Menu.Items, TrayMenuItemId.HotkeyConflict));
+    }
+
+    [Fact]
+    public void Version_guard_survives_concurrent_out_of_order_delivery()
+    {
+        using var tray = new TrayController(
+            new Localizer(),
+            new RecordingTrayCommandTarget(),
+            new FakeAppShell(),
+            new TrayNavigationService(),
+            new StaticProcessCaptureAvailability(supported: true));
+
+        Parallel.For(1, 2001, new ParallelOptions { MaxDegreeOfParallelism = 4 }, v =>
+            tray.ApplyState(new AppState(v, v % 2 == 0 ? AppStatus.Listening : AppStatus.Paused, null, null, null, CaptionMode.Dual, true, true)));
+
+        Assert.Equal(2000, tray.AppliedStateVersion);
+        Assert.Equal(TrayIconKind.Listening, tray.IconKind);
     }
 
     [Fact]
@@ -522,5 +700,37 @@ public sealed class TrayMenuControllerTests
             Calls.Add(call);
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class ScriptedTrayCommandTarget : ITrayCommandTarget
+    {
+        public bool FailAllSelections { get; set; }
+
+        public Task? NextSelectionGate { get; set; }
+
+        public Task StartAsync() => Task.CompletedTask;
+
+        public Task PauseAsync() => Task.CompletedTask;
+
+        public Task ResumeAsync() => Task.CompletedTask;
+
+        public Task ToggleOverlayAsync() => Task.CompletedTask;
+
+        public Task ToggleLockAsync() => Task.CompletedTask;
+
+        public Task SetModeAsync(CaptionMode mode) => Task.CompletedTask;
+
+        public Task SetAudioSourceAsync(AudioSourceKind source) => RunSelection();
+
+        public Task SetSourceLanguageAsync(string languageCode) => RunSelection();
+
+        public Task SetTargetLanguageAsync(string languageCode) => RunSelection();
+
+        public Task<AppSettings> GetSettingsAsync() => Task.FromResult(new AppSettings());
+
+        private Task RunSelection() =>
+            FailAllSelections
+                ? Task.FromException(new IOException("settings save failed"))
+                : NextSelectionGate ?? Task.CompletedTask;
     }
 }
