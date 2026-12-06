@@ -1,0 +1,163 @@
+using System.IO;
+using System.Runtime.Versioning;
+using SubFloat.App.Design;
+using SubFloat.App.Tests.Infrastructure;
+using Xunit;
+
+namespace SubFloat.App.Tests.UiSmoke;
+
+/// <summary>
+/// Runs the LC-40 screenshot suite, SPEC §5.4 gate 8 pixel contrast probe, 60-frame README animation sequence,
+/// and screenshot manifest completeness checks. Order-independent: each test lazily ensures its artifacts exist.
+/// </summary>
+[SupportedOSPlatform("windows")]
+[Collection(UiSmokeCollection.Name)]
+public sealed class UiScreenshotAndProbeTests(UiSmokeWpfHost wpf)
+{
+    private UiScreenshotGenerator Generator => wpf.Screenshots;
+
+    [Fact]
+    public void Overlay_screenshots_pass_wcag_contrast_probe_on_dark_white_and_busy_backdrops()
+    {
+        Generator.EnsureAllScreenshotsGenerated();
+
+        foreach (string fileName in UiSmokeManifest.OverlayBackdropScreenshots)
+        {
+            Assert.True(
+                Generator.OverlayCaptures.TryGetValue(fileName, out OverlayCaptureResult? capture) && capture is not null,
+                $"Missing capture result for {fileName}");
+
+            ContrastProbeResult probe = UiSmokeManifest.MeasureCaptionContrast(
+                capture.BgraPixels,
+                capture.Width,
+                capture.Height,
+                capture.PlateBounds);
+
+            TestContext.Current.TestOutputHelper?.WriteLine(
+                $"Contrast probe [{fileName}] ({capture.CaptureMethodSummary}): worst={probe.WorstCaseRatio:F2}:1, median={probe.MedianRatio:F2}:1, peakFg={probe.PeakForeground.ToHex()}, approxPlateBg={probe.ApproximatePlateBackground.ToHex()}");
+
+            Assert.True(
+                probe.WorstCaseRatio >= ColorContrast.MinimumTextContrast,
+                $"Overlay contrast failed WCAG AA (>= 4.5:1) on {fileName}: measured {probe.WorstCaseRatio:F2}:1 (median {probe.MedianRatio:F2}:1).");
+        }
+
+        // Also probe SPEC §5.2 forced-outline readability when plate opacity < 0.70 over pure white.
+        using var temp = new TestTempDirectory();
+        string lowPlatePng = temp.Combine("low-plate-white.png");
+        OverlayCaptureResult lowPlateCapture = Generator.CaptureLowPlateOpacityForcedOutlineOverWhite(lowPlatePng);
+        double outlineContrast = UiSmokeManifest.MeasureOutlineRingContrast(
+            lowPlateCapture.BgraPixels,
+            lowPlateCapture.Width,
+            lowPlateCapture.Height,
+            lowPlateCapture.PlateBounds);
+
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"Forced-outline contrast probe (plateOpacity=0.25 over #FFFFFF): glyph-to-outline={outlineContrast:F2}:1");
+
+        Assert.True(
+            outlineContrast >= ColorContrast.MinimumTextContrast,
+            $"Forced outline contrast below WCAG AA (>= 4.5:1): measured {outlineContrast:F2}:1.");
+    }
+
+    [Fact]
+    public void Readme_animation_renders_60_valid_non_static_frames_at_10_fps()
+    {
+        Generator.EnsureAnimationFramesGenerated();
+
+        int expectedWidth = 0;
+        int expectedHeight = 0;
+        byte[]? firstFrame = null;
+        int distinctStepChanges = 0;
+        byte[]? prevSample = null;
+
+        for (int i = 0; i < UiSmokeManifest.AnimationFrameCount; i++)
+        {
+            string fileName = UiSmokeManifest.FrameFileName(i);
+            string fullPath = Path.Combine(UiSmokePaths.FramesDir, fileName);
+
+            Assert.True(File.Exists(fullPath), $"Missing README animation frame: {fileName}");
+            Assert.True(new FileInfo(fullPath).Length > 0, $"Empty README animation frame: {fileName}");
+            Assert.True(
+                UiSmokeManifest.TryReadPngHeader(fullPath, out int w, out int h),
+                $"Invalid PNG header in frame: {fileName}");
+
+            if (i == 0)
+            {
+                expectedWidth = w;
+                expectedHeight = h;
+                Assert.True(w >= 640 && h >= 200, $"Unexpected frame dimensions {w}x{h}.");
+            }
+            else
+            {
+                Assert.Equal(expectedWidth, w);
+                Assert.Equal(expectedHeight, h);
+            }
+
+            // Sample every 5th frame (plus first & last) for full pixel variance and progression.
+            if (i == 0 || i == UiSmokeManifest.AnimationFrameCount - 1 || i % 5 == 0)
+            {
+                byte[] pixels = UiSmokeWpfHost.LoadPngAsBgra(fullPath, out int pw, out int ph);
+                Assert.True(
+                    UiSmokeManifest.HasNonSolidPixels(pixels, pw, ph),
+                    $"Frame {fileName} appears to be a solid single colour.");
+
+                firstFrame ??= pixels;
+                if (prevSample is not null && !pixels.AsSpan().SequenceEqual(prevSample))
+                {
+                    distinctStepChanges++;
+                }
+
+                prevSample = pixels;
+            }
+        }
+
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"README animation sequence: {UiSmokeManifest.AnimationFrameCount} frames ({expectedWidth}x{expectedHeight} @ {UiSmokeManifest.AnimationFps} fps), sampled progression changes={distinctStepChanges}");
+
+        Assert.True(distinctStepChanges >= 5, $"Expected animated progression across 60 frames, saw only {distinctStepChanges} changes.");
+    }
+
+    [Fact]
+    public void Screenshot_manifest_is_complete_with_valid_non_solid_pngs_and_capture_method_report()
+    {
+        Generator.EnsureAllScreenshotsGenerated();
+        Generator.EnsureAnimationFramesGenerated();
+
+        Assert.True(File.Exists(UiSmokePaths.CaptureMethodFile), "capture-method.txt was not written.");
+        string captureMethodText = File.ReadAllText(UiSmokePaths.CaptureMethodFile);
+        Assert.False(string.IsNullOrWhiteSpace(captureMethodText));
+        TestContext.Current.TestOutputHelper?.WriteLine(captureMethodText);
+
+        foreach (string fileName in UiSmokeManifest.RequiredScreenshots)
+        {
+            string fullPath = Path.Combine(UiSmokePaths.ScreenshotsDir, fileName);
+            Assert.True(File.Exists(fullPath), $"Required screenshot missing from manifest: {fileName}");
+
+            long fileBytes = new FileInfo(fullPath).Length;
+            Assert.True(fileBytes > 0, $"Screenshot is empty (0 bytes): {fileName}");
+            Assert.True(
+                UiSmokeManifest.TryReadPngHeader(fullPath, out int width, out int height),
+                $"Screenshot is not a valid PNG: {fileName}");
+            Assert.True(
+                width >= 200 && height >= 120,
+                $"Screenshot {fileName} has unexpectedly small dimensions ({width}x{height}).");
+
+            byte[] bgra = UiSmokeWpfHost.LoadPngAsBgra(fullPath, out int decodedW, out int decodedH);
+            Assert.Equal(width, decodedW);
+            Assert.Equal(height, decodedH);
+            Assert.True(
+                UiSmokeManifest.HasNonSolidPixels(bgra, decodedW, decodedH),
+                $"Screenshot {fileName} rendered as a blank/solid single colour.");
+        }
+
+        for (int i = 0; i < UiSmokeManifest.AnimationFrameCount; i++)
+        {
+            string framePath = Path.Combine(UiSmokePaths.FramesDir, UiSmokeManifest.FrameFileName(i));
+            Assert.True(File.Exists(framePath), $"Missing frame {UiSmokeManifest.FrameFileName(i)}");
+            Assert.True(new FileInfo(framePath).Length > 0, $"Empty frame {UiSmokeManifest.FrameFileName(i)}");
+        }
+
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"Manifest complete: {UiSmokeManifest.RequiredScreenshots.Count} screenshots + {UiSmokeManifest.AnimationFrameCount} animation frames verified.");
+    }
+}
