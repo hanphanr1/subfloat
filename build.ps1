@@ -22,7 +22,8 @@ try {
             Invoke-DotNet build SubFloat.slnx
         }
         'Test' {
-            $filter = 'Category!=LocalLlm&Category!=ModelBase&Category!=Gpu&FullyQualifiedName!~.UiSmoke.'
+            # AudioDevice tests run in their own CI step, only when the runner has an audio endpoint.
+            $filter = 'Category!=LocalLlm&Category!=ModelBase&Category!=AudioDevice&Category!=Gpu&FullyQualifiedName!~.UiSmoke.'
             Invoke-DotNet test SubFloat.slnx --filter $filter --logger trx
         }
         'TestUi' {
