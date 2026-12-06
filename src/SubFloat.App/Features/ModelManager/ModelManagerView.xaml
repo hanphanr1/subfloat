@@ -1,0 +1,407 @@
+<UserControl x:Class="SubFloat.App.Features.ModelManager.ModelManagerView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mm="clr-namespace:SubFloat.App.Features.ModelManager"
+             xmlns:shell="clr-namespace:SubFloat.App.Features.Shell"
+             Background="{DynamicResource Brush.Surface}"
+             Foreground="{DynamicResource Brush.Foreground}"
+             SnapsToDevicePixels="True"
+             UseLayoutRounding="True">
+  <UserControl.Resources>
+    <shell:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+    <shell:BoolToVisibilityConverter x:Key="InverseBoolToVisibility" Invert="True" />
+    <mm:ModelStateGeometryConverter x:Key="StateGeometryConverter" />
+    <mm:NonEmptyStringToVisibilityConverter x:Key="StringToVisibility" />
+
+    <Style x:Key="ModelManager.StatusIconPath" TargetType="Path">
+      <Setter Property="Stroke" Value="{DynamicResource Brush.MutedForeground}" />
+      <Setter Property="StrokeThickness" Value="{StaticResource Layout.FocusRingThickness}" />
+      <Setter Property="StrokeStartLineCap" Value="Round" />
+      <Setter Property="StrokeEndLineCap" Value="Round" />
+      <Setter Property="StrokeLineJoin" Value="Round" />
+      <Setter Property="Width" Value="{StaticResource Layout.IconSize.Sm}" />
+      <Setter Property="Height" Value="{StaticResource Layout.IconSize.Sm}" />
+      <Setter Property="Stretch" Value="Uniform" />
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding Severity}" Value="Active">
+          <Setter Property="Stroke" Value="{DynamicResource Brush.Accent}" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Severity}" Value="Success">
+          <Setter Property="Stroke" Value="{DynamicResource Brush.Success}" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Severity}" Value="Warning">
+          <Setter Property="Stroke" Value="{DynamicResource Brush.Warning}" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Severity}" Value="Error">
+          <Setter Property="Stroke" Value="{DynamicResource Brush.Destructive}" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+
+    <Style x:Key="ModelManager.StatusText" TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.MutedForeground}" />
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding Severity}" Value="Active">
+          <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Severity}" Value="Success">
+          <Setter Property="Foreground" Value="{DynamicResource Brush.Success}" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Severity}" Value="Warning">
+          <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Severity}" Value="Error">
+          <Setter Property="Foreground" Value="{DynamicResource Brush.Destructive}" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+
+    <DataTemplate x:Key="ModelManager.ModelRowTemplate" DataType="{x:Type mm:ModelItemViewModel}">
+      <Border Style="{StaticResource SubFloat.Border.Card}"
+              Margin="{StaticResource Margin.Bottom.12}">
+        <StackPanel>
+          <!-- Primary Row: identity + badges on left, tabular size + status + primary actions on right -->
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="108" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0" Margin="{StaticResource Margin.Right.12}">
+              <WrapPanel Orientation="Horizontal" Margin="{StaticResource Margin.Bottom.4}">
+                <TextBlock Style="{StaticResource Text.BodyStrong}"
+                           Text="{Binding Id}"
+                           VerticalAlignment="Center"
+                           Margin="{StaticResource Margin.Right.8}" />
+
+                <Border Style="{StaticResource SubFloat.Border.Chip}"
+                        Margin="{StaticResource Margin.Right.8}"
+                        Visibility="{Binding IsRecommended, Converter={StaticResource BoolToVisibility}}">
+                  <TextBlock Style="{StaticResource Text.Caption}"
+                             Foreground="{DynamicResource Brush.Accent}"
+                             Text="{Binding DataContext.RecommendedBadgeLabel, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                </Border>
+
+                <Border Style="{StaticResource SubFloat.Border.Chip}"
+                        Margin="{StaticResource Margin.Right.8}"
+                        Visibility="{Binding IsActive, Converter={StaticResource BoolToVisibility}}">
+                  <TextBlock Style="{StaticResource Text.Caption}"
+                             Foreground="{DynamicResource Brush.Success}"
+                             Text="{Binding DataContext.ActiveBadgeLabel, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                </Border>
+
+                <Border Style="{StaticResource SubFloat.Border.Chip}"
+                        Margin="{StaticResource Margin.Right.8}"
+                        Visibility="{Binding IsRequiredForCurrentLanguages, Converter={StaticResource BoolToVisibility}}">
+                  <TextBlock Style="{StaticResource Text.Caption}"
+                             Foreground="{DynamicResource Brush.Foreground}"
+                             Text="{Binding DataContext.RequiredForPairBadgeLabel, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                </Border>
+              </WrapPanel>
+
+              <TextBlock Style="{StaticResource Text.Muted}"
+                         Text="{Binding Description}"
+                         TextWrapping="Wrap"
+                         Margin="{StaticResource Margin.Bottom.8}" />
+
+              <!-- Status pill (vector icon + label, never colour alone) + licence badge/link -->
+              <WrapPanel Orientation="Horizontal">
+                <Border Style="{StaticResource SubFloat.Border.Chip}"
+                        Margin="{StaticResource Margin.Right.8}">
+                  <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Path Data="{Binding State, Converter={StaticResource StateGeometryConverter}}"
+                          Style="{StaticResource ModelManager.StatusIconPath}"
+                          Margin="{StaticResource Margin.Right.8}" />
+                    <TextBlock Text="{Binding StatusLabel}"
+                               Style="{StaticResource ModelManager.StatusText}"
+                               VerticalAlignment="Center" />
+                  </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource SubFloat.Border.Chip}"
+                        Margin="{StaticResource Margin.Right.8}">
+                  <TextBlock Style="{StaticResource Text.CaptionMuted}"
+                             Text="{Binding Licence}"
+                             VerticalAlignment="Center" />
+                </Border>
+
+                <Button Style="{StaticResource SubFloat.Button.Ghost}"
+                        Content="{Binding DataContext.OpenLicenceLabel, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                        Command="{Binding DataContext.OpenLicenceCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                        CommandParameter="{Binding}"
+                        Visibility="{Binding HasLicenceUrl, Converter={StaticResource BoolToVisibility}}" />
+              </WrapPanel>
+            </StackPanel>
+
+            <!-- Fixed-width tabular size column (zero layout shift across vi/en) -->
+            <TextBlock Grid.Column="1"
+                       Style="{StaticResource Text.TabularMuted}"
+                       Text="{Binding SizeText}"
+                       TextAlignment="Right"
+                       VerticalAlignment="Top"
+                       Margin="{StaticResource Margin.Right.12}" />
+
+            <!-- Contextual actions -->
+            <WrapPanel Grid.Column="2"
+                       Orientation="Horizontal"
+                       VerticalAlignment="Top">
+              <Button Style="{StaticResource SubFloat.Button.Secondary}"
+                      Content="{Binding PrimaryActionLabel}"
+                      Command="{Binding DataContext.PrimaryActionCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                      CommandParameter="{Binding}"
+                      IsEnabled="{Binding CanRunPrimaryAction}"
+                      Visibility="{Binding IsPrimaryActionVisible, Converter={StaticResource BoolToVisibility}}"
+                      Margin="{StaticResource Margin.Right.8}" />
+
+              <Button Style="{StaticResource SubFloat.Button.Secondary}"
+                      Content="{Binding SecondaryActionLabel}"
+                      Command="{Binding DataContext.SecondaryActionCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                      CommandParameter="{Binding}"
+                      IsEnabled="{Binding CanRunSecondaryAction}"
+                      Visibility="{Binding IsSecondaryActionVisible, Converter={StaticResource BoolToVisibility}}"
+                      Margin="{StaticResource Margin.Right.8}" />
+
+              <Button Style="{StaticResource SubFloat.Button.Secondary}"
+                      Content="{Binding DataContext.UseModelLabel, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                      Command="{Binding DataContext.SelectActiveSpeechCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                      CommandParameter="{Binding}"
+                      Visibility="{Binding CanSelectAsActive, Converter={StaticResource BoolToVisibility}}"
+                      Margin="{StaticResource Margin.Right.8}" />
+
+              <Button Style="{StaticResource SubFloat.Button.Ghost}"
+                      Content="{Binding DataContext.VerifyLabel, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                      Command="{Binding DataContext.VerifyCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                      CommandParameter="{Binding}"
+                      Visibility="{Binding CanVerify, Converter={StaticResource BoolToVisibility}}"
+                      Margin="{StaticResource Margin.Right.8}" />
+
+              <Button Style="{StaticResource SubFloat.Button.Destructive}"
+                      Content="{Binding DataContext.DeleteLabel, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                      Command="{Binding DataContext.RequestDeleteCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                      CommandParameter="{Binding}"
+                      Visibility="{Binding CanDelete, Converter={StaticResource BoolToVisibility}}" />
+            </WrapPanel>
+          </Grid>
+
+          <!-- Transfer progress readout (fixed-width tabular figures) -->
+          <StackPanel Margin="{StaticResource Margin.Top.12}"
+                      Visibility="{Binding IsTransferProgressVisible, Converter={StaticResource BoolToVisibility}}">
+            <Grid Margin="{StaticResource Margin.Bottom.8}">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="56" />
+                <ColumnDefinition Width="168" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0"
+                         Style="{StaticResource Text.Tabular}"
+                         Text="{Binding PercentText}" />
+              <TextBlock Grid.Column="1"
+                         Style="{StaticResource Text.TabularMuted}"
+                         Text="{Binding BytesProgressText}" />
+              <TextBlock Grid.Column="2"
+                         Style="{StaticResource Text.TabularMuted}"
+                         Text="{Binding SpeedEtaText}"
+                         TextAlignment="Right" />
+            </Grid>
+            <ProgressBar Minimum="0"
+                         Maximum="1"
+                         Value="{Binding ProgressFraction, Mode=OneWay}"
+                         Height="{StaticResource Space.8}"
+                         Foreground="{DynamicResource Brush.Accent}"
+                         Background="{DynamicResource Brush.Elevated}"
+                         BorderThickness="{StaticResource Border.Thickness.None}" />
+          </StackPanel>
+
+          <!-- Contextual state detail copy (errors, paused, verified, unpublished) -->
+          <TextBlock Style="{StaticResource Text.Muted}"
+                     Text="{Binding DetailText}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Top.12}"
+                     Visibility="{Binding DetailText, Converter={StaticResource StringToVisibility}}" />
+
+          <!-- Inline licence confirmation before download (nothing downloads until user confirms) -->
+          <Border Style="{StaticResource SubFloat.Border.Elevated}"
+                  Margin="{StaticResource Margin.Top.12}"
+                  Visibility="{Binding IsLicenceConfirmationVisible, Converter={StaticResource BoolToVisibility}}">
+            <StackPanel>
+              <TextBlock Style="{StaticResource Text.Body}"
+                         Text="{Binding Attribution}"
+                         TextWrapping="Wrap"
+                         Margin="{StaticResource Margin.Bottom.12}" />
+              <WrapPanel Orientation="Horizontal">
+                <Button Style="{StaticResource SubFloat.Button.Primary}"
+                        Content="{Binding DataContext.AcceptAndDownloadLabel, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                        Command="{Binding DataContext.ConfirmLicenceCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                        CommandParameter="{Binding}"
+                        Margin="{StaticResource Margin.Right.8}" />
+                <Button Style="{StaticResource SubFloat.Button.Ghost}"
+                        Content="{Binding DataContext.CancelLabel, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                        Command="{Binding DataContext.CancelLicenceCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                        CommandParameter="{Binding}" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+
+          <!-- Inline delete confirmation -->
+          <Border Style="{StaticResource SubFloat.Border.Elevated}"
+                  BorderBrush="{DynamicResource Brush.Destructive}"
+                  Margin="{StaticResource Margin.Top.12}"
+                  Visibility="{Binding IsDeleteConfirmationVisible, Converter={StaticResource BoolToVisibility}}">
+            <WrapPanel Orientation="Horizontal">
+              <Button Style="{StaticResource SubFloat.Button.Destructive}"
+                      Content="{Binding DataContext.ConfirmDeleteLabel, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                      Command="{Binding DataContext.ConfirmDeleteCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                      CommandParameter="{Binding}"
+                      Margin="{StaticResource Margin.Right.8}" />
+              <Button Style="{StaticResource SubFloat.Button.Secondary}"
+                      Content="{Binding DataContext.CancelLabel, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                      Command="{Binding DataContext.CancelDeleteCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                      CommandParameter="{Binding}" />
+            </WrapPanel>
+          </Border>
+        </StackPanel>
+      </Border>
+    </DataTemplate>
+  </UserControl.Resources>
+
+  <ScrollViewer VerticalScrollBarVisibility="Auto"
+                HorizontalScrollBarVisibility="Disabled"
+                Focusable="False">
+    <StackPanel Margin="{StaticResource Padding.24}"
+                MaxWidth="920"
+                HorizontalAlignment="Stretch">
+
+      <!-- Page Header + Summary -->
+      <Grid Margin="{StaticResource Margin.Bottom.24}">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+
+        <StackPanel Grid.Column="0" Margin="{StaticResource Margin.Right.12}">
+          <TextBlock Style="{StaticResource Text.Title}"
+                     Text="{Binding PageHeading}"
+                     Margin="{StaticResource Margin.Bottom.4}" />
+          <TextBlock Style="{StaticResource Text.Muted}"
+                     Text="{Binding PageSubtitle}"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+
+        <WrapPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal">
+          <Button Style="{StaticResource SubFloat.Button.Secondary}"
+                  Content="{Binding RefreshLabel}"
+                  Command="{Binding RefreshCommand}"
+                  Margin="{StaticResource Margin.Right.8}" />
+          <Button Style="{StaticResource SubFloat.Button.Primary}"
+                  Content="{Binding OpenSetupLabel}"
+                  Command="{Binding OpenSetupCommand}"
+                  Visibility="{Binding CanOpenSetup, Converter={StaticResource BoolToVisibility}}" />
+        </WrapPanel>
+      </Grid>
+
+      <!-- Storage Summary Strip (tabular counts and disk usage) -->
+      <Border Style="{StaticResource SubFloat.Border.Card}"
+              Margin="{StaticResource Margin.Bottom.24}">
+        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <TextBlock Style="{StaticResource Text.Tabular}"
+                     Text="{Binding InstalledCountText}"
+                     Margin="{StaticResource Margin.Right.12}" />
+          <TextBlock Style="{StaticResource Text.TabularMuted}"
+                     Text="{Binding DiskUsageText}" />
+        </WrapPanel>
+      </Border>
+
+      <!-- Missing Active Speech Model Notice -->
+      <Border Style="{StaticResource SubFloat.Border.Elevated}"
+              BorderBrush="{DynamicResource Brush.Warning}"
+              Margin="{StaticResource Margin.Bottom.24}"
+              Visibility="{Binding IsActiveSpeechModelMissing, Converter={StaticResource BoolToVisibility}}">
+        <StackPanel>
+          <StackPanel Orientation="Horizontal" Margin="{StaticResource Margin.Bottom.4}">
+            <Path Data="{StaticResource Geometry.State.Warning}"
+                  Stroke="{DynamicResource Brush.Warning}"
+                  StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                  Width="{StaticResource Layout.IconSize.Sm}"
+                  Height="{StaticResource Layout.IconSize.Sm}"
+                  Stretch="Uniform"
+                  Margin="{StaticResource Margin.Right.8}" />
+            <TextBlock Style="{StaticResource Text.BodyStrong}"
+                       Foreground="{DynamicResource Brush.Warning}"
+                       Text="{Binding MissingSpeechTitle}"
+                       TextWrapping="Wrap" />
+          </StackPanel>
+          <TextBlock Style="{StaticResource Text.Muted}"
+                     Text="{Binding MissingSpeechDetail}"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
+      <!-- Link Error Banner -->
+      <Border Style="{StaticResource SubFloat.Border.Elevated}"
+              BorderBrush="{DynamicResource Brush.Destructive}"
+              Margin="{StaticResource Margin.Bottom.16}"
+              Visibility="{Binding HasLinkError, Converter={StaticResource BoolToVisibility}}">
+        <TextBlock Style="{StaticResource Text.Body}"
+                   Foreground="{DynamicResource Brush.Destructive}"
+                   Text="{Binding LinkErrorMessage}"
+                   TextWrapping="Wrap" />
+      </Border>
+
+      <!-- Empty Catalog Fallback -->
+      <Border Style="{StaticResource SubFloat.Border.Card}"
+              Margin="{StaticResource Margin.Bottom.24}"
+              Visibility="{Binding HasAnyModels, Converter={StaticResource InverseBoolToVisibility}}">
+        <TextBlock Style="{StaticResource Text.Muted}"
+                   Text="{Binding EmptyCatalogText}"
+                   TextWrapping="Wrap" />
+      </Border>
+
+      <!-- Speech Models Section -->
+      <StackPanel Margin="{StaticResource Margin.Bottom.24}"
+                  Visibility="{Binding HasSpeechModels, Converter={StaticResource BoolToVisibility}}">
+        <TextBlock Style="{StaticResource Text.Subtitle}"
+                   Text="{Binding SpeechSectionTitle}"
+                   Margin="{StaticResource Margin.Bottom.4}" />
+        <TextBlock Style="{StaticResource Text.CaptionMuted}"
+                   Text="{Binding SpeechSectionHint}"
+                   TextWrapping="Wrap"
+                   Margin="{StaticResource Margin.Bottom.12}" />
+        <ItemsControl ItemsSource="{Binding SpeechModels}"
+                      ItemTemplate="{StaticResource ModelManager.ModelRowTemplate}"
+                      Focusable="False" />
+      </StackPanel>
+
+      <!-- Default On-Device Translation Packs Section -->
+      <StackPanel Margin="{StaticResource Margin.Bottom.24}"
+                  Visibility="{Binding HasTranslationPacks, Converter={StaticResource BoolToVisibility}}">
+        <TextBlock Style="{StaticResource Text.Subtitle}"
+                   Text="{Binding TranslationSectionTitle}"
+                   Margin="{StaticResource Margin.Bottom.4}" />
+        <TextBlock Style="{StaticResource Text.CaptionMuted}"
+                   Text="{Binding TranslationSectionHint}"
+                   TextWrapping="Wrap"
+                   Margin="{StaticResource Margin.Bottom.12}" />
+        <ItemsControl ItemsSource="{Binding TranslationPacks}"
+                      ItemTemplate="{StaticResource ModelManager.ModelRowTemplate}"
+                      Focusable="False" />
+      </StackPanel>
+
+      <!-- Optional Quality-Tier Translation Models Section -->
+      <StackPanel Margin="{StaticResource Margin.Bottom.24}"
+                  Visibility="{Binding HasOptionalTranslationModels, Converter={StaticResource BoolToVisibility}}">
+        <TextBlock Style="{StaticResource Text.Subtitle}"
+                   Text="{Binding OptionalTranslationSectionTitle}"
+                   Margin="{StaticResource Margin.Bottom.4}" />
+        <TextBlock Style="{StaticResource Text.CaptionMuted}"
+                   Text="{Binding OptionalTranslationSectionHint}"
+                   TextWrapping="Wrap"
+                   Margin="{StaticResource Margin.Bottom.12}" />
+        <ItemsControl ItemsSource="{Binding OptionalTranslationModels}"
+                      ItemTemplate="{StaticResource ModelManager.ModelRowTemplate}"
+                      Focusable="False" />
+      </StackPanel>
+
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>
