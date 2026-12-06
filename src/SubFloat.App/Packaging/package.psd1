@@ -21,8 +21,29 @@
     # Satellite assemblies kept in the publish output (the app UI is Vietnamese and English).
     UiCultures   = @('en', 'vi')
 
+    # Local translator library (built by native/subfloat-ct2/build.sh), copied to runtimes/win-x64/native/.
+    Ct2Native    = 'native/subfloat-ct2/out/win-x64/subfloat_ct2.dll'
+
+    # Native libraries every package must carry (paths relative to the app folder).
+    RequiredNatives = @(
+        'runtimes/win-x64/native/subfloat_ct2.dll',
+        'runtimes/win-x64/whisper.dll',
+        'runtimes/win-x64/ggml-whisper.dll',
+        'runtimes/win-x64/ggml-base-whisper.dll',
+        'runtimes/win-x64/ggml-cpu-whisper.dll',
+        'runtimes/vulkan/win-x64/whisper.dll',
+        'runtimes/vulkan/win-x64/ggml-whisper.dll',
+        'runtimes/vulkan/win-x64/ggml-base-whisper.dll',
+        'runtimes/vulkan/win-x64/ggml-cpu-whisper.dll',
+        'runtimes/vulkan/win-x64/ggml-vulkan-whisper.dll'
+    )
+
     # Native runtime folders kept under runtimes/ (everything else is another OS or CPU and is removed).
     KeepRuntimes = @('runtimes/win-x64', 'runtimes/vulkan/win-x64')
+
+    # Entries allowed outside the app folder of each archive.
+    PortableRootEntries  = @('.portable', 'SubFloat.exe', 'Update.exe', 'THIRD_PARTY_NOTICES.md')
+    InstallerRootEntries = @('[Content_Types].xml', '_rels/.rels', 'SubFloat.App.nuspec', 'setup.ico')
 
     # Release file names; {0} is the version.
     SetupName    = 'SubFloat-{0}-win-x64-Setup.exe'

@@ -7,6 +7,8 @@ LINUX_FILTER := Category!=AudioDevice&Category!=Gpu
 HYGIENE ?= scripts/hygiene.sh
 BENCH_ARGS ?=
 PWSH ?= pwsh
+# Optional path to a prebuilt win-x64 subfloat_ct2.dll for publish/pack (default: native/subfloat-ct2 output).
+CT2_NATIVE ?=
 
 .PHONY: setup build build-win clean test test-fast test-all lint format hygiene bench publish pack
 .DEFAULT_GOAL := build
@@ -61,7 +63,7 @@ bench:
 
 # Release packaging (SPEC 4.8): output in artifacts/. Needs PowerShell 7 (pwsh); the smoke test runs on Windows only.
 publish:
-	$(PWSH) -NoLogo -NoProfile -File ./build.ps1 -Task Publish
+	$(PWSH) -NoLogo -NoProfile -File ./build.ps1 -Task Publish $(if $(CT2_NATIVE),-Ct2Native "$(CT2_NATIVE)")
 
 pack:
-	$(PWSH) -NoLogo -NoProfile -File ./build.ps1 -Task Pack
+	$(PWSH) -NoLogo -NoProfile -File ./build.ps1 -Task Pack $(if $(CT2_NATIVE),-Ct2Native "$(CT2_NATIVE)")

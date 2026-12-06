@@ -5,6 +5,9 @@ param(
     [string]$Task = 'Build',
     # Publish / Pack: release version (default: the Version property of the app project).
     [string]$Version = '',
+    # Publish / Pack: prebuilt Windows subfloat_ct2.dll (default: SUBFLOAT_CT2_NATIVE when it names a .dll,
+    # else the native/subfloat-ct2/build.sh output named in package.psd1).
+    [string]$Ct2Native = '',
     # Forwarded to SubFloat.Bench only when -Task Bench (use --help rather than -h in PowerShell).
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$BenchArgs = @()
@@ -53,9 +56,48 @@ function Reset-Directory([string]$path) {
     New-Item -ItemType Directory -Path $path | Out-Null
 }
 
+# The local translator library (native/subfloat-ct2): returns its path, or $null when it is not there.
+function Find-Ct2Native($settings) {
+    $path = if ($Ct2Native) {
+        $Ct2Native
+    }
+    elseif ($env:SUBFLOAT_CT2_NATIVE -and $env:SUBFLOAT_CT2_NATIVE.EndsWith('.dll', [StringComparison]::OrdinalIgnoreCase)) {
+        $env:SUBFLOAT_CT2_NATIVE
+    }
+    else {
+        Join-Path $PSScriptRoot $settings.Ct2Native
+    }
+
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        if ($Ct2Native) {
+            throw "subfloat_ct2.dll not found: $path"
+        }
+        return $null
+    }
+
+    $stream = [System.IO.File]::OpenRead($path)
+    try {
+        $magic = [byte[]]::new(2)
+        $read = $stream.Read($magic, 0, 2)
+    }
+    finally {
+        $stream.Dispose()
+    }
+    if ($read -ne 2 -or $magic[0] -ne 0x4D -or $magic[1] -ne 0x5A) {
+        throw "Not a Windows DLL: $path (the package needs the win-x64 subfloat_ct2.dll)."
+    }
+    (Resolve-Path -LiteralPath $path).Path
+}
+
 # Self-contained win-x64 folder (SPEC 4.8): ReadyToRun, no trimming, no single file, symbols embedded with
 # source paths mapped (no build machine paths), only the UI cultures and the win-x64 native runtimes.
-function Invoke-Publish($settings, [string]$ver) {
+function Invoke-Publish($settings, [string]$ver, [bool]$requireCt2) {
+    $ct2 = Find-Ct2Native $settings
+    if (-not $ct2 -and ($requireCt2 -or $IsWindows)) {
+        throw ("subfloat_ct2.dll (the default local translator) is missing. Build it with " +
+            "native/subfloat-ct2/build.sh or pass -Ct2Native <path to the win-x64 subfloat_ct2.dll>.")
+    }
+
     Reset-Directory $PublishDir
     $icon = Join-Path $PSScriptRoot $settings.Icon
     Invoke-DotNet publish $settings.Project `
@@ -80,6 +122,17 @@ function Invoke-Publish($settings, [string]$ver) {
 
     # Other-OS leftovers outside runtimes/ (e.g. a Metal shader) and any separate symbol files.
     Get-ChildItem -LiteralPath $PublishDir -Recurse -File -Include '*.metal', '*.so', '*.dylib', '*.pdb' | Remove-Item -Force
+
+    $ct2Target = Join-Path $PublishDir 'runtimes/win-x64/native/subfloat_ct2.dll'
+    if ($ct2) {
+        New-Item -ItemType Directory -Path (Split-Path -Parent $ct2Target) -Force | Out-Null
+        Copy-Item -LiteralPath $ct2 -Destination $ct2Target -Force
+        Write-Output "Added the local translator library from $ct2"
+    }
+    else {
+        Write-Warning ("subfloat_ct2.dll not found: this cross-built folder has no local translator and is not " +
+            'shippable (Pack requires it).')
+    }
 
     if (-not (Test-Path -LiteralPath (Join-Path $PublishDir $settings.Notices) -PathType Leaf)) {
         throw "Publish output is missing $($settings.Notices)."
@@ -119,7 +172,7 @@ function Invoke-Pack($settings, [string]$ver) {
     $verifier = Join-Path $PackagingDir 'Test-SubFloatPackage.ps1'
     Invoke-Script $verifier @{ SelfTest = $true }
 
-    Invoke-Publish $settings $ver
+    Invoke-Publish $settings $ver $true
     Invoke-DotNet tool restore
 
     Reset-Directory $VpkDir
@@ -195,7 +248,7 @@ try {
         }
         'Publish' {
             $settings = Get-PackageSettings
-            Invoke-Publish $settings (Get-ReleaseVersion $settings)
+            Invoke-Publish $settings (Get-ReleaseVersion $settings) $false
         }
         'Pack' {
             $settings = Get-PackageSettings

@@ -4,9 +4,11 @@
 
 .DESCRIPTION
     Verify (default): the release folder holds exactly the Setup.exe, the portable zip and SHA256SUMS.txt with the
-    SPEC names; the sums match; the portable zip and the installer package hold the app, the notices file, no
-    debug symbols, no other OS or CPU runtimes, no model weights, no user data or secret files, and no build
-    machine paths inside our own managed assemblies; only the portable zip carries portable.flag.
+    SPEC names, each listed once in the sums, which match; the portable zip and the installer package hold the
+    app, the notices file and the required native libraries (local translator, Whisper CPU and Vulkan); nothing
+    but the expected entries sits outside the app folder; no archive entry is a debug symbol file, another OS's
+    library, a model weight or a user data or secret file; no other OS or CPU runtimes; no build machine paths
+    inside our own managed assemblies; only the portable zip carries portable.flag.
     -Smoke (Windows only): unzips the portable build and runs its --self-test, once with --data-dir and once in
     portable mode.
     -SelfTest: runs the checks against synthetic good and bad releases.
@@ -45,8 +47,8 @@ $ForbiddenExtensions = @(
 $ForbiddenFileNames = @('settings.json', 'secrets.dat')
 $ForbiddenTopFolders = @('data', 'models', 'history', 'logs')
 
-# A Windows drive path into a build tree, or a Unix home or runner folder.
-$MachinePathPattern = '(?i)[A-Z]:\\[^\x00\r\n"]{0,200}?\\(obj|bin|src)\\|/(home|Users|root|runner)/[A-Za-z0-9._-]+/'
+# A Windows drive path into a build tree or a user profile, or a Unix home or runner folder.
+$MachinePathPattern = '(?i)[A-Z]:\\[^\x00\r\n"]{0,200}?\\(obj|bin|src)\\|[A-Z]:\\Users\\[A-Za-z0-9._-]+\\|/(home|Users|root|runner)/[A-Za-z0-9._-]+/'
 
 function Get-ReleaseNames([string]$ver) {
     [pscustomobject]@{
@@ -64,40 +66,109 @@ function Test-StartsWith([string]$text, [string]$prefix) {
     $text.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
 }
 
-function Read-EntryText([System.IO.Compression.ZipArchiveEntry]$entry) {
+function Read-EntryBytes([System.IO.Compression.ZipArchiveEntry]$entry) {
     $stream = $entry.Open()
     try {
         $buffer = [System.IO.MemoryStream]::new()
         $stream.CopyTo($buffer)
-        [System.Text.Encoding]::Latin1.GetString($buffer.ToArray())
+        , $buffer.ToArray()
     }
     finally {
         $stream.Dispose()
     }
 }
 
+# Embedded portable PDBs: a debug directory blob 'MPDB', the uncompressed size (int32), then deflate data.
+function Get-EmbeddedPdbs([byte[]]$bytes) {
+    $text = [System.Text.Encoding]::Latin1.GetString($bytes)
+    $index = $text.IndexOf('MPDB', [StringComparison]::Ordinal)
+    while ($index -ge 0 -and $index + 8 -lt $bytes.Length) {
+        $size = [System.BitConverter]::ToInt32($bytes, $index + 4)
+        if ($size -gt 0 -and $size -le 256MB) {
+            try {
+                $source = [System.IO.MemoryStream]::new($bytes, $index + 8, $bytes.Length - $index - 8)
+                $inflate = [System.IO.Compression.DeflateStream]::new($source, [System.IO.Compression.CompressionMode]::Decompress)
+                try {
+                    $pdb = [System.IO.MemoryStream]::new()
+                    $inflate.CopyTo($pdb)
+                    if ($pdb.Length -eq $size) {
+                        , $pdb.ToArray()
+                    }
+                }
+                finally {
+                    $inflate.Dispose()
+                }
+            }
+            catch [System.IO.InvalidDataException] {
+                # Not a compressed PDB: the four bytes were only data that happened to read 'MPDB'.
+                $null = $_
+            }
+        }
+        $index = $text.IndexOf('MPDB', $index + 4, [StringComparison]::Ordinal)
+    }
+}
+
+# Scans the assembly as Latin-1 (UTF-8/ASCII metadata, the CodeView PDB path), as UTF-16LE at both byte
+# alignments (string literals), and each embedded portable PDB after inflating it (SourceLink map and other
+# whole paths). Portable PDB document names are stored as separate path segments, so the SourceLink map is
+# what shows whether source paths were mapped.
+function Find-MachinePath([byte[]]$bytes) {
+    $texts = @(
+        [System.Text.Encoding]::Latin1.GetString($bytes),
+        [System.Text.Encoding]::Unicode.GetString($bytes)
+    )
+    if ($bytes.Length -gt 1) {
+        $texts += [System.Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1)
+    }
+    foreach ($text in $texts) {
+        $match = [regex]::Match($text, $MachinePathPattern)
+        if ($match.Success) {
+            return ': ' + $match.Value
+        }
+    }
+    foreach ($pdb in Get-EmbeddedPdbs $bytes) {
+        $match = [regex]::Match([System.Text.Encoding]::Latin1.GetString($pdb), $MachinePathPattern)
+        if ($match.Success) {
+            return ' (embedded PDB): ' + $match.Value
+        }
+    }
+    $null
+}
+
+function Get-FileRuleProblems([string]$path, [string]$label) {
+    $leaf = $path.Split('/')[-1]
+    if ($ForbiddenExtensions -contains [System.IO.Path]::GetExtension($leaf).ToLowerInvariant()) {
+        "${label}: forbidden file type: $path"
+    }
+    if ($leaf -like '.env*' -or $ForbiddenFileNames -contains $leaf) {
+        "${label}: user data or secret file: $path"
+    }
+}
+
 # Rules shared by the portable zip (app under current/) and the installer package (app under lib/app/).
-function Get-AppContentProblems([System.IO.Compression.ZipArchive]$archive, [string]$appPrefix, [string]$label) {
+# Every entry gets the file rules; entries outside the app folder must be in $rootEntries.
+function Get-ArchiveProblems([System.IO.Compression.ZipArchive]$archive, [string]$appPrefix, [string[]]$rootEntries, [string]$label) {
     $problems = [System.Collections.Generic.List[string]]::new()
     $keep = @($Settings.KeepRuntimes | ForEach-Object { $_.TrimEnd('/') + '/' })
 
     foreach ($entry in $archive.Entries) {
         $name = $entry.FullName.Replace('\', '/')
-        if (-not (Test-StartsWith $name $appPrefix) -or $name.EndsWith('/')) {
+        if ($name.EndsWith('/')) {
+            continue
+        }
+        if (-not (Test-StartsWith $name $appPrefix)) {
+            Get-FileRuleProblems $name $label | ForEach-Object { $problems.Add($_) }
+            if (-not ($rootEntries | Where-Object { $_ -ceq $name })) {
+                $problems.Add("${label}: unexpected root entry: $name")
+            }
             continue
         }
 
         $relative = $name.Substring($appPrefix.Length)
         $parts = $relative.Split('/')
         $leaf = $parts[-1]
-        $extension = [System.IO.Path]::GetExtension($leaf).ToLowerInvariant()
+        Get-FileRuleProblems $relative $label | ForEach-Object { $problems.Add($_) }
 
-        if ($ForbiddenExtensions -contains $extension) {
-            $problems.Add("${label}: forbidden file type: $relative")
-        }
-        if ($leaf -like '.env*' -or $ForbiddenFileNames -contains $leaf) {
-            $problems.Add("${label}: user data or secret file: $relative")
-        }
         if ($parts.Count -gt 1 -and $ForbiddenTopFolders -contains $parts[0]) {
             $problems.Add("${label}: user data folder: $relative")
         }
@@ -109,9 +180,9 @@ function Get-AppContentProblems([System.IO.Compression.ZipArchive]$archive, [str
         }
         # Our managed assemblies only: SubFloat.exe is the .NET app host and the stub is the installer's own binary.
         if ($parts.Count -eq 1 -and $leaf -match '^SubFloat.*\.dll$') {
-            $match = [regex]::Match((Read-EntryText $entry), $MachinePathPattern)
-            if ($match.Success) {
-                $problems.Add("${label}: build machine path in ${relative}: $($match.Value)")
+            $found = Find-MachinePath (Read-EntryBytes $entry)
+            if ($found) {
+                $problems.Add("${label}: build machine path in ${relative}$found")
             }
         }
     }
@@ -149,6 +220,9 @@ function Get-ReleaseProblems([string]$dir, [string]$ver, [string]$installerPacka
         $listed = @{}
         foreach ($line in Get-Content -LiteralPath $sumsPath) {
             if ($line -cmatch '^([0-9a-f]{64})  (\S+)$') {
+                if ($listed.ContainsKey($Matches[2])) {
+                    $problems.Add("release: $($names.Sums) lists $($Matches[2]) more than once")
+                }
                 $listed[$Matches[2]] = $Matches[1]
             }
             elseif ($line.Trim()) {
@@ -181,9 +255,9 @@ function Get-ReleaseProblems([string]$dir, [string]$ver, [string]$installerPacka
                 $Settings.MainExe, 'Update.exe', $Settings.Notices,
                 "current/$($Settings.MainExe)", "current/$($Settings.Notices)", "current/$($Settings.PortableFlag)",
                 'current/SubFloat.runtimeconfig.json'
-            )
+            ) + @($Settings.RequiredNatives | ForEach-Object { "current/$_" })
             Get-MissingEntryProblems $entries $required 'portable zip' | ForEach-Object { $problems.Add($_) }
-            Get-AppContentProblems $zip 'current/' 'portable zip' | ForEach-Object { $problems.Add($_) }
+            Get-ArchiveProblems $zip 'current/' $Settings.PortableRootEntries 'portable zip' | ForEach-Object { $problems.Add($_) }
         }
         finally {
             $zip.Dispose()
@@ -198,12 +272,13 @@ function Get-ReleaseProblems([string]$dir, [string]$ver, [string]$installerPacka
             $zip = [System.IO.Compression.ZipFile]::OpenRead($installerPackage)
             try {
                 $entries = Get-EntryNames $zip
-                Get-MissingEntryProblems $entries @("lib/app/$($Settings.MainExe)", "lib/app/$($Settings.Notices)") 'installer' |
-                    ForEach-Object { $problems.Add($_) }
-                if ($entries | Where-Object { $_ -ieq "lib/app/$($Settings.PortableFlag)" }) {
-                    $problems.Add("installer: must not contain $($Settings.PortableFlag)")
+                $required = @("lib/app/$($Settings.MainExe)", "lib/app/$($Settings.Notices)") +
+                    @($Settings.RequiredNatives | ForEach-Object { "lib/app/$_" })
+                Get-MissingEntryProblems $entries $required 'installer' | ForEach-Object { $problems.Add($_) }
+                foreach ($flag in @($entries | Where-Object { $_.Split('/')[-1] -ieq $Settings.PortableFlag })) {
+                    $problems.Add("installer: must not contain $($Settings.PortableFlag) ($flag)")
                 }
-                Get-AppContentProblems $zip 'lib/app/' 'installer' | ForEach-Object { $problems.Add($_) }
+                Get-ArchiveProblems $zip 'lib/app/' $Settings.InstallerRootEntries 'installer' | ForEach-Object { $problems.Add($_) }
             }
             finally {
                 $zip.Dispose()
@@ -226,7 +301,10 @@ function Write-SizeReport([string]$dir, [string]$ver) {
 
     $zip = [System.IO.Compression.ZipFile]::OpenRead((Join-Path $dir $names.Portable))
     try {
-        $appEntries = @($zip.Entries | Where-Object { Test-StartsWith $_.FullName.Replace('\', '/') 'current/' })
+        $appEntries = @($zip.Entries | Where-Object {
+                $entryName = $_.FullName.Replace('\', '/')
+                (Test-StartsWith $entryName 'current/') -and -not $entryName.EndsWith('/')
+            })
         $appBytes = ($appEntries | Measure-Object -Property Length -Sum).Sum
         $lines.Add(('| (portable app, unpacked: {0} files) | {1:N1} | {2} |' -f $appEntries.Count, ($appBytes / 1MB), $appBytes))
     }
@@ -253,7 +331,7 @@ function Invoke-App([string]$exe, [string[]]$arguments, [string]$logDir, [string
     $process.WaitForExit()
     [pscustomobject]@{
         ExitCode = $process.ExitCode
-        Output   = (Get-Content -LiteralPath $out -Raw) + (Get-Content -LiteralPath $err -Raw)
+        Output   = [string](Get-Content -LiteralPath $out -Raw) + [string](Get-Content -LiteralPath $err -Raw)
     }
 }
 
@@ -290,6 +368,10 @@ function Invoke-Smoke([string]$dir, [string]$ver) {
             Write-Output 'smoke: the self-test wrote a data folder next to the exe'
             $failed = $true
         }
+        if (Test-Path -LiteralPath $dataDir) {
+            Write-Output 'smoke: the self-test created the --data-dir folder (it must write nothing)'
+            $failed = $true
+        }
 
         if ($failed) {
             throw 'smoke: failed'
@@ -308,18 +390,41 @@ function New-Zip([string]$path, [hashtable]$entries) {
     $zip = [System.IO.Compression.ZipFile]::Open($path, [System.IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($name in $entries.Keys) {
-            $writer = [System.IO.StreamWriter]::new($zip.CreateEntry($name).Open(), [System.Text.Encoding]::Latin1)
+            $stream = $zip.CreateEntry($name).Open()
             try {
-                $writer.Write([string]$entries[$name])
+                $value = $entries[$name]
+                [byte[]]$bytes = [System.Text.Encoding]::Latin1.GetBytes([string]$value)
+                if ($value -is [byte[]]) {
+                    $bytes = $value
+                }
+                $stream.Write($bytes, 0, $bytes.Length)
             }
             finally {
-                $writer.Dispose()
+                $stream.Dispose()
             }
         }
     }
     finally {
         $zip.Dispose()
     }
+}
+
+# A fake assembly whose embedded portable PDB (deflate-compressed, as the compiler writes it) holds the text.
+function New-EmbeddedPdbAssembly([string]$pdbText) {
+    $raw = [System.Text.Encoding]::Latin1.GetBytes($pdbText)
+    $compressed = [System.IO.MemoryStream]::new()
+    $deflate = [System.IO.Compression.DeflateStream]::new($compressed, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+    $deflate.Write($raw, 0, $raw.Length)
+    $deflate.Dispose()
+    $parts = @(
+        [System.Text.Encoding]::Latin1.GetBytes('MZ assembly body '),
+        [System.Text.Encoding]::ASCII.GetBytes('MPDB'),
+        [System.BitConverter]::GetBytes([int]$raw.Length),
+        $compressed.ToArray()
+    )
+    $all = [System.IO.MemoryStream]::new()
+    foreach ($part in $parts) { $all.Write($part, 0, $part.Length) }
+    , $all.ToArray()
 }
 
 function New-FakeRelease([string]$root, [string]$ver, [hashtable]$portable, [hashtable]$installer) {
@@ -344,12 +449,17 @@ function Invoke-SelfTest {
         'SubFloat.Core.dll'                    = 'core'
         'SubFloat.runtimeconfig.json'          = '{}'
         'THIRD_PARTY_NOTICES.md'               = 'notices'
-        'runtimes/win-x64/whisper.dll'         = 'native'
         'runtimes/win-x64/native/avx2/llama.dll' = 'native'
-        'runtimes/vulkan/win-x64/whisper.dll'  = 'native'
         'vi/SubFloat.Core.resources.dll'       = 'vi'
     }
+    foreach ($native in $Settings.RequiredNatives) {
+        $appFiles[$native] = 'native'
+    }
     $machinePath = '/' + 'home' + '/builder/subfloat/obj/SubFloat.Core.pdb'
+    $profilePath = 'C:\' + 'Users\builder\.nuget\packages\whisper.net\lib\Whisper.net.dll'
+    $mappedPdb = New-EmbeddedPdbAssembly '{"documents":{"/_/*":"https://example.invalid/raw/*"}}'
+    $unmappedPdb = New-EmbeddedPdbAssembly ('{"documents":{"' + $machinePath + '*":"https://example.invalid/raw/*"}}')
+    $utf16Path = [System.Text.Encoding]::Unicode.GetBytes("core $machinePath")
 
     $cases = @(
         @{ Name = 'good release'; Expect = $null },
@@ -366,6 +476,23 @@ function Invoke-SelfTest {
         @{ Name = 'machine path'; Portable = @{ 'current/SubFloat.Core.dll' = "core $machinePath" }; Expect = 'build machine path in SubFloat.Core.dll' },
         @{ Name = 'windows machine path'; Installer = @{ 'lib/app/SubFloat.Engines.dll' = 'D:\work\subfloat\src\SubFloat.Engines\obj\SubFloat.Engines.pdb' }; Expect = 'installer: build machine path' },
         @{ Name = 'app host path is upstream'; Portable = @{ 'current/SubFloat.exe' = 'D:\a\_work\1\s\src\native\apphost.pdb' }; Expect = $null },
+        @{ Name = 'profile machine path'; Portable = @{ 'current/SubFloat.Engines.dll' = "engines $profilePath" }; Expect = 'build machine path in SubFloat.Engines.dll' },
+        @{ Name = 'utf-16 machine path'; Portable = @{ 'current/SubFloat.Core.dll' = $utf16Path }; Expect = 'build machine path in SubFloat.Core.dll' },
+        @{ Name = 'embedded pdb machine path'; Installer = @{ 'lib/app/SubFloat.Core.dll' = $unmappedPdb }; Expect = 'installer: build machine path in SubFloat.Core.dll (embedded PDB)' },
+        @{ Name = 'embedded pdb mapped paths'; Portable = @{ 'current/SubFloat.Core.dll' = $mappedPdb }; Installer = @{ 'lib/app/SubFloat.Core.dll' = $mappedPdb }; Expect = $null },
+        @{ Name = 'no local translator'; RemovePortable = @('current/runtimes/win-x64/native/subfloat_ct2.dll'); Expect = 'portable zip: missing current/runtimes/win-x64/native/subfloat_ct2.dll' },
+        @{ Name = 'installer no local translator'; RemoveInstaller = @('lib/app/runtimes/win-x64/native/subfloat_ct2.dll'); Expect = 'installer: missing lib/app/runtimes/win-x64/native/subfloat_ct2.dll' },
+        @{ Name = 'no whisper cpu'; RemovePortable = @('current/runtimes/win-x64/ggml-cpu-whisper.dll'); Expect = 'portable zip: missing current/runtimes/win-x64/ggml-cpu-whisper.dll' },
+        @{ Name = 'installer no whisper vulkan'; RemoveInstaller = @('lib/app/runtimes/vulkan/win-x64/ggml-vulkan-whisper.dll'); Expect = 'installer: missing lib/app/runtimes/vulkan/win-x64/ggml-vulkan-whisper.dll' },
+        @{ Name = 'stray portable root file'; Portable = @{ 'notes.txt' = 'x' }; Expect = 'portable zip: unexpected root entry: notes.txt' },
+        @{ Name = 'portable root pdb'; Portable = @{ 'Update.pdb' = 'x' }; Expect = 'portable zip: forbidden file type: Update.pdb' },
+        @{ Name = 'portable root env'; Portable = @{ '.env' = 'x' }; Expect = 'portable zip: user data or secret file: .env' },
+        @{ Name = 'installer root env'; Installer = @{ '.env' = 'x' }; Expect = 'installer: user data or secret file: .env' },
+        @{ Name = 'installer root secrets'; Installer = @{ 'secrets.dat' = 'x' }; Expect = 'installer: user data or secret file: secrets.dat' },
+        @{ Name = 'installer root weights'; Installer = @{ 'models/ggml-small.bin' = 'x' }; Expect = 'installer: forbidden file type: models/ggml-small.bin' },
+        @{ Name = 'installer stray root entry'; Installer = @{ 'tools/readme.txt' = 'x' }; Expect = 'installer: unexpected root entry: tools/readme.txt' },
+        @{ Name = 'installer root flag'; Installer = @{ 'portable.flag' = '' }; Expect = 'installer: must not contain portable.flag' },
+        @{ Name = 'installer nested flag'; Installer = @{ 'lib/app/runtimes/portable.flag' = '' }; Expect = 'installer: must not contain portable.flag' },
         @{ Name = 'no portable flag'; RemovePortable = @('current/portable.flag'); Expect = 'portable zip: missing current/portable.flag' },
         @{ Name = 'installer flag'; Installer = @{ 'lib/app/portable.flag' = '' }; Expect = 'installer: must not contain portable.flag' },
         @{ Name = 'no root notices'; RemovePortable = @('THIRD_PARTY_NOTICES.md'); Expect = 'portable zip: missing THIRD_PARTY_NOTICES.md' },
@@ -375,6 +502,7 @@ function Invoke-SelfTest {
         @{ Name = 'extra file'; After = { param($r) Set-Content -LiteralPath (Join-Path $r.ReleaseDir 'RELEASES') -Value 'x' }; Expect = 'release: unexpected file RELEASES' },
         @{ Name = 'no sums'; After = { param($r) Remove-Item -LiteralPath (Join-Path $r.ReleaseDir $r.Names.Sums) }; Expect = 'release: missing SHA256SUMS.txt' },
         @{ Name = 'bad sum'; After = { param($r) Set-Content -LiteralPath (Join-Path $r.ReleaseDir $r.Names.Setup) -Value 'changed' -NoNewline }; Expect = 'checksum mismatch for SubFloat-9.8.7-win-x64-Setup.exe' },
+        @{ Name = 'duplicate sum'; After = { param($r) $p = Join-Path $r.ReleaseDir $r.Names.Sums; Add-Content -LiteralPath $p -Value (Get-Content -LiteralPath $p | Select-Object -First 1) }; Expect = 'lists SubFloat-9.8.7-win-x64-Setup.exe more than once' },
         @{ Name = 'sums missing an entry'; After = { param($r) $p = Join-Path $r.ReleaseDir $r.Names.Sums; Set-Content -LiteralPath $p -Value (Get-Content -LiteralPath $p | Select-Object -First 1) }; Expect = 'does not list SubFloat-9.8.7-win-x64-Portable.zip' },
         @{ Name = 'installer not found'; InstallerPath = 'missing.nupkg'; Expect = 'installer: package not found' }
     )
@@ -385,7 +513,7 @@ function Invoke-SelfTest {
         New-Item -ItemType Directory -Path $root | Out-Null
         try {
             $portable = @{ '.portable' = ''; 'SubFloat.exe' = 'stub'; 'Update.exe' = 'update'; 'THIRD_PARTY_NOTICES.md' = 'notices'; 'current/portable.flag' = '' }
-            $installer = @{ 'SubFloat.nuspec' = '<package/>' }
+            $installer = @{ '[Content_Types].xml' = '<Types/>'; '_rels/.rels' = '<Relationships/>'; 'SubFloat.App.nuspec' = '<package/>' }
             foreach ($key in $appFiles.Keys) {
                 $portable["current/$key"] = $appFiles[$key]
                 $installer["lib/app/$key"] = $appFiles[$key]
