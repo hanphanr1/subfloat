@@ -604,6 +604,11 @@ internal static class OpusMtDegenerationGuard
             return false;
         }
 
+        if (IsCorrelativeBigram(output[outputTokens[0]], output[outputTokens[1]]))
+        {
+            return false;
+        }
+
         for (int j = 2; j <= outCount - 2; j++)
         {
             if (NgramsEqual(output, outputTokens, 0, j, n: 2))
@@ -614,6 +619,10 @@ internal static class OpusMtDegenerationGuard
 
         return false;
     }
+
+    private static bool IsCorrelativeBigram(ReadOnlySpan<char> first, ReadOnlySpan<char> second) =>
+        first.Equals("hoặc", StringComparison.OrdinalIgnoreCase)
+        && second.Equals("là", StringComparison.OrdinalIgnoreCase);
 
     private static bool SourceHasAllUniqueTokens(ReadOnlySpan<char> source, ReadOnlySpan<Range> tokens, int count)
     {
@@ -715,6 +724,8 @@ internal static class OpusMtDegenerationGuard
         || suffix.Equals("km", StringComparison.OrdinalIgnoreCase)
         || suffix.Equals("cm", StringComparison.OrdinalIgnoreCase)
         || suffix.Equals("mm", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("x", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("k", StringComparison.OrdinalIgnoreCase)
         || suffix.Equals("ft", StringComparison.OrdinalIgnoreCase)
         || suffix.Equals("lb", StringComparison.OrdinalIgnoreCase)
         || suffix.Equals("lbs", StringComparison.OrdinalIgnoreCase)

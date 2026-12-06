@@ -288,6 +288,19 @@ public sealed class OpusMtTranslatorTests : IDisposable
     }
 
     [Fact]
+    public async Task Unpunctuated_utf8_emoji_fragment_round_trips_with_shaping_and_restoration()
+    {
+        _native.Transform = static (_, _) => "Đến giờ tiệc 😀🎉 cùng bạn bè.";
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult result = await translator.TranslateAsync(Request("Party time 😀🎉 with friends", "en", "vi"), Ct);
+
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal("Party time 😀🎉 with friends.", _native.Batches.First().Lines.Single());
+        Assert.Equal("Đến giờ tiệc 😀🎉 cùng bạn bè", result.Text);
+    }
+
+    [Fact]
     public async Task Embedded_nul_does_not_split_the_batch()
     {
         using OpusMtTranslator translator = Create();
@@ -703,7 +716,7 @@ public sealed class OpusMtTranslatorTests : IDisposable
         var time = new FakeTimeProvider();
         _native.Transform = (_, _) =>
         {
-            time.Advance(OpusMtTranslator.RetryFirstPassBudget + TimeSpan.FromMilliseconds(50));
+            time.Advance(OpusMtTranslator.MinRetryFirstPassBudget + TimeSpan.FromMilliseconds(50));
             return "Đa đa chiều đa tỉ tỷ đa đa kích nhiều tổ hợp, và.";
         };
         using OpusMtTranslator translator = Create(timeProvider: time);
@@ -717,6 +730,50 @@ public sealed class OpusMtTranslatorTests : IDisposable
         Assert.DoesNotContain(_logs, e => e.EventName == "degeneration.retry");
         Assert.Contains(_logs, e => e.EventName == "degeneration.fallback");
         Assert.True(translator.Capabilities.CanAffordPartials);
+    }
+
+    [Fact]
+    public async Task Long_input_with_700ms_first_pass_and_650ms_retry_recovers_under_scaled_thresholds()
+    {
+        var time = new FakeTimeProvider();
+        int calls = 0;
+        _native.Transform = (_, _) =>
+        {
+            if (++calls == 1)
+            {
+                time.Advance(TimeSpan.FromMilliseconds(700));
+                return "Âm thanh âm thanh âm lượng nghe rõ ràng hơn nhiều sau khi làm âm thanh cho âm thanh.";
+            }
+
+            time.Advance(TimeSpan.FromMilliseconds(650));
+            return "Âm thanh âm thanh nghe rõ ràng hơn nhiều sau khi làm nền cho âm thanh.";
+        };
+        using OpusMtTranslator translator = Create(timeProvider: time);
+        const string source = "The audio quality sounds much clearer after reducing background noise.";
+
+        TranslationResult result = await translator.TranslateAsync(Request(source), Ct);
+
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal("Âm thanh âm thanh nghe rõ ràng hơn nhiều sau khi làm nền cho âm thanh.", result.Text);
+        Assert.Equal(2, _native.TranslateCalls);
+        Assert.Contains(_logs, e => e.EventName == "degeneration.retry");
+        Assert.Contains(_logs, e => e.EventName == "degeneration.recovered");
+    }
+
+    [Fact]
+    public async Task Missing_source_token_skips_retry_and_falls_back_in_one_call()
+    {
+        _native.Transform = static (_, _) => "Tải về 10 ltp video.";
+        using OpusMtTranslator translator = Create();
+        const string source = "Download the 1080p video.";
+
+        TranslationResult result = await translator.TranslateAsync(Request(source), Ct);
+
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal(source, result.Text);
+        Assert.Equal(1, _native.TranslateCalls);
+        Assert.DoesNotContain(_logs, e => e.EventName == "degeneration.retry");
+        Assert.Contains(_logs, e => e.EventName == "degeneration.fallback" && e.Message.Contains("missing protected source token", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -759,7 +816,7 @@ public sealed class OpusMtTranslatorTests : IDisposable
         Assert.True(await retryEntered.WaitAsync(TimeSpan.FromSeconds(10), Ct));
         Assert.Equal(1, time.ActiveTimerCount);
 
-        time.Advance(OpusMtTranslator.RetryAttemptTimeout + TimeSpan.FromMilliseconds(50));
+        time.Advance(OpusMtTranslator.MinRetryAttemptTimeout + TimeSpan.FromMilliseconds(50));
         TranslationResult result = await pending.AsTask().WaitAsync(TimeSpan.FromSeconds(10), Ct);
 
         Assert.True(result.IsSuccess, result.ToString());

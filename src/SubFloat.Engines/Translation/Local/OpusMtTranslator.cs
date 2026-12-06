@@ -12,8 +12,12 @@ namespace SubFloat.Engines.Translation.Local;
 /// </summary>
 public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposable
 {
-    internal static readonly TimeSpan RetryFirstPassBudget = TimeSpan.FromMilliseconds(750);
-    internal static readonly TimeSpan RetryAttemptTimeout = TimeSpan.FromMilliseconds(750);
+    internal static readonly TimeSpan MinRetryFirstPassBudget = TimeSpan.FromMilliseconds(750);
+    internal static readonly TimeSpan MaxRetryFirstPassBudget = TimeSpan.FromMilliseconds(1_500);
+    internal static readonly TimeSpan MinRetryAttemptTimeout = TimeSpan.FromMilliseconds(300);
+    internal static readonly TimeSpan MaxRetryAttemptTimeout = TimeSpan.FromMilliseconds(1_500);
+
+    private const double RetryBudgetMsPerDecodeToken = 8.0;
 
     private static readonly TimeSpan DisposeWait = TimeSpan.FromSeconds(10);
     private static readonly string[] RequiredPackFiles = ["model.bin", "config.json", "source.spm", "target.spm"];
@@ -406,16 +410,28 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         degenerationOccurred = true;
         cancellationToken.ThrowIfCancellationRequested();
 
-        bool budgetExceeded = firstPassElapsed >= RetryFirstPassBudget;
+        int maxInitialDecodeLimit = 0;
+        for (int i = 0; i < initialDecodeLimits.Length; i++)
+        {
+            if (initialDecodeLimits[i] > maxInitialDecodeLimit)
+            {
+                maxInitialDecodeLimit = initialDecodeLimits[i];
+            }
+        }
+
+        TimeSpan firstPassBudget = ComputeRetryFirstPassBudget(maxInitialDecodeLimit);
+        bool budgetExceeded = firstPassElapsed >= firstPassBudget;
         List<(int ActiveIndex, OpusMtDegenerationReason Reason)>? toRetry = null;
         int immediateFallbacks = 0;
         OpusMtDegenerationReason lastSkipReason = OpusMtDegenerationReason.None;
         bool skippedForCap = false;
+        bool skippedForMissingToken = false;
 
         for (int d = 0; d < degenerated.Count; d++)
         {
             (int activeIdx, OpusMtDegenerationReason reason, bool hitCap) = degenerated[d];
-            if (budgetExceeded || hitCap)
+            bool missingToken = reason == OpusMtDegenerationReason.MissingSourceToken;
+            if (budgetExceeded || hitCap || missingToken)
             {
                 int segmentIndex = activeIndices[activeIdx];
                 current[segmentIndex] = originalSegments[segmentIndex];
@@ -423,6 +439,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
                 immediateFallbacks++;
                 lastSkipReason = reason;
                 skippedForCap |= hitCap;
+                skippedForMissingToken |= missingToken;
             }
             else
             {
@@ -433,7 +450,13 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
 
         if (immediateFallbacks > 0)
         {
-            string skipCause = budgetExceeded ? "first-pass latency budget exceeded" : (skippedForCap ? "decoding cap approached" : "budget skipped");
+            string skipCause = budgetExceeded
+                ? "first-pass latency budget exceeded"
+                : skippedForMissingToken
+                    ? "missing protected source token"
+                    : skippedForCap
+                        ? "decoding cap approached"
+                        : "budget skipped";
             EmitLog(
                 OpusMtLogLevel.Warning,
                 "degeneration.fallback",
@@ -461,7 +484,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
             retryInputs[r] = shapedInputs[toRetry[r].ActiveIndex];
         }
 
-        TimeSpan retryTimeout = RetryAttemptTimeout;
+        TimeSpan retryTimeout = ComputeRetryAttemptTimeout(firstPassElapsed);
 
         long retryStart = _timeProvider.GetTimestamp();
         string[] retryRawOutputs;
@@ -619,6 +642,18 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
             MaxDecodingLength = retryLimit,
         };
     }
+
+    internal static TimeSpan ComputeRetryFirstPassBudget(int initialDecodeLimit) =>
+        TimeSpan.FromMilliseconds(Math.Clamp(
+            initialDecodeLimit * RetryBudgetMsPerDecodeToken,
+            MinRetryFirstPassBudget.TotalMilliseconds,
+            MaxRetryFirstPassBudget.TotalMilliseconds));
+
+    internal static TimeSpan ComputeRetryAttemptTimeout(TimeSpan firstPassElapsed) =>
+        TimeSpan.FromMilliseconds(Math.Clamp(
+            (firstPassElapsed.TotalMilliseconds * 1.5) + 150.0,
+            MinRetryAttemptTimeout.TotalMilliseconds,
+            MaxRetryAttemptTimeout.TotalMilliseconds));
 
     private static bool HitDecodingCap(string output, int decodeLimit)
     {

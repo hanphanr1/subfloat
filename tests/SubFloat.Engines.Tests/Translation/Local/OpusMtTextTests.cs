@@ -129,7 +129,12 @@ public sealed class OpusMtTextTests
     [InlineData("...T3 code", "T3 mã.", "...T3 mã")]
     [InlineData("This is T3 code", "Đây là T3.", "Đây là T3")]
     [InlineData("Hello world.", "Xin chào thế giới.", "Xin chào thế giới.")]
+    [InlineData("The price is 3.5", "Giá là 3.5.", "Giá là 3.5")]
+    [InlineData("Upgrade to 2.0", "Nâng cấp lên 2.0.", "Nâng cấp lên 2.0")]
+    [InlineData("Open example.com", "Mở example.com.", "Mở example.com")]
     [InlineData("Visit the U.S", "Thăm U.S.", "Thăm U.S.")]
+    [InlineData("Use e.g", "Ví dụ e.g.", "Ví dụ e.g.")]
+    [InlineData("Meet at 9 a.m", "Gặp lúc 9 a.m.", "Gặp lúc 9 a.m.")]
     [InlineData("Waiting", "Đang chờ...", "Đang chờ...")]
     public void Restore_shaped_output_strips_only_synthetic_period_and_restores_ellipsis(
         string source,

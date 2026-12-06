@@ -418,13 +418,42 @@ internal static class OpusMtText
             return true;
         }
 
-        // Preserve dotted abbreviations such as "U.S.", "e.g.", "i.e.", "a.m.".
+        // Only letter-dotted abbreviations (such as "U.S.", "e.g.", "i.e.", "a.m.", "Ph.D.") keep the trailing period;
+        // decimals ("3.5"), versions ("2.0"), and domains ("example.com") strip the synthetic period cleanly.
+        if (!char.IsLetter(span[^2]))
+        {
+            return false;
+        }
+
         int tokenStart = span.Length - 2;
         while (tokenStart > 0 && !char.IsWhiteSpace(span[tokenStart - 1]))
         {
             tokenStart--;
         }
 
-        return span[tokenStart..^1].IndexOf('.') >= 0;
+        ReadOnlySpan<char> token = span[tokenStart..^1];
+        int lastDot = token.LastIndexOf('.');
+        if (lastDot <= 0 || token.Length - lastDot - 1 != 1)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < token.Length; i++)
+        {
+            char c = token[i];
+            if (c == '.')
+            {
+                if (i == 0 || i == token.Length - 1 || !char.IsLetter(token[i - 1]) || !char.IsLetter(token[i + 1]))
+                {
+                    return false;
+                }
+            }
+            else if (!char.IsLetter(c))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
