@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO;
 using System.Xml.Linq;
@@ -5,8 +6,10 @@ using SubFloat.App.Design;
 using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.Overview;
 using SubFloat.App.Features.Shell;
+using SubFloat.App.Hosting;
 using SubFloat.App.Tests.Design;
 using SubFloat.App.Tests.Shell;
+using SubFloat.Core.Captions.Presentation;
 using SubFloat.Core.Catalog;
 using SubFloat.Core.Localization;
 using SubFloat.Core.Metrics;
@@ -17,6 +20,8 @@ namespace SubFloat.App.Tests.Overview;
 
 public sealed class OverviewViewModelTests
 {
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+
     private sealed class FakeLatencySource : ILatencyReadoutSource
     {
         public LatencySnapshot Current { get; private set; } = CreateEmptySnapshot();
@@ -38,6 +43,83 @@ public sealed class OverviewViewModelTests
             TrackedSegmentCount: 0,
             EvictedSegmentCount: 0,
             IgnoredEventCount: 0);
+    }
+
+    private sealed class ThreadRecordingPage(string id, int order) : INavPage
+    {
+        public string Id { get; } = id;
+
+        public int Order { get; } = order;
+
+        public string TitleArea => "Shell";
+
+        public string TitleKey => "Nav_Overview";
+
+        public string Icon => "overview";
+
+        public ConcurrentQueue<(int ThreadId, bool IsPool)> CreateThreads { get; } = new();
+
+        public ConcurrentQueue<(int ThreadId, bool IsPool)> DisposeThreads { get; } = new();
+
+        public object CreateContent()
+        {
+            CreateThreads.Enqueue((Environment.CurrentManagedThreadId, Thread.CurrentThread.IsThreadPoolThread));
+            return new DisposablePageContent(Id, () =>
+                DisposeThreads.Enqueue((Environment.CurrentManagedThreadId, Thread.CurrentThread.IsThreadPoolThread)));
+        }
+    }
+
+    private sealed class PoolResumingFixController(FakeShellController inner) : IShellController
+    {
+        public event Action<AppState>? StateChanged
+        {
+            add => inner.StateChanged += value;
+            remove => inner.StateChanged -= value;
+        }
+
+        public event Action<SettingsSnapshot>? SettingsChanged
+        {
+            add => inner.SettingsChanged += value;
+            remove => inner.SettingsChanged -= value;
+        }
+
+        public event Action<CaptionPresenter?>? PresenterChanged
+        {
+            add => inner.PresenterChanged += value;
+            remove => inner.PresenterChanged -= value;
+        }
+
+        public AppState State => inner.State;
+
+        public AppSettings CurrentSettings => inner.CurrentSettings;
+
+        public long SettingsVersion => inner.SettingsVersion;
+
+        public CaptionPresenter? Presenter => inner.Presenter;
+
+        public Task<AppSettings> GetSettingsAsync() => inner.GetSettingsAsync();
+
+        public Task InitializeAsync() => inner.InitializeAsync();
+
+        public Task StartAsync() => inner.StartAsync();
+
+        public Task StopAsync() => inner.StopAsync();
+
+        public Task PauseAsync() => inner.PauseAsync();
+
+        public Task ResumeAsync() => inner.ResumeAsync();
+
+        public Task TogglePauseAsync() => inner.TogglePauseAsync();
+
+        public Task SetModeAsync(CaptionMode mode) => inner.SetModeAsync(mode);
+
+        public Task SetLockedAsync(bool locked) => inner.SetLockedAsync(locked);
+
+        public Task SetOverlayVisibleAsync(bool visible) => inner.SetOverlayVisibleAsync(visible);
+
+        public Task UpdateSettingsAsync(Action<AppSettings> edit) => inner.UpdateSettingsAsync(edit);
+
+        public Task<bool> ExecuteFixAsync(AppFixAction fix) => Task.Run(() => false);
     }
 
     [Theory]
@@ -116,6 +198,7 @@ public sealed class OverviewViewModelTests
         localizedState.Apply(slowState);
         controller.PublishState(slowState);
 
+        Assert.True(vm.CanExecutePrimaryFix);
         await vm.ExecutePrimaryFixAsync();
         Assert.True(controller.ExecutedFixes.TryDequeue(out AppFixAction firstFix));
         Assert.Equal(AppFixAction.UseSmallerModel, firstFix);
@@ -126,10 +209,131 @@ public sealed class OverviewViewModelTests
         localizedState.Apply(audioError);
         controller.PublishState(audioError);
 
+        Assert.True(vm.CanExecutePrimaryFix);
         await vm.ExecutePrimaryFixAsync();
         Assert.True(controller.ExecutedFixes.TryDequeue(out AppFixAction secondFix));
         Assert.Equal(AppFixAction.ChooseAudioSource, secondFix);
         Assert.Equal([AppFixAction.ChooseAudioSource], navigator.NavigatedFixes);
+    }
+
+    [Fact]
+    public void Overview_fix_fallback_from_pool_thread_creates_page_and_disposes_previous_strictly_on_ui_thread()
+    {
+        var localizer = new Localizer();
+        var inner = new FakeShellController(initialState: new AppState(
+            1, AppStatus.Error, AppIssue.For(AppIssueCode.AudioDeviceLost), null, null, CaptionMode.Dual, true, true));
+        var controller = new PoolResumingFixController(inner);
+        var router = new ShellNavigationRouter();
+        var overviewPage = new ThreadRecordingPage("overview", 10);
+        var audioPage = new ThreadRecordingPage("audio", 30);
+
+        Exception? failure = null;
+        int uiThreadId = -1;
+
+        var uiThread = new Thread(() =>
+        {
+            uiThreadId = Environment.CurrentManagedThreadId;
+            var dispatcher = new ThreadAffineUiDispatcher(uiThreadId);
+            try
+            {
+                using var shell = new ShellViewModel(
+                    new NavPageCatalog([overviewPage, audioPage]),
+                    localizer,
+                    controller,
+                    new FakeThemeApplier(),
+                    dispatcher);
+                using var coordinator = new MainWindowCoordinator(
+                    shell,
+                    dispatcher,
+                    () => new FakeMainWindowHost(),
+                    router);
+
+                coordinator.Show("overview");
+                using var localized = new LocalizedAppState(localizer);
+                using var vm = new OverviewViewModel(
+                    controller,
+                    localized,
+                    localizer,
+                    new NullLatencyReadoutSource(),
+                    router,
+                    new FakeClipboardService(),
+                    dispatcher);
+
+                Assert.True(vm.CanExecutePrimaryFix);
+                Task fixTask = vm.ExecutePrimaryFixAsync();
+                Assert.True(fixTask.Wait(Bound));
+
+                // Pump the UI thread dispatcher: navigation must happen here, never on the thread pool.
+                Assert.True(dispatcher.Pump() > 0, "Expected navigation fallback to be dispatched onto the UI thread.");
+                Assert.Equal("audio", shell.SelectedItem?.Id);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        });
+
+        uiThread.Start();
+        Assert.True(uiThread.Join(Bound));
+        Assert.Null(failure);
+
+        Assert.True(audioPage.CreateThreads.TryDequeue(out (int ThreadId, bool IsPool) created));
+        Assert.False(created.IsPool, "INavPage.CreateContent must never execute on a thread-pool thread.");
+        Assert.Equal(uiThreadId, created.ThreadId);
+
+        Assert.True(overviewPage.DisposeThreads.TryDequeue(out (int ThreadId, bool IsPool) disposed));
+        Assert.False(disposed.IsPool, "Previous page disposal must never execute on a thread-pool thread.");
+        Assert.Equal(uiThreadId, disposed.ThreadId);
+    }
+
+    [Theory]
+    [InlineData(AppStatus.SetupRequired, AppIssueCode.ModelMissing)]
+    [InlineData(AppStatus.Error, AppIssueCode.AudioDeviceLost)]
+    [InlineData(AppStatus.Error, AppIssueCode.DiskFull)]
+    [InlineData(AppStatus.Error, AppIssueCode.AudioAccessDenied)]
+    [InlineData(AppStatus.Error, AppIssueCode.HistoryUnavailable)]
+    public void Navigation_fix_button_is_hidden_and_disabled_when_target_page_is_not_registered(
+        AppStatus status,
+        AppIssueCode issueCode)
+    {
+        var localizer = new Localizer();
+        var controller = new FakeShellController();
+        using var localizedState = new LocalizedAppState(localizer);
+        var router = new ShellNavigationRouter();
+        var dispatcher = new InlineUiDispatcher();
+
+        // Only overview + captions registered (no audio/models/history/translation yet).
+        using var shell = new ShellViewModel(
+            new NavPageCatalog([new FakeNavPage("overview", 10), new FakeNavPage("captions", 20)]),
+            localizer,
+            controller,
+            new FakeThemeApplier(),
+            dispatcher,
+            router: router);
+
+        using var vm = new OverviewViewModel(
+            controller,
+            localizedState,
+            localizer,
+            new FakeLatencySource(),
+            router,
+            new FakeClipboardService(),
+            dispatcher);
+
+        var next = new AppState(1, status, AppIssue.For(issueCode), AppIssue.For(AppIssueCode.EndpointUnreachable), null, CaptionMode.Dual, true, true);
+        localizedState.Apply(next);
+        controller.PublishState(next);
+
+        Assert.True(vm.HasIssue);
+        Assert.False(vm.CanExecutePrimaryFix);
+        Assert.False(vm.PrimaryFixCommand.CanExecute(null));
+        Assert.True(vm.ShowPrimaryFixUnavailableHint);
+        Assert.False(string.IsNullOrWhiteSpace(vm.FixUnavailableHint));
+
+        Assert.True(vm.HasTranslationBadge);
+        Assert.False(vm.CanExecuteTranslationFix);
+        Assert.False(vm.TranslationFixCommand.CanExecute(null));
+        Assert.True(vm.ShowTranslationFixUnavailableHint);
     }
 
     [Fact]

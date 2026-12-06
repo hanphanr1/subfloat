@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Windows;
 using System.Windows.Media;
 using SubFloat.App.Design;
@@ -6,28 +7,38 @@ namespace SubFloat.App.Features.CaptionSettings;
 
 /// <summary>
 /// Lists the bundled default caption font (<c>Be Vietnam Pro</c>) first, followed by installed Windows
-/// font families sorted alphabetically. Safe to call in headless environments.
+/// font families sorted alphabetically. Caches enumeration and verifies Vietnamese coverage on demand
+/// via <see cref="GlyphTypeface.CharacterToGlyphMap"/> (fail-closed).
 /// </summary>
 public sealed class WpfFontCatalogProvider : IFontCatalogProvider
 {
-    private static readonly HashSet<string> KnownVietnameseFonts = new(StringComparer.OrdinalIgnoreCase)
-    {
-        CaptionRenderStyle.DefaultFontFamily,
-        "Segoe UI",
-        "Segoe UI Variable Text",
-        "Tahoma",
-        "Arial",
-        "Calibri",
-        "Consolas",
-        "Verdana",
-        "Times New Roman",
-    };
+    private static readonly Lazy<bool> BundledFontVerified = new(VerifyBundledFontCoverage);
+    private static readonly Lazy<IReadOnlyList<CaptionFontEntry>> CachedFonts = new(BuildFontList);
+    private static readonly ConcurrentDictionary<string, bool> CoverageCache = new(StringComparer.OrdinalIgnoreCase);
 
-    public IReadOnlyList<CaptionFontEntry> GetAvailableFonts()
+    public IReadOnlyList<CaptionFontEntry> GetAvailableFonts() => CachedFonts.Value;
+
+    public bool HasVerifiedVietnameseCoverage(string familyName)
+    {
+        if (string.IsNullOrWhiteSpace(familyName))
+        {
+            return false;
+        }
+
+        string trimmed = familyName.Trim();
+        if (string.Equals(trimmed, CaptionRenderStyle.DefaultFontFamily, StringComparison.OrdinalIgnoreCase))
+        {
+            return BundledFontVerified.Value;
+        }
+
+        return CoverageCache.GetOrAdd(trimmed, CheckInstalledFontCoverage);
+    }
+
+    private static IReadOnlyList<CaptionFontEntry> BuildFontList()
     {
         var entries = new List<CaptionFontEntry>
         {
-            new(CaptionRenderStyle.DefaultFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: VerifyBundledFontCoverage()),
+            new(CaptionRenderStyle.DefaultFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: BundledFontVerified.Value),
         };
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -50,7 +61,7 @@ public sealed class WpfFontCatalogProvider : IFontCatalogProvider
             installed.Sort(StringComparer.OrdinalIgnoreCase);
             foreach (string name in installed)
             {
-                entries.Add(new CaptionFontEntry(name, IsBundledDefault: false, HasVerifiedVietnameseCoverage: KnownVietnameseFonts.Contains(name)));
+                entries.Add(new CaptionFontEntry(name, IsBundledDefault: false, HasVerifiedVietnameseCoverage: false));
             }
         }
         catch (Exception)
@@ -58,11 +69,38 @@ public sealed class WpfFontCatalogProvider : IFontCatalogProvider
             // Headless or restricted environment: fall back to bundled default + Segoe UI.
             if (seen.Add("Segoe UI"))
             {
-                entries.Add(new CaptionFontEntry("Segoe UI", IsBundledDefault: false, HasVerifiedVietnameseCoverage: true));
+                entries.Add(new CaptionFontEntry("Segoe UI", IsBundledDefault: false, HasVerifiedVietnameseCoverage: false));
             }
         }
 
         return entries;
+    }
+
+    private static bool CheckInstalledFontCoverage(string familyName)
+    {
+        try
+        {
+            var typeface = new Typeface(new FontFamily(familyName), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+            if (!typeface.TryGetGlyphTypeface(out GlyphTypeface? glyphTypeface) || glyphTypeface is null)
+            {
+                return false;
+            }
+
+            IDictionary<int, ushort> map = glyphTypeface.CharacterToGlyphMap;
+            foreach (char ch in OpenTypeFontInspector.VietnamesePrecomposedLetters)
+            {
+                if (!map.TryGetValue(ch, out ushort glyphIndex) || glyphIndex == 0)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     private static bool VerifyBundledFontCoverage()
@@ -73,7 +111,7 @@ public sealed class WpfFontCatalogProvider : IFontCatalogProvider
             var info = Application.GetResourceStream(uri);
             if (info?.Stream is null)
             {
-                return true;
+                return false;
             }
 
             using var stream = info.Stream;
@@ -95,8 +133,7 @@ public sealed class WpfFontCatalogProvider : IFontCatalogProvider
         }
         catch (Exception)
         {
-            // Bundled font coverage is verified by FontCoverageTests at build/CI time.
-            return true;
+            return false;
         }
     }
 }

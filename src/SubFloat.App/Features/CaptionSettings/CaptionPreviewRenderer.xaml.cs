@@ -10,6 +10,7 @@ namespace SubFloat.App.Features.CaptionSettings;
 /// <summary>
 /// Reusable caption renderer consuming <see cref="CaptionPresentationSnapshot"/> and <see cref="CaptionRenderStyle"/>.
 /// Shared contract between the Captions settings live preview (LC-34) and the overlay (LC-31).
+/// Caches resolved composite <see cref="FontFamily"/> instances across updates to avoid per-update allocations.
 /// </summary>
 public partial class CaptionPreviewRenderer : UserControl
 {
@@ -27,6 +28,9 @@ public partial class CaptionPreviewRenderer : UserControl
 
     private readonly OutlinedCaptionText[] _sourceLines = new OutlinedCaptionText[2];
     private readonly OutlinedCaptionText[] _translationLines = new OutlinedCaptionText[2];
+
+    private string? _cachedFontFamilyName;
+    private FontFamily? _cachedFontFamily;
 
     public CaptionPreviewRenderer()
     {
@@ -69,7 +73,7 @@ public partial class CaptionPreviewRenderer : UserControl
         CaptionRenderStyle style = RenderStyle ?? CaptionRenderStyle.FromSettings(new Core.Settings.CaptionSettings());
         PlateBackground.Opacity = style.PlateOpacity;
 
-        FontFamily resolvedFont = ResolveFontFamily(style.FontFamily);
+        FontFamily resolvedFont = ResolveFontFamilyCached(style.FontFamily);
 
         ImmutableArray<CaptionLine> sourceLines = Snapshot?.SourceLines ?? ImmutableArray<CaptionLine>.Empty;
         ImmutableArray<CaptionLine> translationLines = Snapshot?.TranslationLines ?? ImmutableArray<CaptionLine>.Empty;
@@ -139,17 +143,30 @@ public partial class CaptionPreviewRenderer : UserControl
         return el;
     }
 
-    private FontFamily ResolveFontFamily(string familyName)
+    private FontFamily ResolveFontFamilyCached(string familyName)
     {
+        if (_cachedFontFamily is not null
+            && string.Equals(_cachedFontFamilyName, familyName, StringComparison.OrdinalIgnoreCase))
+        {
+            return _cachedFontFamily;
+        }
+
+        FontFamily resolved;
         if (string.Equals(familyName, CaptionRenderStyle.DefaultFontFamily, StringComparison.OrdinalIgnoreCase)
             && TryFindResource(DesignTokenKeys.Fonts.Caption) is FontFamily bundled)
         {
-            return bundled;
+            resolved = bundled;
+        }
+        else
+        {
+            string fallback = TryFindResource(DesignTokenKeys.Fonts.CaptionFallback) is FontFamily fb
+                ? fb.Source
+                : "Segoe UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI";
+            resolved = new FontFamily($"{familyName}, {fallback}");
         }
 
-        string fallback = TryFindResource(DesignTokenKeys.Fonts.CaptionFallback) is FontFamily fb
-            ? fb.Source
-            : "Segoe UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI";
-        return new FontFamily($"{familyName}, {fallback}");
+        _cachedFontFamilyName = familyName;
+        _cachedFontFamily = resolved;
+        return resolved;
     }
 }

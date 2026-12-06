@@ -13,4 +13,7 @@ public sealed record CaptionFontEntry(
 public interface IFontCatalogProvider
 {
     IReadOnlyList<CaptionFontEntry> GetAvailableFonts();
+
+    /// <summary>Checks whether <paramref name="familyName"/> covers all 134 precomposed Vietnamese letters (fail-closed).</summary>
+    bool HasVerifiedVietnameseCoverage(string familyName);
 }

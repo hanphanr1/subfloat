@@ -138,13 +138,14 @@
       <!-- Main Shell Body: 240 px Left Nav Rail + Active Page Content -->
       <Grid Grid.Row="2">
         <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="240" />
+          <ColumnDefinition Width="Auto" />
           <ColumnDefinition Width="Auto" />
           <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
         <!-- Left Navigation Rail (240 px, dimmer neutral layer) -->
         <Grid Grid.Column="0"
+              Width="{StaticResource Layout.NavWidth}"
               Background="{DynamicResource Brush.Background}">
           <Grid.RowDefinitions>
             <RowDefinition Height="*" />

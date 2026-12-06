@@ -14,6 +14,12 @@ public interface IUiDispatcher
     void InvokeAsync(Action action);
 }
 
+/// <summary>Notifies shell components on the UI thread just before the WPF dispatcher stops.</summary>
+public interface IAppShutdownHook
+{
+    event EventHandler? Exiting;
+}
+
 /// <summary>Applies Dark, Light, or High-Contrast theme dictionaries live without restarting the app.</summary>
 public interface IThemeApplier
 {
@@ -30,9 +36,16 @@ public interface IClipboardService
     bool TrySetText(string text);
 }
 
+/// <summary>Versioned settings snapshot preventing stale out-of-order continuations from regressing UI bindings.</summary>
+public sealed record SettingsSnapshot(long Version, AppSettings Settings);
+
 /// <summary>Navigates the main window to a registered <c>INavPage</c> by id or fix action.</summary>
 public interface IShellNavigator
 {
+    bool CanNavigate(string pageId);
+
+    bool CanNavigateForFix(AppFixAction fix);
+
     bool Navigate(string pageId);
 
     bool TryNavigateForFix(AppFixAction fix);
@@ -67,26 +80,36 @@ public sealed class ShellNavigationRouter : IShellNavigator
         }
     }
 
+    public bool CanNavigate(string pageId)
+    {
+        IShellNavigator? current = CurrentTarget();
+        return current is not null && current.CanNavigate(pageId);
+    }
+
+    public bool CanNavigateForFix(AppFixAction fix)
+    {
+        IShellNavigator? current = CurrentTarget();
+        return current is not null && current.CanNavigateForFix(fix);
+    }
+
     public bool Navigate(string pageId)
     {
-        IShellNavigator? current;
-        lock (_gate)
-        {
-            current = _target;
-        }
-
+        IShellNavigator? current = CurrentTarget();
         return current is not null && current.Navigate(pageId);
     }
 
     public bool TryNavigateForFix(AppFixAction fix)
     {
-        IShellNavigator? current;
+        IShellNavigator? current = CurrentTarget();
+        return current is not null && current.TryNavigateForFix(fix);
+    }
+
+    private IShellNavigator? CurrentTarget()
+    {
         lock (_gate)
         {
-            current = _target;
+            return _target;
         }
-
-        return current is not null && current.TryNavigateForFix(fix);
     }
 }
 
@@ -129,19 +152,21 @@ public sealed class WindowClosingRequest
 
 /// <summary>
 /// Narrow facade over <see cref="AppController"/> consumed by Shell, Overview, and Settings view models.
-/// Adds an event-driven <see cref="SettingsChanged"/> notification so UI pages stay synchronised without polling.
+/// Adds a monotonic versioned <see cref="SettingsChanged"/> notification so UI pages stay synchronised without polling.
 /// </summary>
 public interface IShellController
 {
     event Action<AppState>? StateChanged;
 
-    event Action<AppSettings>? SettingsChanged;
+    event Action<SettingsSnapshot>? SettingsChanged;
 
     event Action<CaptionPresenter?>? PresenterChanged;
 
     AppState State { get; }
 
     AppSettings CurrentSettings { get; }
+
+    long SettingsVersion { get; }
 
     CaptionPresenter? Presenter { get; }
 
@@ -171,14 +196,15 @@ public interface IShellController
 }
 
 /// <summary>
-/// Evaluates SPEC §4.4 / §5.3 privacy rule: returns <see langword="true"/> whenever translation is configured
-/// to send text to a non-loopback remote endpoint.
+/// Evaluates SPEC §4.4 / §5.3 privacy rule and canonical fix-action routing.
 /// </summary>
 public static class RemoteEndpointPolicy
 {
     public static bool IsNonLoopbackRemoteActive(TranslationSettings? translation)
     {
-        if (translation is null || translation.Provider != TranslationProvider.OpenAiCompatible)
+        if (translation is null
+            || translation.Provider != TranslationProvider.OpenAiCompatible
+            || !translation.ConsentGiven)
         {
             return false;
         }
@@ -205,7 +231,7 @@ public static class RemoteEndpointPolicy
             return false;
         }
 
-        string host = uri.IdnHost;
+        string host = uri.IdnHost.TrimEnd('.');
         if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
         {
             return false;
@@ -218,6 +244,13 @@ public static class RemoteEndpointPolicy
 
         return true;
     }
+
+    public static bool IsControllerOwnedFix(AppFixAction fix) => fix is
+        AppFixAction.Retry
+        or AppFixAction.DownloadModel
+        or AppFixAction.RetryDownload
+        or AppFixAction.RedownloadModel
+        or AppFixAction.UseSmallerModel;
 
     public static string? PageIdForFix(AppFixAction fix) => fix switch
     {

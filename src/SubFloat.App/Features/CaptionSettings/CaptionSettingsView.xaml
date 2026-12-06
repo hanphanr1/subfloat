@@ -9,13 +9,63 @@
   <UserControl.Resources>
     <shell:BoolToVisibilityConverter x:Key="BoolToVisibility" />
 
-    <Style x:Key="Captions.OptionButton" TargetType="Button" BasedOn="{StaticResource SubFloat.Button.Secondary}">
-      <Style.Triggers>
-        <DataTrigger Binding="{Binding IsSelected}" Value="True">
-          <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-          <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}" />
-        </DataTrigger>
-      </Style.Triggers>
+    <!-- Accessible RadioButton chip: native UIA SelectionItemPattern + check glyph (never colour alone). -->
+    <Style x:Key="Captions.OptionChip" TargetType="RadioButton">
+      <Setter Property="FontFamily" Value="{StaticResource Font.Chrome}" />
+      <Setter Property="FontSize" Value="{StaticResource Type.Size.Sm}" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Foreground}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Elevated}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+      <Setter Property="BorderThickness" Value="{StaticResource Border.Thickness.Hairline}" />
+      <Setter Property="Padding" Value="{StaticResource Padding.Button}" />
+      <Setter Property="MinHeight" Value="{StaticResource Space.32}" />
+      <Setter Property="MinWidth" Value="{StaticResource Layout.MinHitTarget}" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusVisual.Accent}" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="ChipBorder"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="{StaticResource Radius.Control}"
+                    Padding="{TemplateBinding Padding}"
+                    SnapsToDevicePixels="True">
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Path x:Name="CheckGlyph"
+                      Data="M3,8.5 L6.5,12 L13,4.5"
+                      Stroke="{DynamicResource Brush.Accent}"
+                      StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                      StrokeStartLineCap="Round"
+                      StrokeEndLineCap="Round"
+                      StrokeLineJoin="Round"
+                      Width="{StaticResource Layout.IconSize.Sm}"
+                      Height="{StaticResource Layout.IconSize.Sm}"
+                      Stretch="Uniform"
+                      Margin="{StaticResource Margin.Right.8}"
+                      Visibility="Collapsed" />
+                <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True" />
+              </StackPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="ChipBorder" Property="Background" Value="{DynamicResource Brush.Popover}" />
+                <Setter TargetName="ChipBorder" Property="BorderBrush" Value="{DynamicResource Brush.Input}" />
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="ChipBorder" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}" />
+                <Setter TargetName="CheckGlyph" Property="Visibility" Value="Visible" />
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="ChipBorder" Property="Opacity" Value="0.45" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
 
     <Style x:Key="Captions.PreviewStage" TargetType="Border">
@@ -68,11 +118,13 @@
               </ItemsControl.ItemsPanel>
               <ItemsControl.ItemTemplate>
                 <DataTemplate DataType="{x:Type captions:PreviewBackdropOptionViewModel}">
-                  <Button Content="{Binding Label}"
-                          Style="{StaticResource Captions.OptionButton}"
-                          Command="{Binding DataContext.SelectBackdropCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                          CommandParameter="{Binding Backdrop}"
-                          Margin="{StaticResource Margin.Right.4}" />
+                  <RadioButton GroupName="CaptionsBackdropGroup"
+                               Content="{Binding Label}"
+                               Style="{StaticResource Captions.OptionChip}"
+                               IsChecked="{Binding IsSelected, Mode=OneWay}"
+                               Command="{Binding DataContext.SelectBackdropCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                               CommandParameter="{Binding Backdrop}"
+                               Margin="{StaticResource Margin.Right.4}" />
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
@@ -129,16 +181,18 @@
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
               <DataTemplate DataType="{x:Type overview:ModeChoiceViewModel}">
-                <Button Content="{Binding Label}"
-                        Style="{StaticResource Captions.OptionButton}"
-                        Command="{Binding DataContext.SelectModeCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                        CommandParameter="{Binding Mode}"
-                        Margin="{StaticResource Margin.Right.8}" />
+                <RadioButton GroupName="CaptionsModeGroup"
+                             Content="{Binding Label}"
+                             Style="{StaticResource Captions.OptionChip}"
+                             IsChecked="{Binding IsSelected, Mode=OneWay}"
+                             Command="{Binding DataContext.SelectModeCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                             CommandParameter="{Binding Mode}"
+                             Margin="{StaticResource Padding.4}" />
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
 
-          <!-- Caption Font Family -->
+          <!-- Caption Font Family (virtualized for hundreds of installed fonts) -->
           <TextBlock Text="{Binding FontFamilyLabel}"
                      Style="{StaticResource Text.BodyStrong}"
                      Margin="{StaticResource Margin.Bottom.8}" />
@@ -150,7 +204,15 @@
                     MinHeight="{StaticResource Space.32}"
                     Margin="{StaticResource Margin.Bottom.4}"
                     FocusVisualStyle="{StaticResource FocusVisual.Accent}"
-                    AutomationProperties.Name="{Binding FontFamilyLabel}" />
+                    VirtualizingStackPanel.IsVirtualizing="True"
+                    VirtualizingStackPanel.VirtualizationMode="Recycling"
+                    AutomationProperties.Name="{Binding FontFamilyLabel}">
+            <ComboBox.ItemsPanel>
+              <ItemsPanelTemplate>
+                <VirtualizingStackPanel />
+              </ItemsPanelTemplate>
+            </ComboBox.ItemsPanel>
+          </ComboBox>
           <TextBlock Text="{Binding SelectedFontCoverageNote}"
                      Style="{StaticResource Text.CaptionMuted}"
                      Margin="{StaticResource Margin.Bottom.16}" />
@@ -174,6 +236,8 @@
                   MinHeight="{StaticResource Layout.MinHitTarget}"
                   Margin="{StaticResource Margin.Bottom.16}"
                   FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                  Thumb.DragStarted="OnSliderDragStarted"
+                  Thumb.DragCompleted="OnSliderDragCompleted"
                   AutomationProperties.Name="{Binding FontSizeLabel}" />
 
           <!-- Plate Opacity Slider (0–100%) + Fixed-Width Tabular Readout -->
@@ -197,6 +261,8 @@
                   MinHeight="{StaticResource Layout.MinHitTarget}"
                   Margin="{StaticResource Margin.Bottom.12}"
                   FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                  Thumb.DragStarted="OnSliderDragStarted"
+                  Thumb.DragCompleted="OnSliderDragCompleted"
                   AutomationProperties.Name="{Binding PlateOpacityLabel}" />
 
           <!-- Forced-Outline Safety Notice (visible whenever PlateOpacity < 0.70, SPEC §5.2) -->
@@ -263,11 +329,13 @@
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
               <DataTemplate DataType="{x:Type captions:PositionPresetOptionViewModel}">
-                <Button Content="{Binding Label}"
-                        Style="{StaticResource Captions.OptionButton}"
-                        Command="{Binding DataContext.SelectPresetCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                        CommandParameter="{Binding Preset}"
-                        Margin="{StaticResource Padding.4}" />
+                <RadioButton GroupName="CaptionsPresetGroup"
+                             Content="{Binding Label}"
+                             Style="{StaticResource Captions.OptionChip}"
+                             IsChecked="{Binding IsSelected, Mode=OneWay}"
+                             Command="{Binding DataContext.SelectPresetCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                             CommandParameter="{Binding Preset}"
+                             Margin="{StaticResource Padding.4}" />
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>

@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 
 namespace SubFloat.App.Features.CaptionSettings;
 
@@ -20,6 +21,22 @@ public partial class CaptionSettingsView : UserControl
         if (DataContext is CaptionSettingsViewModel vm)
         {
             _ = vm.LoadAsync();
+        }
+    }
+
+    private void OnSliderDragStarted(object sender, DragStartedEventArgs e)
+    {
+        if (DataContext is CaptionSettingsViewModel vm)
+        {
+            vm.BeginSliderDrag();
+        }
+    }
+
+    private void OnSliderDragCompleted(object sender, DragCompletedEventArgs e)
+    {
+        if (DataContext is CaptionSettingsViewModel vm)
+        {
+            vm.EndSliderDrag();
         }
     }
 }

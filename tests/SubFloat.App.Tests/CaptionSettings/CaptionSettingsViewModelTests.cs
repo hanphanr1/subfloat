@@ -6,7 +6,6 @@ using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.Shell;
 using SubFloat.App.Tests.Design;
 using SubFloat.App.Tests.Shell;
-using SubFloat.Core.Captions.Presentation;
 using SubFloat.Core.Catalog;
 using SubFloat.Core.Localization;
 using SubFloat.Core.Settings;
@@ -18,14 +17,21 @@ namespace SubFloat.App.Tests.CaptionSettings;
 
 public sealed class CaptionSettingsViewModelTests
 {
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+
     private sealed class FakeFontCatalogProvider : IFontCatalogProvider
     {
-        public IReadOnlyList<CaptionFontEntry> GetAvailableFonts() =>
+        private static readonly CaptionFontEntry[] Fonts =
         [
             new CaptionFontEntry("Be Vietnam Pro", IsBundledDefault: true, HasVerifiedVietnameseCoverage: true),
             new CaptionFontEntry("Segoe UI", IsBundledDefault: false, HasVerifiedVietnameseCoverage: true),
             new CaptionFontEntry("Arial", IsBundledDefault: false, HasVerifiedVietnameseCoverage: false),
         ];
+
+        public IReadOnlyList<CaptionFontEntry> GetAvailableFonts() => Fonts;
+
+        public bool HasVerifiedVietnameseCoverage(string familyName) =>
+            Fonts.Any(f => string.Equals(f.FamilyName, familyName, StringComparison.OrdinalIgnoreCase) && f.HasVerifiedVietnameseCoverage);
     }
 
     [Fact]
@@ -142,6 +148,106 @@ public sealed class CaptionSettingsViewModelTests
         Assert.True(File.Exists(viewXamlPath), $"Expected CaptionSettingsView.xaml at {viewXamlPath}");
         XDocument doc = XDocument.Parse(File.ReadAllText(viewXamlPath));
         Assert.Contains(doc.Descendants(), e => e.Name.LocalName == "CaptionPreviewRenderer");
+    }
+
+    [Fact]
+    public async Task Rapid_slider_drag_coalesces_writes_and_never_jumps_thumb_back()
+    {
+        var savedSnapshots = new List<AppSettings>();
+        var settingsStore = new RecordingSettingsStore(savedSnapshots);
+        var catalog = ModelCatalog.LoadDefault();
+        await using var appController = new AppController(
+            settingsStore,
+            new StubModelInventory(),
+            catalog,
+            new UnusedTranscriberFactory(),
+            new UnusedTranslatorFactory(),
+            new UnusedAudioSourceFactory(),
+            new UnusedPipelineFactory());
+        using var adapter = new AppControllerAdapter(appController);
+        await adapter.InitializeAsync().WaitAsync(Bound, TestContext.Current.CancellationToken);
+        int savesBefore = savedSnapshots.Count;
+
+        var localizer = new Localizer();
+        var dispatcher = new QueuedUiDispatcher();
+        using var vm = new CaptionSettingsViewModel(adapter, localizer, new FakeFontCatalogProvider(), dispatcher, TimeProvider.System);
+        dispatcher.Pump();
+
+        var regressions = new List<(double User, double Shown)>();
+        double lastUserValue = 0;
+        for (double v = 30; v <= 64; v += 2)
+        {
+            vm.FontSize = v;
+            lastUserValue = v;
+            await Task.Delay(1, TestContext.Current.CancellationToken);
+            dispatcher.Pump(() =>
+            {
+                if (vm.FontSize < lastUserValue)
+                {
+                    regressions.Add((lastUserValue, vm.FontSize));
+                }
+            });
+        }
+
+        // Wait past the 25 ms one-shot coalescing window so the final value flushes.
+        await Task.Delay(80, TestContext.Current.CancellationToken);
+        await adapter.GetSettingsAsync().WaitAsync(Bound, TestContext.Current.CancellationToken);
+        dispatcher.Pump(() =>
+        {
+            if (vm.FontSize < lastUserValue)
+            {
+                regressions.Add((lastUserValue, vm.FontSize));
+            }
+        });
+
+        int saves = savedSnapshots.Count - savesBefore;
+        Assert.Equal(64.0, (await adapter.GetSettingsAsync()).Captions.FontSize);
+        Assert.Equal(64.0, vm.FontSize);
+        Assert.Empty(regressions);
+        Assert.True(saves <= 2, $"Expected coalesced drag writes (<= 2), got {saves}.");
+    }
+
+    [Fact]
+    public void Slider_drag_session_updates_preview_live_and_persists_once_on_release()
+    {
+        var localizer = new Localizer();
+        var controller = new FakeShellController();
+        var fonts = new FakeFontCatalogProvider();
+        using var vm = new CaptionSettingsViewModel(controller, localizer, fonts, new InlineUiDispatcher(), TimeProvider.System);
+
+        vm.BeginSliderDrag();
+        for (double v = 30; v <= 64; v += 2)
+        {
+            vm.FontSize = v;
+            Assert.Equal(v, vm.PreviewStyle.TranslationFontSize);
+        }
+
+        Assert.Equal(0, controller.UpdateSettingsCount);
+
+        vm.EndSliderDrag();
+        Assert.Equal(1, controller.UpdateSettingsCount);
+        Assert.Equal(64.0, controller.CurrentSettings.Captions.FontSize);
+    }
+
+    [Fact]
+    public void Stale_settings_notification_never_overwrites_newer_local_value()
+    {
+        var localizer = new Localizer();
+        var controller = new FakeShellController();
+        using var vm = new CaptionSettingsViewModel(controller, localizer, new FakeFontCatalogProvider(), new InlineUiDispatcher(), TimeProvider.System);
+
+        AppSettings stale = controller.CurrentSettings;
+        stale.Captions.FontSize = 30;
+        long staleVersion = controller.SettingsVersion;
+
+        vm.FontSize = 40;
+        Assert.Equal(40.0, controller.CurrentSettings.Captions.FontSize);
+
+        // Simulate a late/stale snapshot with an older version arriving after the user's write.
+        controller.PublishSettingsSnapshot(staleVersion, stale);
+
+        Assert.Equal(40.0, controller.CurrentSettings.Captions.FontSize);
+        Assert.Equal(40.0, vm.FontSize);
     }
 
     [Fact]
@@ -282,10 +388,18 @@ public sealed class CaptionSettingsViewModelTests
 
     private sealed class RecordingSettingsStore(List<AppSettings> saved) : IControllerSettings
     {
+        private readonly Lock _gate = new();
+
         public AppSettings Load() => new();
 
-        public void Save(AppSettings settings) =>
-            saved.Add(SettingsJson.Deserialize(SettingsJson.Serialize(settings)));
+        public void Save(AppSettings settings)
+        {
+            AppSettings copy = SettingsJson.Deserialize(SettingsJson.Serialize(settings));
+            lock (_gate)
+            {
+                saved.Add(copy);
+            }
+        }
     }
 
     private sealed class StubModelInventory : IModelInventory

@@ -153,6 +153,9 @@
   <data name="Overview_LoadingDetail" xml:space="preserve">
     <value>Đang nạp mô hình nhận dạng vào bộ nhớ…</value>
   </data>
+  <data name="Overview_FixUnavailableHint" xml:space="preserve">
+    <value>Hãy xử lý trong Windows hoặc kiểm tra lại cài đặt khi trang cấu hình khả dụng.</value>
+  </data>
   <data name="Mode_Dual" xml:space="preserve">
     <value>Song ngữ (gốc + dịch)</value>
   </data>
@@ -211,10 +214,10 @@
     <value>Cỡ chữ</value>
   </data>
   <data name="Captions_PlateOpacityLabel" xml:space="preserve">
-    <value>Độ mờ nền phụ đề</value>
+    <value>Độ đậm nền phụ đề</value>
   </data>
   <data name="Captions_ForcedOutlineNotice" xml:space="preserve">
-    <value>Độ mờ nền dưới 70%. Viền chữ được tự động giữ bật để bảo đảm dễ đọc trên mọi nền.</value>
+    <value>Độ đậm của nền dưới 70%. Viền chữ được tự động giữ bật để bảo đảm dễ đọc trên mọi nền.</value>
   </data>
   <data name="Captions_OutlineLabel" xml:space="preserve">
     <value>Viền chữ</value>
@@ -223,7 +226,7 @@
     <value>Thêm viền tối sắc nét giúp chữ rõ hơn trên nền video sáng hoặc nhiều chi tiết.</value>
   </data>
   <data name="Captions_OutlineForcedHint" xml:space="preserve">
-    <value>Viền chữ tự động bật khi độ mờ nền dưới 70%.</value>
+    <value>Viền chữ tự động bật khi độ đậm của nền dưới 70%.</value>
   </data>
   <data name="Captions_PositionSection" xml:space="preserve">
     <value>Vị trí lớp phủ</value>

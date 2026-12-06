@@ -29,7 +29,7 @@ public sealed class NavIconConverter : IValueConverter
             "models" => ModelsGeometry,
             "hotkeys" => HotkeysGeometry,
             "history" => HistoryGeometry,
-            "about" => AboutGeometry,
+            "about" or "info" => AboutGeometry,
             _ => CaptionsGeometry,
         };
     }

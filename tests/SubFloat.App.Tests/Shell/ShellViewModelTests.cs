@@ -1,6 +1,5 @@
 using System.Globalization;
 using SubFloat.App.Design;
-using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.Shell;
 using SubFloat.App.Hosting;
 using SubFloat.App.Infrastructure.Motion;
@@ -171,15 +170,23 @@ public sealed class ShellViewModelTests
     }
 
     [Theory]
-    [InlineData(TranslationProvider.Local, "", false)]
-    [InlineData(TranslationProvider.Local, "https://api.example.com/v1", false)]
-    [InlineData(TranslationProvider.OpenAiCompatible, "", false)]
-    [InlineData(TranslationProvider.OpenAiCompatible, "http://127.0.0.1:11434/v1", false)]
-    [InlineData(TranslationProvider.OpenAiCompatible, "http://localhost:1234/v1", false)]
-    [InlineData(TranslationProvider.OpenAiCompatible, "https://api.example.com/v1", true)]
-    public async Task Remote_endpoint_notice_reflects_non_loopback_endpoint_policy(
+    [InlineData(TranslationProvider.Local, "", true, false)]
+    [InlineData(TranslationProvider.Local, "https://api.example.com/v1", true, false)]
+    [InlineData(TranslationProvider.OpenAiCompatible, "", true, false)]
+    [InlineData(TranslationProvider.OpenAiCompatible, "https://api.example.com/v1", false, false)]
+    [InlineData(TranslationProvider.OpenAiCompatible, "http://127.0.0.1:11434/v1", true, false)]
+    [InlineData(TranslationProvider.OpenAiCompatible, "http://127.10.0.1/v1", true, false)]
+    [InlineData(TranslationProvider.OpenAiCompatible, "http://[::1]/v1", true, false)]
+    [InlineData(TranslationProvider.OpenAiCompatible, "http://[::ffff:127.0.0.1]:8080/v1", true, false)]
+    [InlineData(TranslationProvider.OpenAiCompatible, "http://localhost:1234/v1", true, false)]
+    [InlineData(TranslationProvider.OpenAiCompatible, "http://LOCALHOST/v1", true, false)]
+    [InlineData(TranslationProvider.OpenAiCompatible, "http://localhost./v1", true, false)]
+    [InlineData(TranslationProvider.OpenAiCompatible, "http://192.168.1.10/v1", true, true)]
+    [InlineData(TranslationProvider.OpenAiCompatible, "https://api.example.com/v1", true, true)]
+    public async Task Remote_endpoint_notice_reflects_consent_and_non_loopback_endpoint_policy(
         TranslationProvider provider,
         string baseUrl,
+        bool consentGiven,
         bool expectedNotice)
     {
         var catalog = new NavPageCatalog([new FakeNavPage("overview", 10)]);
@@ -193,6 +200,7 @@ public sealed class ShellViewModelTests
         {
             s.Translation.Provider = provider;
             s.Translation.Endpoint.BaseUrl = baseUrl;
+            s.Translation.ConsentGiven = consentGiven;
         });
 
         Assert.Equal(expectedNotice, vm.IsRemoteEndpointActive);
@@ -263,7 +271,32 @@ public sealed class ShellViewModelTests
     }
 
     [Fact]
-    public async Task Shell_hosted_service_initializes_settings_lazily_and_opens_window_on_activation()
+    public void Hundred_show_hide_switch_cycles_leave_only_active_page_alive_and_dispose_once()
+    {
+        var overview = new FakeNavPage("overview", 10);
+        var captions = new FakeNavPage("captions", 20, icon: "captions");
+        var localizer = new Localizer();
+        var controller = new FakeShellController();
+        var shell = new ShellViewModel(new NavPageCatalog([overview, captions]), localizer, controller, new FakeThemeApplier(), new InlineUiDispatcher());
+        var coordinator = new MainWindowCoordinator(shell, new InlineUiDispatcher(), () => new FakeMainWindowHost());
+
+        for (int i = 0; i < 100; i++)
+        {
+            coordinator.Show(i % 2 == 0 ? "overview" : "captions");
+            coordinator.Navigate(i % 2 == 0 ? "captions" : "overview");
+            coordinator.Hide();
+        }
+
+        coordinator.Show("overview");
+        int alive = overview.CreatedContents.Concat(captions.CreatedContents).Count(c => !c.IsDisposed);
+        Assert.Equal(1, alive);
+
+        coordinator.Dispose();
+        Assert.All(overview.CreatedContents.Concat(captions.CreatedContents), c => Assert.Equal(1, c.DisposeCount));
+    }
+
+    [Fact]
+    public async Task Shell_hosted_service_initializes_lazily_and_shuts_down_on_app_exit_hook()
     {
         var initial = new AppSettings();
         initial.Ui.Language = "en";
@@ -276,20 +309,23 @@ public sealed class ShellViewModelTests
         var controller = new FakeShellController(initial);
         var theme = new FakeThemeApplier();
         var appShell = new FakeAppShell();
+        var shutdownHook = new FakeAppShutdownHook();
         using var reducedMotion = new ReducedMotionService(new AlwaysAnimationsOn());
         using var vm = new ShellViewModel(catalog, localizer, controller, theme, new InlineUiDispatcher());
 
         int hostCreations = 0;
+        FakeMainWindowHost? createdHost = null;
         var coordinator = new MainWindowCoordinator(
             vm,
             new InlineUiDispatcher(),
             () =>
             {
                 hostCreations++;
-                return new FakeMainWindowHost();
+                createdHost = new FakeMainWindowHost();
+                return createdHost;
             });
 
-        var hosted = new ShellHostedService(controller, localizer, theme, reducedMotion, appShell, coordinator);
+        var hosted = new ShellHostedService(controller, localizer, theme, reducedMotion, appShell, coordinator, shutdownHook);
 
         await hosted.StartAsync(TestContext.Current.CancellationToken);
 
@@ -304,8 +340,38 @@ public sealed class ShellViewModelTests
         Assert.Equal(1, hostCreations);
         Assert.True(coordinator.IsOpen);
 
-        await hosted.StopAsync(TestContext.Current.CancellationToken);
+        // App exit hook fires on UI thread before dispatcher shuts down.
+        shutdownHook.RaiseExiting();
         Assert.False(coordinator.IsOpen);
+        Assert.True(createdHost!.IsClosed);
+        Assert.True(overview.CreatedContents[0].IsDisposed);
+
+        await hosted.StopAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(1, createdHost.ShutdownCloseCalls);
+    }
+
+    [Fact]
+    public void Coordinator_dispose_off_ui_thread_skips_wpf_calls_safely()
+    {
+        var overview = new FakeNavPage("overview", 10);
+        var catalog = new NavPageCatalog([overview]);
+        var localizer = new Localizer();
+        var controller = new FakeShellController();
+        var dispatcher = new ThreadAffineUiDispatcher();
+        var vm = new ShellViewModel(catalog, localizer, controller, new FakeThemeApplier(), dispatcher);
+
+        FakeMainWindowHost? host = null;
+        var coordinator = new MainWindowCoordinator(vm, dispatcher, () => host = new FakeMainWindowHost());
+        coordinator.Show("overview");
+        Assert.NotNull(host);
+
+        // Disposing from a distinct background thread (like host.StopAsync after WPF dispatcher exit) must not touch the window host off-thread.
+        var background = new Thread(coordinator.Dispose);
+        background.Start();
+        Assert.True(background.Join(TimeSpan.FromSeconds(5)));
+
+        Assert.Equal(0, host!.ShutdownCloseCalls);
+        Assert.False(overview.CreatedContents[0].IsDisposed);
     }
 
     private sealed class AlwaysAnimationsOn : ISystemAnimationSource

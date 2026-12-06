@@ -153,6 +153,9 @@
   <data name="Overview_LoadingDetail" xml:space="preserve">
     <value>Preparing the speech model in memory…</value>
   </data>
+  <data name="Overview_FixUnavailableHint" xml:space="preserve">
+    <value>Resolve this in Windows or check your setup once the settings page is available.</value>
+  </data>
   <data name="Mode_Dual" xml:space="preserve">
     <value>Dual (source + translation)</value>
   </data>

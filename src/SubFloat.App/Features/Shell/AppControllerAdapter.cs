@@ -5,14 +5,18 @@ using SubFloat.Core.Settings;
 namespace SubFloat.App.Features.Shell;
 
 /// <summary>
-/// Adapts <see cref="AppController"/> to <see cref="IShellController"/> and caches the last known
-/// <see cref="AppSettings"/> snapshot so pages react immediately to persisted edits with zero polling.
+/// Adapts <see cref="AppController"/> to <see cref="IShellController"/> and stamps every published
+/// <see cref="SettingsSnapshot"/> with a strictly increasing version so concurrent continuations
+/// cannot regress cached or bound settings.
 /// </summary>
 public sealed class AppControllerAdapter : IShellController, IDisposable
 {
     private readonly AppController _controller;
     private readonly Lock _settingsGate = new();
+    private readonly SemaphoreSlim _refreshGate = new(1, 1);
+
     private AppSettings _cachedSettings = new();
+    private long _settingsVersion;
     private bool _disposed;
 
     public AppControllerAdapter(AppController controller)
@@ -24,13 +28,24 @@ public sealed class AppControllerAdapter : IShellController, IDisposable
 
     public event Action<AppState>? StateChanged;
 
-    public event Action<AppSettings>? SettingsChanged;
+    public event Action<SettingsSnapshot>? SettingsChanged;
 
     public event Action<CaptionPresenter?>? PresenterChanged;
 
     public AppState State => _controller.State;
 
     public CaptionPresenter? Presenter => _controller.Presenter;
+
+    public long SettingsVersion
+    {
+        get
+        {
+            lock (_settingsGate)
+            {
+                return _settingsVersion;
+            }
+        }
+    }
 
     public AppSettings CurrentSettings
     {
@@ -53,8 +68,7 @@ public sealed class AppControllerAdapter : IShellController, IDisposable
     public async Task InitializeAsync()
     {
         await _controller.InitializeAsync().ConfigureAwait(false);
-        AppSettings latest = await _controller.GetSettingsAsync().ConfigureAwait(false);
-        UpdateCachedSettings(latest, notify: true);
+        await RefreshSettingsAndNotifyAsync().ConfigureAwait(false);
     }
 
     public Task StartAsync() => _controller.StartAsync();
@@ -118,21 +132,37 @@ public sealed class AppControllerAdapter : IShellController, IDisposable
             return;
         }
 
-        AppSettings latest = await _controller.GetSettingsAsync().ConfigureAwait(false);
-        UpdateCachedSettings(latest, notify: true);
+        // Serialize refresh+stamp so concurrent continuations always fetch and publish in monotonic order.
+        await _refreshGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            AppSettings latest = await _controller.GetSettingsAsync().ConfigureAwait(false);
+            UpdateCachedSettings(latest, notify: true);
+        }
+        finally
+        {
+            _refreshGate.Release();
+        }
     }
 
     private void UpdateCachedSettings(AppSettings latest, bool notify)
     {
-        AppSettings snapshot = Clone(latest);
+        // AppController.GetSettingsAsync already returns a fresh detached copy.
+        long version;
         lock (_settingsGate)
         {
-            _cachedSettings = snapshot;
+            _cachedSettings = latest;
+            version = ++_settingsVersion;
         }
 
-        if (notify && !_disposed)
+        if (notify && !_disposed && SettingsChanged is { } handlers)
         {
-            SettingsChanged?.Invoke(Clone(snapshot));
+            handlers.Invoke(new SettingsSnapshot(version, Clone(latest)));
         }
     }
 

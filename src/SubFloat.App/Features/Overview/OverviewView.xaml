@@ -32,13 +32,63 @@
       </Style.Triggers>
     </Style>
 
-    <Style x:Key="Overview.ModeButton" TargetType="Button" BasedOn="{StaticResource SubFloat.Button.Secondary}">
-      <Style.Triggers>
-        <DataTrigger Binding="{Binding IsSelected}" Value="True">
-          <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-          <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}" />
-        </DataTrigger>
-      </Style.Triggers>
+    <!-- Accessible RadioButton chip: native UIA SelectionItemPattern + check glyph (never colour alone). -->
+    <Style x:Key="Overview.ModeChip" TargetType="RadioButton">
+      <Setter Property="FontFamily" Value="{StaticResource Font.Chrome}" />
+      <Setter Property="FontSize" Value="{StaticResource Type.Size.Sm}" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Foreground}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Elevated}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+      <Setter Property="BorderThickness" Value="{StaticResource Border.Thickness.Hairline}" />
+      <Setter Property="Padding" Value="{StaticResource Padding.Button}" />
+      <Setter Property="MinHeight" Value="{StaticResource Space.32}" />
+      <Setter Property="MinWidth" Value="{StaticResource Layout.MinHitTarget}" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusVisual.Accent}" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="ChipBorder"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="{StaticResource Radius.Control}"
+                    Padding="{TemplateBinding Padding}"
+                    SnapsToDevicePixels="True">
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Path x:Name="CheckGlyph"
+                      Data="M3,8.5 L6.5,12 L13,4.5"
+                      Stroke="{DynamicResource Brush.Accent}"
+                      StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                      StrokeStartLineCap="Round"
+                      StrokeEndLineCap="Round"
+                      StrokeLineJoin="Round"
+                      Width="{StaticResource Layout.IconSize.Sm}"
+                      Height="{StaticResource Layout.IconSize.Sm}"
+                      Stretch="Uniform"
+                      Margin="{StaticResource Margin.Right.8}"
+                      Visibility="Collapsed" />
+                <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True" />
+              </StackPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="ChipBorder" Property="Background" Value="{DynamicResource Brush.Popover}" />
+                <Setter TargetName="ChipBorder" Property="BorderBrush" Value="{DynamicResource Brush.Input}" />
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="ChipBorder" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}" />
+                <Setter TargetName="CheckGlyph" Property="Visibility" Value="Visible" />
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="ChipBorder" Property="Opacity" Value="0.45" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
   </UserControl.Resources>
 
@@ -113,10 +163,17 @@
                          Style="{StaticResource Text.Muted}"
                          TextWrapping="Wrap"
                          Margin="{StaticResource Margin.Bottom.12}" />
+              <TextBlock Text="{Binding FixUnavailableHint}"
+                         Style="{StaticResource Text.CaptionMuted}"
+                         TextWrapping="Wrap"
+                         Margin="{StaticResource Margin.Bottom.8}"
+                         Visibility="{Binding ShowPrimaryFixUnavailableHint, Converter={StaticResource BoolToVisibility}}" />
               <WrapPanel Orientation="Horizontal">
-                <Button Content="{Binding FixButtonLabel}"
+                <Button x:Name="PrimaryFixButton"
+                        Content="{Binding FixButtonLabel}"
                         Style="{StaticResource SubFloat.Button.Secondary}"
                         Command="{Binding PrimaryFixCommand}"
+                        Visibility="{Binding CanExecutePrimaryFix, Converter={StaticResource BoolToVisibility}}"
                         Margin="{StaticResource Margin.Right.8}" />
                 <Button Content="{Binding CopyDiagnosticsLabel}"
                         Style="{StaticResource SubFloat.Button.Ghost}"
@@ -131,10 +188,12 @@
                   Margin="{StaticResource Margin.Top.12}"
                   Visibility="{Binding HasTranslationBadge, Converter={StaticResource BoolToVisibility}}">
             <DockPanel LastChildFill="True">
-              <Button DockPanel.Dock="Right"
+              <Button x:Name="TranslationFixButton"
+                      DockPanel.Dock="Right"
                       Content="{Binding TranslationBadgeFixLabel}"
                       Style="{StaticResource SubFloat.Button.Secondary}"
                       Command="{Binding TranslationFixCommand}"
+                      Visibility="{Binding CanExecuteTranslationFix, Converter={StaticResource BoolToVisibility}}"
                       VerticalAlignment="Center" />
               <StackPanel Margin="{StaticResource Margin.Right.12}">
                 <StackPanel Orientation="Horizontal" Margin="{StaticResource Margin.Bottom.4}">
@@ -152,6 +211,11 @@
                 <TextBlock Text="{Binding TranslationBadgeDetail}"
                            Style="{StaticResource Text.Muted}"
                            TextWrapping="Wrap" />
+                <TextBlock Text="{Binding FixUnavailableHint}"
+                           Style="{StaticResource Text.CaptionMuted}"
+                           TextWrapping="Wrap"
+                           Margin="{StaticResource Margin.Top.12}"
+                           Visibility="{Binding ShowTranslationFixUnavailableHint, Converter={StaticResource BoolToVisibility}}" />
               </StackPanel>
             </DockPanel>
           </Border>
@@ -209,11 +273,13 @@
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
               <DataTemplate DataType="{x:Type overview:ModeChoiceViewModel}">
-                <Button Content="{Binding Label}"
-                        Style="{StaticResource Overview.ModeButton}"
-                        Command="{Binding DataContext.SelectModeCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                        CommandParameter="{Binding Mode}"
-                        Margin="{StaticResource Margin.Right.8}" />
+                <RadioButton GroupName="OverviewModeGroup"
+                             Content="{Binding Label}"
+                             Style="{StaticResource Overview.ModeChip}"
+                             IsChecked="{Binding IsSelected, Mode=OneWay}"
+                             Command="{Binding DataContext.SelectModeCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                             CommandParameter="{Binding Mode}"
+                             Margin="{StaticResource Padding.4}" />
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>

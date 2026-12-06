@@ -1,4 +1,6 @@
+using System.ComponentModel;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Shell;
 
 namespace SubFloat.App.Features.Shell;
@@ -6,9 +8,11 @@ namespace SubFloat.App.Features.Shell;
 /// <summary>Main settings and overview window with a custom Fluent title bar and left navigation rail.</summary>
 public partial class MainWindow : Window
 {
+    private readonly ShellViewModel _viewModel;
+
     public MainWindow(ShellViewModel viewModel)
     {
-        ArgumentNullException.ThrowIfNull(viewModel);
+        _viewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
         DataContext = viewModel;
         InitializeComponent();
 
@@ -22,6 +26,8 @@ public partial class MainWindow : Window
         });
 
         StateChanged += OnWindowStateChanged;
+        _viewModel.PropertyChanged += OnViewModelPropertyChanged;
+        Closed += OnWindowClosed;
         UpdateMaximizeTooltip();
     }
 
@@ -35,14 +41,25 @@ public partial class MainWindow : Window
 
     private void OnWindowStateChanged(object? sender, EventArgs e) => UpdateMaximizeTooltip();
 
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(ShellViewModel.MaximizeTooltip) or nameof(ShellViewModel.RestoreTooltip))
+        {
+            UpdateMaximizeTooltip();
+        }
+    }
+
+    private void OnWindowClosed(object? sender, EventArgs e)
+    {
+        StateChanged -= OnWindowStateChanged;
+        _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+        Closed -= OnWindowClosed;
+    }
+
     private void UpdateMaximizeTooltip()
     {
-        if (DataContext is not ShellViewModel vm)
-        {
-            return;
-        }
-
-        string label = WindowState == WindowState.Maximized ? vm.RestoreTooltip : vm.MaximizeTooltip;
+        string label = WindowState == WindowState.Maximized ? _viewModel.RestoreTooltip : _viewModel.MaximizeTooltip;
         MaximizeRestoreButton.ToolTip = label;
+        AutomationProperties.SetName(MaximizeRestoreButton, label);
     }
 }

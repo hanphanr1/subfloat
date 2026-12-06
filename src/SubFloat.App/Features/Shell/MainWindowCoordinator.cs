@@ -5,13 +5,14 @@ namespace SubFloat.App.Features.Shell;
 /// <summary>
 /// Manages the lazy main window lifecycle: creates the window host on first <see cref="Show"/>,
 /// intercepts user close to hide to tray and release active page view models (RAM-light),
-/// and performs a real close on application shutdown.
+/// and performs a real UI-thread close on application exit without touching WPF objects off-thread.
 /// </summary>
 public sealed class MainWindowCoordinator : IMainWindowService, IDisposable
 {
     private readonly ShellViewModel _viewModel;
     private readonly IUiDispatcher _dispatcher;
     private readonly Func<IMainWindowHost> _createHost;
+    private readonly ShellNavigationRouter? _router;
 
     private IMainWindowHost? _host;
     private bool _isShuttingDown;
@@ -20,16 +21,25 @@ public sealed class MainWindowCoordinator : IMainWindowService, IDisposable
     public MainWindowCoordinator(
         ShellViewModel viewModel,
         IUiDispatcher dispatcher,
-        Func<IMainWindowHost> createHost)
+        Func<IMainWindowHost> createHost,
+        ShellNavigationRouter? router = null)
     {
         _viewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
         _createHost = createHost ?? throw new ArgumentNullException(nameof(createHost));
+        _router = router;
+        _router?.Attach(this);
     }
 
     public bool IsOpen => _host is { IsVisible: true };
 
     public string? ActivePageId => _viewModel.SelectedItem?.Id;
+
+    public bool CanNavigate(string pageId) =>
+        !_disposed && _viewModel.CanNavigate(pageId);
+
+    public bool CanNavigateForFix(AppFixAction fix) =>
+        !_disposed && _viewModel.CanNavigateForFix(fix);
 
     public void Show(string? pageId = null)
     {
@@ -53,7 +63,7 @@ public sealed class MainWindowCoordinator : IMainWindowService, IDisposable
 
     public bool Navigate(string pageId)
     {
-        if (_disposed || string.IsNullOrWhiteSpace(pageId))
+        if (_disposed || !_viewModel.CanNavigate(pageId))
         {
             return false;
         }
@@ -75,7 +85,7 @@ public sealed class MainWindowCoordinator : IMainWindowService, IDisposable
 
     public bool TryNavigateForFix(AppFixAction fix)
     {
-        if (_disposed)
+        if (_disposed || !_viewModel.CanNavigateForFix(fix))
         {
             return false;
         }
@@ -95,7 +105,7 @@ public sealed class MainWindowCoordinator : IMainWindowService, IDisposable
         return true;
     }
 
-    /// <summary>Closes the main window cleanly during app exit and disposes active page content.</summary>
+    /// <summary>Closes the main window cleanly during app exit and disposes active page content on the UI thread.</summary>
     public void Shutdown()
     {
         if (_isShuttingDown)
@@ -104,16 +114,15 @@ public sealed class MainWindowCoordinator : IMainWindowService, IDisposable
         }
 
         _isShuttingDown = true;
-        RunOnUiThread(() =>
+        if (_dispatcher.CheckAccess())
         {
-            _viewModel.ClearActiveContent();
-            if (_host is not null)
-            {
-                _host.ClosingRequested -= OnHostClosingRequested;
-                _host.CloseForShutdown();
-                _host = null;
-            }
-        });
+            ShutdownOnUiThread();
+            return;
+        }
+
+        // If called off-thread while the dispatcher is still alive, schedule UI teardown;
+        // if the dispatcher already stopped (e.g. post-Exit host stop), WPF has already torn down windows.
+        _dispatcher.InvokeAsync(ShutdownOnUiThread);
     }
 
     public void Dispose()
@@ -123,9 +132,29 @@ public sealed class MainWindowCoordinator : IMainWindowService, IDisposable
             return;
         }
 
-        Shutdown();
+        _router?.Detach(this);
+        if (_dispatcher.CheckAccess())
+        {
+            Shutdown();
+        }
+        else
+        {
+            _isShuttingDown = true;
+        }
+
         _disposed = true;
         _viewModel.Dispose();
+    }
+
+    private void ShutdownOnUiThread()
+    {
+        _viewModel.ClearActiveContent();
+        if (_host is not null)
+        {
+            _host.ClosingRequested -= OnHostClosingRequested;
+            _host.CloseForShutdown();
+            _host = null;
+        }
     }
 
     private void ShowOnUiThread(string? pageId)

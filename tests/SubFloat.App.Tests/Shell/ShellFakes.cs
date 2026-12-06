@@ -22,6 +22,83 @@ internal sealed class InlineUiDispatcher : IUiDispatcher
     }
 }
 
+/// <summary>
+/// Thread-affine UI dispatcher for tests: <see cref="CheckAccess"/> returns <see langword="true"/> only on the
+/// owning UI thread; off-thread calls are queued and pumped on the UI thread like a real WPF <c>Dispatcher</c>.
+/// </summary>
+internal sealed class ThreadAffineUiDispatcher : IUiDispatcher
+{
+    private readonly int _uiThreadId;
+    private readonly ConcurrentQueue<Action> _queue = new();
+
+    public ThreadAffineUiDispatcher(int? uiThreadId = null)
+    {
+        _uiThreadId = uiThreadId ?? Environment.CurrentManagedThreadId;
+    }
+
+    public int QueuedCount => _queue.Count;
+
+    public bool CheckAccess() => Environment.CurrentManagedThreadId == _uiThreadId;
+
+    public void InvokeAsync(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        _queue.Enqueue(action);
+    }
+
+    public int Pump(Action? afterEach = null)
+    {
+        if (!CheckAccess())
+        {
+            throw new InvalidOperationException("Pump must be called on the owning UI thread.");
+        }
+
+        int count = 0;
+        while (_queue.TryDequeue(out Action? action))
+        {
+            action();
+            afterEach?.Invoke();
+            count++;
+        }
+
+        return count;
+    }
+}
+
+/// <summary>Queues all dispatched work without thread affinity for async interleaving tests.</summary>
+internal sealed class QueuedUiDispatcher : IUiDispatcher
+{
+    private readonly ConcurrentQueue<Action> _queue = new();
+
+    public bool CheckAccess() => false;
+
+    public void InvokeAsync(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        _queue.Enqueue(action);
+    }
+
+    public int Pump(Action? afterEach = null)
+    {
+        int count = 0;
+        while (_queue.TryDequeue(out Action? action))
+        {
+            action();
+            afterEach?.Invoke();
+            count++;
+        }
+
+        return count;
+    }
+}
+
+internal sealed class FakeAppShutdownHook : IAppShutdownHook
+{
+    public event EventHandler? Exiting;
+
+    public void RaiseExiting() => Exiting?.Invoke(this, EventArgs.Empty);
+}
+
 internal sealed class FakeThemeApplier : IThemeApplier
 {
     public List<ThemePreference> AppliedPreferences { get; } = [];
@@ -64,6 +141,16 @@ internal sealed class FakeClipboardService : IClipboardService
 
 internal sealed class RecordingShellNavigator : IShellNavigator
 {
+    public HashSet<string> AvailablePages { get; } = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "overview",
+        "captions",
+        "audio",
+        "translation",
+        "models",
+        "history",
+    };
+
     public List<string> NavigatedPages { get; } = [];
 
     public List<AppFixAction> NavigatedFixes { get; } = [];
@@ -72,16 +159,24 @@ internal sealed class RecordingShellNavigator : IShellNavigator
 
     public bool FixNavigateResult { get; set; } = true;
 
+    public bool CanNavigate(string pageId) => AvailablePages.Contains(pageId);
+
+    public bool CanNavigateForFix(AppFixAction fix)
+    {
+        string? pageId = RemoteEndpointPolicy.PageIdForFix(fix);
+        return pageId is not null && AvailablePages.Contains(pageId);
+    }
+
     public bool Navigate(string pageId)
     {
         NavigatedPages.Add(pageId);
-        return NavigateResult;
+        return NavigateResult && AvailablePages.Contains(pageId);
     }
 
     public bool TryNavigateForFix(AppFixAction fix)
     {
         NavigatedFixes.Add(fix);
-        return FixNavigateResult;
+        return FixNavigateResult && CanNavigateForFix(fix);
     }
 }
 
@@ -96,7 +191,7 @@ internal sealed class FakeAppShell : IAppShell
     public void RequestExit(int exitCode = ShellExitCodes.Ok) => ExitRequests++;
 }
 
-internal sealed class DisposablePageContent(string id) : IDisposable
+internal sealed class DisposablePageContent(string id, Action? onDispose = null) : IDisposable
 {
     public string Id { get; } = id;
 
@@ -104,7 +199,11 @@ internal sealed class DisposablePageContent(string id) : IDisposable
 
     public bool IsDisposed => DisposeCount > 0;
 
-    public void Dispose() => DisposeCount++;
+    public void Dispose()
+    {
+        DisposeCount++;
+        onDispose?.Invoke();
+    }
 }
 
 internal sealed class FakeNavPage(
@@ -141,6 +240,7 @@ internal sealed class FakeShellController : IShellController
 {
     private AppSettings _settings = new();
     private AppState _state = new(0, AppStatus.Off, null, null, null, CaptionMode.Dual, OverlayVisible: true, OverlayLocked: true);
+    private long _settingsVersion;
 
     public FakeShellController(AppSettings? initialSettings = null, AppState? initialState = null)
     {
@@ -157,13 +257,15 @@ internal sealed class FakeShellController : IShellController
 
     public event Action<AppState>? StateChanged;
 
-    public event Action<AppSettings>? SettingsChanged;
+    public event Action<SettingsSnapshot>? SettingsChanged;
 
     public event Action<CaptionPresenter?>? PresenterChanged;
 
     public AppState State => _state;
 
     public AppSettings CurrentSettings => Clone(_settings);
+
+    public long SettingsVersion => _settingsVersion;
 
     public CaptionPresenter? Presenter { get; private set; }
 
@@ -188,6 +290,9 @@ internal sealed class FakeShellController : IShellController
         _state = state;
         StateChanged?.Invoke(state);
     }
+
+    public void PublishSettingsSnapshot(long version, AppSettings settings) =>
+        SettingsChanged?.Invoke(new SettingsSnapshot(version, Clone(settings)));
 
     public void PublishPresenter(CaptionPresenter? presenter)
     {
@@ -256,6 +361,7 @@ internal sealed class FakeShellController : IShellController
         SettingsValidator.Validate(next);
         _settings = next;
         UpdateSettingsCount++;
+        long version = ++_settingsVersion;
 
         if (_state.Mode != next.Captions.Mode || _state.OverlayLocked != next.Overlay.Locked)
         {
@@ -267,14 +373,14 @@ internal sealed class FakeShellController : IShellController
             });
         }
 
-        SettingsChanged?.Invoke(Clone(_settings));
+        SettingsChanged?.Invoke(new SettingsSnapshot(version, Clone(_settings)));
         return Task.CompletedTask;
     }
 
     public Task<bool> ExecuteFixAsync(AppFixAction fix)
     {
         ExecutedFixes.Enqueue(fix);
-        bool handled = FixHandler?.Invoke(fix) ?? fix is AppFixAction.Retry or AppFixAction.DownloadModel or AppFixAction.RedownloadModel or AppFixAction.RetryDownload or AppFixAction.UseSmallerModel;
+        bool handled = FixHandler?.Invoke(fix) ?? RemoteEndpointPolicy.IsControllerOwnedFix(fix);
         return Task.FromResult(handled);
     }
 

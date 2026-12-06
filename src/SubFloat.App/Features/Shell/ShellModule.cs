@@ -19,6 +19,7 @@ internal sealed class ShellModule : IFeatureModule
         ArgumentNullException.ThrowIfNull(context);
 
         services.TryAddSingleton<IUiDispatcher, WpfUiDispatcher>();
+        services.TryAddSingleton<IAppShutdownHook, WpfAppShutdownHook>();
         services.TryAddSingleton<IThemeApplier, WpfThemeApplier>();
         services.TryAddSingleton<IClipboardService, WpfClipboardService>();
         services.TryAddSingleton<IShellController>(sp => new AppControllerAdapter(sp.GetRequiredService<AppController>()));
@@ -31,13 +32,13 @@ internal sealed class ShellModule : IFeatureModule
             sp.GetRequiredService<IShellController>(),
             sp.GetRequiredService<IThemeApplier>(),
             sp.GetRequiredService<IUiDispatcher>(),
-            WpfContentDisposer.DisposeContent,
-            sp.GetRequiredService<ShellNavigationRouter>()));
+            WpfContentDisposer.DisposeContent));
 
         services.AddSingleton(sp => new MainWindowCoordinator(
             sp.GetRequiredService<ShellViewModel>(),
             sp.GetRequiredService<IUiDispatcher>(),
-            () => new WpfMainWindowHost(new MainWindow(sp.GetRequiredService<ShellViewModel>()))));
+            () => new WpfMainWindowHost(new MainWindow(sp.GetRequiredService<ShellViewModel>())),
+            sp.GetRequiredService<ShellNavigationRouter>()));
 
         services.AddSingleton<IMainWindowService>(sp => sp.GetRequiredService<MainWindowCoordinator>());
         services.AddSingleton<IHostedService, ShellHostedService>();

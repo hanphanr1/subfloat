@@ -6,7 +6,7 @@ using SubFloat.Core.Settings;
 
 namespace SubFloat.App.Features.Shell;
 
-/// <summary>WPF dispatcher adapter; falls back to inline execution when running headlessly (e.g. --self-test).</summary>
+/// <summary>WPF dispatcher adapter; falls back to inline execution when headless and drops callbacks after shutdown starts.</summary>
 public sealed class WpfUiDispatcher : IUiDispatcher
 {
     public bool CheckAccess()
@@ -19,7 +19,18 @@ public sealed class WpfUiDispatcher : IUiDispatcher
     {
         ArgumentNullException.ThrowIfNull(action);
         Application? app = Application.Current;
-        if (app is null || app.Dispatcher.CheckAccess())
+        if (app is null)
+        {
+            action();
+            return;
+        }
+
+        if (app.Dispatcher.HasShutdownStarted || app.Dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+
+        if (app.Dispatcher.CheckAccess())
         {
             action();
             return;
@@ -29,9 +40,47 @@ public sealed class WpfUiDispatcher : IUiDispatcher
     }
 }
 
+/// <summary>Raises <see cref="Exiting"/> on the WPF UI thread during <see cref="Application.Exit"/> before the dispatcher stops.</summary>
+public sealed class WpfAppShutdownHook : IAppShutdownHook, IDisposable
+{
+    private Application? _attachedApp;
+    private bool _disposed;
+
+    public WpfAppShutdownHook()
+    {
+        Application? app = Application.Current;
+        if (app is not null)
+        {
+            _attachedApp = app;
+            app.Exit += OnApplicationExit;
+        }
+    }
+
+    public event EventHandler? Exiting;
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        if (_attachedApp is not null)
+        {
+            _attachedApp.Exit -= OnApplicationExit;
+            _attachedApp = null;
+        }
+    }
+
+    private void OnApplicationExit(object? sender, ExitEventArgs e) =>
+        Exiting?.Invoke(this, EventArgs.Empty);
+}
+
 /// <summary>
 /// Applies Dark, Light, and High-Contrast dictionaries live to <see cref="Application.Resources"/> and
 /// reacts to Windows system theme / high-contrast changes with zero polling timers.
+/// Skips redundant dictionary reloads when the effective resolved theme is unchanged.
 /// </summary>
 public sealed class WpfThemeApplier : IThemeApplier, IDisposable
 {
@@ -39,6 +88,7 @@ public sealed class WpfThemeApplier : IThemeApplier, IDisposable
     private readonly Lock _gate = new();
     private ThemePreference _preference = ThemePreference.Dark;
     private ResolvedTheme _current = ResolvedTheme.Dark;
+    private bool _hasApplied;
     private bool _disposed;
 
     public WpfThemeApplier(IUiDispatcher dispatcher)
@@ -108,7 +158,15 @@ public sealed class WpfThemeApplier : IThemeApplier, IDisposable
             ? ThemeResolver.Resolve(preference, isSystemHighContrast: false, isSystemLight: false)
             : ThemeManager.ResolveCurrent(preference);
 
-        if (app is not null)
+        bool shouldApply;
+        lock (_gate)
+        {
+            // Skip redundant BAML dictionary reloads when unrelated WM_SETTINGCHANGE events fire.
+            shouldApply = !_hasApplied || _current != resolved;
+            _hasApplied = true;
+        }
+
+        if (shouldApply && app is not null)
         {
             ThemeManager.ApplyTo(app.Resources, resolved);
         }

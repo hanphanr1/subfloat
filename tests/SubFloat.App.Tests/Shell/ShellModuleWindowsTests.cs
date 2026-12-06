@@ -9,8 +9,8 @@ namespace SubFloat.App.Tests.Shell;
 
 /// <summary>
 /// Full DI container verification for LC-34 modules (<c>ShellModule</c>, <c>OverviewModule</c>,
-/// <c>CaptionSettingsModule</c>) alongside <c>ControllerModule</c>: zero circular dependencies,
-/// ordered navigation discovery, lazy zero-window startup, and clean shutdown.
+/// <c>CaptionSettingsModule</c>) alongside other feature modules (<c>ControllerModule</c>, <c>AboutFeatureModule</c>, etc.):
+/// zero circular dependencies, ordered navigation discovery, lazy zero-window startup, and clean shutdown.
 /// </summary>
 public sealed class ShellModuleWindowsTests : IDisposable
 {
@@ -20,7 +20,7 @@ public sealed class ShellModuleWindowsTests : IDisposable
     public void Dispose() => _temp.Dispose();
 
     [Fact]
-    public async Task App_host_discovers_overview_and_captions_in_order_without_creating_window()
+    public async Task App_host_discovers_overview_and_captions_in_order_and_sorts_all_pages_without_creating_window()
     {
         var context = new AppLaunchContext(
             CommandLineOptions.Default,
@@ -33,8 +33,25 @@ public sealed class ShellModuleWindowsTests : IDisposable
         NavPageCatalog catalog = host.Services.GetRequiredService<NavPageCatalog>();
         IMainWindowService mainWindow = host.Services.GetRequiredService<IMainWindowService>();
 
-        string[] pageIds = [.. catalog.Pages.Select(p => p.Id)];
-        Assert.Equal(["overview", "captions"], pageIds);
+        List<string> pageIds = [.. catalog.Pages.Select(p => p.Id)];
+        int overviewIndex = pageIds.IndexOf("overview");
+        int captionsIndex = pageIds.IndexOf("captions");
+
+        Assert.True(overviewIndex >= 0, "Expected 'overview' navigation page to be registered.");
+        Assert.True(captionsIndex >= 0, "Expected 'captions' navigation page to be registered.");
+        Assert.True(overviewIndex < captionsIndex, "Expected 'overview' (Order 10) before 'captions' (Order 20).");
+
+        // Verify the entire discovered catalog is strictly sorted by (Order, Id).
+        for (int i = 1; i < catalog.Pages.Count; i++)
+        {
+            INavPage prev = catalog.Pages[i - 1];
+            INavPage curr = catalog.Pages[i];
+            int orderCompare = prev.Order.CompareTo(curr.Order);
+            Assert.True(
+                orderCompare < 0 || (orderCompare == 0 && StringComparer.OrdinalIgnoreCase.Compare(prev.Id, curr.Id) < 0),
+                $"Navigation pages out of order: '{prev.Id}' ({prev.Order}) before '{curr.Id}' ({curr.Order}).");
+        }
+
         Assert.False(mainWindow.IsOpen);
 
         await host.StartAsync(TestContext.Current.CancellationToken).WaitAsync(Bound, TestContext.Current.CancellationToken);

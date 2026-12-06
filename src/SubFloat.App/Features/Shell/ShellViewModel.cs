@@ -1,6 +1,5 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
-using SubFloat.App.Design;
 using SubFloat.App.Features.Controller;
 using SubFloat.App.Hosting;
 using SubFloat.Core.Localization;
@@ -52,8 +51,8 @@ public sealed partial class LanguageOptionViewModel(string code, string label) :
 
 /// <summary>
 /// View model for the main window shell: ordered navigation discovery from <see cref="NavPageCatalog"/>,
-/// lazy page content creation with strict <see cref="IDisposable"/> cleanup on switch/hide/teardown,
-/// live theme and language switching, and monotonic <see cref="CultureChangedEventArgs.Version"/> handling.
+/// lazy page content creation on the UI thread with strict <see cref="IDisposable"/> cleanup on switch/hide/teardown,
+/// live theme and language switching, and monotonic version guards for culture and settings updates.
 /// </summary>
 public sealed partial class ShellViewModel : ObservableObject, IShellNavigator, IDisposable
 {
@@ -66,9 +65,10 @@ public sealed partial class ShellViewModel : ObservableObject, IShellNavigator, 
     private readonly IUiDispatcher _dispatcher;
     private readonly Action<object?> _disposeContent;
     private readonly ShellNavigationRouter? _router;
-    private readonly Lock _cultureGate = new();
+    private readonly Lock _versionGate = new();
 
     private long _appliedCultureVersion;
+    private long _appliedSettingsVersion;
     private bool _suppressSettingWrites;
     private bool _disposed;
 
@@ -110,6 +110,7 @@ public sealed partial class ShellViewModel : ObservableObject, IShellNavigator, 
         ];
 
         _hasPages = NavigationItems.Count > 0;
+        _appliedSettingsVersion = _controller.SettingsVersion;
         ApplySettingsSnapshot(_controller.CurrentSettings);
         RefreshLocalizedText();
 
@@ -127,7 +128,7 @@ public sealed partial class ShellViewModel : ObservableObject, IShellNavigator, 
     {
         get
         {
-            lock (_cultureGate)
+            lock (_versionGate)
             {
                 return _appliedCultureVersion;
             }
@@ -199,6 +200,18 @@ public sealed partial class ShellViewModel : ObservableObject, IShellNavigator, 
             return false;
         }
 
+        if (!_dispatcher.CheckAccess())
+        {
+            _dispatcher.InvokeAsync(() =>
+            {
+                if (!_disposed)
+                {
+                    EnsureActivePageLoaded();
+                }
+            });
+            return true;
+        }
+
         if (SelectedItem is not null && ActivePageContent is not null)
         {
             return true;
@@ -208,24 +221,46 @@ public sealed partial class ShellViewModel : ObservableObject, IShellNavigator, 
         return ActivateItem(target, forceRecreate: ActivePageContent is null);
     }
 
-    public bool Navigate(string pageId)
+    public bool CanNavigate(string pageId) =>
+        !_disposed && FindItem(pageId) is not null;
+
+    public bool CanNavigateForFix(AppFixAction fix)
     {
-        if (_disposed || string.IsNullOrWhiteSpace(pageId))
+        if (_disposed)
         {
             return false;
         }
 
-        NavPageItemViewModel? match = null;
-        foreach (NavPageItemViewModel item in NavigationItems)
+        string? targetPageId = RemoteEndpointPolicy.PageIdForFix(fix);
+        return targetPageId is not null && FindItem(targetPageId) is not null;
+    }
+
+    public bool Navigate(string pageId)
+    {
+        if (_disposed)
         {
-            if (string.Equals(item.Id, pageId, StringComparison.OrdinalIgnoreCase))
-            {
-                match = item;
-                break;
-            }
+            return false;
         }
 
-        return match is not null && ActivateItem(match, forceRecreate: ActivePageContent is null);
+        NavPageItemViewModel? match = FindItem(pageId);
+        if (match is null)
+        {
+            return false;
+        }
+
+        if (!_dispatcher.CheckAccess())
+        {
+            _dispatcher.InvokeAsync(() =>
+            {
+                if (!_disposed)
+                {
+                    ActivateItem(match, forceRecreate: ActivePageContent is null);
+                }
+            });
+            return true;
+        }
+
+        return ActivateItem(match, forceRecreate: ActivePageContent is null);
     }
 
     public bool TryNavigateForFix(AppFixAction fix)
@@ -240,6 +275,12 @@ public sealed partial class ShellViewModel : ObservableObject, IShellNavigator, 
         object? previous = ActivePageContent;
         if (previous is null)
         {
+            return;
+        }
+
+        if (!_dispatcher.CheckAccess())
+        {
+            // Never touch WPF visual elements off the UI thread (e.g. post-shutdown host dispose).
             return;
         }
 
@@ -302,7 +343,7 @@ public sealed partial class ShellViewModel : ObservableObject, IShellNavigator, 
             return;
         }
 
-        lock (_cultureGate)
+        lock (_versionGate)
         {
             if (e.Version <= _appliedCultureVersion)
             {
@@ -319,8 +360,7 @@ public sealed partial class ShellViewModel : ObservableObject, IShellNavigator, 
                 return;
             }
 
-            // Re-check version on the UI thread in case dispatches were reordered.
-            lock (_cultureGate)
+            lock (_versionGate)
             {
                 if (e.Version < _appliedCultureVersion)
                 {
@@ -393,6 +433,24 @@ public sealed partial class ShellViewModel : ObservableObject, IShellNavigator, 
         _ = SelectLanguageSafeAsync(value);
     }
 
+    private NavPageItemViewModel? FindItem(string? pageId)
+    {
+        if (string.IsNullOrWhiteSpace(pageId))
+        {
+            return null;
+        }
+
+        foreach (NavPageItemViewModel item in NavigationItems)
+        {
+            if (string.Equals(item.Id, pageId, StringComparison.OrdinalIgnoreCase))
+            {
+                return item;
+            }
+        }
+
+        return null;
+    }
+
     private async Task SelectThemeSafeAsync(ThemePreference preference)
     {
         try
@@ -455,19 +513,39 @@ public sealed partial class ShellViewModel : ObservableObject, IShellNavigator, 
     private void OnLocalizerCultureChanged(object? sender, CultureChangedEventArgs e) =>
         ApplyCultureChanged(e);
 
-    private void OnControllerSettingsChanged(AppSettings settings)
+    private void OnControllerSettingsChanged(SettingsSnapshot snapshot)
     {
         if (_disposed)
         {
             return;
         }
 
+        lock (_versionGate)
+        {
+            if (snapshot.Version <= _appliedSettingsVersion)
+            {
+                return;
+            }
+
+            _appliedSettingsVersion = snapshot.Version;
+        }
+
         _dispatcher.InvokeAsync(() =>
         {
-            if (!_disposed)
+            if (_disposed)
             {
-                ApplySettingsSnapshot(settings);
+                return;
             }
+
+            lock (_versionGate)
+            {
+                if (snapshot.Version < _appliedSettingsVersion)
+                {
+                    return;
+                }
+            }
+
+            ApplySettingsSnapshot(snapshot.Settings);
         });
     }
 

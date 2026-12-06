@@ -119,8 +119,8 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
         ToggleOverlayVisibleCommand = new AsyncRelayCommand(ToggleOverlayVisibleAsync);
         ToggleOverlayLockedCommand = new AsyncRelayCommand(ToggleOverlayLockedAsync);
         SelectModeCommand = new AsyncRelayCommand<CaptionMode>(SelectModeAsync);
-        PrimaryFixCommand = new AsyncRelayCommand(ExecutePrimaryFixAsync);
-        TranslationFixCommand = new AsyncRelayCommand(ExecuteTranslationFixAsync);
+        PrimaryFixCommand = new AsyncRelayCommand(ExecutePrimaryFixAsync, () => CanExecutePrimaryFix);
+        TranslationFixCommand = new AsyncRelayCommand(ExecuteTranslationFixAsync, () => CanExecuteTranslationFix);
         CopyDiagnosticsCommand = new RelayCommand(CopyDiagnostics);
 
         RefreshLocalizedLabels();
@@ -183,6 +183,15 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
     private string _fixButtonLabel = string.Empty;
 
     [ObservableProperty]
+    private bool _canExecutePrimaryFix;
+
+    [ObservableProperty]
+    private bool _showPrimaryFixUnavailableHint;
+
+    [ObservableProperty]
+    private string _fixUnavailableHint = string.Empty;
+
+    [ObservableProperty]
     private bool _hasTranslationBadge;
 
     [ObservableProperty]
@@ -193,6 +202,12 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     private string _translationBadgeFixLabel = string.Empty;
+
+    [ObservableProperty]
+    private bool _canExecuteTranslationFix;
+
+    [ObservableProperty]
+    private bool _showTranslationFixUnavailableHint;
 
     [ObservableProperty]
     private bool _isDownloading;
@@ -294,54 +309,75 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (Status == AppStatus.Paused)
+        try
         {
-            await _controller.ResumeAsync().ConfigureAwait(false);
+            if (Status == AppStatus.Paused)
+            {
+                await _controller.ResumeAsync();
+            }
+            else
+            {
+                await _controller.StartAsync();
+            }
         }
-        else
+        catch (ObjectDisposedException)
         {
-            await _controller.StartAsync().ConfigureAwait(false);
+            // Host is shutting down.
         }
     }
 
-    public Task PauseAsync() => _disposed ? Task.CompletedTask : _controller.PauseAsync();
+    public Task PauseAsync() => ExecuteControllerCommandAsync(_controller.PauseAsync);
 
-    public Task StopAsync() => _disposed ? Task.CompletedTask : _controller.StopAsync();
+    public Task StopAsync() => ExecuteControllerCommandAsync(_controller.StopAsync);
 
     public Task SelectModeAsync(CaptionMode mode) =>
-        _disposed ? Task.CompletedTask : _controller.SetModeAsync(mode);
+        ExecuteControllerCommandAsync(() => _controller.SetModeAsync(mode));
 
     public Task ToggleOverlayVisibleAsync() =>
-        _disposed ? Task.CompletedTask : _controller.SetOverlayVisibleAsync(!IsOverlayVisible);
+        ExecuteControllerCommandAsync(() => _controller.SetOverlayVisibleAsync(!IsOverlayVisible));
 
     public Task ToggleOverlayLockedAsync() =>
-        _disposed ? Task.CompletedTask : _controller.SetLockedAsync(!IsOverlayLocked);
+        ExecuteControllerCommandAsync(() => _controller.SetLockedAsync(!IsOverlayLocked));
 
     public async Task ExecutePrimaryFixAsync()
     {
-        if (_disposed || _latestState.Issue is not { } issue)
+        if (_disposed || _latestState.Issue is not { } issue || !CanExecutePrimaryFix)
         {
             return;
         }
 
-        bool handled = await _controller.ExecuteFixAsync(issue.Fix).ConfigureAwait(false);
-        if (!handled)
+        try
         {
-            _navigator.TryNavigateForFix(issue.Fix);
+            bool handled = await _controller.ExecuteFixAsync(issue.Fix);
+            if (!handled && !_disposed)
+            {
+                NavigateForFixOnUiThread(issue.Fix);
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            // Host is shutting down.
         }
     }
 
     public async Task ExecuteTranslationFixAsync()
     {
-        if (_disposed || _latestState.TranslationIssue is not { } issue)
+        if (_disposed || _latestState.TranslationIssue is not { } issue || !CanExecuteTranslationFix)
         {
             return;
         }
 
-        bool handled = await _controller.ExecuteFixAsync(issue.Fix).ConfigureAwait(false);
-        if (!handled)
+        try
         {
-            _navigator.TryNavigateForFix(issue.Fix);
+            bool handled = await _controller.ExecuteFixAsync(issue.Fix);
+            if (!handled && !_disposed)
+            {
+                NavigateForFixOnUiThread(issue.Fix);
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            // Host is shutting down.
         }
     }
 
@@ -414,7 +450,10 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
             }
 
             RefreshLocalizedLabels();
-            ApplyStateText(_latestState, StateCopy.Render(_latestState, _localizer));
+            if (_latestState.Download is { } download)
+            {
+                DownloadProgressText = FormatDownload(download);
+            }
         });
     }
 
@@ -431,6 +470,43 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
         _localizer.CultureChanged -= OnLocalizerCultureChanged;
         _latencySource.Changed -= OnLatencyChanged;
     }
+
+    private async Task ExecuteControllerCommandAsync(Func<Task> action)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            await action();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Host is shutting down.
+        }
+    }
+
+    private void NavigateForFixOnUiThread(AppFixAction fix)
+    {
+        if (_dispatcher.CheckAccess())
+        {
+            _navigator.TryNavigateForFix(fix);
+            return;
+        }
+
+        _dispatcher.InvokeAsync(() =>
+        {
+            if (!_disposed)
+            {
+                _navigator.TryNavigateForFix(fix);
+            }
+        });
+    }
+
+    private bool IsFixActionable(AppFixAction fix) =>
+        RemoteEndpointPolicy.IsControllerOwnedFix(fix) || _navigator.CanNavigateForFix(fix);
 
     private void OnControllerStateChanged(AppState state)
     {
@@ -516,6 +592,15 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
             DownloadProgressText = string.Empty;
         }
 
+        CanExecutePrimaryFix = state.Issue is { } issue && IsFixActionable(issue.Fix);
+        ShowPrimaryFixUnavailableHint = state.Issue is not null && !CanExecutePrimaryFix;
+
+        CanExecuteTranslationFix = state.TranslationIssue is { } badge && IsFixActionable(badge.Fix);
+        ShowTranslationFixUnavailableHint = state.TranslationIssue is not null && !CanExecuteTranslationFix;
+
+        PrimaryFixCommand.NotifyCanExecuteChanged();
+        TranslationFixCommand.NotifyCanExecuteChanged();
+
         CanStartOrResume = state.Status is AppStatus.Off or AppStatus.Paused or AppStatus.Error or AppStatus.SetupRequired;
         CanPause = state.Status is AppStatus.Listening or AppStatus.Silence or AppStatus.Slow;
         CanStop = state.Status is not AppStatus.Off;
@@ -582,6 +667,7 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
         LatencyP95Header = _localizer[ShellArea, "Overview_LatencyP95Header"];
         LatencyLastHeader = _localizer[ShellArea, "Overview_LatencyLastHeader"];
         LoadingDetailText = _localizer[ShellArea, "Overview_LoadingDetail"];
+        FixUnavailableHint = _localizer[ShellArea, "Overview_FixUnavailableHint"];
         PauseLabel = _localizer[ShellArea, "Overview_ActionPause"];
         StopLabel = _localizer[ShellArea, "Overview_ActionStop"];
 
