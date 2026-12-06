@@ -8,8 +8,9 @@ namespace SubFloat.App.Features.Hotkeys;
 /// <summary>
 /// Win32 global hotkey backend hosted on a hidden message-only <see cref="HwndSource"/> (<c>HWND_MESSAGE</c>).
 /// Lazy: creates no window until the first <see cref="TryRegister"/> call, so DI validation and <c>--self-test</c>
-/// stay completely window-free. UI-thread affine: marshals cross-thread calls onto the WPF UI <see cref="Dispatcher"/>
-/// and refuses to create a dead window on a thread-pool/MTA thread without a message pump.
+/// stay completely window-free. UI-thread affine: <see cref="InvokeOnOwner{T}"/> marshals cross-thread mutations onto
+/// the WPF UI <see cref="Dispatcher"/> BEFORE any service lock is taken, and refuses to create a dead window on a
+/// thread-pool/MTA thread without a message pump.
 /// </summary>
 public sealed class Win32HotkeyBackend : IHotkeyBackend
 {
@@ -39,6 +40,29 @@ public sealed class Win32HotkeyBackend : IHotkeyBackend
                 return source is not null && !disposed;
             }
         }
+    }
+
+    public T InvokeOnOwner<T>(Func<T> work)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+
+        Dispatcher? dispatcher = ResolveTargetDispatcher();
+        if (dispatcher is not null
+            && !dispatcher.CheckAccess()
+            && !dispatcher.HasShutdownStarted
+            && !dispatcher.HasShutdownFinished)
+        {
+            try
+            {
+                return dispatcher.Invoke(work);
+            }
+            catch (TaskCanceledException)
+            {
+                // Dispatcher shut down concurrently; fall through directly.
+            }
+        }
+
+        return work();
     }
 
     public bool TryRegister(int id, uint modifiers, uint virtualKey, out int errorCode)

@@ -131,6 +131,76 @@ public sealed class GlobalHotkeyServiceTests
     }
 
     [Fact]
+    public void Rebind_to_duplicate_gesture_keeps_previous_working_binding()
+    {
+        using var backend = new FakeHotkeyBackend();
+        using var service = new GlobalHotkeyService(backend);
+        service.ApplySettings(new HotkeySettings());
+
+        HotkeyRegistrationSnapshot snap = service.Rebind(HotkeyAction.ToggleLock, HotkeyDefaults.ShowHideCaptions);
+        HotkeyRegistrationEntry entry = snap.GetEntry(HotkeyAction.ToggleLock);
+
+        Assert.Equal(HotkeyRegistrationStatus.ConflictDuplicate, entry.Status);
+        Assert.Equal(HotkeyAction.ShowHideCaptions, entry.ConflictingAction);
+        Assert.Equal(HotkeyFixAction.ChangeHotkey, entry.Fix);
+        Assert.Equal(HotkeyDefaults.ToggleLock, entry.RestoredGesture);
+        Assert.True(entry.IsRegistered);
+        Assert.Equal(4, backend.ActiveCount);
+
+        // Previous shortcut still works until the user chooses a non-duplicate binding.
+        List<HotkeyAction> fired = [];
+        service.ActionTriggered += fired.Add;
+        backend.SimulateGesturePress(HotkeyDefaults.ToggleLock);
+        Assert.Equal([HotkeyAction.ToggleLock], fired);
+    }
+
+    [Fact]
+    public void Backend_exception_maps_to_registration_failed_and_keeps_snapshot_consistent_with_os()
+    {
+        using var backend = new FakeHotkeyBackend();
+        using var service = new GlobalHotkeyService(backend);
+        service.ApplySettings(new HotkeySettings());
+
+        backend.ThrowOnRegister = true;
+        Exception? ex = Record.Exception(() => service.ApplySettings(new HotkeySettings { ShowHideCaptions = "Ctrl+Shift+F8" }));
+
+        Assert.Null(ex);
+        HotkeyRegistrationEntry failed = service.Snapshot.GetEntry(HotkeyAction.ShowHideCaptions);
+        Assert.Equal(HotkeyRegistrationStatus.RegistrationFailed, failed.Status);
+        Assert.Equal(HotkeyFixAction.ChangeHotkey, failed.Fix);
+        Assert.False(failed.IsRegistered);
+
+        int snapRegistered = service.Snapshot.Entries.Count(e => e.IsRegistered);
+        Assert.Equal(3, snapRegistered);
+        Assert.Equal(snapRegistered, backend.ActiveCount);
+    }
+
+    [Fact]
+    public async Task Ui_thread_mutation_racing_background_mutation_does_not_deadlock()
+    {
+        using var backend = new UiAffineBackend();
+        using var service = new GlobalHotkeyService(backend);
+        backend.RunOnUi(() => service.ApplySettings(new HotkeySettings()));
+        backend.EnteredOffThreadMarshal.Reset();
+
+        var uiDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        backend.Post(() =>
+        {
+            // Simulate Application.Exit running UnregisterAll on the UI thread while a background Rebind marshals in.
+            backend.EnteredOffThreadMarshal.Wait(TimeSpan.FromSeconds(5));
+            service.UnregisterAll();
+            uiDone.SetResult();
+        });
+
+        Task bg = Task.Run(
+            () => service.Rebind(HotkeyAction.CycleMode, HotkeyGesture.Parse("Ctrl+Shift+F7")),
+            TestContext.Current.CancellationToken);
+
+        await Task.WhenAll(bg, uiDone.Task).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal(service.Snapshot.Entries.Count(e => e.IsRegistered), backend.ActiveCount);
+    }
+
+    [Fact]
     public void Taken_combination_reports_conflict_state_with_change_hotkey_fix_and_localized_copy()
     {
         using var backend = new FakeHotkeyBackend();
@@ -485,6 +555,8 @@ public sealed class GlobalHotkeyServiceTests
 
         public int UnregisterCallCount => Volatile.Read(ref unregisterCallCount);
 
+        public bool ThrowOnRegister { get; set; }
+
         public bool Disposed { get; private set; }
 
         public void BlockGesture(HotkeyGesture gesture, int win32ErrorCode)
@@ -504,6 +576,11 @@ public sealed class GlobalHotkeyServiceTests
         public bool TryRegister(int id, uint modifiers, uint virtualKey, out int errorCode)
         {
             Interlocked.Increment(ref registerCallCount);
+            if (ThrowOnRegister)
+            {
+                throw new InvalidOperationException("Simulated backend failure.");
+            }
+
             if (blocked.TryGetValue((modifiers, virtualKey), out int err))
             {
                 errorCode = err;
@@ -627,6 +704,103 @@ public sealed class GlobalHotkeyServiceTests
             }
 
             return ThrowOnCommand ? Task.FromException(new InvalidOperationException("simulated failure")) : Task.CompletedTask;
+        }
+    }
+
+    private sealed class UiAffineBackend : IHotkeyBackend
+    {
+        private readonly BlockingCollection<Action> queue = [];
+        private readonly Thread ui;
+        private readonly ConcurrentDictionary<int, bool> active = new();
+
+        public UiAffineBackend()
+        {
+            ui = new Thread(() =>
+            {
+                foreach (Action work in queue.GetConsumingEnumerable())
+                {
+                    work();
+                }
+            })
+            {
+                IsBackground = true,
+            };
+            ui.Start();
+        }
+
+        public event Action<int>? HotkeyPressed
+        {
+            add { }
+            remove { }
+        }
+
+        public ManualResetEventSlim EnteredOffThreadMarshal { get; } = new(false);
+
+        public int ActiveCount => active.Count;
+
+        public void Post(Action action) => queue.Add(action);
+
+        public void RunOnUi(Action action)
+        {
+            using var done = new ManualResetEventSlim(false);
+            queue.Add(() =>
+            {
+                action();
+                done.Set();
+            });
+            Assert.True(done.Wait(TimeSpan.FromSeconds(5)));
+        }
+
+        public T InvokeOnOwner<T>(Func<T> work)
+        {
+            if (Thread.CurrentThread == ui)
+            {
+                return work();
+            }
+
+            EnteredOffThreadMarshal.Set();
+            T result = default!;
+            Exception? error = null;
+            using var done = new ManualResetEventSlim(false);
+            queue.Add(() =>
+            {
+                try
+                {
+                    result = work();
+                }
+                catch (Exception ex)
+                {
+                    error = ex;
+                }
+                finally
+                {
+                    done.Set();
+                }
+            });
+
+            Assert.True(done.Wait(TimeSpan.FromSeconds(5)));
+            if (error is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
+            }
+
+            return result;
+        }
+
+        public bool TryRegister(int id, uint modifiers, uint virtualKey, out int errorCode)
+        {
+            errorCode = 0;
+            return InvokeOnOwner(() => active.TryAdd(id, true));
+        }
+
+        public bool Unregister(int id) => InvokeOnOwner(() => active.TryRemove(id, out _));
+
+        public void Dispose()
+        {
+            queue.CompleteAdding();
+            ui.Join(TimeSpan.FromSeconds(5));
+            queue.Dispose();
+            EnteredOffThreadMarshal.Dispose();
         }
     }
 

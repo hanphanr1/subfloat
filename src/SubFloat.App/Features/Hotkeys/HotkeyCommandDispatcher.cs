@@ -40,6 +40,8 @@ public sealed class AppControllerHotkeyTarget(AppController controller) : IHotke
 /// bounded <see cref="Channel{T}"/> (capacity <see cref="QueueCapacity"/>, drop-oldest) read on a background worker.
 /// Never executes target code on the Win32 <c>WM_HOTKEY</c> thread, never holds a lock across target calls, and
 /// observes each command task independently so a hung command cannot head-of-line block unrelated hotkeys.
+/// Concurrent dispatch relies on the target serialising its own state mutations (as <see cref="AppController"/>'s
+/// internal command queue does).
 /// </summary>
 public sealed class HotkeyCommandDispatcher : IDisposable
 {

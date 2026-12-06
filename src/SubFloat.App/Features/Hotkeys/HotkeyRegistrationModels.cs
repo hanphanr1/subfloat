@@ -35,7 +35,7 @@ public enum HotkeyFixAction
 
 /// <summary>
 /// Registration result for a single <see cref="HotkeyAction"/>.
-/// When <see cref="IGlobalHotkeyService.Rebind"/> fails because the requested gesture is taken,
+/// When <see cref="IGlobalHotkeyService.Rebind"/> fails (taken, duplicate, invalid, or backend error),
 /// <see cref="RestoredGesture"/> holds the previous working binding that was kept active in the OS.
 /// </summary>
 public sealed record HotkeyRegistrationEntry(
@@ -49,7 +49,8 @@ public sealed record HotkeyRegistrationEntry(
     int Win32ErrorCode = 0,
     HotkeyGesture? RestoredGesture = null)
 {
-    public bool IsRegistered => Status == HotkeyRegistrationStatus.Registered;
+    /// <summary>True when this action currently has an active OS hotkey registration (either requested or restored).</summary>
+    public bool IsRegistered => Status == HotkeyRegistrationStatus.Registered || RestoredGesture is { IsEmpty: false };
 
     public bool HasConflict => Status is HotkeyRegistrationStatus.ConflictTaken
         or HotkeyRegistrationStatus.ConflictDuplicate

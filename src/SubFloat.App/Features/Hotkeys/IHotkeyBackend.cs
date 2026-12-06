@@ -25,6 +25,13 @@ public interface IHotkeyBackend : IDisposable
     /// <summary>Raised when <c>WM_HOTKEY</c> arrives for a registered id.</summary>
     event Action<int>? HotkeyPressed;
 
+    /// <summary>
+    /// Executes <paramref name="work"/> on the backend's owner thread (e.g. the WPF UI <c>Dispatcher</c>) when
+    /// required, BEFORE <see cref="GlobalHotkeyService"/> acquires its mutation lock, so concurrent UI-thread and
+    /// background-thread mutations serialize through the owner queue without deadlocking.
+    /// </summary>
+    T InvokeOnOwner<T>(Func<T> work) => work();
+
     /// <summary>Registers a global hotkey. Returns <see langword="false"/> with a Win32 error code on failure.</summary>
     bool TryRegister(int id, uint modifiers, uint virtualKey, out int errorCode);
 
