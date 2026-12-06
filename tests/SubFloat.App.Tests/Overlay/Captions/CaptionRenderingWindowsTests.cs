@@ -46,6 +46,7 @@ public sealed class CaptionRenderingWindowsTests
                 new CaptionPresenterOptions { Mode = mode, CellsPerLine = view.ComputeCellsPerLine() }, clock);
             view.ViewModel.AttachPresenter();
             Apply(view, presenter.CurrentSnapshot);
+            Pump(); // the first snapshot sets the mode: measure the window after that layout pass
             Size before = new(window.ActualWidth, window.ActualHeight);
             Assert.True(before.Height > 0);
 
