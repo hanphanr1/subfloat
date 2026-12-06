@@ -387,6 +387,23 @@ public sealed class FileSecretStoreTests
         Assert.Empty(Directory.GetFiles(dir.Path));
     }
 
+    [Fact]
+    public void Write_uses_a_fresh_temp_name_and_never_opens_a_file_already_at_the_old_fixed_temp_path()
+    {
+        using var dir = new TestTempDirectory();
+        string file = dir.Combine("secrets.dat");
+        string squatter = file + ".tmp";
+        File.WriteAllBytes(squatter, [9, 9, 9]);
+        var store = new FileSecretStore(file, new ReversibleTestProtector());
+
+        store.Set(SecretNames.TranslationApiKey, new Secret(SampleKey));
+
+        Assert.Equal([9, 9, 9], File.ReadAllBytes(squatter));
+        Assert.Equal(new[] { file, squatter }.Order(StringComparer.Ordinal), Directory.GetFiles(dir.Path).Order(StringComparer.Ordinal));
+        Assert.True(new FileSecretStore(file, new ReversibleTestProtector()).TryGet(SecretNames.TranslationApiKey, out Secret? read));
+        Assert.Equal(SampleKey, read!.Reveal());
+    }
+
     private static string LongName(int index) => $"n{index:D2}.".PadRight(FileSecretStore.MaxNameChars, '\u540d');
 
     private static byte[] Payload(params (string Name, string Value)[] entries)
