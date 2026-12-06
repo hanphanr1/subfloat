@@ -1,0 +1,210 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="Nav_Title" xml:space="preserve">
+    <value>History</value>
+  </data>
+  <data name="Page_Heading" xml:space="preserve">
+    <value>History</value>
+  </data>
+  <data name="Page_Description" xml:space="preserve">
+    <value>Review, search, and export captions saved on this PC.</value>
+  </data>
+  <data name="Toggle_SaveHistory" xml:space="preserve">
+    <value>Save history</value>
+  </data>
+  <data name="Retention_Label" xml:space="preserve">
+    <value>Keep for</value>
+  </data>
+  <data name="Retention_Days" xml:space="preserve">
+    <value>{0} days</value>
+  </data>
+  <data name="Retention_OneDay" xml:space="preserve">
+    <value>1 day</value>
+  </data>
+  <data name="Action_Refresh" xml:space="preserve">
+    <value>Refresh</value>
+  </data>
+  <data name="Action_DeleteAll" xml:space="preserve">
+    <value>Delete all</value>
+  </data>
+  <data name="Action_Export" xml:space="preserve">
+    <value>Export…</value>
+  </data>
+  <data name="Action_DeleteSession" xml:space="preserve">
+    <value>Delete session</value>
+  </data>
+  <data name="Action_EnableHistory" xml:space="preserve">
+    <value>Turn on history</value>
+  </data>
+  <data name="Action_OpenOverview" xml:space="preserve">
+    <value>Open Overview</value>
+  </data>
+  <data name="Action_ClearSearch" xml:space="preserve">
+    <value>Clear search</value>
+  </data>
+  <data name="Action_Dismiss" xml:space="preserve">
+    <value>Dismiss</value>
+  </data>
+  <data name="Sessions_Heading" xml:space="preserve">
+    <value>Sessions</value>
+  </data>
+  <data name="Sessions_Count" xml:space="preserve">
+    <value>{0} sessions</value>
+  </data>
+  <data name="Sessions_CountSingle" xml:space="preserve">
+    <value>1 session</value>
+  </data>
+  <data name="Session_Untitled" xml:space="preserve">
+    <value>Caption session</value>
+  </data>
+  <data name="Entries_Count" xml:space="preserve">
+    <value>{0} lines</value>
+  </data>
+  <data name="Entries_CountSingle" xml:space="preserve">
+    <value>1 line</value>
+  </data>
+  <data name="Entries_FilteredCount" xml:space="preserve">
+    <value>{0} of {1} lines</value>
+  </data>
+  <data name="Entries_TruncatedNotice" xml:space="preserve">
+    <value>Showing the first {0} lines. Search and export still cover the whole session.</value>
+  </data>
+  <data name="Entries_Empty" xml:space="preserve">
+    <value>This session has no recorded caption lines yet.</value>
+  </data>
+  <data name="Entries_NoMatches" xml:space="preserve">
+    <value>No lines match "{0}".</value>
+  </data>
+  <data name="Entries_Loading" xml:space="preserve">
+    <value>Loading session…</value>
+  </data>
+  <data name="LanguagePair_Format" xml:space="preserve">
+    <value>{0} to {1}</value>
+  </data>
+  <data name="Search_Label" xml:space="preserve">
+    <value>Search transcript</value>
+  </data>
+  <data name="Search_Placeholder" xml:space="preserve">
+    <value>Search spoken or translated lines…</value>
+  </data>
+  <data name="Empty_Title" xml:space="preserve">
+    <value>No saved sessions yet</value>
+  </data>
+  <data name="Empty_Description" xml:space="preserve">
+    <value>Recorded captions are saved locally on this PC as you listen. Open Overview to start captions and create your first session.</value>
+  </data>
+  <data name="HistoryOff_Title" xml:space="preserve">
+    <value>History is turned off</value>
+  </data>
+  <data name="HistoryOff_Description" xml:space="preserve">
+    <value>New captions are not saved to this PC while history is off. Turn history on anytime to keep transcripts locally.</value>
+  </data>
+  <data name="HistoryOff_Banner" xml:space="preserve">
+    <value>History is turned off. New captions are not saved, but you can still review, export, or delete earlier sessions below.</value>
+  </data>
+  <data name="Export_Title" xml:space="preserve">
+    <value>Export session</value>
+  </data>
+  <data name="Export_Description" xml:space="preserve">
+    <value>Choose a file format and which text tracks to include.</value>
+  </data>
+  <data name="Export_FormatLabel" xml:space="preserve">
+    <value>Format</value>
+  </data>
+  <data name="Export_FormatSrt" xml:space="preserve">
+    <value>SubRip (.srt)</value>
+  </data>
+  <data name="Export_FormatVtt" xml:space="preserve">
+    <value>WebVTT (.vtt)</value>
+  </data>
+  <data name="Export_FormatTxt" xml:space="preserve">
+    <value>Plain text (.txt)</value>
+  </data>
+  <data name="Export_ContentLabel" xml:space="preserve">
+    <value>Content</value>
+  </data>
+  <data name="Export_ContentBilingual" xml:space="preserve">
+    <value>Bilingual (source and translation)</value>
+  </data>
+  <data name="Export_ContentTranslation" xml:space="preserve">
+    <value>Translation only</value>
+  </data>
+  <data name="Export_ContentSource" xml:space="preserve">
+    <value>Original text only</value>
+  </data>
+  <data name="Export_FileNameLabel" xml:space="preserve">
+    <value>Suggested file name</value>
+  </data>
+  <data name="Export_Confirm" xml:space="preserve">
+    <value>Choose file and export</value>
+  </data>
+  <data name="Export_Cancel" xml:space="preserve">
+    <value>Cancel</value>
+  </data>
+  <data name="Export_Exporting" xml:space="preserve">
+    <value>Exporting…</value>
+  </data>
+  <data name="Export_Success" xml:space="preserve">
+    <value>Exported to {0}.</value>
+  </data>
+  <data name="Export_Failed" xml:space="preserve">
+    <value>Could not export this session. Check that the folder is writable and try again.</value>
+  </data>
+  <data name="Export_SessionMissing" xml:space="preserve">
+    <value>This session is no longer available on disk.</value>
+  </data>
+  <data name="ConfirmDeleteSession_Title" xml:space="preserve">
+    <value>Delete this session?</value>
+  </data>
+  <data name="ConfirmDeleteSession_Body" xml:space="preserve">
+    <value>"{0}" will be permanently removed from this PC. This cannot be undone.</value>
+  </data>
+  <data name="ConfirmDeleteSession_Confirm" xml:space="preserve">
+    <value>Delete session</value>
+  </data>
+  <data name="ConfirmDeleteAll_Title" xml:space="preserve">
+    <value>Delete all saved history?</value>
+  </data>
+  <data name="ConfirmDeleteAll_Body" xml:space="preserve">
+    <value>All {0} saved sessions will be permanently removed from this PC. This cannot be undone.</value>
+  </data>
+  <data name="ConfirmDeleteAll_Confirm" xml:space="preserve">
+    <value>Delete all</value>
+  </data>
+  <data name="Confirm_Cancel" xml:space="preserve">
+    <value>Keep history</value>
+  </data>
+  <data name="Error_LoadSessions" xml:space="preserve">
+    <value>Could not read the history folder. Check disk permissions and try refreshing.</value>
+  </data>
+  <data name="Error_LoadEntries" xml:space="preserve">
+    <value>Could not read this session file. It may be unavailable or locked.</value>
+  </data>
+  <data name="Error_DeleteSession" xml:space="preserve">
+    <value>Could not delete this session file. Close any app using it and try again.</value>
+  </data>
+  <data name="Error_DeleteAllPartial" xml:space="preserve">
+    <value>Deleted {0} sessions, but {1} files could not be removed.</value>
+  </data>
+  <data name="Error_SaveSettings" xml:space="preserve">
+    <value>Could not save your history preference. Try again.</value>
+  </data>
+  <data name="Feedback_SessionDeleted" xml:space="preserve">
+    <value>Session deleted.</value>
+  </data>
+  <data name="Feedback_AllDeleted" xml:space="preserve">
+    <value>All saved history was deleted.</value>
+  </data>
+</root>

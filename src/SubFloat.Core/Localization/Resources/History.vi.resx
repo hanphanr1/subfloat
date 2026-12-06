@@ -1,0 +1,210 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="Nav_Title" xml:space="preserve">
+    <value>Lịch sử</value>
+  </data>
+  <data name="Page_Heading" xml:space="preserve">
+    <value>Lịch sử</value>
+  </data>
+  <data name="Page_Description" xml:space="preserve">
+    <value>Xem lại, tìm kiếm và xuất phụ đề đã lưu trên máy này.</value>
+  </data>
+  <data name="Toggle_SaveHistory" xml:space="preserve">
+    <value>Lưu lịch sử</value>
+  </data>
+  <data name="Retention_Label" xml:space="preserve">
+    <value>Giữ trong</value>
+  </data>
+  <data name="Retention_Days" xml:space="preserve">
+    <value>{0} ngày</value>
+  </data>
+  <data name="Retention_OneDay" xml:space="preserve">
+    <value>1 ngày</value>
+  </data>
+  <data name="Action_Refresh" xml:space="preserve">
+    <value>Làm mới</value>
+  </data>
+  <data name="Action_DeleteAll" xml:space="preserve">
+    <value>Xóa tất cả</value>
+  </data>
+  <data name="Action_Export" xml:space="preserve">
+    <value>Xuất…</value>
+  </data>
+  <data name="Action_DeleteSession" xml:space="preserve">
+    <value>Xóa phiên</value>
+  </data>
+  <data name="Action_EnableHistory" xml:space="preserve">
+    <value>Bật lịch sử</value>
+  </data>
+  <data name="Action_OpenOverview" xml:space="preserve">
+    <value>Mở Tổng quan</value>
+  </data>
+  <data name="Action_ClearSearch" xml:space="preserve">
+    <value>Xóa tìm kiếm</value>
+  </data>
+  <data name="Action_Dismiss" xml:space="preserve">
+    <value>Đóng thông báo</value>
+  </data>
+  <data name="Sessions_Heading" xml:space="preserve">
+    <value>Các phiên</value>
+  </data>
+  <data name="Sessions_Count" xml:space="preserve">
+    <value>{0} phiên</value>
+  </data>
+  <data name="Sessions_CountSingle" xml:space="preserve">
+    <value>1 phiên</value>
+  </data>
+  <data name="Session_Untitled" xml:space="preserve">
+    <value>Phiên phụ đề</value>
+  </data>
+  <data name="Entries_Count" xml:space="preserve">
+    <value>{0} dòng</value>
+  </data>
+  <data name="Entries_CountSingle" xml:space="preserve">
+    <value>1 dòng</value>
+  </data>
+  <data name="Entries_FilteredCount" xml:space="preserve">
+    <value>{0} / {1} dòng</value>
+  </data>
+  <data name="Entries_TruncatedNotice" xml:space="preserve">
+    <value>Đang hiển thị {0} dòng đầu tiên. Tìm kiếm và xuất tệp vẫn áp dụng cho toàn bộ phiên.</value>
+  </data>
+  <data name="Entries_Empty" xml:space="preserve">
+    <value>Phiên này chưa có dòng phụ đề nào được lưu.</value>
+  </data>
+  <data name="Entries_NoMatches" xml:space="preserve">
+    <value>Không có dòng nào khớp với "{0}".</value>
+  </data>
+  <data name="Entries_Loading" xml:space="preserve">
+    <value>Đang tải phiên…</value>
+  </data>
+  <data name="LanguagePair_Format" xml:space="preserve">
+    <value>{0} sang {1}</value>
+  </data>
+  <data name="Search_Label" xml:space="preserve">
+    <value>Tìm trong bản chép</value>
+  </data>
+  <data name="Search_Placeholder" xml:space="preserve">
+    <value>Tìm lời nói hoặc bản dịch…</value>
+  </data>
+  <data name="Empty_Title" xml:space="preserve">
+    <value>Chưa có phiên nào được lưu</value>
+  </data>
+  <data name="Empty_Description" xml:space="preserve">
+    <value>Phụ đề sẽ được lưu cục bộ trên máy này khi bạn bắt đầu nghe. Mở Tổng quan để bật phụ đề và tạo phiên đầu tiên.</value>
+  </data>
+  <data name="HistoryOff_Title" xml:space="preserve">
+    <value>Lịch sử đang tắt</value>
+  </data>
+  <data name="HistoryOff_Description" xml:space="preserve">
+    <value>Phụ đề mới sẽ không được lưu vào máy khi lịch sử đang tắt. Bạn có thể bật lại bất cứ lúc nào để lưu bản chép cục bộ.</value>
+  </data>
+  <data name="HistoryOff_Banner" xml:space="preserve">
+    <value>Lịch sử đang tắt. Phụ đề mới sẽ không được lưu, nhưng bạn vẫn có thể xem, xuất hoặc xóa các phiên cũ bên dưới.</value>
+  </data>
+  <data name="Export_Title" xml:space="preserve">
+    <value>Xuất phiên</value>
+  </data>
+  <data name="Export_Description" xml:space="preserve">
+    <value>Chọn định dạng tệp và nội dung muốn xuất.</value>
+  </data>
+  <data name="Export_FormatLabel" xml:space="preserve">
+    <value>Định dạng</value>
+  </data>
+  <data name="Export_FormatSrt" xml:space="preserve">
+    <value>Phụ đề SubRip (.srt)</value>
+  </data>
+  <data name="Export_FormatVtt" xml:space="preserve">
+    <value>Phụ đề WebVTT (.vtt)</value>
+  </data>
+  <data name="Export_FormatTxt" xml:space="preserve">
+    <value>Văn bản thuần (.txt)</value>
+  </data>
+  <data name="Export_ContentLabel" xml:space="preserve">
+    <value>Nội dung</value>
+  </data>
+  <data name="Export_ContentBilingual" xml:space="preserve">
+    <value>Song ngữ (nguyên bản và bản dịch)</value>
+  </data>
+  <data name="Export_ContentTranslation" xml:space="preserve">
+    <value>Chỉ bản dịch</value>
+  </data>
+  <data name="Export_ContentSource" xml:space="preserve">
+    <value>Chỉ nguyên bản</value>
+  </data>
+  <data name="Export_FileNameLabel" xml:space="preserve">
+    <value>Tên tệp gợi ý</value>
+  </data>
+  <data name="Export_Confirm" xml:space="preserve">
+    <value>Chọn tệp và xuất</value>
+  </data>
+  <data name="Export_Cancel" xml:space="preserve">
+    <value>Hủy</value>
+  </data>
+  <data name="Export_Exporting" xml:space="preserve">
+    <value>Đang xuất…</value>
+  </data>
+  <data name="Export_Success" xml:space="preserve">
+    <value>Đã xuất ra {0}.</value>
+  </data>
+  <data name="Export_Failed" xml:space="preserve">
+    <value>Không thể xuất phiên này. Hãy kiểm tra quyền ghi thư mục rồi thử lại.</value>
+  </data>
+  <data name="Export_SessionMissing" xml:space="preserve">
+    <value>Phiên này không còn tồn tại trên đĩa.</value>
+  </data>
+  <data name="ConfirmDeleteSession_Title" xml:space="preserve">
+    <value>Xóa phiên này?</value>
+  </data>
+  <data name="ConfirmDeleteSession_Body" xml:space="preserve">
+    <value>Phiên "{0}" sẽ bị xóa vĩnh viễn khỏi máy này và không thể hoàn tác.</value>
+  </data>
+  <data name="ConfirmDeleteSession_Confirm" xml:space="preserve">
+    <value>Xóa phiên</value>
+  </data>
+  <data name="ConfirmDeleteAll_Title" xml:space="preserve">
+    <value>Xóa toàn bộ lịch sử đã lưu?</value>
+  </data>
+  <data name="ConfirmDeleteAll_Body" xml:space="preserve">
+    <value>Toàn bộ {0} phiên đã lưu sẽ bị xóa vĩnh viễn khỏi máy này và không thể hoàn tác.</value>
+  </data>
+  <data name="ConfirmDeleteAll_Confirm" xml:space="preserve">
+    <value>Xóa tất cả</value>
+  </data>
+  <data name="Confirm_Cancel" xml:space="preserve">
+    <value>Giữ lại</value>
+  </data>
+  <data name="Error_LoadSessions" xml:space="preserve">
+    <value>Không thể đọc thư mục lịch sử. Hãy kiểm tra quyền truy cập rồi làm mới.</value>
+  </data>
+  <data name="Error_LoadEntries" xml:space="preserve">
+    <value>Không thể đọc tệp phiên này. Tệp có thể đã bị di chuyển hoặc đang bị khóa.</value>
+  </data>
+  <data name="Error_DeleteSession" xml:space="preserve">
+    <value>Không thể xóa tệp phiên này. Hãy đóng ứng dụng đang mở tệp rồi thử lại.</value>
+  </data>
+  <data name="Error_DeleteAllPartial" xml:space="preserve">
+    <value>Đã xóa {0} phiên, nhưng còn {1} tệp không thể xóa.</value>
+  </data>
+  <data name="Error_SaveSettings" xml:space="preserve">
+    <value>Không thể lưu tùy chọn lịch sử. Hãy thử lại.</value>
+  </data>
+  <data name="Feedback_SessionDeleted" xml:space="preserve">
+    <value>Đã xóa phiên.</value>
+  </data>
+  <data name="Feedback_AllDeleted" xml:space="preserve">
+    <value>Đã xóa toàn bộ lịch sử đã lưu.</value>
+  </data>
+</root>
