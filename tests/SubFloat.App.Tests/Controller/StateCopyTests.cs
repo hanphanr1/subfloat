@@ -141,6 +141,36 @@ public sealed class StateCopyTests
     }
 
     [Fact]
+    public void Stale_and_repeated_culture_versions_raise_nothing()
+    {
+        var localizer = new Localizer();
+        using var copy = new LocalizedAppState(localizer);
+        localizer.SetCulture("en");
+        localizer.SetCulture("vi");
+        Assert.Equal(2, copy.AppliedCultureVersion);
+        List<StateText> raised = [];
+        copy.Changed += raised.Add;
+
+        copy.OnCultureChanged(localizer, new CultureChangedEventArgs(CultureInfo.GetCultureInfo("en"), 1));
+        copy.OnCultureChanged(localizer, new CultureChangedEventArgs(CultureInfo.GetCultureInfo("en"), 2));
+
+        Assert.Empty(raised);
+        Assert.Equal(2, copy.AppliedCultureVersion);
+        Assert.Equal("Phụ đề đang tắt", copy.Text.Status);
+    }
+
+    [Fact]
+    public async Task Picks_up_the_controller_state_current_at_construction()
+    {
+        await using var rig = new ControllerRig(modelsReady: false);
+        await rig.Controller.InitializeAsync().WaitAsync(ControllerRig.Bound, TestContext.Current.CancellationToken);
+
+        using var copy = new LocalizedAppState(new Localizer(), rig.Controller);
+
+        Assert.Equal("Cần cài đặt", copy.Text.Status);
+    }
+
+    [Fact]
     public async Task Follows_the_controller()
     {
         await using var rig = new ControllerRig(modelsReady: false);

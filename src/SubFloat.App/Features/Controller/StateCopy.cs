@@ -82,16 +82,24 @@ public sealed class LocalizedAppState : IDisposable
     {
         this.localizer = localizer ?? throw new ArgumentNullException(nameof(localizer));
         this.controller = controller;
-        state = controller?.State ?? new AppState(0, AppStatus.Off, null, null, null, Core.Settings.CaptionMode.Dual, true, true);
+        state = new AppState(0, AppStatus.Off, null, null, null, Core.Settings.CaptionMode.Dual, true, true);
         text = StateCopy.Render(state, localizer);
+
+        // Subscribe before reading the current state: a snapshot published in between is either delivered to Apply or
+        // already part of the state read below, and the version check keeps whichever is newer.
         localizer.CultureChanged += OnCultureChanged;
         if (controller is not null)
         {
             controller.StateChanged += Apply;
+            Apply(controller.State);
         }
     }
 
-    /// <summary>Raised with the new words; on the thread that delivered the change.</summary>
+    /// <summary>
+    /// Raised with the new words, outside the lock, on the thread that delivered the change. Two changes on different
+    /// threads may be raised out of order: a UI subscriber that needs the latest words should dispatch, then read
+    /// <see cref="Text"/> (always the newest render) instead of using the argument.
+    /// </summary>
     public event Action<StateText>? Changed;
 
     public StateText Text
