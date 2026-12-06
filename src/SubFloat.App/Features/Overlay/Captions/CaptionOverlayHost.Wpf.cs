@@ -1,0 +1,583 @@
+using System.Windows.Threading;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using SubFloat.App.Features.Controller;
+using SubFloat.App.Features.Overlay.Windowing;
+using SubFloat.App.Hosting;
+using SubFloat.App.Infrastructure.Motion;
+using SubFloat.Core.Captions.Presentation;
+using SubFloat.Core.Localization;
+using SubFloat.Core.Settings;
+
+namespace SubFloat.App.Features.Overlay.Captions;
+
+/// <summary>
+/// Puts captions in the overlay: follows the controller's state (show/hide, lock, loading and error pills), the running
+/// session's presenter (caption snapshots), the UI language and reduced motion, and feeds cells per line back to the
+/// controller whenever the overlay width or the caption font changes.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Starts on the UI thread (hosted services do) and does all UI work there. Events from other threads only record the
+/// latest value under a lock and queue one dispatcher flush; presenter snapshots go through a bounded queue
+/// (<see cref="MaxQueuedSnapshots"/>, oldest dropped) so line motions are not lost to coalescing. No timers: an idle
+/// overlay costs nothing, and the window and view are created only the first time the overlay is shown.
+/// </para>
+/// <para>Caption appearance changes made elsewhere (settings page) arrive through <see cref="ApplyCaptionSettings"/>.</para>
+/// </remarks>
+public sealed class CaptionOverlayHost : IHostedService, IDisposable
+{
+    public const int MaxQueuedSnapshots = 16;
+
+    private readonly AppController _controller;
+    private readonly LocalizedAppState _appText;
+    private readonly Localizer _localizer;
+    private readonly OverlayWindowService _windows;
+    private readonly ReducedMotionService? _reducedMotion;
+    private readonly ILogger _logger;
+    private readonly CaptionOverlayViewModel _viewModel;
+
+    private readonly Lock _gate = new();
+    private readonly Queue<QueuedSnapshot> _snapshots = new(MaxQueuedSnapshots);
+    private readonly QueuedSnapshot[] _drained = new QueuedSnapshot[MaxQueuedSnapshots];
+    private readonly EventHandler<CaptionPresentationSnapshot> _onSnapshot;
+    private readonly Action _flush;
+
+    // Shared with event threads, guarded by _gate.
+    private Dispatcher? _dispatcher;
+    private CaptionPresenter? _presenter;
+    private bool _presenterChanged;
+    private AppState? _pendingState;
+    private CultureChangedEventArgs? _pendingCulture;
+    private bool _pendingAppText;
+    private bool _pendingReducedMotion;
+    private AppSettings? _pendingSettings;
+    private CaptionSettings? _pendingCaptionSettings;
+    private bool _flushQueued;
+    private bool _started;
+    private bool _stopped;
+
+    // UI thread only.
+    private CaptionOverlayView? _view;
+    private OverlayWindow? _window;
+    private CaptionPresenter? _uiPresenter;
+    private AppState? _state;
+    private OverlaySettings? _overlaySettings;
+    private int _lastCells;
+
+    public CaptionOverlayHost(
+        AppController controller,
+        LocalizedAppState appText,
+        Localizer localizer,
+        OverlayWindowService windows,
+        ReducedMotionService? reducedMotion = null,
+        ILogger<CaptionOverlayHost>? logger = null)
+    {
+        _controller = controller ?? throw new ArgumentNullException(nameof(controller));
+        _appText = appText ?? throw new ArgumentNullException(nameof(appText));
+        _localizer = localizer ?? throw new ArgumentNullException(nameof(localizer));
+        _windows = windows ?? throw new ArgumentNullException(nameof(windows));
+        _reducedMotion = reducedMotion;
+        _logger = (ILogger?)logger ?? NullLogger.Instance;
+        _viewModel = new CaptionOverlayViewModel(localizer);
+        _onSnapshot = OnSnapshot;
+        _flush = Flush;
+    }
+
+    public CaptionOverlayViewModel ViewModel => _viewModel;
+
+    /// <summary>The caption view, once the overlay was first shown.</summary>
+    public CaptionOverlayView? View => _view;
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (_started)
+            {
+                return Task.CompletedTask;
+            }
+
+            _started = true;
+            _dispatcher = Dispatcher.CurrentDispatcher;
+        }
+
+        _controller.StateChanged += OnStateChanged;
+        _controller.PresenterChanged += OnPresenterChanged;
+        _appText.Changed += OnAppTextChanged;
+        _localizer.CultureChanged += OnCultureChanged;
+        if (_reducedMotion is not null)
+        {
+            _reducedMotion.Changed += OnReducedMotionChanged;
+        }
+
+        OnPresenterChanged(_controller.Presenter);
+        OnStateChanged(_controller.State);
+        _ = LoadSettingsAsync();
+        return Task.CompletedTask;
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken)
+    {
+        Stop();
+        return Task.CompletedTask;
+    }
+
+    public void Dispose() => Stop();
+
+    /// <summary>Applies caption appearance (font, size, plate, outline) from any thread.</summary>
+    public void ApplyCaptionSettings(CaptionSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        CaptionSettings copy = new()
+        {
+            Mode = settings.Mode,
+            FontFamily = settings.FontFamily,
+            FontSize = settings.FontSize,
+            PlateOpacity = settings.PlateOpacity,
+            Outline = settings.Outline,
+            MaxLines = settings.MaxLines,
+        };
+        lock (_gate)
+        {
+            _pendingCaptionSettings = copy;
+        }
+
+        Schedule();
+    }
+
+    private void Stop()
+    {
+        CaptionPresenter? presenter;
+        lock (_gate)
+        {
+            if (_stopped)
+            {
+                return;
+            }
+
+            _stopped = true;
+            presenter = _presenter;
+            _presenter = null;
+            _snapshots.Clear();
+        }
+
+        _controller.StateChanged -= OnStateChanged;
+        _controller.PresenterChanged -= OnPresenterChanged;
+        _appText.Changed -= OnAppTextChanged;
+        _localizer.CultureChanged -= OnCultureChanged;
+        if (_reducedMotion is not null)
+        {
+            _reducedMotion.Changed -= OnReducedMotionChanged;
+        }
+
+        if (presenter is not null)
+        {
+            presenter.SnapshotChanged -= _onSnapshot;
+        }
+    }
+
+    private async Task LoadSettingsAsync()
+    {
+        AppSettings settings;
+        try
+        {
+            settings = await _controller.GetSettingsAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _logger.LogWarning(ex, "Overlay settings could not be read; using defaults.");
+            settings = new AppSettings();
+        }
+
+        lock (_gate)
+        {
+            _pendingSettings = settings;
+        }
+
+        Schedule();
+    }
+
+    private void OnStateChanged(AppState state)
+    {
+        lock (_gate)
+        {
+            if (_pendingState is { } pending && pending.Version >= state.Version)
+            {
+                return;
+            }
+
+            _pendingState = state;
+        }
+
+        Schedule();
+    }
+
+    private void OnPresenterChanged(CaptionPresenter? presenter)
+    {
+        CaptionPresenter? previous;
+        lock (_gate)
+        {
+            if (_stopped || ReferenceEquals(presenter, _presenter))
+            {
+                return;
+            }
+
+            previous = _presenter;
+            _presenter = presenter;
+            _presenterChanged = true;
+            _snapshots.Clear();
+        }
+
+        if (previous is not null)
+        {
+            previous.SnapshotChanged -= _onSnapshot;
+        }
+
+        if (presenter is not null)
+        {
+            presenter.SnapshotChanged += _onSnapshot;
+        }
+
+        Schedule();
+    }
+
+    private void OnSnapshot(object? sender, CaptionPresentationSnapshot snapshot)
+    {
+        lock (_gate)
+        {
+            if (_stopped || sender is not CaptionPresenter presenter || !ReferenceEquals(presenter, _presenter))
+            {
+                return;
+            }
+
+            if (_snapshots.Count == MaxQueuedSnapshots)
+            {
+                _snapshots.Dequeue();
+            }
+
+            _snapshots.Enqueue(new QueuedSnapshot(presenter, snapshot));
+        }
+
+        Schedule();
+    }
+
+    private void OnAppTextChanged(StateText text)
+    {
+        lock (_gate)
+        {
+            _pendingAppText = true;
+        }
+
+        Schedule();
+    }
+
+    private void OnCultureChanged(object? sender, CultureChangedEventArgs change)
+    {
+        lock (_gate)
+        {
+            if (_pendingCulture is { } pending && pending.Version >= change.Version)
+            {
+                return;
+            }
+
+            _pendingCulture = change;
+        }
+
+        Schedule();
+    }
+
+    private void OnReducedMotionChanged(object? sender, bool reduced)
+    {
+        lock (_gate)
+        {
+            _pendingReducedMotion = true;
+        }
+
+        Schedule();
+    }
+
+    private void Schedule()
+    {
+        Dispatcher? dispatcher;
+        lock (_gate)
+        {
+            if (_flushQueued || _stopped || _dispatcher is null)
+            {
+                return;
+            }
+
+            _flushQueued = true;
+            dispatcher = _dispatcher;
+        }
+
+        if (!dispatcher.HasShutdownStarted)
+        {
+            _ = dispatcher.BeginInvoke(DispatcherPriority.Normal, _flush);
+        }
+    }
+
+    private void Flush()
+    {
+        AppSettings? settings;
+        CaptionSettings? captionSettings;
+        CultureChangedEventArgs? culture;
+        AppState? state;
+        CaptionPresenter? presenter;
+        bool presenterChanged;
+        bool appText;
+        bool reducedMotion;
+        int count;
+        lock (_gate)
+        {
+            _flushQueued = false;
+            if (_stopped)
+            {
+                return;
+            }
+
+            settings = _pendingSettings;
+            captionSettings = _pendingCaptionSettings;
+            culture = _pendingCulture;
+            state = _pendingState;
+            presenter = _presenter;
+            presenterChanged = _presenterChanged;
+            appText = _pendingAppText;
+            reducedMotion = _pendingReducedMotion;
+            _pendingSettings = null;
+            _pendingCaptionSettings = null;
+            _pendingCulture = null;
+            _pendingState = null;
+            _presenterChanged = false;
+            _pendingAppText = false;
+            _pendingReducedMotion = false;
+            count = _snapshots.Count;
+            for (int i = 0; i < count; i++)
+            {
+                _drained[i] = _snapshots.Dequeue();
+            }
+        }
+
+        if (reducedMotion)
+        {
+            _view?.OnReducedMotionChanged();
+        }
+
+        if (settings is not null)
+        {
+            _overlaySettings ??= settings.Overlay;
+            Render(_viewModel.ApplySettings(settings.Captions));
+        }
+
+        if (captionSettings is not null)
+        {
+            Render(_viewModel.ApplySettings(captionSettings));
+        }
+
+        if (culture is not null)
+        {
+            Render(_viewModel.ApplyCulture(culture));
+            ApplyWindowTexts();
+        }
+
+        if (presenterChanged && !ReferenceEquals(presenter, _uiPresenter))
+        {
+            _uiPresenter = presenter;
+            Render(_viewModel.DetachPresenter(_state?.Mode ?? _viewModel.Mode));
+            if (presenter is not null)
+            {
+                _viewModel.AttachPresenter();
+                Render(_viewModel.ApplySnapshot(presenter.CurrentSnapshot));
+            }
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            QueuedSnapshot queued = _drained[i];
+            _drained[i] = default;
+            if (ReferenceEquals(queued.Presenter, _uiPresenter))
+            {
+                Render(_viewModel.ApplySnapshot(queued.Snapshot));
+            }
+        }
+
+        if (state is not null || appText || settings is not null)
+        {
+            ApplyState(state ?? _state);
+        }
+    }
+
+    private void ApplyState(AppState? state)
+    {
+        if (state is null)
+        {
+            return;
+        }
+
+        _state = state;
+        CaptionPillKind pill = state.Status switch
+        {
+            AppStatus.Loading => CaptionPillKind.LoadingModel,
+            AppStatus.Paused => CaptionPillKind.Paused,
+            AppStatus.Error => CaptionPillKind.Error,
+            _ => CaptionPillKind.None,
+        };
+        string? text = pill == CaptionPillKind.Error ? _appText.Text.IssueTitle : null;
+        Render(_viewModel.ApplyAppPill(state.Mode, pill, text));
+
+        if (!state.OverlayShown)
+        {
+            _windows.Hide();
+            return;
+        }
+
+        if (_overlaySettings is null)
+        {
+            return; // shown once the settings are read, so the window binds the saved placement
+        }
+
+        OverlayWindow window = _windows.Show(_overlaySettings);
+        AttachWindow(window);
+        if (window.IsLocked != state.OverlayLocked)
+        {
+            window.SetLocked(state.OverlayLocked);
+        }
+    }
+
+    private void AttachWindow(OverlayWindow window)
+    {
+        if (ReferenceEquals(window, _window))
+        {
+            return;
+        }
+
+        if (_window is not null)
+        {
+            _window.LockChanged -= OnWindowLockChanged;
+            _window.PlacementChanged -= OnWindowPlacementChanged;
+            _window.CaptionContent = null;
+        }
+
+        _window = window;
+        if (_view is null)
+        {
+            _view = new CaptionOverlayView(_viewModel, _reducedMotion);
+            _view.CellInputsChanged += OnCellInputsChanged;
+        }
+
+        window.CaptionContent = _view;
+        window.LockChanged += OnWindowLockChanged;
+        window.PlacementChanged += OnWindowPlacementChanged;
+        ApplyWindowTexts();
+    }
+
+    private void ApplyWindowTexts()
+    {
+        if (_window is not null)
+        {
+            _window.DragHintText = _viewModel.DragHintText;
+            _window.LockButtonLabel = _viewModel.LockButtonText;
+        }
+    }
+
+    private void Render(CaptionChanges changes)
+    {
+        if (changes == CaptionChanges.None || _view is null)
+        {
+            return;
+        }
+
+        _view.Render(changes);
+        if ((changes & CaptionChanges.Layout) != 0)
+        {
+            UpdateCellsPerLine();
+        }
+    }
+
+    private void OnCellInputsChanged(object? sender, EventArgs e) => UpdateCellsPerLine();
+
+    private void UpdateCellsPerLine()
+    {
+        if (_view is null || _view.ActualWidth <= 0)
+        {
+            return;
+        }
+
+        int cells = _view.ComputeCellsPerLine();
+        if (cells == _lastCells)
+        {
+            return;
+        }
+
+        _lastCells = cells;
+        Observe(_controller.SetCellsPerLineAsync(cells), "cells per line");
+    }
+
+    private void OnWindowLockChanged(object? sender, bool locked)
+    {
+        if (_state is null || _state.OverlayLocked != locked)
+        {
+            Observe(_controller.SetLockedAsync(locked), "overlay lock");
+        }
+    }
+
+    private void OnWindowPlacementChanged(object? sender, EventArgs e)
+    {
+        if (_overlaySettings is not { } placed)
+        {
+            return;
+        }
+
+        OverlayPreset preset = placed.Preset;
+        string? monitor = placed.MonitorId;
+        var placements = new Dictionary<string, OverlayPlacement>(placed.Placements, StringComparer.OrdinalIgnoreCase);
+        Observe(
+            _controller.UpdateSettingsAsync(s =>
+            {
+                s.Overlay.Preset = preset;
+                s.Overlay.MonitorId = monitor;
+                s.Overlay.Placements = placements;
+            }),
+            "overlay placement");
+    }
+
+    private void Observe(Task task, string what)
+    {
+        if (task.IsCompletedSuccessfully)
+        {
+            return;
+        }
+
+        _ = task.ContinueWith(
+            static (t, state) =>
+            {
+                var (logger, name) = ((ILogger, string))state!;
+                logger.LogWarning(t.Exception?.GetBaseException(), "Overlay could not update the {Setting}.", name);
+            },
+            (_logger, what),
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    private readonly record struct QueuedSnapshot(CaptionPresenter Presenter, CaptionPresentationSnapshot Snapshot);
+}
+
+/// <summary>Registers the caption overlay host. It subscribes on start and creates the window only when captions show.</summary>
+public sealed class CaptionOverlayModule : IFeatureModule
+{
+    public void ConfigureServices(IServiceCollection services, AppLaunchContext context)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.AddSingleton(sp => new CaptionOverlayHost(
+            sp.GetRequiredService<AppController>(),
+            sp.GetRequiredService<LocalizedAppState>(),
+            sp.GetRequiredService<Localizer>(),
+            sp.GetRequiredService<OverlayWindowService>(),
+            sp.GetService<ReducedMotionService>(),
+            sp.GetService<ILogger<CaptionOverlayHost>>()));
+        services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<CaptionOverlayHost>());
+    }
+}
