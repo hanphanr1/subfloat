@@ -32,8 +32,10 @@ namespace SubFloat.Core.Captions.Engine;
 /// A segment larger than the entire sample budget is dropped on its own. At most one active buffer and
 /// one decoder snapshot sit outside the queue.
 /// Slow means sustained real-time factor above 0.8 over the last four completed decodes (the first
-/// decode after start is warm-up), a single decode of five seconds or more that overruns its audio, or
-/// a dropped final. It clears once the recent factor falls below 0.7.
+/// decode after start is warm-up), a single decode of five seconds or more that overruns its audio,
+/// two finals in a row more than ten seconds behind live input, or a dropped final. It clears once the
+/// recent factor falls below 0.7. A partial whose decode would carry the window past the commit length
+/// is skipped and the window committed at once, so no audio is decoded twice.
 /// Pending state notifications keep the latest transition of each kind (at most four).
 /// Acoustic cuts use a shared two-second ring. At most 4,096 UTF-16 code units from any one
 /// hypothesis are considered, bounding stored decoder text, including continuation prompts.
@@ -74,6 +76,8 @@ public sealed partial class CaptionEngine : IAsyncDisposable
     private long decodedSamples;
     private long lastDecode;
     private long recentRealTimeFactor;
+    private long liveSample;
+    private int laggingFinals;
     private CaptionEngineState state;
     private Segment? active;
     private Decode? inFlight;
@@ -164,6 +168,24 @@ public sealed partial class CaptionEngine : IAsyncDisposable
         }
     }
 
+    /// <summary>How many earlier finals the active window keeps reachable through its predecessor links.</summary>
+    internal int PredecessorChainLength
+    {
+        get
+        {
+            lock (gate)
+            {
+                int length = 0;
+                for (var segment = active?.Predecessor; segment is not null; segment = segment.Predecessor)
+                {
+                    length++;
+                }
+
+                return length;
+            }
+        }
+    }
+
     /// <summary>Real-time factor over the last four completed decodes of this run, or 0 before they complete.</summary>
     public double RecentRealTimeFactor => BitConverter.Int64BitsToDouble(Interlocked.Read(ref recentRealTimeFactor));
 
@@ -236,6 +258,7 @@ public sealed partial class CaptionEngine : IAsyncDisposable
             {
                 AppendAudioLocked(segment, value.Samples.Span);
                 segment.NoiseFloor = noiseFloorRms;
+                liveSample = value.StartSample + value.Samples.Length;
             }
 
             ScheduleLocked();
@@ -388,7 +411,12 @@ public sealed partial class CaptionEngine : IAsyncDisposable
         while (pendingFinals.Count == engineOptions.MaxQueuedFinalSegments ||
                segment.SampleCount > engineOptions.MaxQueuedFinalSamples - queuedFinalSamples)
         {
-            DropFinalLocked(DequeueFinalLocked());
+            var dropped = DequeueFinalLocked();
+            DropFinalLocked(dropped);
+            if (ReferenceEquals(segment.Predecessor, dropped))
+            {
+                segment.Predecessor = null;
+            }
         }
 
         pendingFinals.Enqueue(segment);
@@ -399,6 +427,8 @@ public sealed partial class CaptionEngine : IAsyncDisposable
     {
         var segment = pendingFinals.Dequeue();
         queuedFinalSamples -= segment.SampleCount;
+        // Everything before it has been decoded or dropped already.
+        segment.Predecessor = null;
         return segment;
     }
 
@@ -406,6 +436,8 @@ public sealed partial class CaptionEngine : IAsyncDisposable
     private void DropFinalLocked(Segment segment)
     {
         ReleaseAudioLocked(segment);
+        segment.Predecessor = null;
+        DetachSuccessorLocked(segment);
         Interlocked.Increment(ref droppedFinalCount);
         if (!slow)
         {
@@ -547,7 +579,7 @@ public sealed partial class CaptionEngine : IAsyncDisposable
                     else if (PartialDelayLocked() == TimeSpan.Zero)
                     {
                         var segment = active!;
-                        if (segment.SampleCount >= softCommitSamples)
+                        if (segment.SampleCount >= softCommitSamples || PartialWouldOvershootLocked(segment))
                         {
                             // The window is long enough: decode it once as a final instead of again as a partial.
                             SplitLocked(segment);
@@ -722,9 +754,10 @@ public sealed partial class CaptionEngine : IAsyncDisposable
                 else if (publish && completed)
                 {
                     ObserveDecodeLocked(elapsed, decode.SampleCount);
-                    if (decode.End is not null)
+                    if (decode.End is { } finished)
                     {
                         HandOverPromptLocked(segment, final?.Text);
+                        ObserveLagLocked(finished.EndSample);
                     }
                     else if (partial is not null && ExceedsVisibleLines(partial.Committed, partial.Language))
                     {
@@ -756,6 +789,11 @@ public sealed partial class CaptionEngine : IAsyncDisposable
                 {
                     // A partial overtaken by its window still spent decoder time on that audio.
                     ObserveDecodeLocked(elapsed, decode.SampleCount);
+                }
+
+                if (decode.End is not null && (error is not null || !completed))
+                {
+                    DetachSuccessorLocked(segment);
                 }
             }
         }

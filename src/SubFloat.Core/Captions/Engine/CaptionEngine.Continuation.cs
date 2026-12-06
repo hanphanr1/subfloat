@@ -15,11 +15,16 @@ public sealed partial class CaptionEngine
     /// <summary>How close to the commit length a window must be to commit one step early instead of decoding again.</summary>
     private const int CommitLookaheadSamples = 3 * AudioFormat.CaptionSampleRate;
 
+    /// <summary>Shortest window committed early because its partial would overshoot (three seconds).</summary>
+    private const int MinimumCommitSamples = 3 * AudioFormat.CaptionSampleRate;
+
     /// <summary>Window length at which input commits even while a slow partial decode is still running.</summary>
     private const int MaxWindowSamples = 20 * AudioFormat.CaptionSampleRate;
 
     private const int MaxHypothesisCharacters = 4_096;
     private const int RecentDecodes = 4;
+    private const long MaxFinalLagSamples = 10L * AudioFormat.CaptionSampleRate;
+    private const int LaggingFinalsForSlow = 2;
     private const double SlowRealTimeFactor = 0.8;
     private const double RecoveredRealTimeFactor = 0.7;
     private static readonly TimeSpan SlowThreshold = TimeSpan.FromSeconds(5);
@@ -200,6 +205,31 @@ public sealed partial class CaptionEngine
         }
     }
 
+    /// <summary>
+    /// Whether a partial of the active window would end past the commit length: at the recent factor its decode
+    /// lasts long enough for the window to reach it, and the same audio would then be decoded again as a final.
+    /// Windows under three seconds always get their partial, so commits never shrink to tiny finals.
+    /// </summary>
+    private bool PartialWouldOvershootLocked(Segment segment)
+    {
+        double load = RecentRealTimeFactor;
+        return load > 0 && segment.SampleCount >= MinimumCommitSamples &&
+            segment.SampleCount + (segment.SampleCount * Math.Min(load, 10)) >= softCommitSamples;
+    }
+
+    /// <summary>
+    /// A decoder just under real time can keep up on average yet leave finals far behind live audio: two finals in a
+    /// row more than ten seconds behind the newest input also count as slow.
+    /// </summary>
+    private void ObserveLagLocked(long finalEndSample)
+    {
+        laggingFinals = liveSample - finalEndSample > MaxFinalLagSamples ? laggingFinals + 1 : 0;
+        if (laggingFinals >= LaggingFinalsForSlow)
+        {
+            MarkSlowLocked();
+        }
+    }
+
     private void MarkSlowLocked()
     {
         if (!slow)
@@ -211,6 +241,8 @@ public sealed partial class CaptionEngine
 
     private void ResetRecentLocked()
     {
+        laggingFinals = 0;
+        liveSample = 0;
         recentCount = 0;
         recentNext = 0;
         warmedUp = false;
@@ -268,17 +300,27 @@ public sealed partial class CaptionEngine
     /// <summary>Gives a decoded split final's text (or its own prompt when it had none) to the window after it.</summary>
     private void HandOverPromptLocked(Segment final, string? text)
     {
-        Segment? successor = pendingFinals.TryPeek(out var queued) && ReferenceEquals(queued.Predecessor, final) ? queued
-            : active is { } current && ReferenceEquals(current.Predecessor, final) ? current
-            : null;
-        if (successor is null)
+        if (SuccessorLocked(final) is { } successor)
         {
-            return;
+            successor.Predecessor = null;
+            SetPromptLocked(successor, string.IsNullOrEmpty(text) ? final.PreviousFinal : text);
         }
-
-        successor.Predecessor = null;
-        SetPromptLocked(successor, string.IsNullOrEmpty(text) ? final.PreviousFinal : text);
     }
+
+    /// <summary>A final that is dropped or fails gives no prompt; unlink it so no chain of finals stays reachable.</summary>
+    private void DetachSuccessorLocked(Segment final)
+    {
+        if (SuccessorLocked(final) is { } successor)
+        {
+            successor.Predecessor = null;
+        }
+    }
+
+    // A split final's successor is the next queued final or, when none is queued, the active window.
+    private Segment? SuccessorLocked(Segment final) =>
+        pendingFinals.TryPeek(out var queued) && ReferenceEquals(queued.Predecessor, final) ? queued
+        : active is { } current && ReferenceEquals(current.Predecessor, final) ? current
+        : null;
 
     private void ContinueLocked(Segment segment, int cut, string? prompt)
     {

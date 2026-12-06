@@ -52,7 +52,9 @@ public sealed class CaptionEngineCoverageTests(ITestOutputHelper output)
 
     [Theory]
     [InlineData(0.9)]
+    [InlineData(0.8)]
     [InlineData(0.75)]
+    [InlineData(0.6)]
     public async Task Decoder_just_under_real_time_still_finalises_every_word(double realTimeFactor)
     {
         var script = new StreamingSimulation.Script(11, FourMinutes);
@@ -62,17 +64,38 @@ public sealed class CaptionEngineCoverageTests(ITestOutputHelper output)
 
         var finals = run.Captions.Where(c => c.IsFinal).ToList();
         var gaps = finals.Zip(finals.Skip(1), (a, b) => (b.At - a.At).TotalSeconds).DefaultIfEmpty(0).Max();
+        // Steady state: skip the first 20 s (factor not measured yet) and the last commit window (8 s), which only the
+        // end-of-input flush finalises.
+        double lag = run.DisplayLatencies()
+            .Where((_, word) => script.EndTime(word) > TimeSpan.FromSeconds(20) && script.EndTime(word) < FourMinutes - TimeSpan.FromSeconds(8))
+            .Max();
+        double busy = run.BusyWhilePlaying.TotalSeconds / FourMinutes.TotalSeconds;
         output.WriteLine($"RTF {realTimeFactor}: {finals.Count} finals, {run.Decoder.Calls} decodes " +
-            $"({run.Decoder.CancelledCalls} cancelled), busy {run.Decoder.Busy.TotalSeconds:0} s of {FourMinutes.TotalSeconds:0} s, " +
-            $"longest gap between finals {gaps:0.0} s, slow reports {run.SlowReports}, recent RTF {run.Engine.RecentRealTimeFactor:0.00}.");
+            $"({run.Decoder.CancelledCalls} cancelled), decoder busy {busy:P0} while streaming, longest gap between finals {gaps:0.0} s, " +
+            $"steady-state lag max {lag:0.0} s, slow reports {run.SlowReports}, recent RTF {run.Engine.RecentRealTimeFactor:0.00}.");
 
         Describe(run);
         Assert.Equal(script.Names(), run.FinalWords());
         Assert.Equal(0, run.Engine.DroppedFinalCount);
-        Assert.True(gaps <= 25, $"Finals stalled for {gaps:0.0} s.");
         Assert.False(run.Decoder.Overlapped);
-        // Sustained decoding above 0.8 of real time is reported so the app can pick a faster model.
-        Assert.Equal(realTimeFactor > 0.8, run.SlowReports > 0);
+        // No redundant re-decoding: the decoder keeps up with live audio instead of running over it.
+        Assert.True(busy <= 1.0, $"Decoder busy {busy:P0} of the time.");
+        Assert.True(gaps <= 15, $"Finals stalled for {gaps:0.0} s.");
+        if (lag > 10)
+        {
+            // Nobody is left more than ten seconds behind without the Slow warning (and the faster-model switch).
+            Assert.True(run.SlowReports > 0, $"Captions lagged {lag:0.0} s with no Slow report.");
+        }
+
+        if (realTimeFactor > 0.8)
+        {
+            // Sustained decoding above 0.8 of real time is reported so the app can pick a faster model.
+            Assert.True(run.SlowReports > 0, "Sustained overrun was not reported.");
+        }
+        else if (realTimeFactor <= 0.6)
+        {
+            Assert.Equal(0, run.SlowReports);
+        }
     }
 
     /// <summary>On a coverage or latency failure, shows where words went missing, repeated or arrived late.</summary>

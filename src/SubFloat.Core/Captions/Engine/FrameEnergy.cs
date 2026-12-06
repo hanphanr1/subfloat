@@ -85,6 +85,12 @@ internal sealed class FrameEnergy(int frameSize)
         for (int end = last - 1; end - PauseFrames >= first; end--)
         {
             window += frames[(end - PauseFrames) % frames.Length] - frames[end % frames.Length];
+            if (window < 0)
+            {
+                // Rounding after loud frames leave the window; a negative sum would invert the tie-break below.
+                window = 0;
+            }
+
             if (window < quietest * 0.999_999)
             {
                 quietest = window;

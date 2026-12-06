@@ -254,6 +254,52 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task Dropped_and_failed_finals_do_not_keep_earlier_windows_reachable()
+    {
+        await using var run = new Run();
+        run.Begin();
+        run.Append(Loud(9_600));
+        var held = await run.Decoder.NextAsync();
+        // A stalled decoder: each 20 s window is committed and the 30 s budget sheds the oldest.
+        for (int second = 0; second < 180; second++)
+        {
+            run.Append(Loud(Rate));
+        }
+
+        Assert.True(run.DroppedFinalCount >= 5);
+        Assert.InRange(run.PredecessorChainLength, 0, 1);
+
+        held.AcknowledgeCancellation();
+        var oldest = await run.Decoder.NextAsync();
+        oldest.Fail(new InvalidOperationException("decoder failed"));
+        var next = await run.Decoder.NextAsync();
+        Assert.InRange(run.PredecessorChainLength, 0, 1);
+        next.Complete("recovered", "en");
+        Assert.Equal("recovered", Assert.IsType<FinalizedEvent>(await run.NextCaption()).Text);
+        Assert.Equal(0, run.PredecessorChainLength);
+    }
+
+    [Fact]
+    public async Task Two_finals_in_a_row_over_ten_seconds_behind_live_raise_slow()
+    {
+        await using var run = new Run();
+        run.Begin();
+        Assert.Equal(CaptionEngineState.Listening, (await run.NextState()).State);
+        run.Append(Loud(8 * Rate));
+        var first = await run.Decoder.NextAsync();
+        run.Append(Loud(12 * Rate));
+        first.Complete("first window", "en");
+        Assert.IsType<FinalizedEvent>(await run.NextCaption());
+        Assert.False(run.HasState);
+
+        var second = await run.Decoder.NextAsync();
+        run.Append(Loud(11 * Rate));
+        second.Complete("second window", "en");
+        Assert.IsType<FinalizedEvent>(await run.NextCaption());
+        Assert.Equal(CaptionEngineState.Slow, (await run.NextState()).State);
+    }
+
+    [Fact]
     public async Task Brief_overruns_below_the_sustained_factor_never_raise_slow()
     {
         await using var run = new Run();
@@ -519,6 +565,7 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         public GatedTranscriber Decoder { get; } = new();
         public long DroppedFinalCount => engine.DroppedFinalCount;
         public double RecentRealTimeFactor => engine.RecentRealTimeFactor;
+        public int PredecessorChainLength => engine.PredecessorChainLength;
         public bool HasState => states.Reader.TryPeek(out _);
 
         public void Begin(int nextId = 1)

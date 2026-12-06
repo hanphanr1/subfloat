@@ -92,6 +92,9 @@ internal sealed class StreamingSimulation : IAsyncDisposable
         }
     }
 
+    /// <summary>Decode time completed before the input ended (excludes the end-of-input drain).</summary>
+    public TimeSpan BusyWhilePlaying { get; private set; }
+
     /// <summary>The most audio waiting in the final queue at any frame of the run.</summary>
     public int MaxQueuedFinalSamples { get; private set; }
 
@@ -99,6 +102,7 @@ internal sealed class StreamingSimulation : IAsyncDisposable
     public async Task PlayAsync()
     {
         await PlayFramesAsync(Words.Frames);
+        BusyWhilePlaying = Decoder.Busy;
         path.EndOfInput();
         await SettleAsync();
         for (int guard = 0; guard < 10_000 && (Engine.WorkerRunning || Decoder.HasPending); guard++)
