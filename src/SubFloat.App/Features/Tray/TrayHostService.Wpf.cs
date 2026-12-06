@@ -1,0 +1,339 @@
+using System.Drawing;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using CommunityToolkit.Mvvm.Input;
+using H.NotifyIcon;
+using H.NotifyIcon.Core;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using SubFloat.App.Design;
+using SubFloat.App.Features.Controller;
+
+namespace SubFloat.App.Features.Tray;
+
+/// <summary>
+/// Hosts the WPF <see cref="TaskbarIcon"/> and token-styled <see cref="ContextMenu"/> on the UI thread.
+/// Left-click opens the main window; right-click opens the live menu (SPEC §5.3). Cleanly no-ops in headless
+/// hosts (<c>--self-test</c>, non-UI tests) and removes the tray icon on <see cref="Application.Exit"/> and
+/// <see cref="StopAsync"/>. Zero polling timers.
+/// </summary>
+internal sealed class TrayHostService : IHostedService, IDisposable
+{
+    private readonly TrayController trayController;
+    private readonly AppController appController;
+    private readonly LocalizedAppState localizedAppState;
+    private readonly ITaskbarThemeSource taskbarTheme;
+    private readonly ILogger logger;
+
+    private readonly TrayIconRenderer iconRenderer = new();
+    private Application? attachedApp;
+    private Dispatcher? uiDispatcher;
+    private TaskbarIcon? taskbarIcon;
+    private ContextMenu? contextMenu;
+    private Style? menuItemStyle;
+    private Style? separatorStyle;
+    private long renderedMenuVersion = -1;
+    private TrayIconKind? renderedIconKind;
+    private bool? renderedLightTaskbar;
+    private string? renderedTooltip;
+    private int updateQueued;
+    private int disposed;
+
+    public TrayHostService(
+        TrayController trayController,
+        AppController appController,
+        LocalizedAppState localizedAppState,
+        ITaskbarThemeSource taskbarTheme,
+        ILogger<TrayHostService>? logger = null)
+    {
+        this.trayController = trayController ?? throw new ArgumentNullException(nameof(trayController));
+        this.appController = appController ?? throw new ArgumentNullException(nameof(appController));
+        this.localizedAppState = localizedAppState ?? throw new ArgumentNullException(nameof(localizedAppState));
+        this.taskbarTheme = taskbarTheme ?? throw new ArgumentNullException(nameof(taskbarTheme));
+        this.logger = logger ?? NullLogger<TrayHostService>.Instance;
+    }
+
+    public async Task StartAsync(CancellationToken cancellationToken)
+    {
+        Application? app = Application.Current;
+        if (app is null)
+        {
+            // Headless host (--self-test / non-UI tests): create no tray icon or Win32 resources.
+            return;
+        }
+
+        attachedApp = app;
+        uiDispatcher = app.Dispatcher;
+        app.Exit += OnApplicationExit;
+
+        if (taskbarTheme is WindowsTaskbarThemeSource windowsTheme)
+        {
+            windowsTheme.Start();
+        }
+
+        LoadTrayMenuStyles(app);
+        CreateTaskbarIcon();
+
+        trayController.Updated += ScheduleUiRefresh;
+        taskbarTheme.Changed += OnThemeChanged;
+        localizedAppState.Changed += OnLocalizedStateChanged;
+
+        // Apply initial state immediately, then initialize controller + refresh settings off UI thread.
+        ApplyLatestOnUiThread();
+
+        await appController.InitializeAsync().WaitAsync(cancellationToken).ConfigureAwait(true);
+        await trayController.RefreshSettingsAsync(cancellationToken).ConfigureAwait(true);
+
+        if (Volatile.Read(ref disposed) == 0)
+        {
+            ApplyLatestOnUiThread();
+        }
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken)
+    {
+        Teardown();
+        return Task.CompletedTask;
+    }
+
+    public void Dispose() => Teardown();
+
+    private void LoadTrayMenuStyles(Application app)
+    {
+        var menuResources = new ResourceDictionary
+        {
+            Source = ThemeManager.GetPackUri("Features/Tray/TrayMenuResources.xaml"),
+        };
+
+        Style? contextMenuStyle = menuResources["SubFloat.TrayContextMenu"] as Style;
+        menuItemStyle = menuResources["SubFloat.TrayMenuItem"] as Style;
+        separatorStyle = app.TryFindResource("SubFloat.Separator") as Style;
+
+        contextMenu = new ContextMenu
+        {
+            Style = contextMenuStyle,
+        };
+        contextMenu.Opened += OnContextMenuOpened;
+    }
+
+    private void CreateTaskbarIcon()
+    {
+        taskbarIcon = new TaskbarIcon
+        {
+            MenuActivation = PopupActivationMode.RightClick,
+            NoLeftClickDelay = true,
+            LeftClickCommand = new RelayCommand(trayController.HandleLeftClick),
+            ContextMenu = contextMenu,
+        };
+
+        taskbarIcon.ForceCreate();
+    }
+
+    private void OnContextMenuOpened(object sender, RoutedEventArgs e)
+    {
+        // Event-driven settings sync on menu open so edits made in Settings pages reflect without any polling timer.
+        _ = RefreshSettingsOnOpenAsync();
+    }
+
+    private async Task RefreshSettingsOnOpenAsync()
+    {
+        await trayController.RefreshSettingsAsync().ConfigureAwait(false);
+        ScheduleUiRefresh();
+    }
+
+    private void OnThemeChanged(object? sender, EventArgs e) => ScheduleUiRefresh();
+
+    private void OnLocalizedStateChanged(StateText _) => ScheduleUiRefresh();
+
+    private void ScheduleUiRefresh()
+    {
+        if (Volatile.Read(ref disposed) != 0)
+        {
+            return;
+        }
+
+        Dispatcher? dispatcher = uiDispatcher;
+        if (dispatcher is null || dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+
+        if (Interlocked.Exchange(ref updateQueued, 1) != 0)
+        {
+            return;
+        }
+
+        dispatcher.BeginInvoke(DispatcherPriority.Normal, () =>
+        {
+            Interlocked.Exchange(ref updateQueued, 0);
+            if (Volatile.Read(ref disposed) == 0)
+            {
+                ApplyLatestOnUiThread();
+            }
+        });
+    }
+
+    private void ApplyLatestOnUiThread()
+    {
+        if (taskbarIcon is null || contextMenu is null || Volatile.Read(ref disposed) != 0)
+        {
+            return;
+        }
+
+        TrayIconKind kind = trayController.IconKind;
+        bool lightTaskbar = taskbarTheme.IsLightTaskbar;
+        if (renderedIconKind != kind || renderedLightTaskbar != lightTaskbar)
+        {
+            Icon? icon = iconRenderer.GetIcon(kind, lightTaskbar);
+            if (icon is not null)
+            {
+                taskbarIcon.UpdateIcon(icon);
+            }
+
+            renderedIconKind = kind;
+            renderedLightTaskbar = lightTaskbar;
+        }
+
+        string tooltip = trayController.FormatTooltip(localizedAppState.Text);
+        if (!string.Equals(renderedTooltip, tooltip, StringComparison.Ordinal))
+        {
+            taskbarIcon.ToolTipText = tooltip;
+            renderedTooltip = tooltip;
+        }
+
+        TrayMenuModel model = trayController.Menu;
+        if (renderedMenuVersion != model.Version)
+        {
+            SyncMenuItems(contextMenu.Items, model.Items);
+            renderedMenuVersion = model.Version;
+        }
+    }
+
+    private void SyncMenuItems(ItemCollection target, IReadOnlyList<TrayMenuItemModel> items)
+    {
+        target.Clear();
+        foreach (TrayMenuItemModel item in items)
+        {
+            target.Add(BuildWpfElement(item));
+        }
+    }
+
+    private object BuildWpfElement(TrayMenuItemModel model)
+    {
+        if (model.IsSeparator)
+        {
+            return new Separator { Style = separatorStyle };
+        }
+
+        var menuItem = new MenuItem
+        {
+            Header = model.Header,
+            IsEnabled = model.IsEnabled,
+            IsCheckable = model.IsCheckable,
+            IsChecked = model.IsChecked,
+            InputGestureText = model.InputGestureText,
+            Style = menuItemStyle,
+        };
+
+        if (model.Children.Count > 0)
+        {
+            foreach (TrayMenuItemModel child in model.Children)
+            {
+                menuItem.Items.Add(BuildWpfElement(child));
+            }
+        }
+        else if (model.Action is { } action)
+        {
+            menuItem.Click += (_, _) =>
+            {
+                // Keep checked state driven solely by TrayController snapshots so clicking an already-selected
+                // radio option (mode, audio source, language) does not visually uncheck itself.
+                if (model.IsCheckable)
+                {
+                    menuItem.IsChecked = model.IsChecked;
+                }
+
+                _ = InvokeMenuActionAsync(action, model.Id);
+            };
+        }
+
+        return menuItem;
+    }
+
+    private async Task InvokeMenuActionAsync(Func<Task> action, TrayMenuItemId id)
+    {
+        try
+        {
+            await action().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Tray menu item {ItemId} action failed.", id);
+        }
+    }
+
+    private void OnApplicationExit(object sender, ExitEventArgs e) => Teardown();
+
+    private void Teardown()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0)
+        {
+            return;
+        }
+
+        trayController.Updated -= ScheduleUiRefresh;
+        taskbarTheme.Changed -= OnThemeChanged;
+        localizedAppState.Changed -= OnLocalizedStateChanged;
+
+        if (attachedApp is { } app)
+        {
+            app.Exit -= OnApplicationExit;
+            attachedApp = null;
+        }
+
+        Dispatcher? dispatcher = uiDispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess() && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
+        {
+            try
+            {
+                dispatcher.Invoke(DisposeUiResourcesOnUiThread);
+                return;
+            }
+            catch (TaskCanceledException)
+            {
+                // Dispatcher already shutting down; fall through.
+            }
+        }
+
+        DisposeUiResourcesOnUiThread();
+    }
+
+    private void DisposeUiResourcesOnUiThread()
+    {
+        if (contextMenu is not null)
+        {
+            contextMenu.Opened -= OnContextMenuOpened;
+            contextMenu.Items.Clear();
+            contextMenu = null;
+        }
+
+        if (taskbarIcon is not null)
+        {
+            try
+            {
+                taskbarIcon.Dispose();
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "TaskbarIcon disposal failed.");
+            }
+
+            taskbarIcon = null;
+        }
+
+        iconRenderer.Dispose();
+        taskbarTheme.Dispose();
+    }
+}
