@@ -1,0 +1,524 @@
+<UserControl x:Class="SubFloat.App.Features.AudioPreferences.AudioSettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:audio="clr-namespace:SubFloat.App.Features.AudioPreferences"
+             xmlns:shell="clr-namespace:SubFloat.App.Features.Shell"
+             SnapsToDevicePixels="True"
+             UseLayoutRounding="True">
+  <UserControl.Resources>
+    <shell:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+    <shell:BoolToVisibilityConverter x:Key="InverseBoolToVisibility" Invert="True" />
+
+    <!-- Accessible RadioButton chip: native UIA SelectionItemPattern + check glyph (never colour alone). -->
+    <Style x:Key="Audio.SourceChip" TargetType="RadioButton">
+      <Setter Property="FontFamily" Value="{StaticResource Font.Chrome}" />
+      <Setter Property="FontSize" Value="{StaticResource Type.Size.Sm}" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Foreground}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Elevated}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+      <Setter Property="BorderThickness" Value="{StaticResource Border.Thickness.Hairline}" />
+      <Setter Property="Padding" Value="{StaticResource Padding.Button}" />
+      <Setter Property="MinHeight" Value="{StaticResource Space.32}" />
+      <Setter Property="MinWidth" Value="{StaticResource Layout.MinHitTarget}" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusVisual.Accent}" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="ChipBorder"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="{StaticResource Radius.Control}"
+                    Padding="{TemplateBinding Padding}"
+                    SnapsToDevicePixels="True">
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Path x:Name="CheckGlyph"
+                      Data="M3,8.5 L6.5,12 L13,4.5"
+                      Stroke="{DynamicResource Brush.Accent}"
+                      StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                      StrokeStartLineCap="Round"
+                      StrokeEndLineCap="Round"
+                      StrokeLineJoin="Round"
+                      Width="{StaticResource Layout.IconSize.Sm}"
+                      Height="{StaticResource Layout.IconSize.Sm}"
+                      Stretch="Uniform"
+                      Margin="{StaticResource Margin.Right.8}"
+                      Visibility="Collapsed" />
+                <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True" />
+              </StackPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="ChipBorder" Property="Background" Value="{DynamicResource Brush.Popover}" />
+                <Setter TargetName="ChipBorder" Property="BorderBrush" Value="{DynamicResource Brush.Input}" />
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="ChipBorder" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}" />
+                <Setter TargetName="CheckGlyph" Property="Visibility" Value="Visible" />
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="ChipBorder" Property="Opacity" Value="0.45" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- Compositor-only level meter fill brush: amber accent normally, warning orange when clipping. -->
+    <Style x:Key="Audio.MeterFill" TargetType="Border">
+      <Setter Property="Background" Value="{DynamicResource Brush.Accent}" />
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding LevelMeter.IsClipping}" Value="True">
+          <Setter Property="Background" Value="{DynamicResource Brush.Warning}" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+
+    <!-- Application row button for keyboard-accessible selection without visual-tree teardown on refresh. -->
+    <Style x:Key="Audio.ProcessRowButton" TargetType="Button">
+      <Setter Property="Background" Value="{DynamicResource Brush.Transparent}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+      <Setter Property="BorderThickness" Value="{StaticResource Border.Thickness.Hairline}" />
+      <Setter Property="Padding" Value="{StaticResource Padding.Row}" />
+      <Setter Property="MinHeight" Value="{StaticResource Layout.RowHeight}" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusVisual.Accent.Inset}" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="RowBorder"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="{StaticResource Radius.Control}"
+                    Padding="{TemplateBinding Padding}"
+                    SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource Brush.Elevated}" />
+                <Setter TargetName="RowBorder" Property="BorderBrush" Value="{DynamicResource Brush.Input}" />
+              </Trigger>
+              <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource Brush.Elevated}" />
+                <Setter TargetName="RowBorder" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+              </DataTrigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </UserControl.Resources>
+
+  <ScrollViewer VerticalScrollBarVisibility="Auto"
+                HorizontalScrollBarVisibility="Disabled"
+                Focusable="False">
+    <StackPanel Margin="{StaticResource Padding.24}">
+      <TextBlock Text="{Binding PageHeading}"
+                 Style="{StaticResource Text.Title}"
+                 Margin="{StaticResource Margin.Bottom.24}" />
+
+      <!-- Audio Source Picker Card -->
+      <Border Style="{StaticResource SubFloat.Border.Card}"
+              Margin="{StaticResource Margin.Bottom.24}">
+        <StackPanel>
+          <TextBlock Text="{Binding SourceSectionHeading}"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     Margin="{StaticResource Margin.Bottom.8}" />
+          <TextBlock Text="{Binding SourceHint}"
+                     Style="{StaticResource Text.Muted}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.16}" />
+
+          <ItemsControl x:Name="SourcePickerList"
+                        ItemsSource="{Binding SourceChoices}"
+                        Focusable="False">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <WrapPanel Orientation="Horizontal" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="{x:Type audio:AudioSourceOptionViewModel}">
+                <RadioButton GroupName="AudioSourceGroup"
+                             Content="{Binding Label}"
+                             ToolTip="{Binding Description}"
+                             Style="{StaticResource Audio.SourceChip}"
+                             IsChecked="{Binding IsSelected, Mode=OneWay}"
+                             Command="{Binding DataContext.SelectSourceCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                             CommandParameter="{Binding Kind}"
+                             Margin="{StaticResource Padding.4}" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+
+          <!-- Shown when OS build < 19041 (per ProcessLoopbackCapability): explains why Application capture is hidden -->
+          <Border x:Name="ApplicationUnsupportedBanner"
+                  Style="{StaticResource SubFloat.Border.Elevated}"
+                  BorderBrush="{DynamicResource Brush.Warning}"
+                  Margin="{StaticResource Margin.Top.16}"
+                  Visibility="{Binding ShowApplicationUnsupportedNotice, Converter={StaticResource BoolToVisibility}}">
+            <StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="{StaticResource Margin.Bottom.4}">
+                <Path Data="{StaticResource Geometry.State.Warning}"
+                      Stroke="{DynamicResource Brush.Warning}"
+                      StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                      Width="{StaticResource Layout.IconSize.Sm}"
+                      Height="{StaticResource Layout.IconSize.Sm}"
+                      Stretch="Uniform"
+                      Margin="{StaticResource Margin.Right.8}" />
+                <TextBlock Text="{Binding ApplicationUnsupportedTitle}"
+                           Style="{StaticResource Text.BodyStrong}"
+                           Foreground="{DynamicResource Brush.Warning}"
+                           TextWrapping="Wrap" />
+              </StackPanel>
+              <TextBlock Text="{Binding ApplicationUnsupportedDetail}"
+                         Style="{StaticResource Text.Muted}"
+                         TextWrapping="Wrap" />
+              <Button x:Name="SwitchToSystemAudioButton"
+                      Content="{Binding SwitchToSystemActionLabel}"
+                      Style="{StaticResource SubFloat.Button.Secondary}"
+                      Command="{Binding SwitchToSystemAudioCommand}"
+                      HorizontalAlignment="Left"
+                      Margin="{StaticResource Margin.Top.12}"
+                      Visibility="{Binding ShowSwitchToSystemFix, Converter={StaticResource BoolToVisibility}}" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </Border>
+
+      <!-- No-Device / Access-Denied Recovery Banner -->
+      <Border x:Name="NoDeviceBanner"
+              Style="{StaticResource SubFloat.Border.Card}"
+              BorderBrush="{DynamicResource Brush.Destructive}"
+              Margin="{StaticResource Margin.Bottom.24}"
+              Visibility="{Binding HasNoDevice, Converter={StaticResource BoolToVisibility}}">
+        <StackPanel>
+          <StackPanel Orientation="Horizontal" Margin="{StaticResource Margin.Bottom.4}">
+            <Path Data="{StaticResource Geometry.State.Error}"
+                  Stroke="{DynamicResource Brush.Destructive}"
+                  StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                  Width="{StaticResource Layout.IconSize.Sm}"
+                  Height="{StaticResource Layout.IconSize.Sm}"
+                  Stretch="Uniform"
+                  Margin="{StaticResource Margin.Right.8}" />
+            <TextBlock Text="{Binding NoDeviceTitle}"
+                       Style="{StaticResource Text.BodyStrong}"
+                       Foreground="{DynamicResource Brush.Destructive}"
+                       TextWrapping="Wrap" />
+          </StackPanel>
+          <TextBlock Text="{Binding NoDeviceDetail}"
+                     Style="{StaticResource Text.Muted}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.12}" />
+          <TextBlock Text="{Binding OpenSettingsFailedText}"
+                     Style="{StaticResource Text.Caption}"
+                     Foreground="{DynamicResource Brush.Warning}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.12}"
+                     Visibility="{Binding ShowOpenSettingsFailedNotice, Converter={StaticResource BoolToVisibility}}" />
+          <WrapPanel Orientation="Horizontal">
+            <Button x:Name="OpenDeviceFixButton"
+                    Content="{Binding NoDeviceFixLabel}"
+                    Style="{StaticResource SubFloat.Button.Primary}"
+                    Command="{Binding OpenDeviceFixCommand}"
+                    Margin="{StaticResource Margin.Right.8}" />
+            <Button Content="{Binding RefreshDevicesLabel}"
+                    Style="{StaticResource SubFloat.Button.Secondary}"
+                    Command="{Binding RefreshDevicesCommand}" />
+          </WrapPanel>
+        </StackPanel>
+      </Border>
+
+      <!-- System Audio Details Card -->
+      <Border Style="{StaticResource SubFloat.Border.Card}"
+              Margin="{StaticResource Margin.Bottom.24}"
+              Visibility="{Binding IsSystemSectionVisible, Converter={StaticResource BoolToVisibility}}">
+        <StackPanel>
+          <DockPanel Margin="{StaticResource Margin.Bottom.12}">
+            <Button DockPanel.Dock="Right"
+                    Content="{Binding RefreshDevicesLabel}"
+                    Style="{StaticResource SubFloat.Button.Secondary}"
+                    Command="{Binding RefreshDevicesCommand}" />
+            <TextBlock Text="{Binding DeviceSectionHeading}"
+                       Style="{StaticResource Text.CaptionMuted}"
+                       VerticalAlignment="Center" />
+          </DockPanel>
+
+          <TextBlock Text="{Binding SystemActiveDeviceLabel}"
+                     Style="{StaticResource Text.BodyStrong}"
+                     Margin="{StaticResource Margin.Bottom.4}" />
+          <TextBlock Text="{Binding DefaultRenderDeviceName}"
+                     Style="{StaticResource Text.Body}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.8}"
+                     Visibility="{Binding HasNoDevice, Converter={StaticResource InverseBoolToVisibility}}" />
+          <TextBlock Text="{Binding SystemFollowsDefaultHint}"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
+      <!-- Microphone Selection Card -->
+      <Border Style="{StaticResource SubFloat.Border.Card}"
+              Margin="{StaticResource Margin.Bottom.24}"
+              Visibility="{Binding IsMicrophoneSectionVisible, Converter={StaticResource BoolToVisibility}}">
+        <StackPanel>
+          <DockPanel Margin="{StaticResource Margin.Bottom.12}">
+            <Button DockPanel.Dock="Right"
+                    Content="{Binding RefreshDevicesLabel}"
+                    Style="{StaticResource SubFloat.Button.Secondary}"
+                    Command="{Binding RefreshDevicesCommand}" />
+            <TextBlock Text="{Binding DeviceSectionHeading}"
+                       Style="{StaticResource Text.CaptionMuted}"
+                       VerticalAlignment="Center" />
+          </DockPanel>
+
+          <TextBlock Text="{Binding MicrophoneDeviceLabel}"
+                     Style="{StaticResource Text.BodyStrong}"
+                     Margin="{StaticResource Margin.Bottom.8}" />
+          <ComboBox x:Name="MicrophoneDevicePicker"
+                    ItemsSource="{Binding MicrophoneDevices}"
+                    SelectedItem="{Binding SelectedMicrophoneOption, Mode=TwoWay}"
+                    DisplayMemberPath="DisplayName"
+                    MinHeight="{StaticResource Space.32}"
+                    FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                    AutomationProperties.Name="{Binding MicrophoneDeviceLabel}" />
+
+          <TextBlock Text="{Binding SavedMicrophoneMissingHint}"
+                     Style="{StaticResource Text.Caption}"
+                     Foreground="{DynamicResource Brush.Warning}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Top.12}"
+                     Visibility="{Binding IsSavedMicrophoneMissing, Converter={StaticResource BoolToVisibility}}" />
+        </StackPanel>
+      </Border>
+
+      <!-- Single-Application Session Picker Card -->
+      <Border Style="{StaticResource SubFloat.Border.Card}"
+              Margin="{StaticResource Margin.Bottom.24}"
+              Visibility="{Binding IsApplicationSectionVisible, Converter={StaticResource BoolToVisibility}}">
+        <StackPanel>
+          <DockPanel Margin="{StaticResource Margin.Bottom.8}">
+            <Button x:Name="RefreshProcessesButton"
+                    DockPanel.Dock="Right"
+                    Content="{Binding RefreshProcessesLabel}"
+                    Style="{StaticResource SubFloat.Button.Secondary}"
+                    Command="{Binding RefreshProcessesCommand}" />
+            <TextBlock Text="{Binding ProcessSectionHeading}"
+                       Style="{StaticResource Text.CaptionMuted}"
+                       VerticalAlignment="Center" />
+          </DockPanel>
+
+          <TextBlock Text="{Binding ProcessHint}"
+                     Style="{StaticResource Text.Muted}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.12}" />
+
+          <TextBlock Text="{Binding SavedProcessMissingText}"
+                     Style="{StaticResource Text.Caption}"
+                     Foreground="{DynamicResource Brush.Warning}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.12}"
+                     Visibility="{Binding IsSavedProcessMissing, Converter={StaticResource BoolToVisibility}}" />
+
+          <!-- Empty sessions state -->
+          <Border Style="{StaticResource SubFloat.Border.Elevated}"
+                  Margin="{StaticResource Margin.Bottom.12}"
+                  Visibility="{Binding IsApplicationListEmpty, Converter={StaticResource BoolToVisibility}}">
+            <StackPanel>
+              <TextBlock Text="{Binding ProcessEmptyTitle}"
+                         Style="{StaticResource Text.BodyStrong}"
+                         Margin="{StaticResource Margin.Bottom.4}" />
+              <TextBlock Text="{Binding ProcessEmptyDetail}"
+                         Style="{StaticResource Text.Muted}"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+
+          <!-- In-place reconciled application list (no flicker on refresh) -->
+          <ItemsControl x:Name="ApplicationSessionsList"
+                        ItemsSource="{Binding ApplicationSessions}"
+                        Focusable="False"
+                        Margin="{StaticResource Margin.Bottom.16}"
+                        Visibility="{Binding HasApplicationSessions, Converter={StaticResource BoolToVisibility}}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <VirtualizingStackPanel />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="{x:Type audio:AudioProcessItemViewModel}">
+                <Button Style="{StaticResource Audio.ProcessRowButton}"
+                        Command="{Binding DataContext.SelectProcessCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                        CommandParameter="{Binding}"
+                        Margin="{StaticResource Margin.Bottom.8}"
+                        AutomationProperties.Name="{Binding DisplayName}">
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*" />
+                      <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" Margin="{StaticResource Margin.Right.12}">
+                      <TextBlock Text="{Binding DisplayName}"
+                                 Style="{StaticResource Text.BodyStrong}"
+                                 TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding ProcessName}"
+                                 Style="{StaticResource Text.CaptionMuted}"
+                                 TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                      <Border Style="{StaticResource SubFloat.Border.Chip}"
+                              BorderBrush="{DynamicResource Brush.Warning}"
+                              Margin="{StaticResource Margin.Right.8}"
+                              Visibility="{Binding IsElevated, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock Text="{Binding ElevatedBadgeLabel}"
+                                   Style="{StaticResource Text.Caption}"
+                                   Foreground="{DynamicResource Brush.Warning}" />
+                      </Border>
+
+                      <Border Style="{StaticResource SubFloat.Border.Chip}">
+                        <TextBlock Text="{Binding StatusLabel}"
+                                   Style="{StaticResource Text.CaptionMuted}" />
+                      </Border>
+                    </StackPanel>
+                  </Grid>
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+
+          <!-- Elevated process notice -->
+          <Border Style="{StaticResource SubFloat.Border.Elevated}"
+                  BorderBrush="{DynamicResource Brush.Warning}"
+                  Margin="{StaticResource Margin.Bottom.16}"
+                  Visibility="{Binding IsSelectedProcessElevated, Converter={StaticResource BoolToVisibility}}">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Path Data="{StaticResource Geometry.State.Warning}"
+                    Stroke="{DynamicResource Brush.Warning}"
+                    StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                    Width="{StaticResource Layout.IconSize.Sm}"
+                    Height="{StaticResource Layout.IconSize.Sm}"
+                    Stretch="Uniform"
+                    Margin="{StaticResource Margin.Right.8}" />
+              <TextBlock Text="{Binding ProcessElevatedHint}"
+                         Style="{StaticResource Text.Caption}"
+                         Foreground="{DynamicResource Brush.Warning}"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+
+          <CheckBox x:Name="IncludeChildrenCheckBox"
+                    IsChecked="{Binding IncludeChildren, Mode=TwoWay}"
+                    MinHeight="{StaticResource Layout.MinHitTarget}"
+                    FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                    AutomationProperties.Name="{Binding IncludeChildrenLabel}">
+            <StackPanel>
+              <TextBlock Text="{Binding IncludeChildrenLabel}"
+                         Style="{StaticResource Text.BodyStrong}" />
+              <TextBlock Text="{Binding IncludeChildrenHint}"
+                         Style="{StaticResource Text.CaptionMuted}"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </CheckBox>
+        </StackPanel>
+      </Border>
+
+      <!-- Live Input Level Meter Card (compositor-only ScaleTransform — zero layout animation) -->
+      <Border Style="{StaticResource SubFloat.Border.Card}">
+        <StackPanel>
+          <DockPanel Margin="{StaticResource Margin.Bottom.8}">
+            <Button x:Name="ToggleLevelTestButton"
+                    DockPanel.Dock="Right"
+                    Content="{Binding LevelMeter.ToggleActionLabel}"
+                    Style="{StaticResource SubFloat.Button.Secondary}"
+                    Command="{Binding ToggleLevelTestCommand}" />
+            <TextBlock Text="{Binding MeterSectionHeading}"
+                       Style="{StaticResource Text.CaptionMuted}"
+                       VerticalAlignment="Center" />
+          </DockPanel>
+
+          <TextBlock Text="{Binding MeterHint}"
+                     Style="{StaticResource Text.Muted}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.16}" />
+
+          <Grid Margin="{StaticResource Margin.Bottom.8}">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="56" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0"
+                    Height="{StaticResource Space.12}"
+                    Background="{DynamicResource Brush.Elevated}"
+                    BorderBrush="{DynamicResource Brush.Border}"
+                    BorderThickness="{StaticResource Border.Thickness.Hairline}"
+                    CornerRadius="{StaticResource Radius.Chip}"
+                    ClipToBounds="True"
+                    VerticalAlignment="Center"
+                    Margin="{StaticResource Margin.Right.12}">
+              <Grid>
+                <Border x:Name="LevelMeterPeak"
+                        Background="{DynamicResource Brush.MutedForeground}"
+                        Opacity="0.35"
+                        RenderTransformOrigin="0,0.5"
+                        IsHitTestVisible="False">
+                  <Border.RenderTransform>
+                    <ScaleTransform ScaleX="{Binding LevelMeter.PeakScaleX}" />
+                  </Border.RenderTransform>
+                </Border>
+                <Border x:Name="LevelMeterFill"
+                        Style="{StaticResource Audio.MeterFill}"
+                        RenderTransformOrigin="0,0.5"
+                        IsHitTestVisible="False">
+                  <Border.RenderTransform>
+                    <ScaleTransform ScaleX="{Binding LevelMeter.ScaleX}" />
+                  </Border.RenderTransform>
+                </Border>
+              </Grid>
+            </Border>
+
+            <TextBlock Grid.Column="1"
+                       Text="{Binding LevelMeter.LevelDisplayText}"
+                       Style="{StaticResource Text.TabularMuted}"
+                       TextAlignment="Right"
+                       VerticalAlignment="Center" />
+          </Grid>
+
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Path Data="{StaticResource Geometry.State.Warning}"
+                  Stroke="{DynamicResource Brush.Warning}"
+                  StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                  Width="{StaticResource Layout.IconSize.Sm}"
+                  Height="{StaticResource Layout.IconSize.Sm}"
+                  Stretch="Uniform"
+                  Margin="{StaticResource Margin.Right.8}"
+                  Visibility="{Binding LevelMeter.IsClipping, Converter={StaticResource BoolToVisibility}}" />
+            <Path Data="{StaticResource Geometry.State.Error}"
+                  Stroke="{DynamicResource Brush.Destructive}"
+                  StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                  Width="{StaticResource Layout.IconSize.Sm}"
+                  Height="{StaticResource Layout.IconSize.Sm}"
+                  Stretch="Uniform"
+                  Margin="{StaticResource Margin.Right.8}"
+                  Visibility="{Binding LevelMeter.HasError, Converter={StaticResource BoolToVisibility}}" />
+            <TextBlock Text="{Binding LevelMeter.StatusText}"
+                       Style="{StaticResource Text.CaptionMuted}"
+                       TextWrapping="Wrap" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>
