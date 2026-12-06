@@ -57,6 +57,10 @@ public sealed class ModelManagerModuleTests
 
             ISetupWindowService setupWindow = host.Services.GetRequiredService<ISetupWindowService>();
             Assert.False(setupWindow.IsOpen);
+
+            // RAM-light rule: IDisposable page/window VMs must never be registered as AddTransient on the root DI container.
+            Assert.Null(host.Services.GetService<ModelManagerViewModel>());
+            Assert.Null(host.Services.GetService<SetupViewModel>());
         }
         finally
         {

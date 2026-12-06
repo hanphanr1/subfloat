@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.ModelManager;
 using SubFloat.Core.Catalog;
@@ -494,5 +495,55 @@ public sealed class ModelManagerViewModelTests
         Assert.True(downloadingUpdates <= 3, $"Expected throttled UI updates (<=3), got {downloadingUpdates}.");
         Assert.True(sawVerifying, "Phase transition to Verifying must never be dropped by throttling.");
         Assert.Equal(ModelRowState.Verified, tiny.State);
+    }
+
+    [Fact]
+    public void Disposed_view_models_are_garbage_collected_across_repeated_visits()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJsonWithUnpublished);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        var localizer = new Localizer();
+        var linkOpener = new FakeModelLinkOpener();
+        var dispatcher = new InlineUiDispatcher();
+        var time = new ManualTimeProvider();
+
+        const int visits = 20;
+        var weakRefs = new List<WeakReference<ModelManagerViewModel>>(visits);
+        for (int i = 0; i < visits; i++)
+        {
+            weakRefs.Add(CreateAndDisposeVisit(catalog, transfer, controller, localizer, linkOpener, dispatcher, time));
+        }
+
+        ForceFullCollection();
+
+        int stillAlive = weakRefs.Count(w => w.TryGetTarget(out _));
+        Assert.Equal(0, stillAlive);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference<ModelManagerViewModel> CreateAndDisposeVisit(
+        ModelCatalog catalog,
+        FakeModelTransferService transfer,
+        FakeShellController controller,
+        Localizer localizer,
+        FakeModelLinkOpener linkOpener,
+        InlineUiDispatcher dispatcher,
+        ManualTimeProvider time)
+    {
+        var vm = new ModelManagerViewModel(catalog, transfer, controller, localizer, linkOpener, dispatcher, time);
+        vm.Refresh();
+        var weak = new WeakReference<ModelManagerViewModel>(vm);
+        vm.Dispose();
+        return weak;
+    }
+
+    private static void ForceFullCollection()
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+        }
     }
 }

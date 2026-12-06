@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Runtime.CompilerServices;
 using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.ModelManager;
 using SubFloat.App.Features.Setup;
@@ -549,6 +550,58 @@ public sealed class SetupViewModelTests
         await flow.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
         Assert.True(handedOff);
+    }
+
+    [Fact]
+    public void Disposed_setup_view_models_are_garbage_collected_across_repeated_open_close_cycles()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        var localizer = new Localizer();
+        var linkOpener = new FakeModelLinkOpener();
+        var dispatcher = new InlineUiDispatcher();
+        var time = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(new CaptionPresenterOptions(), time);
+        controller.SetPresenter(presenter);
+
+        const int cycles = 20;
+        var weakRefs = new List<WeakReference<SetupViewModel>>(cycles);
+        for (int i = 0; i < cycles; i++)
+        {
+            weakRefs.Add(CreateAndDisposeSetup(catalog, transfer, controller, localizer, linkOpener, dispatcher, time));
+        }
+
+        ForceFullCollection();
+
+        int stillAlive = weakRefs.Count(w => w.TryGetTarget(out _));
+        Assert.Equal(0, stillAlive);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference<SetupViewModel> CreateAndDisposeSetup(
+        ModelCatalog catalog,
+        FakeModelTransferService transfer,
+        FakeShellController controller,
+        Localizer localizer,
+        FakeModelLinkOpener linkOpener,
+        InlineUiDispatcher dispatcher,
+        ManualTimeProvider time)
+    {
+        var vm = new SetupViewModel(catalog, transfer, controller, localizer, linkOpener, dispatcher, time);
+        vm.ContinueFromLanguage();
+        var weak = new WeakReference<SetupViewModel>(vm);
+        vm.Dispose();
+        return weak;
+    }
+
+    private static void ForceFullCollection()
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+        }
     }
 
     [Fact]
