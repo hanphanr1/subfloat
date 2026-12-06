@@ -32,12 +32,12 @@ public sealed record WhisperTranscriberOptions
 
     /// <summary>
     /// When <see langword="true"/> and <see cref="SubFloat.Core.Transcription.TranscriptionOptions.AudioContextSize"/>
-    /// is not set, scales <c>audio_ctx</c> to the input window length. Defaults to <see langword="false"/>.
+    /// is not set, scales <c>audio_ctx</c> to the input window length. Defaults to <see langword="true"/>.
     /// </summary>
-    public bool AutoScaleAudioContext { get; init; }
+    public bool AutoScaleAudioContext { get; init; } = true;
 
-    /// <summary>Lower bound for scaled <c>audio_ctx</c> steps.</summary>
-    public int MinAudioContextSize { get; init; } = WhisperAudioContext.DefaultMinSteps;
+    /// <summary>Lower bound for scaled <c>audio_ctx</c> steps. Defaults to 256.</summary>
+    public int MinAudioContextSize { get; init; } = 256;
 
     /// <summary>Padding steps added when <see cref="AutoScaleAudioContext"/> computes <c>audio_ctx</c>.</summary>
     public int AudioContextPaddingSteps { get; init; } = WhisperAudioContext.DefaultPaddingSteps;

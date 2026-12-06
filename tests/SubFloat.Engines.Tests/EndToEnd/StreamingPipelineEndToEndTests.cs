@@ -26,16 +26,15 @@ public sealed class StreamingPipelineEndToEndTests(WhisperModelFixture models)
         string wavPath = Path.Combine(SpeechFixtureLoader.ResolveSpeechDirectory(), entry.File);
         string modelPath = await models.EnsureTinyModelAsync(timeout.Token);
 
-        // Explicitly opt into AutoScaleAudioContext=true (min 256): WhisperTranscriberOptions currently
-        // defaults to AutoScaleAudioContext=false (full 1500-step context), which misses AC4 on CPU;
-        // flipping the engine default is tracked as follow-up item LC-22b.
+        // Uses default WhisperTranscriberOptions (AutoScaleAudioContext=true, MinAudioContextSize=256)
+        // to prove the shipped default meets the AC4 <= 2500 ms bound out of the box.
         await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
         {
             ModelPath = modelPath,
             Threads = DefaultThreads,
-            AutoScaleAudioContext = true,
-            MinAudioContextSize = 256,
         });
+        Assert.True(transcriber.Options.AutoScaleAudioContext);
+        Assert.Equal(256, transcriber.Options.MinAudioContextSize);
         await transcriber.LoadAsync(timeout.Token);
 
         StreamingRunResult run = await StreamingPipelineRunner.RunWavAsync(
@@ -90,8 +89,6 @@ public sealed class StreamingPipelineEndToEndTests(WhisperModelFixture models)
         {
             ModelPath = modelPath,
             Threads = DefaultThreads,
-            AutoScaleAudioContext = true,
-            MinAudioContextSize = 256,
         });
         await transcriber.LoadAsync(timeout.Token);
 
@@ -137,8 +134,6 @@ public sealed class StreamingPipelineEndToEndTests(WhisperModelFixture models)
         {
             ModelPath = modelPath,
             Threads = DefaultThreads,
-            AutoScaleAudioContext = true,
-            MinAudioContextSize = 256,
         });
         await transcriber.LoadAsync(timeout.Token);
 
@@ -255,8 +250,6 @@ public sealed class StreamingPipelineEndToEndTests(WhisperModelFixture models)
         {
             ModelPath = modelPath,
             Threads = DefaultThreads,
-            AutoScaleAudioContext = true,
-            MinAudioContextSize = 256,
         });
         await transcriber.LoadAsync(timeout.Token);
 
@@ -323,8 +316,6 @@ public sealed class StreamingPipelineEndToEndTests(WhisperModelFixture models)
         {
             ModelPath = modelPath,
             Threads = DefaultThreads,
-            AutoScaleAudioContext = true,
-            MinAudioContextSize = 256,
             LazyLoad = false,
         });
 

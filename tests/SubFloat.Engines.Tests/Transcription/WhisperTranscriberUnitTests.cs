@@ -17,7 +17,9 @@ public sealed class WhisperTranscriberUnitTests
 
         Assert.False(options.UseGpu);
         Assert.True(options.LazyLoad);
-        Assert.False(options.AutoScaleAudioContext);
+        Assert.True(options.AutoScaleAudioContext);
+        Assert.Equal(256, options.MinAudioContextSize);
+        Assert.Equal(WhisperAudioContext.DefaultPaddingSteps, options.AudioContextPaddingSteps);
         Assert.Equal(0.0f, options.Temperature);
         Assert.Equal(0.0f, options.TemperatureInc);
         Assert.Equal(192, options.MaxTokensPerSegment);
@@ -40,6 +42,27 @@ public sealed class WhisperTranscriberUnitTests
     {
         var options = new WhisperTranscriberOptions { Threads = threads };
         Assert.Equal(threads, options.ResolveEffectiveThreads());
+    }
+
+    [Theory]
+    [InlineData(false, 64)]
+    [InlineData(false, 256)]
+    [InlineData(true, 64)]
+    [InlineData(true, 128)]
+    [InlineData(true, 512)]
+    public void Options_can_override_audio_context_scaling_and_min_size(bool autoScale, int minSize)
+    {
+        var options = new WhisperTranscriberOptions
+        {
+            AutoScaleAudioContext = autoScale,
+            MinAudioContextSize = minSize,
+        };
+
+        options.Validate();
+
+        using var transcriber = new WhisperTranscriber(options);
+        Assert.Equal(autoScale, transcriber.Options.AutoScaleAudioContext);
+        Assert.Equal(minSize, transcriber.Options.MinAudioContextSize);
     }
 
     [Fact]
@@ -176,7 +199,9 @@ public sealed class WhisperTranscriberUnitTests
     [InlineData(0, 64, 64, 64)]
     [InlineData(16_000, 64, 0, 64)]
     [InlineData(16_000, 64, 64, 114)]
+    [InlineData(16_000, 256, 64, 256)]
     [InlineData(16_000 * 5, 64, 64, 314)]
+    [InlineData(16_000 * 5, 256, 64, 314)]
     [InlineData(16_000 * 30, 64, 64, WhisperAudioContext.MaxSteps)]
     [InlineData(16_000 * 45, 64, 64, WhisperAudioContext.MaxSteps)]
     public void AudioContext_compute_scales_window_and_clamps_to_valid_range(
@@ -195,6 +220,8 @@ public sealed class WhisperTranscriberUnitTests
     [InlineData(-5, 64, null)]
     [InlineData(20, 64, 64)]
     [InlineData(128, 64, 128)]
+    [InlineData(128, 256, 256)]
+    [InlineData(512, 256, 512)]
     [InlineData(1500, 64, null)]
     [InlineData(2000, 64, null)]
     public void AudioContext_normalize_override_clamps_and_omits_full_context(

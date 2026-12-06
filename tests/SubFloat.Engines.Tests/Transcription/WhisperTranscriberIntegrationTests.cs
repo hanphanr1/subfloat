@@ -474,9 +474,13 @@ public sealed class WhisperTranscriberIntegrationTests
         int oneSecondSamples = AudioFormat.CaptionSampleRate;
         ReadOnlyMemory<float> oneSecondWindow = fullSamples.AsMemory(onsetSample, oneSecondSamples);
 
+        // Explicitly disable auto-scaling and lower MinAudioContextSize to 64 so this comparison test
+        // measures unscaled 1500-step context alongside explicit 64/114/256 overrides without clamping.
         await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
         {
             ModelPath = modelPath,
+            AutoScaleAudioContext = false,
+            MinAudioContextSize = 64,
         });
 
         // Warm up model and native runtime before timing.
