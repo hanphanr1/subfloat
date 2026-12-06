@@ -65,6 +65,7 @@ public sealed partial class ShellViewModel : ObservableObject, IShellNavigator, 
     private readonly IThemeApplier _themeApplier;
     private readonly IUiDispatcher _dispatcher;
     private readonly Action<object?> _disposeContent;
+    private readonly ShellNavigationRouter? _router;
     private readonly Lock _cultureGate = new();
 
     private long _appliedCultureVersion;
@@ -77,7 +78,8 @@ public sealed partial class ShellViewModel : ObservableObject, IShellNavigator, 
         IShellController controller,
         IThemeApplier themeApplier,
         IUiDispatcher dispatcher,
-        Action<object?>? disposeContent = null)
+        Action<object?>? disposeContent = null,
+        ShellNavigationRouter? router = null)
     {
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         _localizer = localizer ?? throw new ArgumentNullException(nameof(localizer));
@@ -85,6 +87,8 @@ public sealed partial class ShellViewModel : ObservableObject, IShellNavigator, 
         _themeApplier = themeApplier ?? throw new ArgumentNullException(nameof(themeApplier));
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
         _disposeContent = disposeContent ?? DisposeContentDefault;
+        _router = router;
+        _router?.Attach(this);
 
         NavigationItems = [];
         foreach (INavPage page in _catalog.Pages)
@@ -345,6 +349,7 @@ public sealed partial class ShellViewModel : ObservableObject, IShellNavigator, 
         }
 
         _disposed = true;
+        _router?.Detach(this);
         _localizer.CultureChanged -= OnLocalizerCultureChanged;
         _controller.SettingsChanged -= OnControllerSettingsChanged;
         ClearActiveContent();

@@ -22,6 +22,8 @@ internal sealed class ShellModule : IFeatureModule
         services.TryAddSingleton<IThemeApplier, WpfThemeApplier>();
         services.TryAddSingleton<IClipboardService, WpfClipboardService>();
         services.TryAddSingleton<IShellController>(sp => new AppControllerAdapter(sp.GetRequiredService<AppController>()));
+        services.AddSingleton<ShellNavigationRouter>();
+        services.AddSingleton<IShellNavigator>(sp => sp.GetRequiredService<ShellNavigationRouter>());
 
         services.AddSingleton(sp => new ShellViewModel(
             sp.GetRequiredService<NavPageCatalog>(),
@@ -29,7 +31,8 @@ internal sealed class ShellModule : IFeatureModule
             sp.GetRequiredService<IShellController>(),
             sp.GetRequiredService<IThemeApplier>(),
             sp.GetRequiredService<IUiDispatcher>(),
-            WpfContentDisposer.DisposeContent));
+            WpfContentDisposer.DisposeContent,
+            sp.GetRequiredService<ShellNavigationRouter>()));
 
         services.AddSingleton(sp => new MainWindowCoordinator(
             sp.GetRequiredService<ShellViewModel>(),
@@ -37,7 +40,6 @@ internal sealed class ShellModule : IFeatureModule
             () => new WpfMainWindowHost(new MainWindow(sp.GetRequiredService<ShellViewModel>()))));
 
         services.AddSingleton<IMainWindowService>(sp => sp.GetRequiredService<MainWindowCoordinator>());
-        services.AddSingleton<IShellNavigator>(sp => sp.GetRequiredService<MainWindowCoordinator>());
         services.AddSingleton<IHostedService, ShellHostedService>();
     }
 }

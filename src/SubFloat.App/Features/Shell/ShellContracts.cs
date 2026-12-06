@@ -39,6 +39,58 @@ public interface IShellNavigator
 }
 
 /// <summary>
+/// Dependency-free router implementing <see cref="IShellNavigator"/> so feature pages can request
+/// cross-page navigation without introducing a circular DI reference to <see cref="ShellViewModel"/>.
+/// </summary>
+public sealed class ShellNavigationRouter : IShellNavigator
+{
+    private readonly Lock _gate = new();
+    private IShellNavigator? _target;
+
+    public void Attach(IShellNavigator target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        lock (_gate)
+        {
+            _target = target;
+        }
+    }
+
+    public void Detach(IShellNavigator target)
+    {
+        lock (_gate)
+        {
+            if (ReferenceEquals(_target, target))
+            {
+                _target = null;
+            }
+        }
+    }
+
+    public bool Navigate(string pageId)
+    {
+        IShellNavigator? current;
+        lock (_gate)
+        {
+            current = _target;
+        }
+
+        return current is not null && current.Navigate(pageId);
+    }
+
+    public bool TryNavigateForFix(AppFixAction fix)
+    {
+        IShellNavigator? current;
+        lock (_gate)
+        {
+            current = _target;
+        }
+
+        return current is not null && current.TryNavigateForFix(fix);
+    }
+}
+
+/// <summary>
 /// Lazy main-window service consumed by single-instance activation (LC-28), tray menu (LC-33),
 /// and feature pages (LC-34..LC-39). Never constructs the WPF window until <see cref="Show"/> is called.
 /// </summary>

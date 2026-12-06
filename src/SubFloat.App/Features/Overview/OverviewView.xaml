@@ -1,0 +1,309 @@
+<UserControl x:Class="SubFloat.App.Features.Overview.OverviewView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:overview="clr-namespace:SubFloat.App.Features.Overview"
+             xmlns:shell="clr-namespace:SubFloat.App.Features.Shell"
+             SnapsToDevicePixels="True"
+             UseLayoutRounding="True">
+  <UserControl.Resources>
+    <shell:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+    <shell:BoolToVisibilityConverter x:Key="InverseBoolToVisibility" Invert="True" />
+    <overview:StatusIconGeometryConverter x:Key="StatusIconGeometry" />
+
+    <Style x:Key="Overview.StatusIconPath" TargetType="Path">
+      <Setter Property="Stroke" Value="{DynamicResource Brush.Foreground}" />
+      <Setter Property="StrokeThickness" Value="{StaticResource Layout.FocusRingThickness}" />
+      <Setter Property="StrokeStartLineCap" Value="Round" />
+      <Setter Property="StrokeEndLineCap" Value="Round" />
+      <Setter Property="StrokeLineJoin" Value="Round" />
+      <Setter Property="Width" Value="{StaticResource Layout.IconSize.Md}" />
+      <Setter Property="Height" Value="{StaticResource Layout.IconSize.Md}" />
+      <Setter Property="Stretch" Value="Uniform" />
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding StatusSeverity}" Value="Live">
+          <Setter Property="Stroke" Value="{DynamicResource Brush.Accent}" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding StatusSeverity}" Value="Warning">
+          <Setter Property="Stroke" Value="{DynamicResource Brush.Warning}" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding StatusSeverity}" Value="Error">
+          <Setter Property="Stroke" Value="{DynamicResource Brush.Destructive}" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+
+    <Style x:Key="Overview.ModeButton" TargetType="Button" BasedOn="{StaticResource SubFloat.Button.Secondary}">
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsSelected}" Value="True">
+          <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+          <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+  </UserControl.Resources>
+
+  <ScrollViewer VerticalScrollBarVisibility="Auto"
+                HorizontalScrollBarVisibility="Disabled"
+                Focusable="False">
+    <StackPanel Margin="{StaticResource Padding.24}">
+      <TextBlock Text="{Binding PageHeading}"
+                 Style="{StaticResource Text.Title}"
+                 Margin="{StaticResource Margin.Bottom.24}" />
+
+      <!-- Live Status Banner (SPEC §5.3 states + actionable fix) -->
+      <Border Style="{StaticResource SubFloat.Border.Card}"
+              Margin="{StaticResource Margin.Bottom.24}">
+        <StackPanel>
+          <TextBlock Text="{Binding StatusSectionHeading}"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     Margin="{StaticResource Margin.Bottom.12}" />
+
+          <DockPanel LastChildFill="True">
+            <StackPanel DockPanel.Dock="Left"
+                        Orientation="Horizontal"
+                        VerticalAlignment="Center">
+              <Path Data="{Binding StatusIcon, Converter={StaticResource StatusIconGeometry}}"
+                    Style="{StaticResource Overview.StatusIconPath}"
+                    Margin="{StaticResource Margin.Right.12}" />
+
+              <!-- Live amber indicator dot when Listening -->
+              <Ellipse Width="{StaticResource Space.8}"
+                       Height="{StaticResource Space.8}"
+                       Fill="{DynamicResource Brush.Accent}"
+                       VerticalAlignment="Center"
+                       Margin="{StaticResource Margin.Right.8}"
+                       Visibility="{Binding IsLiveIndicatorVisible, Converter={StaticResource BoolToVisibility}}" />
+
+              <TextBlock Text="{Binding StatusTitle}"
+                         Style="{StaticResource Text.Subtitle}"
+                         VerticalAlignment="Center" />
+            </StackPanel>
+          </DockPanel>
+
+          <!-- Loading State Hint -->
+          <TextBlock Text="{Binding LoadingDetailText}"
+                     Style="{StaticResource Text.Muted}"
+                     Margin="{StaticResource Margin.Top.12}"
+                     Visibility="{Binding IsLoading, Converter={StaticResource BoolToVisibility}}" />
+
+          <!-- Download Progress Bar + Tabular Readout -->
+          <StackPanel Margin="{StaticResource Margin.Top.12}"
+                      Visibility="{Binding IsDownloading, Converter={StaticResource BoolToVisibility}}">
+            <TextBlock Text="{Binding DownloadProgressText}"
+                       Style="{StaticResource Text.TabularMuted}"
+                       Margin="{StaticResource Margin.Bottom.8}" />
+            <ProgressBar Minimum="0"
+                         Maximum="1"
+                         Value="{Binding DownloadFraction, Mode=OneWay}"
+                         Height="{StaticResource Space.8}"
+                         Foreground="{DynamicResource Brush.Accent}"
+                         Background="{DynamicResource Brush.Elevated}"
+                         BorderThickness="{StaticResource Border.Thickness.None}" />
+          </StackPanel>
+
+          <!-- Actionable Issue Banner (SetupRequired, Slow, Error, SourceEnded, etc.) -->
+          <Border Style="{StaticResource SubFloat.Border.Elevated}"
+                  Margin="{StaticResource Margin.Top.16}"
+                  Visibility="{Binding HasIssue, Converter={StaticResource BoolToVisibility}}">
+            <StackPanel>
+              <TextBlock Text="{Binding IssueTitle}"
+                         Style="{StaticResource Text.BodyStrong}"
+                         Margin="{StaticResource Margin.Bottom.4}" />
+              <TextBlock Text="{Binding IssueDetail}"
+                         Style="{StaticResource Text.Muted}"
+                         TextWrapping="Wrap"
+                         Margin="{StaticResource Margin.Bottom.12}" />
+              <WrapPanel Orientation="Horizontal">
+                <Button Content="{Binding FixButtonLabel}"
+                        Style="{StaticResource SubFloat.Button.Secondary}"
+                        Command="{Binding PrimaryFixCommand}"
+                        Margin="{StaticResource Margin.Right.8}" />
+                <Button Content="{Binding CopyDiagnosticsLabel}"
+                        Style="{StaticResource SubFloat.Button.Ghost}"
+                        Command="{Binding CopyDiagnosticsCommand}"
+                        Visibility="{Binding CanCopyDiagnostics, Converter={StaticResource BoolToVisibility}}" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+
+          <!-- Translation Unavailable Badge (source-only fallback + fix) -->
+          <Border Style="{StaticResource SubFloat.Border.Elevated}"
+                  Margin="{StaticResource Margin.Top.12}"
+                  Visibility="{Binding HasTranslationBadge, Converter={StaticResource BoolToVisibility}}">
+            <DockPanel LastChildFill="True">
+              <Button DockPanel.Dock="Right"
+                      Content="{Binding TranslationBadgeFixLabel}"
+                      Style="{StaticResource SubFloat.Button.Secondary}"
+                      Command="{Binding TranslationFixCommand}"
+                      VerticalAlignment="Center" />
+              <StackPanel Margin="{StaticResource Margin.Right.12}">
+                <StackPanel Orientation="Horizontal" Margin="{StaticResource Margin.Bottom.4}">
+                  <Path Data="{StaticResource Geometry.State.Warning}"
+                        Stroke="{DynamicResource Brush.Warning}"
+                        StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                        Width="{StaticResource Layout.IconSize.Sm}"
+                        Height="{StaticResource Layout.IconSize.Sm}"
+                        Stretch="Uniform"
+                        Margin="{StaticResource Margin.Right.8}" />
+                  <TextBlock Text="{Binding TranslationBadgeLabel}"
+                             Style="{StaticResource Text.BodyStrong}"
+                             Foreground="{DynamicResource Brush.Warning}" />
+                </StackPanel>
+                <TextBlock Text="{Binding TranslationBadgeDetail}"
+                           Style="{StaticResource Text.Muted}"
+                           TextWrapping="Wrap" />
+              </StackPanel>
+            </DockPanel>
+          </Border>
+        </StackPanel>
+      </Border>
+
+      <!-- Quick Controls Card (single amber primary CTA + neutral secondary controls) -->
+      <Border Style="{StaticResource SubFloat.Border.Card}"
+              Margin="{StaticResource Margin.Bottom.24}">
+        <StackPanel>
+          <TextBlock Text="{Binding ControlsSectionHeading}"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     Margin="{StaticResource Margin.Bottom.12}" />
+
+          <WrapPanel Orientation="Horizontal"
+                     Margin="{StaticResource Margin.Bottom.16}">
+            <Button x:Name="StartOrResumeButton"
+                    Content="{Binding StartOrResumeLabel}"
+                    Style="{StaticResource SubFloat.Button.Primary}"
+                    Command="{Binding StartOrResumeCommand}"
+                    IsEnabled="{Binding CanStartOrResume}"
+                    Margin="{StaticResource Margin.Right.8}" />
+            <Button x:Name="PauseButton"
+                    Content="{Binding PauseLabel}"
+                    Style="{StaticResource SubFloat.Button.Secondary}"
+                    Command="{Binding PauseCommand}"
+                    IsEnabled="{Binding CanPause}"
+                    Margin="{StaticResource Margin.Right.8}" />
+            <Button x:Name="StopButton"
+                    Content="{Binding StopLabel}"
+                    Style="{StaticResource SubFloat.Button.Secondary}"
+                    Command="{Binding StopCommand}"
+                    IsEnabled="{Binding CanStop}"
+                    Margin="{StaticResource Margin.Right.8}" />
+            <Button x:Name="ToggleOverlayVisibleButton"
+                    Content="{Binding OverlayVisibleLabel}"
+                    Style="{StaticResource SubFloat.Button.Secondary}"
+                    Command="{Binding ToggleOverlayVisibleCommand}"
+                    Margin="{StaticResource Margin.Right.8}" />
+            <Button x:Name="ToggleOverlayLockedButton"
+                    Content="{Binding OverlayLockedLabel}"
+                    Style="{StaticResource SubFloat.Button.Secondary}"
+                    Command="{Binding ToggleOverlayLockedCommand}" />
+          </WrapPanel>
+
+          <TextBlock Text="{Binding ModeSectionHeading}"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     Margin="{StaticResource Margin.Bottom.8}" />
+
+          <ItemsControl ItemsSource="{Binding ModeChoices}" Focusable="False">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <WrapPanel Orientation="Horizontal" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="{x:Type overview:ModeChoiceViewModel}">
+                <Button Content="{Binding Label}"
+                        Style="{StaticResource Overview.ModeButton}"
+                        Command="{Binding DataContext.SelectModeCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                        CommandParameter="{Binding Mode}"
+                        Margin="{StaticResource Margin.Right.8}" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+
+      <!-- Live Latency Read-Out Card (Tabular figures in fixed-width containers -> 0 layout shift) -->
+      <Border Style="{StaticResource SubFloat.Border.Card}">
+        <StackPanel>
+          <DockPanel Margin="{StaticResource Margin.Bottom.12}">
+            <TextBlock DockPanel.Dock="Right"
+                       Text="{Binding SampleCountText}"
+                       Style="{StaticResource Text.TabularMuted}"
+                       VerticalAlignment="Center"
+                       Visibility="{Binding HasLatencySamples, Converter={StaticResource BoolToVisibility}}" />
+            <TextBlock Text="{Binding LatencySectionHeading}"
+                       Style="{StaticResource Text.CaptionMuted}"
+                       VerticalAlignment="Center" />
+          </DockPanel>
+
+          <!-- Empty / Waiting State Message -->
+          <TextBlock Text="{Binding LatencyEmptyMessage}"
+                     Style="{StaticResource Text.Muted}"
+                     Margin="{StaticResource Margin.Bottom.12}"
+                     Visibility="{Binding HasLatencySamples, Converter={StaticResource InverseBoolToVisibility}}" />
+
+          <!-- Table Header (fixed 96 px numeric columns) -->
+          <Grid x:Name="LatencyTableHeader"
+                Margin="{StaticResource Margin.Bottom.8}">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="96" />
+              <ColumnDefinition Width="96" />
+              <ColumnDefinition Width="96" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0"
+                       Text="{Binding LatencyStageHeader}"
+                       Style="{StaticResource Text.CaptionMuted}" />
+            <TextBlock Grid.Column="1"
+                       Text="{Binding LatencyP50Header}"
+                       Style="{StaticResource Text.CaptionMuted}"
+                       TextAlignment="Right" />
+            <TextBlock Grid.Column="2"
+                       Text="{Binding LatencyP95Header}"
+                       Style="{StaticResource Text.CaptionMuted}"
+                       TextAlignment="Right" />
+            <TextBlock Grid.Column="3"
+                       Text="{Binding LatencyLastHeader}"
+                       Style="{StaticResource Text.CaptionMuted}"
+                       TextAlignment="Right" />
+          </Grid>
+
+          <Separator Style="{StaticResource SubFloat.Separator}"
+                     Margin="{StaticResource Margin.Bottom.8}" />
+
+          <ItemsControl ItemsSource="{Binding LatencyRows}" Focusable="False">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="{x:Type overview:LatencyMetricRowViewModel}">
+                <Grid MinHeight="{StaticResource Layout.RowHeight}">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="96" />
+                    <ColumnDefinition Width="96" />
+                    <ColumnDefinition Width="96" />
+                  </Grid.ColumnDefinitions>
+                  <TextBlock Grid.Column="0"
+                             Text="{Binding StageLabel}"
+                             Style="{StaticResource Text.Body}"
+                             VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1"
+                             Text="{Binding P50Text}"
+                             Style="{StaticResource Text.Tabular}"
+                             TextAlignment="Right"
+                             VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="2"
+                             Text="{Binding P95Text}"
+                             Style="{StaticResource Text.Tabular}"
+                             TextAlignment="Right"
+                             VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="3"
+                             Text="{Binding LastText}"
+                             Style="{StaticResource Text.Tabular}"
+                             TextAlignment="Right"
+                             VerticalAlignment="Center" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>
