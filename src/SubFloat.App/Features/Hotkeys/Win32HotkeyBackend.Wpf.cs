@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
 
@@ -7,7 +8,8 @@ namespace SubFloat.App.Features.Hotkeys;
 /// <summary>
 /// Win32 global hotkey backend hosted on a hidden message-only <see cref="HwndSource"/> (<c>HWND_MESSAGE</c>).
 /// Lazy: creates no window until the first <see cref="TryRegister"/> call, so DI validation and <c>--self-test</c>
-/// stay completely window-free. Zero polling timers; uses <c>WM_HOTKEY</c> directly.
+/// stay completely window-free. UI-thread affine: marshals cross-thread calls onto the WPF UI <see cref="Dispatcher"/>
+/// and refuses to create a dead window on a thread-pool/MTA thread without a message pump.
 /// </summary>
 public sealed class Win32HotkeyBackend : IHotkeyBackend
 {
@@ -19,6 +21,11 @@ public sealed class Win32HotkeyBackend : IHotkeyBackend
     private Dispatcher? ownerDispatcher;
     private IntPtr hwnd;
     private bool disposed;
+
+    public Win32HotkeyBackend(Dispatcher? ownerDispatcher = null)
+    {
+        this.ownerDispatcher = ownerDispatcher ?? Application.Current?.Dispatcher;
+    }
 
     public event Action<int>? HotkeyPressed;
 
@@ -36,9 +43,15 @@ public sealed class Win32HotkeyBackend : IHotkeyBackend
 
     public bool TryRegister(int id, uint modifiers, uint virtualKey, out int errorCode)
     {
-        Dispatcher? dispatcher = GetOwnerDispatcher();
+        Dispatcher? dispatcher = ResolveTargetDispatcher();
         if (dispatcher is not null && !dispatcher.CheckAccess())
         {
+            if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+            {
+                errorCode = 0;
+                return false;
+            }
+
             int capturedError = 0;
             bool capturedOk = false;
             dispatcher.Invoke(() => capturedOk = TryRegisterOnUiThread(id, modifiers, virtualKey, out capturedError));
@@ -51,7 +64,7 @@ public sealed class Win32HotkeyBackend : IHotkeyBackend
 
     public bool Unregister(int id)
     {
-        Dispatcher? dispatcher = GetOwnerDispatcher();
+        Dispatcher? dispatcher = ResolveTargetDispatcher();
         if (dispatcher is not null && !dispatcher.CheckAccess() && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
         {
             return dispatcher.Invoke(() => UnregisterCore(id));
@@ -62,7 +75,7 @@ public sealed class Win32HotkeyBackend : IHotkeyBackend
 
     public void Dispose()
     {
-        Dispatcher? dispatcher = GetOwnerDispatcher();
+        Dispatcher? dispatcher = ResolveTargetDispatcher();
         if (dispatcher is not null && !dispatcher.CheckAccess() && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
         {
             try
@@ -188,6 +201,12 @@ public sealed class Win32HotkeyBackend : IHotkeyBackend
             return;
         }
 
+        if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA || Thread.CurrentThread.IsThreadPoolThread)
+        {
+            throw new InvalidOperationException(
+                "Win32HotkeyBackend requires a WPF UI dispatcher or dedicated STA thread with a message pump.");
+        }
+
         var parameters = new HwndSourceParameters("SubFloat.Hotkeys")
         {
             ParentWindow = HwndMessage,
@@ -204,10 +223,11 @@ public sealed class Win32HotkeyBackend : IHotkeyBackend
         ownerDispatcher = created.Dispatcher;
     }
 
-    private Dispatcher? GetOwnerDispatcher()
+    private Dispatcher? ResolveTargetDispatcher()
     {
         lock (gate)
         {
+            ownerDispatcher ??= Application.Current?.Dispatcher;
             return ownerDispatcher;
         }
     }

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.Hotkeys;
 using SubFloat.App.Tests.Controller;
@@ -23,7 +24,7 @@ public sealed class GlobalHotkeyServiceTests
         Assert.False(snapshot.HasConflicts);
         Assert.Empty(snapshot.Conflicts);
         Assert.Equal(4, snapshot.Entries.Length);
-        Assert.Equal(4, backend.ActiveRegistrations.Count);
+        Assert.Equal(4, backend.ActiveCount);
 
         foreach (HotkeyBinding expected in HotkeyDefaults.All)
         {
@@ -48,22 +49,22 @@ public sealed class GlobalHotkeyServiceTests
         var service = new GlobalHotkeyService(backend, ownsBackend: true);
 
         service.ApplySettings(new HotkeySettings());
-        Assert.Equal(4, backend.ActiveRegistrations.Count);
+        Assert.Equal(4, backend.ActiveCount);
 
         service.UnregisterAll();
-        Assert.Empty(backend.ActiveRegistrations);
+        Assert.Equal(0, backend.ActiveCount);
         Assert.All(service.Snapshot.Entries, e => Assert.Equal(HotkeyRegistrationStatus.Unbound, e.Status));
 
         service.ApplySettings(new HotkeySettings());
-        Assert.Equal(4, backend.ActiveRegistrations.Count);
+        Assert.Equal(4, backend.ActiveCount);
 
         service.Dispose();
-        Assert.Empty(backend.ActiveRegistrations);
+        Assert.Equal(0, backend.ActiveCount);
         Assert.True(backend.Disposed);
 
         // Idempotent disposal.
         service.Dispose();
-        Assert.Empty(backend.ActiveRegistrations);
+        Assert.Equal(0, backend.ActiveCount);
     }
 
     [Fact]
@@ -81,7 +82,7 @@ public sealed class GlobalHotkeyServiceTests
         Assert.False(after.HasConflicts);
         Assert.Equal(newGesture, after.GetEntry(HotkeyAction.CycleMode).Gesture);
         Assert.Equal(HotkeyRegistrationStatus.Registered, after.GetEntry(HotkeyAction.CycleMode).Status);
-        Assert.Equal(4, backend.ActiveRegistrations.Count);
+        Assert.Equal(4, backend.ActiveCount);
         Assert.Equal(registerCallsBefore + 1, backend.RegisterCallCount);
         Assert.Equal(1, backend.UnregisterCallCount);
 
@@ -95,7 +96,38 @@ public sealed class GlobalHotkeyServiceTests
         // Unbinding releases the registration.
         HotkeyRegistrationSnapshot unbound = service.Rebind(HotkeyAction.CycleMode, HotkeyGesture.Empty);
         Assert.Equal(HotkeyRegistrationStatus.Unbound, unbound.GetEntry(HotkeyAction.CycleMode).Status);
-        Assert.Equal(3, backend.ActiveRegistrations.Count);
+        Assert.Equal(3, backend.ActiveCount);
+    }
+
+    [Fact]
+    public void Rebind_to_taken_gesture_restores_previous_working_binding_while_reporting_conflict()
+    {
+        using var backend = new FakeHotkeyBackend();
+        using var service = new GlobalHotkeyService(backend);
+        service.ApplySettings(new HotkeySettings());
+
+        var taken = HotkeyGesture.Parse("Ctrl+Shift+F9");
+        backend.BlockGesture(taken, HotkeyWin32Constants.ErrorHotkeyAlreadyRegistered);
+
+        HotkeyRegistrationSnapshot snap = service.Rebind(HotkeyAction.ToggleLock, taken);
+        HotkeyRegistrationEntry entry = snap.GetEntry(HotkeyAction.ToggleLock);
+
+        Assert.Equal(HotkeyRegistrationStatus.ConflictTaken, entry.Status);
+        Assert.Equal(HotkeyFixAction.ChangeHotkey, entry.Fix);
+        Assert.Equal(HotkeyDefaults.ToggleLock, entry.RestoredGesture);
+        Assert.Equal(4, backend.ActiveCount);
+
+        // The previous working shortcut still fires until the user picks a free replacement.
+        List<HotkeyAction> fired = [];
+        service.ActionTriggered += fired.Add;
+        backend.SimulateGesturePress(HotkeyDefaults.ToggleLock);
+        Assert.Equal([HotkeyAction.ToggleLock], fired);
+
+        // Rebinding back to the restored gesture promotes directly to Registered without conflict.
+        HotkeyRegistrationSnapshot promoted = service.Rebind(HotkeyAction.ToggleLock, HotkeyDefaults.ToggleLock);
+        Assert.False(promoted.HasConflicts);
+        Assert.Equal(HotkeyRegistrationStatus.Registered, promoted.GetEntry(HotkeyAction.ToggleLock).Status);
+        Assert.Equal(4, backend.ActiveCount);
     }
 
     [Fact]
@@ -118,7 +150,7 @@ public sealed class GlobalHotkeyServiceTests
         Assert.False(conflict.IsRegistered);
 
         // Other 3 actions remain registered.
-        Assert.Equal(3, backend.ActiveRegistrations.Count);
+        Assert.Equal(3, backend.ActiveCount);
         Assert.Equal(HotkeyRegistrationStatus.Registered, snapshot.GetEntry(HotkeyAction.ToggleLock).Status);
         Assert.Equal(HotkeyRegistrationStatus.Registered, snapshot.GetEntry(HotkeyAction.CycleMode).Status);
         Assert.Equal(HotkeyRegistrationStatus.Registered, snapshot.GetEntry(HotkeyAction.PauseResume).Status);
@@ -137,7 +169,7 @@ public sealed class GlobalHotkeyServiceTests
         HotkeyRegistrationSnapshot recovered = service.ApplySettings(new HotkeySettings());
         Assert.False(recovered.HasConflicts);
         Assert.Equal(HotkeyRegistrationStatus.Registered, recovered.GetEntry(HotkeyAction.ShowHideCaptions).Status);
-        Assert.Equal(4, backend.ActiveRegistrations.Count);
+        Assert.Equal(4, backend.ActiveCount);
     }
 
     [Fact]
@@ -163,7 +195,7 @@ public sealed class GlobalHotkeyServiceTests
         Assert.Equal(HotkeyRegistrationStatus.ConflictDuplicate, duplicate.Status);
         Assert.Equal(HotkeyAction.ShowHideCaptions, duplicate.ConflictingAction);
         Assert.Equal(HotkeyFixAction.ChangeHotkey, duplicate.Fix);
-        Assert.Equal(3, backend.ActiveRegistrations.Count);
+        Assert.Equal(3, backend.ActiveCount);
 
         var localizer = new Localizer();
         string viMsg = HotkeyCopy.FormatConflict(duplicate, localizer);
@@ -172,6 +204,20 @@ public sealed class GlobalHotkeyServiceTests
         string enMsg = HotkeyCopy.FormatConflict(duplicate, localizer);
         Assert.Contains("Ctrl+Alt+C", enMsg, StringComparison.Ordinal);
         Assert.NotEqual(viMsg, enMsg);
+    }
+
+    [Fact]
+    public void Swapping_two_gestures_in_one_apply_does_not_self_conflict()
+    {
+        using var backend = new FakeHotkeyBackend();
+        using var service = new GlobalHotkeyService(backend);
+
+        service.ApplySettings(new HotkeySettings());
+        var swapped = new HotkeySettings { ShowHideCaptions = "Ctrl+Alt+L", ToggleLock = "Ctrl+Alt+C" };
+        HotkeyRegistrationSnapshot snap = service.ApplySettings(swapped);
+
+        Assert.False(snap.HasConflicts);
+        Assert.Equal(4, backend.ActiveCount);
     }
 
     [Fact]
@@ -201,11 +247,47 @@ public sealed class GlobalHotkeyServiceTests
 
         Assert.Equal(HotkeyRegistrationStatus.Unbound, snapshot.GetEntry(HotkeyAction.PauseResume).Status);
         Assert.Equal(HotkeyFixAction.None, snapshot.GetEntry(HotkeyAction.PauseResume).Fix);
-        Assert.Single(backend.ActiveRegistrations);
+        Assert.Equal(1, backend.ActiveCount);
     }
 
     [Fact]
-    public async Task Simulated_hotkey_press_invokes_matching_controller_commands()
+    public async Task Cross_thread_rebind_blocking_in_backend_does_not_deadlock_with_concurrent_hotkey_press()
+    {
+        using var enteredRegister = new ManualResetEventSlim(false);
+        using var pressHandled = new ManualResetEventSlim(false);
+        using var backend = new BlockingRegisterBackend(enteredRegister, pressHandled);
+        using var service = new GlobalHotkeyService(backend);
+
+        // Seed ShowHideCaptions without blocking first.
+        backend.BlockNextRegister = false;
+        service.Rebind(HotkeyAction.ShowHideCaptions, HotkeyDefaults.ShowHideCaptions);
+
+        List<HotkeyAction> triggered = [];
+        service.ActionTriggered += a =>
+        {
+            triggered.Add(a);
+            pressHandled.Set();
+        };
+
+        // Background thread calls Rebind, which enters backend.TryRegister and waits for a UI-thread press to complete.
+        backend.BlockNextRegister = true;
+        Task<HotkeyRegistrationSnapshot> rebindTask = Task.Run(
+            () => service.Rebind(HotkeyAction.CycleMode, HotkeyDefaults.CycleMode),
+            TestContext.Current.CancellationToken);
+
+        Assert.True(enteredRegister.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken), "Rebind never reached backend.TryRegister.");
+
+        // Deliver a WM_HOTKEY press from the "UI thread" while TryRegister is blocked.
+        // If GlobalHotkeyService held the same lock across TryRegister and OnBackendHotkeyPressed, this would deadlock.
+        backend.SimulateIdPress(GlobalHotkeyService.GetHotkeyId(HotkeyAction.ShowHideCaptions));
+
+        HotkeyRegistrationSnapshot snap = await rebindTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal([HotkeyAction.ShowHideCaptions], triggered);
+        Assert.Equal(HotkeyRegistrationStatus.Registered, snap.GetEntry(HotkeyAction.CycleMode).Status);
+    }
+
+    [Fact]
+    public async Task Simulated_hotkey_press_invokes_matching_controller_commands_off_caller_thread()
     {
         using var backend = new FakeHotkeyBackend();
         using var service = new GlobalHotkeyService(backend);
@@ -214,16 +296,27 @@ public sealed class GlobalHotkeyServiceTests
 
         service.ApplySettings(new HotkeySettings());
 
-        backend.SimulateGesturePress(HotkeyDefaults.ShowHideCaptions);
-        backend.SimulateGesturePress(HotkeyDefaults.ToggleLock);
-        backend.SimulateGesturePress(HotkeyDefaults.CycleMode);
-        backend.SimulateGesturePress(HotkeyDefaults.PauseResume);
+        int wmHotkeyThreadId = 0;
+        var senderThread = new Thread(() =>
+        {
+            wmHotkeyThreadId = Environment.CurrentManagedThreadId;
+            backend.SimulateGesturePress(HotkeyDefaults.ShowHideCaptions);
+            backend.SimulateGesturePress(HotkeyDefaults.ToggleLock);
+            backend.SimulateGesturePress(HotkeyDefaults.CycleMode);
+            backend.SimulateGesturePress(HotkeyDefaults.PauseResume);
+        })
+        {
+            IsBackground = true,
+        };
+        senderThread.Start();
+        Assert.True(senderThread.Join(TimeSpan.FromSeconds(5)));
 
         await dispatcher.WhenIdleAsync().WaitAsync(Bound, TestContext.Current.CancellationToken);
 
         Assert.Equal(
             ["ToggleOverlay", "ToggleLock", "CycleMode", "TogglePause"],
             target.Invocations);
+        Assert.DoesNotContain(wmHotkeyThreadId, target.CallerThreadIds);
 
         // Unknown id and presses after UnregisterAll are ignored.
         backend.SimulateIdPress(99999);
@@ -232,6 +325,25 @@ public sealed class GlobalHotkeyServiceTests
         await dispatcher.WhenIdleAsync().WaitAsync(Bound, TestContext.Current.CancellationToken);
 
         Assert.Equal(4, target.Invocations.Count);
+    }
+
+    [Fact]
+    public async Task Hung_command_does_not_head_of_line_block_subsequent_hotkeys()
+    {
+        using var backend = new FakeHotkeyBackend();
+        using var service = new GlobalHotkeyService(backend);
+        var overlayDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var target = new HangingPauseTarget(overlayDone);
+        using var dispatcher = new HotkeyCommandDispatcher(service, target);
+
+        service.ApplySettings(new HotkeySettings());
+
+        // PauseResume hangs forever; ShowHideCaptions pressed immediately after must still execute promptly.
+        backend.SimulateIdPress(GlobalHotkeyService.GetHotkeyId(HotkeyAction.PauseResume));
+        backend.SimulateIdPress(GlobalHotkeyService.GetHotkeyId(HotkeyAction.ShowHideCaptions));
+
+        await overlayDone.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal(1, target.OverlayToggles);
     }
 
     [Fact]
@@ -286,6 +398,56 @@ public sealed class GlobalHotkeyServiceTests
     }
 
     [Fact]
+    public async Task Concurrent_apply_rebind_press_and_unregister_stress_stays_consistent()
+    {
+        using var backend = new FakeHotkeyBackend();
+        using var service = new GlobalHotkeyService(backend);
+        int handlerErrors = 0;
+
+        service.ActionTriggered += _ => { };
+        service.SnapshotChanged += s =>
+        {
+            if (s.Entries.Length != 4)
+            {
+                Interlocked.Increment(ref handlerErrors);
+            }
+        };
+
+        string[] gestures = ["Ctrl+Alt+C", "Ctrl+Alt+L", "Ctrl+Alt+M", "Ctrl+Alt+P", "Ctrl+Shift+F1", "Ctrl+Shift+F2"];
+        Task[] workers = Enumerable.Range(0, 4).Select(w => Task.Run(() =>
+        {
+            var rng = new Random(100 + w);
+            for (int i = 0; i < 1000; i++)
+            {
+                switch (rng.Next(4))
+                {
+                    case 0:
+                        service.ApplySettings(new HotkeySettings());
+                        break;
+                    case 1:
+                        service.Rebind((HotkeyAction)rng.Next(4), HotkeyGesture.Parse(gestures[rng.Next(gestures.Length)]));
+                        break;
+                    case 2:
+                        backend.SimulateIdPress(GlobalHotkeyService.GetHotkeyId((HotkeyAction)rng.Next(4)));
+                        break;
+                    default:
+                        service.UnregisterAll();
+                        break;
+                }
+            }
+        }, TestContext.Current.CancellationToken)).ToArray();
+
+        await Task.WhenAll(workers).WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+
+        int registered = service.Snapshot.Entries.Count(e => e.IsRegistered);
+        Assert.Equal(registered, backend.ActiveCount);
+        Assert.Equal(0, handlerErrors);
+
+        service.Dispose();
+        Assert.Equal(0, backend.ActiveCount);
+    }
+
+    [Fact]
     public void Snapshot_version_increases_monotonically_and_events_raise_outside_locks()
     {
         using var backend = new FakeHotkeyBackend();
@@ -308,16 +470,20 @@ public sealed class GlobalHotkeyServiceTests
 
     private sealed class FakeHotkeyBackend : IHotkeyBackend
     {
-        private readonly Dictionary<int, (uint Modifiers, uint VirtualKey)> active = [];
-        private readonly Dictionary<(uint Modifiers, uint VirtualKey), int> blocked = [];
+        private readonly ConcurrentDictionary<int, (uint Modifiers, uint VirtualKey)> active = new();
+        private readonly ConcurrentDictionary<(uint Modifiers, uint VirtualKey), int> blocked = new();
+        private int registerCallCount;
+        private int unregisterCallCount;
 
         public event Action<int>? HotkeyPressed;
 
         public IReadOnlyDictionary<int, (uint Modifiers, uint VirtualKey)> ActiveRegistrations => active;
 
-        public int RegisterCallCount { get; private set; }
+        public int ActiveCount => active.Count;
 
-        public int UnregisterCallCount { get; private set; }
+        public int RegisterCallCount => Volatile.Read(ref registerCallCount);
+
+        public int UnregisterCallCount => Volatile.Read(ref unregisterCallCount);
 
         public bool Disposed { get; private set; }
 
@@ -332,12 +498,12 @@ public sealed class GlobalHotkeyServiceTests
         {
             Assert.True(VirtualKeyMapper.TryToVirtualKey(gesture.Key, out uint vk));
             uint mods = VirtualKeyMapper.ToWin32Modifiers(gesture.Modifiers);
-            blocked.Remove((mods, vk));
+            blocked.TryRemove((mods, vk), out _);
         }
 
         public bool TryRegister(int id, uint modifiers, uint virtualKey, out int errorCode)
         {
-            RegisterCallCount++;
+            Interlocked.Increment(ref registerCallCount);
             if (blocked.TryGetValue((modifiers, virtualKey), out int err))
             {
                 errorCode = err;
@@ -360,8 +526,8 @@ public sealed class GlobalHotkeyServiceTests
 
         public bool Unregister(int id)
         {
-            UnregisterCallCount++;
-            return active.Remove(id);
+            Interlocked.Increment(ref unregisterCallCount);
+            return active.TryRemove(id, out _);
         }
 
         public void SimulateIdPress(int id) => HotkeyPressed?.Invoke(id);
@@ -383,10 +549,42 @@ public sealed class GlobalHotkeyServiceTests
         public void Dispose() => Disposed = true;
     }
 
+    private sealed class BlockingRegisterBackend(ManualResetEventSlim enteredRegister, ManualResetEventSlim releaseRegister) : IHotkeyBackend
+    {
+        public event Action<int>? HotkeyPressed;
+
+        public bool BlockNextRegister { get; set; }
+
+        public bool TryRegister(int id, uint modifiers, uint virtualKey, out int errorCode)
+        {
+            if (BlockNextRegister)
+            {
+                enteredRegister.Set();
+                if (!releaseRegister.Wait(TimeSpan.FromSeconds(5)))
+                {
+                    errorCode = -1;
+                    return false;
+                }
+            }
+
+            errorCode = 0;
+            return true;
+        }
+
+        public bool Unregister(int id) => true;
+
+        public void SimulateIdPress(int id) => HotkeyPressed?.Invoke(id);
+
+        public void Dispose()
+        {
+        }
+    }
+
     private sealed class RecordingCommandTarget : IHotkeyCommandTarget
     {
         private readonly Lock gate = new();
         private readonly List<string> invocations = [];
+        private readonly List<int> callerThreadIds = [];
 
         public bool ThrowOnCommand { get; set; }
 
@@ -397,6 +595,17 @@ public sealed class GlobalHotkeyServiceTests
                 lock (gate)
                 {
                     return [.. invocations];
+                }
+            }
+        }
+
+        public IReadOnlyList<int> CallerThreadIds
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return [.. callerThreadIds];
                 }
             }
         }
@@ -414,9 +623,30 @@ public sealed class GlobalHotkeyServiceTests
             lock (gate)
             {
                 invocations.Add(name);
+                callerThreadIds.Add(Environment.CurrentManagedThreadId);
             }
 
             return ThrowOnCommand ? Task.FromException(new InvalidOperationException("simulated failure")) : Task.CompletedTask;
         }
+    }
+
+    private sealed class HangingPauseTarget(TaskCompletionSource overlayDone) : IHotkeyCommandTarget
+    {
+        private int overlayToggles;
+
+        public int OverlayToggles => Volatile.Read(ref overlayToggles);
+
+        public Task ToggleOverlayAsync()
+        {
+            Interlocked.Increment(ref overlayToggles);
+            overlayDone.TrySetResult();
+            return Task.CompletedTask;
+        }
+
+        public Task ToggleLockAsync() => Task.CompletedTask;
+
+        public Task CycleModeAsync() => Task.CompletedTask;
+
+        public Task TogglePauseAsync() => new TaskCompletionSource().Task;
     }
 }

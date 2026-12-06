@@ -33,7 +33,11 @@ public enum HotkeyFixAction
     ChangeHotkey,
 }
 
-/// <summary>Registration result for a single <see cref="HotkeyAction"/>.</summary>
+/// <summary>
+/// Registration result for a single <see cref="HotkeyAction"/>.
+/// When <see cref="IGlobalHotkeyService.Rebind"/> fails because the requested gesture is taken,
+/// <see cref="RestoredGesture"/> holds the previous working binding that was kept active in the OS.
+/// </summary>
 public sealed record HotkeyRegistrationEntry(
     HotkeyAction Action,
     HotkeyGesture Gesture,
@@ -42,7 +46,8 @@ public sealed record HotkeyRegistrationEntry(
     HotkeyFixAction Fix,
     HotkeyAction? ConflictingAction = null,
     HotkeyParseError ParseError = HotkeyParseError.None,
-    int Win32ErrorCode = 0)
+    int Win32ErrorCode = 0,
+    HotkeyGesture? RestoredGesture = null)
 {
     public bool IsRegistered => Status == HotkeyRegistrationStatus.Registered;
 

@@ -81,6 +81,16 @@ public sealed class Win32HotkeyWindowsTests : IDisposable
         Assert.True(await host.StopAsync(StaTimeout));
     }
 
+    [Fact]
+    public async Task Win32_backend_rejects_window_creation_on_thread_pool_without_ui_dispatcher()
+    {
+        using var backend = new Win32HotkeyBackend(ownerDispatcher: null);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Task.Run(
+            () => backend.TryRegister(0x1000, HotkeyWin32Constants.ModControl | HotkeyWin32Constants.ModNoRepeat, 0x43, out _),
+            TestContext.Current.CancellationToken));
+        Assert.False(backend.HasWindow);
+    }
+
     private static void RunOnSta(Action action)
     {
         Exception? failure = null;

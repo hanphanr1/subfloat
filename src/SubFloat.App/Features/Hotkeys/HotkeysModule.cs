@@ -16,7 +16,7 @@ internal sealed class HotkeysModule : IFeatureModule
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(context);
 
-        services.AddSingleton<IHotkeyBackend, Win32HotkeyBackend>();
+        services.AddSingleton<IHotkeyBackend>(_ => new Win32HotkeyBackend());
         services.AddSingleton<IGlobalHotkeyService>(sp => new GlobalHotkeyService(
             sp.GetRequiredService<IHotkeyBackend>(),
             ownsBackend: false,

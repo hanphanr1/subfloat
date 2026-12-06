@@ -20,7 +20,12 @@ public interface IGlobalHotkeyService : IDisposable
     /// <summary>Applies all bindings from <paramref name="settings"/>, unregistering removed/changed bindings first.</summary>
     HotkeyRegistrationSnapshot ApplySettings(HotkeySettings settings);
 
-    /// <summary>Rebinds one <paramref name="action"/> to <paramref name="gesture"/> (or unbinds when empty).</summary>
+    /// <summary>
+    /// Rebinds one <paramref name="action"/> to <paramref name="gesture"/> (or unbinds when empty).
+    /// If OS registration fails because <paramref name="gesture"/> is already taken, the previously working binding
+    /// for <paramref name="action"/> is restored so the user does not lose their existing shortcut while the conflict
+    /// is reported (see <see cref="HotkeyRegistrationEntry.RestoredGesture"/>).
+    /// </summary>
     HotkeyRegistrationSnapshot Rebind(HotkeyAction action, HotkeyGesture gesture);
 
     /// <summary>Releases every currently registered hotkey.</summary>
@@ -32,6 +37,14 @@ public interface IGlobalHotkeyService : IDisposable
 /// <see cref="HotkeyWin32Constants.ModNoRepeat"/>, tracks conflicts with an actionable fix, and releases every hotkey
 /// on <see cref="UnregisterAll"/> or <see cref="Dispose"/>. Zero polling timers; fixed 4-slot state.
 /// </summary>
+/// <remarks>
+/// Threading &amp; deadlock prevention: mutations (<see cref="ApplySettings"/>, <see cref="Rebind"/>,
+/// <see cref="UnregisterAll"/>, <see cref="Dispose"/>) serialize on <c>operationGate</c>, while <c>stateGate</c>
+/// protects only fast in-memory reads/writes (<c>snapshot</c>, <c>registeredMask</c>, <c>disposed</c>) and is NEVER
+/// held across any <see cref="IHotkeyBackend"/> call or event callback. <see cref="OnBackendHotkeyPressed"/> acquires
+/// only <c>stateGate</c>, so a background mutation marshalling via <c>Dispatcher.Invoke</c> to the UI thread can
+/// never deadlock with a concurrent <c>WM_HOTKEY</c> message on the UI thread.
+/// </remarks>
 public sealed class GlobalHotkeyService : IGlobalHotkeyService
 {
     // Win32 RegisterHotKey application id range is 0x0000..0xBFFF.
@@ -48,11 +61,21 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
     private readonly IHotkeyBackend backend;
     private readonly bool ownsBackend;
     private readonly ILogger logger;
-    private readonly Lock gate = new();
 
+    // Serializes backend mutations against each other. NEVER acquired by OnBackendHotkeyPressed or Snapshot.
+    private readonly Lock operationGate = new();
+
+    // Fast leaf lock protecting only snapshot, registeredMask, and disposed. NEVER held across backend calls.
+    private readonly Lock stateGate = new();
+
+    // Owned exclusively under operationGate.
     private readonly HotkeyRegistrationEntry[] entries = new HotkeyRegistrationEntry[CanonicalActions.Length];
+    private readonly HotkeyGesture[] activeGestures = new HotkeyGesture[CanonicalActions.Length];
     private readonly bool[] registeredIds = new bool[CanonicalActions.Length];
+
+    // Protected by stateGate.
     private HotkeyRegistrationSnapshot snapshot = HotkeyRegistrationSnapshot.Empty;
+    private int registeredMask;
     private long version;
     private bool disposed;
 
@@ -86,7 +109,7 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
     {
         get
         {
-            lock (gate)
+            lock (stateGate)
             {
                 return snapshot;
             }
@@ -112,10 +135,10 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
     {
         ArgumentNullException.ThrowIfNull(settings);
 
-        HotkeyRegistrationSnapshot? published;
-        lock (gate)
+        HotkeyRegistrationSnapshot published;
+        lock (operationGate)
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
+            ThrowIfDisposed();
 
             string[] rawInputs =
             [
@@ -162,19 +185,18 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
                 }
             }
 
-            // Pass 1: unregister any currently active slot whose target gesture changed, became empty/invalid/duplicate.
+            // Pass 1: unregister any currently active slot whose target gesture changed or became empty/invalid/duplicate.
             for (int i = 0; i < CanonicalActions.Length; i++)
             {
                 bool keepExisting = registeredIds[i]
                     && !isDuplicate[i]
                     && parseErrors[i] == HotkeyParseError.None
                     && !parsedGestures[i].IsEmpty
-                    && entries[i].Status == HotkeyRegistrationStatus.Registered
-                    && entries[i].Gesture == parsedGestures[i];
+                    && activeGestures[i] == parsedGestures[i];
 
                 if (registeredIds[i] && !keepExisting)
                 {
-                    UnregisterSlotLocked(i);
+                    UnregisterSlotUnderOperationLock(i);
                 }
             }
 
@@ -214,15 +236,21 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
                     continue;
                 }
 
-                if (registeredIds[i] && entries[i].Status == HotkeyRegistrationStatus.Registered && entries[i].Gesture == parsedGestures[i])
+                if (registeredIds[i] && activeGestures[i] == parsedGestures[i])
                 {
+                    entries[i] = new HotkeyRegistrationEntry(
+                        action,
+                        parsedGestures[i],
+                        parsedGestures[i].ToString(),
+                        HotkeyRegistrationStatus.Registered,
+                        HotkeyFixAction.None);
                     continue;
                 }
 
-                entries[i] = RegisterSlotLocked(i, action, parsedGestures[i]);
+                entries[i] = RegisterSlotUnderOperationLock(i, action, parsedGestures[i]);
             }
 
-            published = PublishLocked();
+            published = PublishState();
         }
 
         NotifySnapshot(published);
@@ -232,29 +260,43 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
     public HotkeyRegistrationSnapshot Rebind(HotkeyAction action, HotkeyGesture gesture)
     {
         int slot = SlotIndex(action);
-        HotkeyRegistrationSnapshot? published;
+        HotkeyRegistrationSnapshot published;
 
-        lock (gate)
+        lock (operationGate)
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
+            ThrowIfDisposed();
 
             if (!gesture.IsEmpty
                 && registeredIds[slot]
                 && entries[slot].Status == HotkeyRegistrationStatus.Registered
-                && entries[slot].Gesture == gesture)
+                && activeGestures[slot] == gesture)
             {
-                return snapshot;
+                return Snapshot;
             }
 
             if (gesture.IsEmpty && !registeredIds[slot] && entries[slot].Status == HotkeyRegistrationStatus.Unbound)
             {
-                return snapshot;
+                return Snapshot;
             }
 
-            // Unregister previous binding for this action before trying the new gesture.
+            // If rebinding back to a previously restored working binding, promote directly without OS churn.
+            if (!gesture.IsEmpty && registeredIds[slot] && activeGestures[slot] == gesture)
+            {
+                entries[slot] = new HotkeyRegistrationEntry(
+                    action,
+                    gesture,
+                    gesture.ToString(),
+                    HotkeyRegistrationStatus.Registered,
+                    HotkeyFixAction.None);
+                published = PublishState();
+                goto Publish;
+            }
+
+            HotkeyGesture previousActive = registeredIds[slot] ? activeGestures[slot] : HotkeyGesture.Empty;
+
             if (registeredIds[slot])
             {
-                UnregisterSlotLocked(slot);
+                UnregisterSlotUnderOperationLock(slot);
             }
 
             if (gesture.IsEmpty)
@@ -266,7 +308,7 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
                     HotkeyRegistrationStatus.Unbound,
                     HotkeyFixAction.None);
             }
-            else if (TryFindOtherActionWithGestureLocked(slot, gesture, out HotkeyAction owner))
+            else if (TryFindOtherActionWithGestureUnderOperationLock(slot, gesture, out HotkeyAction owner))
             {
                 entries[slot] = new HotkeyRegistrationEntry(
                     action,
@@ -278,12 +320,25 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
             }
             else
             {
-                entries[slot] = RegisterSlotLocked(slot, action, gesture);
+                HotkeyRegistrationEntry attempted = RegisterSlotUnderOperationLock(slot, action, gesture);
+                if (attempted.Status is HotkeyRegistrationStatus.ConflictTaken or HotkeyRegistrationStatus.RegistrationFailed
+                    && !previousActive.IsEmpty)
+                {
+                    // Roll back: restore the previous working binding in the OS so the user keeps a live hotkey
+                    // while the conflict state for the requested gesture is surfaced with its fix action.
+                    if (TryRegisterGestureUnderOperationLock(slot, previousActive, out _))
+                    {
+                        attempted = attempted with { RestoredGesture = previousActive };
+                    }
+                }
+
+                entries[slot] = attempted;
             }
 
-            published = PublishLocked();
+            published = PublishState();
         }
 
+    Publish:
         NotifySnapshot(published);
         return published;
     }
@@ -291,9 +346,9 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
     public void UnregisterAll()
     {
         HotkeyRegistrationSnapshot? published = null;
-        lock (gate)
+        lock (operationGate)
         {
-            if (disposed)
+            if (IsDisposed())
             {
                 return;
             }
@@ -303,7 +358,7 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
             {
                 if (registeredIds[i])
                 {
-                    UnregisterSlotLocked(i);
+                    UnregisterSlotUnderOperationLock(i);
                     changed = true;
                 }
 
@@ -321,7 +376,7 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
 
             if (changed)
             {
-                published = PublishLocked();
+                published = PublishState();
             }
         }
 
@@ -333,21 +388,26 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
 
     public void Dispose()
     {
-        lock (gate)
+        lock (operationGate)
         {
-            if (disposed)
+            lock (stateGate)
             {
-                return;
+                if (disposed)
+                {
+                    return;
+                }
+
+                disposed = true;
+                registeredMask = 0;
             }
 
-            disposed = true;
             backend.HotkeyPressed -= OnBackendHotkeyPressed;
 
             for (int i = 0; i < CanonicalActions.Length; i++)
             {
                 if (registeredIds[i])
                 {
-                    UnregisterSlotLocked(i);
+                    UnregisterSlotUnderOperationLock(i);
                 }
             }
         }
@@ -368,7 +428,7 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
     private void OnBackendHotkeyPressed(int hotkeyId)
     {
         HotkeyAction action;
-        lock (gate)
+        lock (stateGate)
         {
             if (disposed || !TryGetAction(hotkeyId, out action))
             {
@@ -376,7 +436,7 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
             }
 
             int slot = SlotIndex(action);
-            if (!registeredIds[slot])
+            if ((registeredMask & (1 << slot)) == 0)
             {
                 return;
             }
@@ -392,9 +452,9 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
         }
     }
 
-    private HotkeyRegistrationEntry RegisterSlotLocked(int slot, HotkeyAction action, HotkeyGesture gesture)
+    private HotkeyRegistrationEntry RegisterSlotUnderOperationLock(int slot, HotkeyAction action, HotkeyGesture gesture)
     {
-        if (!VirtualKeyMapper.TryToVirtualKey(gesture.Key, out uint vk))
+        if (!VirtualKeyMapper.TryToVirtualKey(gesture.Key, out _))
         {
             return new HotkeyRegistrationEntry(
                 action,
@@ -405,12 +465,8 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
                 ParseError: HotkeyParseError.UnknownToken);
         }
 
-        uint winModifiers = VirtualKeyMapper.ToWin32Modifiers(gesture.Modifiers);
-        int id = GetHotkeyId(action);
-
-        if (backend.TryRegister(id, winModifiers, vk, out int errorCode))
+        if (TryRegisterGestureUnderOperationLock(slot, gesture, out int errorCode))
         {
-            registeredIds[slot] = true;
             return new HotkeyRegistrationEntry(
                 action,
                 gesture,
@@ -439,10 +495,46 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
             Win32ErrorCode: errorCode);
     }
 
-    private void UnregisterSlotLocked(int slot)
+    private bool TryRegisterGestureUnderOperationLock(int slot, HotkeyGesture gesture, out int errorCode)
+    {
+        if (!VirtualKeyMapper.TryToVirtualKey(gesture.Key, out uint vk))
+        {
+            errorCode = 0;
+            return false;
+        }
+
+        uint winModifiers = VirtualKeyMapper.ToWin32Modifiers(gesture.Modifiers);
+        int id = GetHotkeyId(CanonicalActions[slot]);
+
+        // Backend call runs strictly outside stateGate so UI-thread WM_HOTKEY presses can never deadlock.
+        if (backend.TryRegister(id, winModifiers, vk, out errorCode))
+        {
+            registeredIds[slot] = true;
+            activeGestures[slot] = gesture;
+            lock (stateGate)
+            {
+                if (!disposed)
+                {
+                    registeredMask |= 1 << slot;
+                }
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    private void UnregisterSlotUnderOperationLock(int slot)
     {
         int id = GetHotkeyId(CanonicalActions[slot]);
         registeredIds[slot] = false;
+        activeGestures[slot] = HotkeyGesture.Empty;
+        lock (stateGate)
+        {
+            registeredMask &= ~(1 << slot);
+        }
+
         try
         {
             backend.Unregister(id);
@@ -453,7 +545,7 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
         }
     }
 
-    private bool TryFindOtherActionWithGestureLocked(int excludeSlot, HotkeyGesture gesture, out HotkeyAction owner)
+    private bool TryFindOtherActionWithGestureUnderOperationLock(int excludeSlot, HotkeyGesture gesture, out HotkeyAction owner)
     {
         for (int i = 0; i < CanonicalActions.Length; i++)
         {
@@ -462,7 +554,7 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
                 continue;
             }
 
-            if (entries[i].Status == HotkeyRegistrationStatus.Registered && entries[i].Gesture == gesture)
+            if (registeredIds[i] && activeGestures[i] == gesture)
             {
                 owner = CanonicalActions[i];
                 return true;
@@ -473,12 +565,25 @@ public sealed class GlobalHotkeyService : IGlobalHotkeyService
         return false;
     }
 
-    private HotkeyRegistrationSnapshot PublishLocked()
+    private HotkeyRegistrationSnapshot PublishState()
     {
-        version++;
-        snapshot = new HotkeyRegistrationSnapshot(version, [.. entries]);
-        return snapshot;
+        lock (stateGate)
+        {
+            version++;
+            snapshot = new HotkeyRegistrationSnapshot(version, [.. entries]);
+            return snapshot;
+        }
     }
+
+    private bool IsDisposed()
+    {
+        lock (stateGate)
+        {
+            return disposed;
+        }
+    }
+
+    private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(IsDisposed(), this);
 
     private void NotifySnapshot(HotkeyRegistrationSnapshot next)
     {
