@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using SubFloat.Core.Catalog;
 using Xunit;
 
@@ -13,6 +14,13 @@ public sealed class WhisperModelFixture
 {
     public const string TinyModelId = "whisper-tiny";
     public const string BaseModelId = "whisper-base";
+
+    /// <summary>
+    /// Bounded overall timeout for a cold model download and SHA-256 verification.
+    /// Decoupled from per-test load/decode timeouts so a slow cold download does not
+    /// exhaust a short load/decode budget while still preventing infinite waits.
+    /// </summary>
+    public static readonly TimeSpan DefaultDownloadTimeout = TimeSpan.FromMinutes(3);
 
     private static readonly ConcurrentDictionary<string, Lazy<Task<string>>> VerifiedModelPaths =
         new(StringComparer.OrdinalIgnoreCase);
@@ -30,6 +38,7 @@ public sealed class WhisperModelFixture
     public async Task<string> EnsureModelAsync(string modelId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
+        cancellationToken.ThrowIfCancellationRequested();
 
         Lazy<Task<string>> lazy = VerifiedModelPaths.GetOrAdd(
             modelId,
@@ -39,7 +48,7 @@ public sealed class WhisperModelFixture
         {
             return await lazy.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch when (!cancellationToken.IsCancellationRequested)
+        catch when (!cancellationToken.IsCancellationRequested || lazy.Value.IsFaulted || lazy.Value.IsCanceled)
         {
             VerifiedModelPaths.TryRemove(new KeyValuePair<string, Lazy<Task<string>>>(modelId, lazy));
             throw;
@@ -60,22 +69,34 @@ public sealed class WhisperModelFixture
         ModelCatalogEntry entry = Catalog.GetRequired(modelId);
         var store = new ModelStore(cacheRoot);
 
-        // Fast path: if already installed with exact size, verify SHA-256 once without touching the network.
-        ModelInstallInfo info = store.GetInstallInfo(entry);
-        if (info.State == ModelInstallState.Installed)
+        using var downloadCts = new CancellationTokenSource(DefaultDownloadTimeout);
+        try
         {
-            ModelInstallInfo verified = await store.VerifyAsync(entry, CancellationToken.None).ConfigureAwait(false);
-            if (verified.State == ModelInstallState.Verified)
+            // Fast path: if already installed with exact size, verify SHA-256 once without touching the network.
+            ModelInstallInfo info = store.GetInstallInfo(entry);
+            if (info.State == ModelInstallState.Installed)
             {
-                return verified.ModelPath;
+                ModelInstallInfo verified = await store.VerifyAsync(entry, downloadCts.Token).ConfigureAwait(false);
+                if (verified.State == ModelInstallState.Verified)
+                {
+                    return verified.ModelPath;
+                }
             }
-        }
 
-        // Otherwise download and verify through Core's ModelDownloader into the shared cache.
-        using var downloader = new ModelDownloader(store);
-        string path = await downloader.DownloadAsync(entry, progress: null, CancellationToken.None).ConfigureAwait(false);
-        EnsureOutsideRepositoryTree(path);
-        return path;
+            // Otherwise download and verify through Core's ModelDownloader into the shared cache.
+            using var downloader = new ModelDownloader(store);
+            string path = await downloader.DownloadAsync(entry, progress: null, downloadCts.Token).ConfigureAwait(false);
+            EnsureOutsideRepositoryTree(path);
+            return path;
+        }
+        catch (OperationCanceledException ex) when (downloadCts.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Timed out after {DefaultDownloadTimeout.TotalSeconds:F0} s while ensuring Whisper model '{modelId}'."),
+                ex);
+        }
     }
 
     private static void EnsureOutsideRepositoryTree(string targetPath)

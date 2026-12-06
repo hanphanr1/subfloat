@@ -23,10 +23,11 @@ public sealed class WhisperTranscriberIntegrationTests
     [Fact]
     public async Task English_fixtures_with_tiny_meet_wer_threshold()
     {
+        string modelPath = await _models.EnsureTinyModelAsync(TestContext.Current.CancellationToken);
+
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         cts.CancelAfter(TimeSpan.FromSeconds(90));
 
-        string modelPath = await _models.EnsureTinyModelAsync(cts.Token);
         SpeechFixtureManifest manifest = SpeechFixtureLoader.LoadManifest();
         List<SpeechFixtureEntry> englishFixtures = manifest.Fixtures
             .Where(static f => string.Equals(f.Language, "en", StringComparison.Ordinal))
@@ -89,10 +90,11 @@ public sealed class WhisperTranscriberIntegrationTests
     [Fact]
     public async Task Silence_tone_and_noise_are_empty_after_hallucination_filter()
     {
+        string modelPath = await _models.EnsureTinyModelAsync(TestContext.Current.CancellationToken);
+
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         cts.CancelAfter(TimeSpan.FromSeconds(90));
 
-        string modelPath = await _models.EnsureTinyModelAsync(cts.Token);
         var filter = new HallucinationFilter();
 
         await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
@@ -133,10 +135,10 @@ public sealed class WhisperTranscriberIntegrationTests
     [Fact]
     public async Task Language_auto_detect_distinguishes_english_and_vietnamese()
     {
+        string modelPath = await _models.EnsureTinyModelAsync(TestContext.Current.CancellationToken);
+
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         cts.CancelAfter(TimeSpan.FromSeconds(90));
-
-        string modelPath = await _models.EnsureTinyModelAsync(cts.Token);
 
         await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
         {
@@ -166,10 +168,10 @@ public sealed class WhisperTranscriberIntegrationTests
     [Fact]
     public async Task Cancel_during_decode_returns_promptly_and_leaves_instance_reusable()
     {
+        string modelPath = await _models.EnsureTinyModelAsync(TestContext.Current.CancellationToken);
+
         using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         overallCts.CancelAfter(TimeSpan.FromSeconds(45));
-
-        string modelPath = await _models.EnsureTinyModelAsync(overallCts.Token);
 
         // Single thread makes a 10.5 s utterance take longer so mid-decode cancellation is reliably exercised.
         await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
@@ -220,10 +222,10 @@ public sealed class WhisperTranscriberIntegrationTests
     [Fact]
     public async Task Cancel_mid_encoder_unwinds_safely_and_leaves_instance_reusable()
     {
+        string modelPath = await _models.EnsureTinyModelAsync(TestContext.Current.CancellationToken);
+
         using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         overallCts.CancelAfter(TimeSpan.FromSeconds(60));
-
-        string modelPath = await _models.EnsureTinyModelAsync(overallCts.Token);
 
         // Single thread makes a 10.5 s utterance's encoder pass take ~1.5-3.5 s so cancelling at 250 ms lands mid-encoder.
         await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
@@ -272,10 +274,11 @@ public sealed class WhisperTranscriberIntegrationTests
     [Fact]
     public async Task UnloadAsync_with_cancel_in_flight_cancels_active_decode_and_releases_model()
     {
+        string modelPath = await _models.EnsureTinyModelAsync(TestContext.Current.CancellationToken);
+
         using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         overallCts.CancelAfter(TimeSpan.FromSeconds(60));
 
-        string modelPath = await _models.EnsureTinyModelAsync(overallCts.Token);
         float[] longSamples = SpeechFixtureLoader.ReadSamples("en_weather_forecast.wav");
 
         await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
@@ -315,10 +318,11 @@ public sealed class WhisperTranscriberIntegrationTests
     [Fact]
     public async Task ValidateModelFile_passes_on_real_tiny_model_and_LoadAsync_rejects_crafted_crash_headers()
     {
+        string modelPath = await _models.EnsureTinyModelAsync(TestContext.Current.CancellationToken);
+
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         cts.CancelAfter(TimeSpan.FromSeconds(30));
 
-        string modelPath = await _models.EnsureTinyModelAsync(cts.Token);
         var sw = Stopwatch.StartNew();
         WhisperTranscriber.ValidateModelFile(modelPath);
         sw.Stop();
@@ -373,10 +377,11 @@ public sealed class WhisperTranscriberIntegrationTests
     [Fact]
     public async Task Truncated_real_model_fails_with_typed_error()
     {
+        string modelPath = await _models.EnsureTinyModelAsync(TestContext.Current.CancellationToken);
+
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         cts.CancelAfter(TimeSpan.FromSeconds(30));
 
-        string modelPath = await _models.EnsureTinyModelAsync(cts.Token);
         string tempDir = Path.Combine(Path.GetTempPath(), $"subfloat-trunc-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         try
@@ -413,10 +418,11 @@ public sealed class WhisperTranscriberIntegrationTests
     [Fact]
     public async Task Second_decode_concurrent_serialised_access_prompt_and_unload_reload_are_safe()
     {
+        string modelPath = await _models.EnsureTinyModelAsync(TestContext.Current.CancellationToken);
+
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         cts.CancelAfter(TimeSpan.FromSeconds(90));
 
-        string modelPath = await _models.EnsureTinyModelAsync(cts.Token);
         float[] firstSamples = SpeechFixtureLoader.ReadSamples("en_weather_forecast.wav");
         float[] secondSamples = SpeechFixtureLoader.ReadSamples("en_kitchen_recipe.wav");
 
@@ -462,10 +468,11 @@ public sealed class WhisperTranscriberIntegrationTests
     [Fact]
     public async Task Audio_ctx_scaling_effect_on_one_second_window_is_measured_and_recorded()
     {
+        string modelPath = await _models.EnsureTinyModelAsync(TestContext.Current.CancellationToken);
+
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         cts.CancelAfter(TimeSpan.FromSeconds(120));
 
-        string modelPath = await _models.EnsureTinyModelAsync(cts.Token);
         SpeechFixtureManifest manifest = SpeechFixtureLoader.LoadManifest();
         SpeechFixtureEntry entry = manifest.Fixtures.First(static f => f.Id == "en_weather_forecast");
         float[] fullSamples = SpeechFixtureLoader.ReadSamples(entry.File);
@@ -552,10 +559,11 @@ public sealed class WhisperTranscriberIntegrationTests
     [Trait("Category", "ModelBase")]
     public async Task Vietnamese_fixtures_with_base_match_at_least_60_percent_keywords()
     {
+        string modelPath = await _models.EnsureBaseModelAsync(TestContext.Current.CancellationToken);
+
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         cts.CancelAfter(TimeSpan.FromSeconds(120));
 
-        string modelPath = await _models.EnsureBaseModelAsync(cts.Token);
         var validateSw = Stopwatch.StartNew();
         WhisperTranscriber.ValidateModelFile(modelPath);
         validateSw.Stop();
@@ -602,10 +610,10 @@ public sealed class WhisperTranscriberIntegrationTests
     [Trait("Category", "ModelBase")]
     public async Task Language_auto_detect_with_base_distinguishes_english_and_vietnamese()
     {
+        string modelPath = await _models.EnsureBaseModelAsync(TestContext.Current.CancellationToken);
+
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         cts.CancelAfter(TimeSpan.FromSeconds(120));
-
-        string modelPath = await _models.EnsureBaseModelAsync(cts.Token);
 
         await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
         {
