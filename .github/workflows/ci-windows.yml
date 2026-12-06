@@ -12,6 +12,7 @@ on:
       - 'Directory.Build.props'
       - 'Directory.Packages.props'
       - 'global.json'
+      - 'native/subfloat-ct2/**'
       - 'SubFloat.slnx'
       - 'src/SubFloat.App/**'
       - 'src/SubFloat.Audio.Windows/**'
@@ -361,12 +362,27 @@ jobs:
     # Release files (SPEC 4.8, AC19): Setup.exe + portable zip + SHA256SUMS.txt, checked and smoke-tested.
     needs: windows
     runs-on: windows-latest
-    timeout-minutes: 30
+    # A cold native translator build (cache miss) takes much longer than packing.
+    timeout-minutes: 90
 
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+
+      # Same path and key as the Native CT2 workflow, so its cache is reused.
+      - name: Cache local translator library
+        id: ct2-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: native/subfloat-ct2/out/win-x64
+          key: subfloat-ct2-win-x64-${{ hashFiles('native/subfloat-ct2/**') }}
+
+      - name: Build local translator library
+        if: ${{ steps.ct2-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        # A short work directory keeps the deep CMake object paths under the Windows path limit.
+        run: native/subfloat-ct2/build.sh --work-dir "$RUNNER_TEMP/ct2" --jobs 4
 
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
@@ -377,10 +393,13 @@ jobs:
         with:
           path: ~/.nuget/packages
           key: nuget-package-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Packages.props', '**/*.csproj', '.config/dotnet-tools.json') }}
-          restore-keys: nuget-package-${{ runner.os }}-
+          restore-keys: |
+            nuget-package-${{ runner.os }}-
+            nuget-${{ runner.os }}-
 
       # Publish, vpk pack, rename, checksums, package check and the unzipped portable --self-test smoke.
       - name: Pack
+        shell: pwsh
         run: ./build.ps1 -Task Pack
 
       - name: List portable zip
