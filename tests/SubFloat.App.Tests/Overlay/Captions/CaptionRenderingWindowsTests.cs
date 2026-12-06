@@ -1,10 +1,8 @@
-using System.IO.Packaging;
 using System.Runtime.Versioning;
 using System.Text;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using System.Windows.Threading;
 using SubFloat.App.Design;
 using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.Overlay.Captions;
@@ -14,9 +12,8 @@ using SubFloat.App.Tests.Controller;
 using SubFloat.Core.Captions.Presentation;
 using SubFloat.Core.Localization;
 using SubFloat.Core.Settings;
-using Wpf.Ui.Appearance;
-using Wpf.Ui.Markup;
 using Xunit;
+using static SubFloat.App.Tests.Overlay.Captions.CaptionWindowsTestKit;
 
 namespace SubFloat.App.Tests.Overlay.Captions;
 
@@ -30,11 +27,6 @@ namespace SubFloat.App.Tests.Overlay.Captions;
 [Collection("OverlayWindowWindowsTests")]
 public sealed class CaptionRenderingWindowsTests
 {
-    private static readonly TimeSpan StaTimeout = TimeSpan.FromSeconds(60);
-
-    [ThreadStatic]
-    private static List<Window>? t_windows;
-
     private static readonly string[] Words =
     [
         "xin", "chào", "các", "bạn", "Nghiêng", "ngoẵng", "the", "weather", "today", "extraordinarily", "東京", "서울",
@@ -79,6 +71,12 @@ public sealed class CaptionRenderingWindowsTests
                 else
                 {
                     clock.Advance(TimeSpan.FromMilliseconds(random.Next(100, 3_000)));
+                }
+
+                if (update % 25 == 0)
+                {
+                    // The "source only" badge comes and goes without moving anything.
+                    view.Render(view.ViewModel.SetAppTranslationIssue(update % 50 == 0));
                 }
 
                 Apply(view, presenter.CurrentSnapshot);
@@ -317,107 +315,4 @@ public sealed class CaptionRenderingWindowsTests
 
     private static void Apply(CaptionOverlayView view, CaptionPresentationSnapshot snapshot) =>
         view.Render(view.ViewModel.ApplySnapshot(snapshot));
-
-    private static (OverlayWindow Window, CaptionOverlayView View) ShowCaptionOverlay()
-    {
-        EnsurePackScheme();
-        var vm = new CaptionOverlayViewModel(new Localizer());
-        var view = new CaptionOverlayView(vm, reducedMotion: null);
-        var window = new OverlayWindow(new OverlaySettings { Locked = true });
-        window.Resources.MergedDictionaries.Add(DesignResources());
-        window.CaptionContent = view;
-        Track(window);
-        window.ShowOverlay();
-        Pump();
-        Assert.True(view.ActualWidth > 0);
-        return (window, view);
-    }
-
-    private static ResourceDictionary DesignResources()
-    {
-        var root = new ResourceDictionary();
-        root.MergedDictionaries.Add(new ThemesDictionary { Theme = ApplicationTheme.Dark });
-        root.MergedDictionaries.Add(new ControlsDictionary());
-        foreach (string path in new[] { "Tokens.Dark", "Typography", "Layout", "Motion", "Icons", "Controls" })
-        {
-            root.MergedDictionaries.Add(new ResourceDictionary { Source = ThemeManager.GetPackUri($"Design/{path}.xaml") });
-        }
-
-        return root;
-    }
-
-    private static void EnsurePackScheme()
-    {
-        if (!UriParser.IsKnownScheme("pack"))
-        {
-            _ = PackUriHelper.UriSchemePack;
-        }
-
-        _ = Application.Current;
-        if (Application.ResourceAssembly is null)
-        {
-            try
-            {
-                Application.ResourceAssembly = typeof(App).Assembly;
-            }
-            catch (InvalidOperationException)
-            {
-                // Already set by another test in the same process.
-            }
-        }
-    }
-
-    private static void Track(Window window) => (t_windows ??= []).Add(window);
-
-    private static void Pump() =>
-        Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
-
-    private static void PumpUntil(Func<bool> condition)
-    {
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
-        while (!condition())
-        {
-            Assert.True(DateTime.UtcNow < deadline, "condition not reached in time");
-            Pump();
-            Thread.Sleep(10);
-        }
-    }
-
-    private static void RunOnSta(Action action)
-    {
-        Exception? failure = null;
-        var thread = new Thread(() =>
-        {
-            try
-            {
-                action();
-            }
-            catch (Exception ex)
-            {
-                failure = ex;
-            }
-            finally
-            {
-                foreach (Window open in t_windows ?? [])
-                {
-                    open.Close();
-                }
-
-                t_windows = null;
-
-                Dispatcher.CurrentDispatcher.InvokeShutdown();
-            }
-        })
-        {
-            IsBackground = true,
-        };
-
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        Assert.True(thread.Join(StaTimeout), "WPF STA test thread timed out.");
-        if (failure is not null)
-        {
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
-        }
-    }
 }

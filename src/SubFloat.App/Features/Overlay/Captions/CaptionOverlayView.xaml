@@ -8,61 +8,71 @@
   <!--
     SPEC §5.2 caption block. The plate is a background layer only, so its opacity never dims the text. Line slots are
     created in code with fixed heights per mode and font size (SPEC §4.3), so text never changes the block's size. The
-    pill and the badge sit over the slots in the same cell and take no layout space. Not hit-testable: the window's
-    own backing handles dragging while unlocked.
+    pill sits over the slots in the same cell and takes no layout space. The "source only" badge has its own band
+    under the plate, always reserved while a translation track is shown, centred so it never covers caption text or
+    the window's corner grips. Not hit-testable: the window's own backing handles dragging while unlocked.
   -->
-  <Grid x:Name="Block">
-    <Border x:Name="Plate"
-            Style="{DynamicResource SubFloat.Border.CaptionPlate}"
-            Opacity="0" />
+  <Grid x:Name="Root">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
 
-    <Grid x:Name="Slots" Margin="{DynamicResource Padding.OverlayPlate}" />
+    <Grid x:Name="Block" Grid.Row="0">
+      <Border x:Name="Plate"
+              Style="{DynamicResource SubFloat.Border.CaptionPlate}"
+              Opacity="0" />
 
-    <Border x:Name="Pill"
-            Style="{DynamicResource SubFloat.Border.StatusPill}"
-            HorizontalAlignment="Center"
-            VerticalAlignment="Center"
-            Opacity="0">
-      <StackPanel Orientation="Horizontal">
-        <Viewbox Width="{DynamicResource Layout.IconSize.Sm}"
-                 Height="{DynamicResource Layout.IconSize.Sm}"
-                 Margin="{DynamicResource Margin.Right.8}"
-                 VerticalAlignment="Center">
-          <Path x:Name="PillIcon"
-                Stroke="{DynamicResource Brush.Foreground}"
-                StrokeThickness="{DynamicResource Layout.FocusRingThickness}"
-                StrokeStartLineCap="Round"
-                StrokeEndLineCap="Round"
-                StrokeLineJoin="Round" />
-        </Viewbox>
-        <TextBlock x:Name="PillLabel"
-                   VerticalAlignment="Center"
-                   Style="{DynamicResource Text.BodyStrong}" />
-      </StackPanel>
-    </Border>
+      <Grid x:Name="Slots" Margin="{DynamicResource Padding.OverlayPlate}" />
 
-    <Border x:Name="Badge"
-            Style="{DynamicResource SubFloat.Border.StatusPill}"
-            HorizontalAlignment="Right"
-            VerticalAlignment="Top"
-            Margin="{DynamicResource Padding.4}"
-            Opacity="0">
-      <StackPanel Orientation="Horizontal">
-        <Viewbox Width="{DynamicResource Layout.IconSize.Sm}"
-                 Height="{DynamicResource Layout.IconSize.Sm}"
-                 Margin="{DynamicResource Margin.Right.4}"
-                 VerticalAlignment="Center">
-          <Path Data="{DynamicResource Geometry.State.Warning}"
-                Stroke="{DynamicResource Brush.Warning}"
-                StrokeThickness="{DynamicResource Layout.FocusRingThickness}"
-                StrokeStartLineCap="Round"
-                StrokeEndLineCap="Round"
-                StrokeLineJoin="Round" />
-        </Viewbox>
-        <TextBlock x:Name="BadgeLabel"
-                   VerticalAlignment="Center"
-                   Style="{DynamicResource Text.Caption}" />
-      </StackPanel>
+      <Border x:Name="Pill"
+              Style="{DynamicResource SubFloat.Border.StatusPill}"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center"
+              Opacity="0">
+        <StackPanel Orientation="Horizontal">
+          <Viewbox Width="{DynamicResource Layout.IconSize.Sm}"
+                   Height="{DynamicResource Layout.IconSize.Sm}"
+                   Margin="{DynamicResource Margin.Right.8}"
+                   VerticalAlignment="Center">
+            <Path x:Name="PillIcon"
+                  Stroke="{DynamicResource Brush.Foreground}"
+                  StrokeThickness="{DynamicResource Layout.FocusRingThickness}"
+                  StrokeStartLineCap="Round"
+                  StrokeEndLineCap="Round"
+                  StrokeLineJoin="Round" />
+          </Viewbox>
+          <TextBlock x:Name="PillLabel"
+                     VerticalAlignment="Center"
+                     Style="{DynamicResource Text.BodyStrong}" />
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <Border x:Name="BadgeBand" Grid.Row="1" Padding="{DynamicResource Padding.4}">
+      <Border x:Name="Badge"
+              Style="{DynamicResource SubFloat.Border.StatusPill}"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center"
+              Opacity="0">
+        <StackPanel Orientation="Horizontal">
+          <Viewbox Width="{DynamicResource Layout.IconSize.Sm}"
+                   Height="{DynamicResource Layout.IconSize.Sm}"
+                   Margin="{DynamicResource Margin.Right.4}"
+                   VerticalAlignment="Center">
+            <Path Data="{DynamicResource Geometry.State.Warning}"
+                  Stroke="{DynamicResource Brush.Warning}"
+                  StrokeThickness="{DynamicResource Layout.FocusRingThickness}"
+                  StrokeStartLineCap="Round"
+                  StrokeEndLineCap="Round"
+                  StrokeLineJoin="Round" />
+          </Viewbox>
+          <TextBlock x:Name="BadgeLabel"
+                     VerticalAlignment="Center"
+                     TextWrapping="NoWrap"
+                     Style="{DynamicResource Text.Caption}" />
+        </StackPanel>
+      </Border>
     </Border>
   </Grid>
 </UserControl>

@@ -5,8 +5,11 @@ using SubFloat.Core.Captions.Presentation;
 
 namespace SubFloat.App.Features.Overlay.Captions;
 
-/// <summary>How one caption track draws: typeface and size, fill, and the outline pen (null when the outline is off).</summary>
-public sealed record CaptionTextStyle(Typeface Typeface, double FontSize, Brush Fill, Pen? Outline, Pen? Shadow, Vector ShadowOffset);
+/// <summary>
+/// How one caption track draws: typeface and size, fill, and the outline and shadow pens (null when the outline is off).
+/// <paramref name="ShadowTransform"/> is frozen and built once with the style.
+/// </summary>
+public sealed record CaptionTextStyle(Typeface Typeface, double FontSize, Brush Fill, Pen? Outline, Pen? Shadow, Transform ShadowTransform);
 
 /// <summary>
 /// One caption line slot (SPEC §5.2): glyph outlines drawn with a near-black outline and a soft shadow under the fill,
@@ -27,6 +30,11 @@ public sealed class OutlinedCaptionLine : FrameworkElement
     private readonly CaptionGeometryCache _cache;
     private readonly DrawingGroup _tailLayer = new();
     private readonly TranslateTransform _offset = new();
+
+    // Placement of the drawn runs, reused for every paint and updated only when the runs or the render size change.
+    private readonly TranslateTransform _origin = new();
+    private readonly ScaleTransform _fit = new();
+    private readonly TranslateTransform _tailShift = new();
 
     private CaptionTextStyle? _style;
     private string _text = string.Empty;
@@ -63,6 +71,8 @@ public sealed class OutlinedCaptionLine : FrameworkElement
 
     public bool IsOutlineDrawn => _style?.Outline is not null;
 
+    public CaptionTextStyle? TextStyle => _style;
+
     /// <summary>Horizontal scale applied because the line was wider than the slot (1 when it fits).</summary>
     public double FitScale { get; private set; } = 1;
 
@@ -97,7 +107,14 @@ public sealed class OutlinedCaptionLine : FrameworkElement
         string text = line.Text ?? string.Empty;
         int tailStart = line.TailSpan.IsEmpty ? text.Length : Math.Clamp(line.TailSpan.Start, 0, text.Length);
         LineId = line.IsEmpty ? 0 : line.LineId;
-        if (keepSplitForSettle && string.Equals(text, _text, StringComparison.Ordinal))
+        bool sameText = string.Equals(text, _text, StringComparison.Ordinal);
+        if (keepSplitForSettle && sameText)
+        {
+            return;
+        }
+
+        // A settle in flight (or finished) for these exact words: keep its split and animation, rebuild nothing.
+        if (sameText && line.TailSpan.IsEmpty && _tailLayer.HasAnimatedProperties)
         {
             return;
         }
@@ -136,10 +153,7 @@ public sealed class OutlinedCaptionLine : FrameworkElement
     protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
     {
         base.OnRenderSizeChanged(sizeInfo);
-        if (sizeInfo.WidthChanged)
-        {
-            UpdateFitScale();
-        }
+        UpdatePlacement(sizeInfo.NewSize);
     }
 
     protected override void OnRender(DrawingContext drawingContext)
@@ -157,16 +171,10 @@ public sealed class OutlinedCaptionLine : FrameworkElement
             return;
         }
 
-        double width = TotalAdvance();
-        double height = _committed?.Height ?? _tail!.Height;
-        double scaledWidth = width * FitScale;
-        double x = Math.Round((ActualWidth - scaledWidth) / 2);
-        double y = Math.Round((ActualHeight - height) / 2);
-
-        drawingContext.PushTransform(new TranslateTransform(x, y));
+        drawingContext.PushTransform(_origin);
         if (FitScale < 1)
         {
-            drawingContext.PushTransform(new ScaleTransform(FitScale, 1));
+            drawingContext.PushTransform(_fit);
         }
 
         if (_committed is not null)
@@ -176,7 +184,7 @@ public sealed class OutlinedCaptionLine : FrameworkElement
 
         if (_tail is not null)
         {
-            drawingContext.PushTransform(new TranslateTransform(_committed?.Advance ?? 0, 0));
+            drawingContext.PushTransform(_tailShift);
             drawingContext.DrawDrawing(_tailLayer);
             drawingContext.Pop();
         }
@@ -197,7 +205,7 @@ public sealed class OutlinedCaptionLine : FrameworkElement
         {
             if (style.Shadow is not null)
             {
-                context.PushTransform(new TranslateTransform(style.ShadowOffset.X, style.ShadowOffset.Y));
+                context.PushTransform(style.ShadowTransform);
                 context.DrawGeometry(null, style.Shadow, geometry);
                 context.Pop();
             }
@@ -229,7 +237,7 @@ public sealed class OutlinedCaptionLine : FrameworkElement
         _committed = _tailStart > 0 ? _cache.Get(Key(_tailStart == _text.Length ? _text : _text[.._tailStart])) : null;
         _tail = _tailStart < _text.Length ? _cache.Get(Key(_text[_tailStart..])) : null;
         RedrawTail();
-        UpdateFitScale();
+        UpdatePlacement(RenderSize);
     }
 
     private CaptionGeometryKey Key(string text) => new(text, _style!.Typeface, _style.FontSize, _pixelsPerDip);
@@ -243,11 +251,23 @@ public sealed class OutlinedCaptionLine : FrameworkElement
         }
     }
 
-    private void UpdateFitScale()
+    private void UpdatePlacement(Size size)
     {
         double width = TotalAdvance();
-        double available = ActualWidth;
-        FitScale = width > 0 && available > 0 && width > available ? available / width : 1;
+        FitScale = width > 0 && size.Width > 0 && width > size.Width ? size.Width / width : 1;
+        double height = _committed?.Height ?? _tail?.Height ?? 0;
+        SetIfChanged(_origin, TranslateTransform.XProperty, Math.Round((size.Width - (width * FitScale)) / 2));
+        SetIfChanged(_origin, TranslateTransform.YProperty, Math.Round((size.Height - height) / 2));
+        SetIfChanged(_fit, ScaleTransform.ScaleXProperty, FitScale);
+        SetIfChanged(_tailShift, TranslateTransform.XProperty, _committed?.Advance ?? 0);
+    }
+
+    private static void SetIfChanged(DependencyObject target, DependencyProperty property, double value)
+    {
+        if ((double)target.GetValue(property) != value)
+        {
+            target.SetValue(property, value);
+        }
     }
 
     private sealed class LineAutomationPeer(OutlinedCaptionLine owner) : FrameworkElementAutomationPeer(owner)
@@ -256,8 +276,13 @@ public sealed class OutlinedCaptionLine : FrameworkElement
 
         protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Text;
 
-        protected override string GetNameCore() => ((OutlinedCaptionLine)Owner).Text;
+        // A line fading out after expiry is gone for assistive technology at once.
+        protected override string GetNameCore() => Line.IsExpiring ? string.Empty : Line.Text;
 
-        protected override bool IsControlElementCore() => !string.IsNullOrEmpty(((OutlinedCaptionLine)Owner).Text);
+        protected override bool IsControlElementCore() => !Line.IsExpiring && !string.IsNullOrEmpty(Line.Text);
+
+        protected override bool IsContentElementCore() => IsControlElementCore();
+
+        private OutlinedCaptionLine Line => (OutlinedCaptionLine)Owner;
     }
 }

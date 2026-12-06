@@ -54,6 +54,15 @@ public sealed class CaptionSourceContractTests
     }
 
     [Fact]
+    public void Painting_a_caption_line_allocates_no_transforms()
+    {
+        string code = File.ReadAllText(Path.Combine(CaptionsDir, "OutlinedCaptionLine.Wpf.cs"));
+
+        Assert.DoesNotContain("new TranslateTransform(", code, StringComparison.Ordinal);
+        Assert.DoesNotContain("new ScaleTransform(", code, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Caption_code_has_no_polling_timers_per_frame_hooks_or_unbounded_timelines()
     {
         string[] files = Directory.GetFiles(CaptionsDir, "*.cs");

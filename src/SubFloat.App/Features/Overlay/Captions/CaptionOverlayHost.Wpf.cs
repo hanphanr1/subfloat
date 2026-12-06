@@ -1,3 +1,4 @@
+using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -44,6 +45,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
     private readonly QueuedSnapshot[] _drained = new QueuedSnapshot[MaxQueuedSnapshots];
     private readonly EventHandler<CaptionPresentationSnapshot> _onSnapshot;
     private readonly Action _flush;
+    private readonly Action _detachUi;
 
     // Shared with event threads, guarded by _gate.
     private Dispatcher? _dispatcher;
@@ -84,6 +86,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         _viewModel = new CaptionOverlayViewModel(localizer);
         _onSnapshot = OnSnapshot;
         _flush = Flush;
+        _detachUi = DetachUi;
     }
 
     public CaptionOverlayViewModel ViewModel => _viewModel;
@@ -93,10 +96,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        // Started off a UI thread (a headless host), there is nothing to draw on: stay inert.
-        Thread thread = Thread.CurrentThread;
-        Dispatcher? dispatcher = Dispatcher.FromThread(thread)
-            ?? (thread.GetApartmentState() == ApartmentState.STA ? Dispatcher.CurrentDispatcher : null);
+        Dispatcher? dispatcher = ResolveDispatcher(Thread.CurrentThread, Application.Current?.Dispatcher);
         lock (_gate)
         {
             if (_started || _stopped || dispatcher is null)
@@ -121,6 +121,27 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         OnStateChanged(_controller.State);
         _ = LoadSettingsAsync();
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// The UI dispatcher to draw on: the calling thread's (the app's UI thread, or a test's STA thread), else the
+    /// application's when an earlier service resumed this start on a pool thread. A headless host (no WPF application,
+    /// <c>--self-test</c>) gets none and the overlay stays inert.
+    /// </summary>
+    internal static Dispatcher? ResolveDispatcher(Thread thread, Dispatcher? application)
+    {
+        ArgumentNullException.ThrowIfNull(thread);
+        if (Dispatcher.FromThread(thread) is { HasShutdownStarted: false } own)
+        {
+            return own;
+        }
+
+        if (ReferenceEquals(thread, Thread.CurrentThread) && thread.GetApartmentState() == ApartmentState.STA)
+        {
+            return Dispatcher.CurrentDispatcher;
+        }
+
+        return application is { HasShutdownStarted: false } ? application : null;
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
@@ -155,6 +176,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
     private void Stop()
     {
         CaptionPresenter? presenter;
+        Dispatcher? dispatcher;
         lock (_gate)
         {
             if (_stopped)
@@ -163,6 +185,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
             }
 
             _stopped = true;
+            dispatcher = _dispatcher;
             presenter = _presenter;
             _presenter = null;
             _snapshots.Clear();
@@ -180,6 +203,42 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         if (presenter is not null)
         {
             presenter.SnapshotChanged -= _onSnapshot;
+        }
+
+        // Window and view belong to the UI thread; stopping runs on the pool. Never block on the dispatcher.
+        if (dispatcher is null)
+        {
+            return;
+        }
+
+        if (dispatcher.CheckAccess())
+        {
+            DetachUi();
+        }
+        else if (!dispatcher.HasShutdownStarted)
+        {
+            _ = dispatcher.BeginInvoke(DispatcherPriority.Send, _detachUi);
+        }
+    }
+
+    /// <summary>Lets go of the window and view: no lock click or drag reaches a stopped host.</summary>
+    private void DetachUi()
+    {
+        if (_window is not null)
+        {
+            _window.LockChanged -= OnWindowLockChanged;
+            _window.PlacementChanged -= OnWindowPlacementChanged;
+            if (ReferenceEquals(_window.CaptionContent, _view))
+            {
+                _window.CaptionContent = null;
+            }
+
+            _window = null;
+        }
+
+        if (_view is not null)
+        {
+            _view.CellInputsChanged -= OnCellInputsChanged;
         }
     }
 
@@ -219,7 +278,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         Schedule();
     }
 
-    private void OnPresenterChanged(CaptionPresenter? presenter)
+    internal void OnPresenterChanged(CaptionPresenter? presenter)
     {
         CaptionPresenter? previous;
         lock (_gate)
@@ -372,7 +431,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         if (settings is not null)
         {
             _overlaySettings ??= settings.Overlay;
-            Render(_viewModel.ApplySettings(settings.Captions));
+            Render(_viewModel.ApplyStartupSettings(settings.Captions));
         }
 
         if (captionSettings is not null)
@@ -421,15 +480,10 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         }
 
         _state = state;
-        CaptionPillKind pill = state.Status switch
-        {
-            AppStatus.Loading => CaptionPillKind.LoadingModel,
-            AppStatus.Paused => CaptionPillKind.Paused,
-            AppStatus.Error => CaptionPillKind.Error,
-            _ => CaptionPillKind.None,
-        };
-        string? text = pill == CaptionPillKind.Error ? _appText.Text.IssueTitle : null;
-        Render(_viewModel.ApplyAppPill(state.Mode, pill, text));
+        CaptionAppStatus status = CaptionAppStatusMap.From(state);
+        string? text = status.Pill == CaptionPillKind.Error ? _appText.Text.IssueTitle : null;
+        Render(_viewModel.ApplyAppPill(state.Mode, status.Pill, text));
+        Render(_viewModel.SetAppTranslationIssue(status.TranslationUnavailable));
 
         if (!state.OverlayShown)
         {

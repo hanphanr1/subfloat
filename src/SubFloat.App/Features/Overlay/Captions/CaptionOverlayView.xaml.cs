@@ -25,6 +25,11 @@ public partial class CaptionOverlayView
     private const CaptionChanges AllChanges = CaptionChanges.Layout | CaptionChanges.Style | CaptionChanges.Text
         | CaptionChanges.Pill | CaptionChanges.Badge | CaptionChanges.Lines | CaptionChanges.Plate;
 
+    // Theme brushes followed through resource references, so a theme or high-contrast switch restyles the captions.
+    private static readonly DependencyProperty TranslationBrushProperty = RegisterThemeBrush("CaptionTranslationBrush");
+    private static readonly DependencyProperty SourceBrushProperty = RegisterThemeBrush("CaptionSourceBrush");
+    private static readonly DependencyProperty OutlineBrushProperty = RegisterThemeBrush("CaptionOutlineBrush");
+
     private readonly CaptionGeometryCache _cache = new();
     private readonly OutlinedCaptionLine[] _sourceLines;
     private readonly OutlinedCaptionLine[] _translationLines;
@@ -33,6 +38,7 @@ public partial class CaptionOverlayView
     private string? _measuredFamily;
     private double _measuredSize;
     private CaptionPillKind _pillIconKind = CaptionPillKind.None;
+    private bool _initialized;
 
     public CaptionOverlayView(CaptionOverlayViewModel viewModel, ReducedMotionService? reducedMotion)
     {
@@ -51,6 +57,10 @@ public partial class CaptionOverlayView
         SizeChanged += OnSizeChanged;
         Loaded += OnLoaded;
         Render(AllChanges);
+        _initialized = true;
+        SetResourceReference(TranslationBrushProperty, DesignTokenKeys.Brushes.OverlayTranslation);
+        SetResourceReference(SourceBrushProperty, DesignTokenKeys.Brushes.OverlaySource);
+        SetResourceReference(OutlineBrushProperty, DesignTokenKeys.Brushes.OverlayOutline);
     }
 
     /// <summary>Raised when the width or the font changed, so cells per line must be recomputed.</summary>
@@ -139,11 +149,12 @@ public partial class CaptionOverlayView
         _rows[2].Height = new GridLength(showSource && showTranslation ? block.GroupGap : 0);
         _rows[3].Height = _rows[4].Height = new GridLength(showTranslation ? block.TranslationLineHeight : 0);
         Block.Height = block.Height;
+        BadgeBand.Visibility = showTranslation ? Visibility.Visible : Visibility.Collapsed;
 
         Visibility sourceVisibility = showSource ? Visibility.Visible : Visibility.Collapsed;
         Visibility translationVisibility = showTranslation ? Visibility.Visible : Visibility.Collapsed;
-        CaptionTextStyle sourceStyle = BuildStyle(family, FontWeights.Medium, CaptionMetrics.SourceFontSize(vm.FontSize), DesignTokenKeys.Brushes.OverlaySource);
-        CaptionTextStyle translationStyle = BuildStyle(family, FontWeights.SemiBold, vm.FontSize, DesignTokenKeys.Brushes.OverlayTranslation);
+        CaptionTextStyle sourceStyle = BuildStyle(family, FontWeights.Medium, CaptionMetrics.SourceFontSize(vm.FontSize), SourceBrushProperty);
+        CaptionTextStyle translationStyle = BuildStyle(family, FontWeights.SemiBold, vm.FontSize, TranslationBrushProperty);
         for (int slot = 0; slot < CaptionMetrics.LinesPerTrack; slot++)
         {
             _sourceLines[slot].Visibility = sourceVisibility;
@@ -187,12 +198,14 @@ public partial class CaptionOverlayView
                     _animator.RunLine(element, motion, promotedOffset, promotedOpacity);
                     break;
                 default:
-                    if (line.IsEmpty && element.IsExpiring)
+                    bool wasExpiring = element.IsExpiring;
+                    if (line.IsEmpty && wasExpiring && !ViewModel.LinesReset)
                     {
-                        break;
+                        break; // still fading out
                     }
 
-                    bool sameLine = !line.IsEmpty && element.LineId == line.LineId;
+                    // An expired line keeps its old id; a new session can reuse that id for a different line.
+                    bool sameLine = !wasExpiring && !line.IsEmpty && element.LineId == line.LineId;
                     element.IsExpiring = false;
                     element.SetLine(line);
                     if (!sameLine)
@@ -259,7 +272,7 @@ public partial class CaptionOverlayView
 
     private FontFamily ResolveFamily(string name)
     {
-        if (string.Equals(name, CaptionOverlayViewModel.DefaultFontFamily, StringComparison.Ordinal)
+        if (string.Equals(name, CaptionOverlayViewModel.DefaultFontFamily, StringComparison.OrdinalIgnoreCase)
             && TryFindResource(DesignTokenKeys.Fonts.Caption) is FontFamily bundled)
         {
             return bundled;
@@ -289,17 +302,32 @@ public partial class CaptionOverlayView
             ? new CaptionPlatePadding(padding.Left, padding.Top)
             : CaptionPlatePadding.Default;
 
-    private CaptionTextStyle BuildStyle(FontFamily family, FontWeight weight, double size, string fillKey)
+    private static DependencyProperty RegisterThemeBrush(string name) =>
+        DependencyProperty.Register(
+            name,
+            typeof(Brush),
+            typeof(CaptionOverlayView),
+            new PropertyMetadata(null, static (d, _) => ((CaptionOverlayView)d).OnThemeBrushChanged()));
+
+    private void OnThemeBrushChanged()
     {
-        Brush fill = TryFindResource(fillKey) as Brush ?? Brushes.White;
+        if (_initialized)
+        {
+            ApplyLayoutAndStyle();
+        }
+    }
+
+    private CaptionTextStyle BuildStyle(FontFamily family, FontWeight weight, double size, DependencyProperty fillProperty)
+    {
+        Brush fill = GetValue(fillProperty) as Brush ?? Brushes.White;
         var typeface = new Typeface(family, FontStyles.Normal, weight, FontStretches.Normal);
         if (!ViewModel.IsOutlineDrawn)
         {
-            return new CaptionTextStyle(typeface, size, fill, null, null, default);
+            return new CaptionTextStyle(typeface, size, fill, null, null, Transform.Identity);
         }
 
         double outline = CaptionMetrics.OutlineThickness(size);
-        Color outlineColor = (TryFindResource(DesignTokenKeys.Colors.OverlayOutline) as Color?) ?? Colors.Black;
+        Color outlineColor = (GetValue(OutlineBrushProperty) as SolidColorBrush)?.Color ?? Colors.Black;
         var outlineBrush = new SolidColorBrush(outlineColor);
         outlineBrush.Freeze();
         var shadowBrush = new SolidColorBrush(outlineColor) { Opacity = ShadowAlpha };
@@ -310,6 +338,8 @@ public partial class CaptionOverlayView
         pen.Freeze();
         var shadow = new Pen(shadowBrush, 3 * outline) { LineJoin = PenLineJoin.Round };
         shadow.Freeze();
-        return new CaptionTextStyle(typeface, size, fill, pen, shadow, new Vector(0, outline));
+        var shadowOffset = new TranslateTransform(0, outline);
+        shadowOffset.Freeze();
+        return new CaptionTextStyle(typeface, size, fill, pen, shadow, shadowOffset);
     }
 }
