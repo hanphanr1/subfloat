@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using SubFloat.App.Features.Shell;
 using SubFloat.Core.Settings;
@@ -93,9 +94,19 @@ public static class TranslationInputRules
             && a.Port == b.Port;
     }
 
-    /// <summary>Host for display in the consent dialog and the remote indicator.</summary>
-    public static string HostOf(string? baseUrl) =>
-        Uri.TryCreate((baseUrl ?? string.Empty).Trim(), UriKind.Absolute, out Uri? uri) ? uri.Host : string.Empty;
+    /// <summary>
+    /// Host for display in the consent dialog and the remote indicator, with the port when it is not the scheme's
+    /// default (consent is per origin, so a new port must look different).
+    /// </summary>
+    public static string HostOf(string? baseUrl)
+    {
+        if (!Uri.TryCreate((baseUrl ?? string.Empty).Trim(), UriKind.Absolute, out Uri? uri))
+        {
+            return string.Empty;
+        }
+
+        return uri.IsDefaultPort ? uri.Host : $"{uri.Host}:{uri.Port.ToString(CultureInfo.InvariantCulture)}";
+    }
 
     /// <summary>
     /// Plain <c>http</c> to a host that is not loopback and not a private-range IP literal. The engine refuses it unless

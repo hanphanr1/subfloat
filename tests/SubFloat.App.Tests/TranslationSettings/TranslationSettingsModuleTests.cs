@@ -75,5 +75,12 @@ public sealed class TranslationSettingsModuleTests
         Assert.Contains(services, d => d.ServiceType == typeof(ITranslationConnectionTester));
         Assert.Contains(services, d => d.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService)
             && d.ImplementationType == typeof(TranslationTrayNavigation));
+
+        // The disposable view model is built per navigation by the page, never resolved (and kept) by the root provider.
+        Assert.DoesNotContain(services, d => d.ServiceType == typeof(TranslationSettingsViewModel)
+            || d.ImplementationType == typeof(TranslationSettingsViewModel));
+        Assert.All(services, d => Assert.False(
+            typeof(IDisposable).IsAssignableFrom(d.ImplementationType) && d.Lifetime == ServiceLifetime.Transient,
+            $"{d.ServiceType.Name} is a transient IDisposable."));
     }
 }

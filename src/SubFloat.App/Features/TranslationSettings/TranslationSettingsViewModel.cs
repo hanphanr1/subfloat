@@ -81,6 +81,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
     private ConnectionTestRequest? _pendingConsent;
     private CancellationTokenSource? _testCts;
     private long _testGeneration;
+    private long _keyStateVersion;
     private long _appliedSettingsVersion = -1;
     private long _appliedCultureVersion;
     private bool _remoteSelectionPending;
@@ -256,8 +257,19 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             return;
         }
 
-        SettingsSnapshot snapshot = await _controller.GetSettingsSnapshotAsync().ConfigureAwait(false);
-        bool keySaved = await Task.Run(ReadKeySaved).ConfigureAwait(false);
+        long keyVersion = Volatile.Read(ref _keyStateVersion);
+        SettingsSnapshot snapshot;
+        bool keySaved;
+        try
+        {
+            snapshot = await _controller.GetSettingsSnapshotAsync().ConfigureAwait(false);
+            keySaved = await Task.Run(ReadKeySaved).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            // The host shut down while the page was opening.
+            return;
+        }
 
         RunOnUi(() =>
         {
@@ -271,7 +283,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
                 ApplySnapshot(snapshot.Settings);
             }
 
-            IsKeySaved = keySaved;
+            ApplyKeySaved(keyVersion, keySaved);
             RefreshKeyText();
         });
     }
@@ -295,7 +307,12 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         }
 
         var secret = new Secret(trimmed);
-        bool stored = await Task.Run(() => TryStore(secret)).ConfigureAwait(false);
+        long version = Interlocked.Increment(ref _keyStateVersion);
+        (bool stored, bool saved) = await Task.Run(() =>
+        {
+            bool ok = TryStore(secret);
+            return (ok, ok || ReadKeySaved());
+        }).ConfigureAwait(false);
         RunOnUi(() =>
         {
             if (_disposed)
@@ -303,9 +320,9 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
                 return;
             }
 
+            ApplyKeySaved(version, saved);
             if (stored)
             {
-                IsKeySaved = true;
                 KeyError = string.Empty;
                 ResetConnectionState();
             }
@@ -559,7 +576,12 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
     [RelayCommand(CanExecute = nameof(IsKeySaved))]
     private async Task RemoveKeyAsync()
     {
-        bool removed = await Task.Run(TryRemoveKey).ConfigureAwait(false);
+        long version = Interlocked.Increment(ref _keyStateVersion);
+        (bool removed, bool saved) = await Task.Run(() =>
+        {
+            bool ok = TryRemoveKey();
+            return (ok, !ok && ReadKeySaved());
+        }).ConfigureAwait(false);
         RunOnUi(() =>
         {
             if (_disposed)
@@ -567,9 +589,9 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
                 return;
             }
 
+            ApplyKeySaved(version, saved);
             if (removed)
             {
-                IsKeySaved = false;
                 KeyError = string.Empty;
                 ResetConnectionState();
             }
@@ -580,6 +602,15 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
 
             RefreshKeyText();
         });
+    }
+
+    /// <summary>Applies a key status read for <paramref name="version"/> unless a newer save or remove has started.</summary>
+    private void ApplyKeySaved(long version, bool saved)
+    {
+        if (version == Volatile.Read(ref _keyStateVersion))
+        {
+            IsKeySaved = saved;
+        }
     }
 
     private bool ReadKeySaved()
@@ -744,6 +775,31 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         }
     }
 
+    /// <summary>
+    /// The saved provider, address or model changed: the last result no longer applies, and a probe still running was
+    /// for the old target, so it is cancelled and its result is dropped.
+    /// </summary>
+    private void DropConnectionTest()
+    {
+        CancellationTokenSource? run;
+        lock (_gate)
+        {
+            run = _testCts;
+            _testCts = null;
+            _testGeneration++;
+        }
+
+        try
+        {
+            run?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+
+        SetConnectionState(ConnectionTestState.Idle);
+    }
+
     // ------------------------------------------------------------------ glossary
 
     [RelayCommand]
@@ -825,15 +881,17 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             return;
         }
 
+        int occurrence = OccurrenceOf(row);
         _editingSources.Remove(original);
         bool ok = await WriteAsync(s =>
         {
-            GlossaryEntry? entry = s.Translation.Glossary.Find(e => string.Equals(e.Source, original, StringComparison.Ordinal));
-            if (entry is not null
-                && TranslationInputRules.ValidateGlossary(source, target, s.Translation.Glossary, original) == GlossaryProblem.None)
+            List<GlossaryEntry> list = s.Translation.Glossary;
+            int index = IndexOfOccurrence(list, original, occurrence);
+            if (index >= 0
+                && TranslationInputRules.ValidateGlossary(source, target, list, original) == GlossaryProblem.None)
             {
-                entry.Source = source;
-                entry.Target = target;
+                list[index].Source = source;
+                list[index].Target = target;
             }
         }).ConfigureAwait(false);
 
@@ -865,9 +923,16 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         }
 
         string source = row.Source;
+        int occurrence = OccurrenceOf(row);
         _editingSources.Remove(source);
-        await WriteAsync(s => s.Translation.Glossary.RemoveAll(e => string.Equals(e.Source, source, StringComparison.Ordinal)))
-            .ConfigureAwait(false);
+        await WriteAsync(s =>
+        {
+            int index = IndexOfOccurrence(s.Translation.Glossary, source, occurrence);
+            if (index >= 0)
+            {
+                s.Translation.Glossary.RemoveAt(index);
+            }
+        }).ConfigureAwait(false);
     }
 
     private string DescribeGlossaryProblem(GlossaryProblem problem) => problem switch
@@ -879,14 +944,80 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         _ => string.Empty,
     };
 
+    /// <summary>
+    /// Which of the rows sharing <paramref name="row"/>'s term it is (0 for the first). A hand-edited settings file may
+    /// repeat a term, so rows are matched to saved entries by term and occurrence, never by term alone.
+    /// </summary>
+    private int OccurrenceOf(GlossaryRowViewModel row)
+    {
+        int occurrence = 0;
+        foreach (GlossaryRowViewModel candidate in GlossaryEntries)
+        {
+            if (ReferenceEquals(candidate, row))
+            {
+                return occurrence;
+            }
+
+            if (string.Equals(candidate.Source, row.Source, StringComparison.Ordinal))
+            {
+                occurrence++;
+            }
+        }
+
+        return 0;
+    }
+
+    /// <summary>Index of the <paramref name="occurrence"/>-th entry for <paramref name="source"/>, else the first, else -1.</summary>
+    private static int IndexOfOccurrence(List<GlossaryEntry> entries, string source, int occurrence)
+    {
+        int first = -1;
+        int seen = 0;
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (!string.Equals(entries[i].Source, source, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (seen++ == occurrence)
+            {
+                return i;
+            }
+
+            if (first < 0)
+            {
+                first = i;
+            }
+        }
+
+        return first;
+    }
+
+    private static int NextOccurrence(Dictionary<string, int> seen, string source)
+    {
+        seen.TryGetValue(source, out int count);
+        seen[source] = count + 1;
+        return count;
+    }
+
     private void RebuildGlossaryRows()
     {
-        var previous = GlossaryEntries.ToDictionary(r => r.Source, StringComparer.Ordinal);
+        var seen = new Dictionary<string, int>(StringComparer.Ordinal);
+        var previous = new Dictionary<(string Source, int Occurrence), GlossaryRowViewModel>();
+        foreach (GlossaryRowViewModel old in GlossaryEntries)
+        {
+            previous.TryAdd((old.Source, NextOccurrence(seen, old.Source)), old);
+        }
+
+        seen.Clear();
         GlossaryEntries.Clear();
         foreach (GlossaryEntry entry in _persisted.Glossary)
         {
             var row = new GlossaryRowViewModel(entry.Source, entry.Target ?? string.Empty);
-            if (_editingSources.Contains(entry.Source) && previous.TryGetValue(entry.Source, out GlossaryRowViewModel? old) && old.IsEditing)
+            int occurrence = NextOccurrence(seen, entry.Source);
+            if (_editingSources.Contains(entry.Source)
+                && previous.TryGetValue((entry.Source, occurrence), out GlossaryRowViewModel? old)
+                && old.IsEditing)
             {
                 row.EditSource = old.EditSource;
                 row.EditTarget = old.EditTarget;
@@ -1011,6 +1142,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
     private void ApplySnapshot(AppSettings settings)
     {
         bool formWasClean = !HasUnsavedEndpointChanges;
+        TranslationSettings previous = _persisted;
         TranslationSettings translation = settings.Translation;
         _persisted = new TranslationSettings
         {
@@ -1022,7 +1154,9 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
                 BaseUrl = translation.Endpoint?.BaseUrl ?? string.Empty,
                 Model = translation.Endpoint?.Model ?? string.Empty,
             },
-            Glossary = (translation.Glossary ?? []).Select(e => new GlossaryEntry { Source = e.Source, Target = e.Target }).ToList(),
+            Glossary = (translation.Glossary ?? [])
+                .Select(e => new GlossaryEntry { Source = e.Source ?? string.Empty, Target = e.Target ?? string.Empty })
+                .ToList(),
         };
         _persistedSource = settings.Languages.Source;
         _persistedTarget = settings.Languages.Target;
@@ -1041,6 +1175,13 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         finally
         {
             _suppressWrites = false;
+        }
+
+        if (previous.Provider != _persisted.Provider
+            || !string.Equals(previous.Endpoint.BaseUrl, _persisted.Endpoint.BaseUrl, StringComparison.Ordinal)
+            || !string.Equals(previous.Endpoint.Model, _persisted.Endpoint.Model, StringComparison.Ordinal))
+        {
+            DropConnectionTest();
         }
 
         RefreshSameLanguage();
@@ -1069,7 +1210,13 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             : string.Empty;
         EndpointHint = TranslationInputRules.IsPlainHttpBeyondThisNetwork(EndpointUrl) ? _localizer[Area, "Endpoint_HttpNote"] : string.Empty;
         GlossaryCountText = _localizer.Format(Area, "Glossary_Count", GlossaryEntries.Count, TranslationInputRules.MaxGlossaryEntries);
-        if (_pendingConsent is { } pending)
+        ConnectionTestRequest? pending;
+        lock (_gate)
+        {
+            pending = _pendingConsent;
+        }
+
+        if (pending is not null)
         {
             ConsentTitle = _localizer.Format(Area, "Consent_Title", TranslationInputRules.HostOf(pending.BaseUrl));
         }

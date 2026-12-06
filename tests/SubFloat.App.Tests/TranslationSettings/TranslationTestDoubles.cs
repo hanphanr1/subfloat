@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
+using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.Shell;
 using SubFloat.App.Features.TranslationPreferences;
+using SubFloat.Core.Captions.Presentation;
 using SubFloat.Core.Settings;
 
 namespace SubFloat.App.Tests.TranslationPreferences;
@@ -66,6 +68,103 @@ internal sealed class FailingSecretStore : ISecretStore
     public bool Remove(string name) => throw new IOException("Simulated disk failure.");
 
     public bool Contains(string name) => false;
+}
+
+/// <summary>
+/// In-memory store. With <see cref="HoldFirstContains"/>, the first <see cref="Contains"/> answers from the state at
+/// call time, then holds until released, so a slow first read can be overtaken by a later write.
+/// <see cref="FailWrites"/> makes <see cref="Set"/> fail.
+/// </summary>
+internal sealed class GatedSecretStore(InMemorySecretStore? inner = null) : ISecretStore
+{
+    private static readonly TimeSpan HoldLimit = TimeSpan.FromSeconds(10);
+    private readonly InMemorySecretStore _inner = inner ?? new InMemorySecretStore();
+    private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly ManualResetEventSlim _release = new();
+    private int _containsCalls;
+
+    public bool FailWrites { get; set; }
+
+    public bool HoldFirstContains { get; set; }
+
+    public Task FirstContainsEntered => _entered.Task;
+
+    public void ReleaseFirstContains() => _release.Set();
+
+    public bool TryGet(string name, [NotNullWhen(true)] out Secret? secret) => _inner.TryGet(name, out secret);
+
+    public void Set(string name, Secret secret)
+    {
+        if (FailWrites)
+        {
+            throw new IOException("Simulated disk failure.");
+        }
+
+        _inner.Set(name, secret);
+    }
+
+    public bool Remove(string name) => _inner.Remove(name);
+
+    public bool Contains(string name)
+    {
+        bool result = _inner.Contains(name);
+        if (HoldFirstContains && Interlocked.Increment(ref _containsCalls) == 1)
+        {
+            _entered.TrySetResult();
+            if (!_release.Wait(HoldLimit))
+            {
+                throw new TimeoutException("The test never released the first read.");
+            }
+        }
+
+        return result;
+    }
+}
+
+/// <summary>Controller that has already been disposed: reading settings throws <see cref="ObjectDisposedException"/>.</summary>
+internal sealed class DisposedShellController : IShellController
+{
+    public event Action<AppState>? StateChanged { add { } remove { } }
+
+    public event Action<SettingsSnapshot>? SettingsChanged { add { } remove { } }
+
+    public event Action<CaptionPresenter?>? PresenterChanged { add { } remove { } }
+
+    public AppState State => throw Disposed();
+
+    public AppSettings CurrentSettings => throw Disposed();
+
+    public long SettingsVersion => throw Disposed();
+
+    public CaptionPresenter? Presenter => throw Disposed();
+
+    public Task<AppSettings> GetSettingsAsync() => Task.FromException<AppSettings>(Disposed());
+
+    public Task<SettingsSnapshot> GetSettingsSnapshotAsync() => Task.FromException<SettingsSnapshot>(Disposed());
+
+    public Task InitializeAsync() => Task.FromException(Disposed());
+
+    public Task StartAsync() => Task.FromException(Disposed());
+
+    public Task StopAsync() => Task.FromException(Disposed());
+
+    public Task PauseAsync() => Task.FromException(Disposed());
+
+    public Task ResumeAsync() => Task.FromException(Disposed());
+
+    public Task TogglePauseAsync() => Task.FromException(Disposed());
+
+    public Task SetModeAsync(CaptionMode mode) => Task.FromException(Disposed());
+
+    public Task SetLockedAsync(bool locked) => Task.FromException(Disposed());
+
+    public Task SetOverlayVisibleAsync(bool visible) => Task.FromException(Disposed());
+
+    public Task UpdateSettingsAsync(Action<AppSettings> edit) => Task.FromException(Disposed());
+
+    public Task<bool> ExecuteFixAsync(Features.Controller.AppFixAction fix) => Task.FromException<bool>(Disposed());
+
+    private static ObjectDisposedException Disposed() => new(nameof(IShellController));
 }
 
 /// <summary>Records <see cref="IMainWindowService.Show"/> calls for tray navigation tests.</summary>

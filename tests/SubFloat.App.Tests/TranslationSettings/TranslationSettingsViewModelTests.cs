@@ -162,6 +162,49 @@ public sealed class TranslationSettingsViewModelTests
     }
 
     [Fact]
+    public async Task Slow_first_key_check_never_overwrites_a_newer_save()
+    {
+        var store = new GatedSecretStore { HoldFirstContains = true };
+        using var h = new Harness(secrets: store);
+        Task load = h.ViewModel.LoadAsync();
+        await store.FirstContainsEntered.WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.True(await h.ViewModel.SaveApiKeyAsync(SampleKey).WaitAsync(Bound, TestContext.Current.CancellationToken));
+        Assert.True(h.ViewModel.IsKeySaved);
+
+        store.ReleaseFirstContains();
+        await load.WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.True(h.ViewModel.IsKeySaved);
+        Assert.Equal(h.Localizer["Translation", "Key_StatusSaved"], h.ViewModel.KeyStatusText);
+    }
+
+    [Fact]
+    public async Task Failed_save_keeps_showing_a_key_that_is_still_stored()
+    {
+        var secrets = new InMemorySecretStore();
+        secrets.Set(SecretNames.TranslationApiKey, new Secret(SampleKey));
+        var store = new GatedSecretStore(secrets) { FailWrites = true };
+        using Harness h = await new Harness(secrets: store).LoadedAsync();
+
+        Assert.False(await h.ViewModel.SaveApiKeyAsync("fixture.other.key.not-real").WaitAsync(Bound, TestContext.Current.CancellationToken));
+
+        Assert.True(h.ViewModel.IsKeySaved);
+        Assert.Equal(h.Localizer["Translation", "Key_SaveFailed"], h.ViewModel.KeyError);
+    }
+
+    [Fact]
+    public async Task Load_after_the_controller_is_disposed_completes_quietly()
+    {
+        using var vm = new TranslationSettingsViewModel(
+            new DisposedShellController(), new Localizer(), new InMemorySecretStore(), new ScriptedConnectionTester(), new InlineUiDispatcher(), new FakeTimerTimeProvider());
+
+        await vm.LoadAsync().WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.False(vm.IsKeySaved);
+    }
+
+    [Fact]
     public async Task View_model_ToString_is_constant()
     {
         using Harness h = await new Harness().LoadedAsync();
@@ -275,6 +318,34 @@ public sealed class TranslationSettingsViewModelTests
         Assert.True(h.Persisted.ConsentGiven);
         Assert.Contains("other.example.test", h.ViewModel.RemoteIndicatorText, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task Port_change_asks_again_and_the_dialog_and_indicator_show_the_port()
+    {
+        using Harness h = await new Harness(RemoteSettings(RemoteUrl, consent: true)).LoadedAsync();
+
+        h.ViewModel.EndpointUrl = "https://api.example.test:8443/v1";
+        await h.ViewModel.SaveEndpointCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.True(h.ViewModel.IsConsentDialogOpen);
+        Assert.Contains("api.example.test:8443", h.ViewModel.ConsentTitle, StringComparison.Ordinal);
+
+        await h.ViewModel.AcceptConsentCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.Contains("api.example.test:8443", h.ViewModel.RemoteIndicatorText, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("https://api.example.test/v1", "api.example.test")]
+    [InlineData("https://api.example.test:443/v1", "api.example.test")]
+    [InlineData("http://api.example.test:80/v1", "api.example.test")]
+    [InlineData("https://api.example.test:8443/v1", "api.example.test:8443")]
+    [InlineData("http://192.168.1.10:8080/v1", "192.168.1.10:8080")]
+    [InlineData("http://[fd00::1]:8080/v1", "[fd00::1]:8080")]
+    [InlineData("not a url", "")]
+    [InlineData(null, "")]
+    public void Host_for_display_includes_a_non_default_port(string? url, string expected) =>
+        Assert.Equal(expected, TranslationInputRules.HostOf(url));
 
     [Fact]
     public async Task Moving_from_a_loopback_endpoint_to_a_remote_host_asks_for_consent()
@@ -568,6 +639,55 @@ public sealed class TranslationSettingsViewModelTests
         Assert.Equal(string.Empty, h.ViewModel.ConnectionStatusText);
     }
 
+    [Fact]
+    public async Task Saving_another_endpoint_or_provider_clears_the_last_result_and_drops_a_probe_for_the_old_one()
+    {
+        using Harness h = await new Harness(RemoteSettings(RemoteUrl, consent: true)).LoadedAsync();
+        await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Equal(ConnectionTestState.Ok, h.ViewModel.ConnectionState);
+
+        h.ViewModel.EndpointUrl = OtherRemoteUrl;
+        await h.ViewModel.SaveEndpointCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        await h.ViewModel.AcceptConsentCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.Equal(OtherRemoteUrl, h.Persisted.Endpoint.BaseUrl);
+        Assert.Equal(ConnectionTestState.Idle, h.ViewModel.ConnectionState);
+        Assert.False(h.ViewModel.IsConnectionOk);
+        Assert.Equal(string.Empty, h.ViewModel.ConnectionStatusText);
+
+        // A probe still running for the previous model is cancelled and its result never lands on the new one.
+        h.Tester.Hang = true;
+        h.Tester.ResetStarted();
+        Task run = h.ViewModel.TestConnectionCommand.ExecuteAsync(null);
+        await h.Tester.Started.WaitAsync(Bound, TestContext.Current.CancellationToken);
+        h.ViewModel.EndpointModel = "fictional-model-2";
+        await h.ViewModel.SaveEndpointCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.True(h.Tester.LastToken.IsCancellationRequested);
+        await run.WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Equal(ConnectionTestState.Idle, h.ViewModel.ConnectionState);
+        Assert.False(h.ViewModel.IsTesting);
+        Assert.Equal(0, h.Time.ActiveTimerCount);
+
+        h.Tester.Hang = false;
+        await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Equal(ConnectionTestState.Ok, h.ViewModel.ConnectionState);
+        await h.ViewModel.SelectLocalCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Equal(ConnectionTestState.Idle, h.ViewModel.ConnectionState);
+    }
+
+    [Fact]
+    public async Task Unrelated_setting_changes_keep_the_last_test_result()
+    {
+        using Harness h = await new Harness(RemoteSettings(RemoteUrl, consent: true)).LoadedAsync();
+        await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        h.ViewModel.SelectedTargetCode = "en";
+        await h.ViewModel.PendingWrite.WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.Equal(ConnectionTestState.Ok, h.ViewModel.ConnectionState);
+    }
+
     // ---------------------------------------------------------------- glossary
 
     [Fact]
@@ -698,6 +818,40 @@ public sealed class TranslationSettingsViewModelTests
         orin.EditSource = "ORIN";
         await h.ViewModel.SaveGlossaryEditCommand.ExecuteAsync(orin).WaitAsync(Bound, TestContext.Current.CancellationToken);
         Assert.Equal("ORIN", h.Persisted.Glossary[1].Source);
+    }
+
+    [Fact]
+    public async Task Duplicate_glossary_sources_from_settings_never_crash_and_each_row_edits_or_removes_only_itself()
+    {
+        var settings = new AppSettings();
+        settings.Translation.Glossary.Add(new GlossaryEntry { Source = "Foo", Target = "Bar" });
+        settings.Translation.Glossary.Add(new GlossaryEntry { Source = "Foo", Target = "Baz" });
+        using Harness h = await new Harness(settings).LoadedAsync();
+        Assert.Equal(2, h.ViewModel.GlossaryEntries.Count);
+
+        // Any later snapshot rebuilds the rows; a duplicate source used to throw on the UI thread here.
+        h.ViewModel.SelectedTargetCode = "en";
+        await h.ViewModel.PendingWrite.WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Equal(2, h.ViewModel.GlossaryEntries.Count);
+
+        h.ViewModel.BeginEditGlossaryCommand.Execute(h.ViewModel.GlossaryEntries[1]);
+        h.ViewModel.GlossaryEntries[1].EditTarget = "Qux";
+        h.ViewModel.SelectedTargetCode = "ja";
+        await h.ViewModel.PendingWrite.WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.False(h.ViewModel.GlossaryEntries[0].IsEditing);
+        Assert.True(h.ViewModel.GlossaryEntries[1].IsEditing);
+        Assert.Equal("Qux", h.ViewModel.GlossaryEntries[1].EditTarget);
+
+        await h.ViewModel.SaveGlossaryEditCommand.ExecuteAsync(h.ViewModel.GlossaryEntries[1]).WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["Bar", "Qux"], h.Persisted.Glossary.Select(e => e.Target).ToArray());
+
+        await h.ViewModel.RemoveGlossaryEntryCommand.ExecuteAsync(h.ViewModel.GlossaryEntries[0]).WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        GlossaryEntry left = Assert.Single(h.Persisted.Glossary);
+        Assert.Equal("Qux", left.Target);
+        Assert.Equal("Qux", Assert.Single(h.ViewModel.GlossaryEntries).Target);
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -19,6 +20,7 @@ public partial class TranslationSettingsView : UserControl
         InitializeComponent();
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+        viewModel.PropertyChanged += OnViewModelPropertyChanged;
     }
 
     private TranslationSettingsViewModel? ViewModel => DataContext as TranslationSettingsViewModel;
@@ -34,6 +36,21 @@ public partial class TranslationSettingsView : UserControl
 
     // A typed but unsaved key is not kept around after the page is hidden or replaced.
     private void OnUnloaded(object sender, RoutedEventArgs e) => ApiKeyBox.Clear();
+
+    // Nor once the user moves to the local translator (the key panel collapses without unloading) or removes the key.
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (sender is not TranslationSettingsViewModel vm)
+        {
+            return;
+        }
+
+        if ((e.PropertyName == nameof(TranslationSettingsViewModel.IsLocalSelected) && vm.IsLocalSelected)
+            || (e.PropertyName == nameof(TranslationSettingsViewModel.IsKeySaved) && !vm.IsKeySaved))
+        {
+            ApiKeyBox.Clear();
+        }
+    }
 
     private void OnSaveKeyClick(object sender, RoutedEventArgs e) => _ = SaveKeyAsync();
 
