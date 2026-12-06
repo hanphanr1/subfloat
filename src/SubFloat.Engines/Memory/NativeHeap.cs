@@ -51,7 +51,11 @@ public static class NativeHeap
             }
             else if (OperatingSystem.IsWindows())
             {
-                _ = HeapCompact(GetProcessHeap(), 0);
+                nint heap = GetProcessHeap();
+                if (heap != 0)
+                {
+                    _ = HeapCompact(heap, 0);
+                }
             }
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
@@ -76,7 +80,7 @@ public static class NativeHeap
             {
                 _ = SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1);
             }
-            catch (EntryPointNotFoundException)
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
             {
                 // Best effort.
             }

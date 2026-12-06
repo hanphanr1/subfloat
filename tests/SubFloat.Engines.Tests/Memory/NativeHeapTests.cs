@@ -4,6 +4,11 @@ using Xunit;
 
 namespace SubFloat.Engines.Tests.Memory;
 
+/// <summary>Measures the process-wide resident set, so nothing else may allocate while it runs.</summary>
+[CollectionDefinition(nameof(NativeHeapCollection), DisableParallelization = true)]
+public sealed class NativeHeapCollection;
+
+[Collection(nameof(NativeHeapCollection))]
 public sealed class NativeHeapTests
 {
     private const int BlockBytes = 4 * 1024 * 1024;
@@ -33,28 +38,42 @@ public sealed class NativeHeapTests
 
         var blocks = new nint[Blocks];
         var pins = new nint[Blocks];
-        for (int index = 0; index < Blocks; index++)
+        long peak;
+        long after;
+        try
         {
-            blocks[index] = Marshal.AllocHGlobal(BlockBytes);
-            Touch(blocks[index], BlockBytes, free: false);
-            pins[index] = Marshal.AllocHGlobal(64);
-        }
+            for (int index = 0; index < Blocks; index++)
+            {
+                blocks[index] = Marshal.AllocHGlobal(BlockBytes);
+                Touch(blocks[index], BlockBytes, free: false);
+                pins[index] = Marshal.AllocHGlobal(64);
+            }
 
-        long peak = ResidentBytes();
-        foreach (nint block in blocks)
-        {
-            Marshal.FreeHGlobal(block);
+            peak = ResidentBytes();
+            Free(blocks);
+            after = ResidentBytes();
         }
-
-        long after = ResidentBytes();
-        foreach (nint pin in pins)
+        finally
         {
-            Marshal.FreeHGlobal(pin);
+            Free(blocks);
+            Free(pins);
         }
 
         long released = peak - after;
         Assert.True(released >= Blocks * (long)BlockBytes * 3 / 4,
             $"Only {released / (1024 * 1024)} MiB of {Blocks * BlockBytes / (1024 * 1024)} MiB left the resident set on free.");
+    }
+
+    private static void Free(nint[] allocations)
+    {
+        for (int index = 0; index < allocations.Length; index++)
+        {
+            if (allocations[index] != 0)
+            {
+                Marshal.FreeHGlobal(allocations[index]);
+                allocations[index] = 0;
+            }
+        }
     }
 
     private static void Touch(nint block, int bytes, bool free)
