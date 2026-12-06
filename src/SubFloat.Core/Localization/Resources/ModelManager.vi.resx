@@ -1,0 +1,267 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="Nav_Title" xml:space="preserve">
+    <value>Mô hình</value>
+  </data>
+  <data name="Page_Heading" xml:space="preserve">
+    <value>Mô hình</value>
+  </data>
+  <data name="Page_Subtitle" xml:space="preserve">
+    <value>Quản lý các mô hình nhận dạng giọng nói và dịch ngoại tuyến trên máy này.</value>
+  </data>
+  <data name="Summary_InstalledCount" xml:space="preserve">
+    <value>Đã cài {0} / {1} mô hình</value>
+  </data>
+  <data name="Summary_DiskUsage" xml:space="preserve">
+    <value>Dung lượng đang dùng: {0}</value>
+  </data>
+  <data name="Summary_ActionOpenSetup" xml:space="preserve">
+    <value>Mở trình cài đặt</value>
+  </data>
+  <data name="Summary_ActionRefresh" xml:space="preserve">
+    <value>Làm mới danh sách</value>
+  </data>
+  <data name="Banner_MissingSpeechTitle" xml:space="preserve">
+    <value>Mô hình giọng nói đang chọn chưa được cài</value>
+  </data>
+  <data name="Banner_MissingSpeechDetail" xml:space="preserve">
+    <value>Hãy tải mô hình giọng nói bên dưới hoặc mở trình cài đặt để bắt đầu phụ đề trực tiếp.</value>
+  </data>
+  <data name="Section_SpeechTitle" xml:space="preserve">
+    <value>Mô hình nhận dạng giọng nói</value>
+  </data>
+  <data name="Section_SpeechHint" xml:space="preserve">
+    <value>Chỉ nạp vào bộ nhớ khi bật phụ đề và giải phóng ngay khi tắt phụ đề.</value>
+  </data>
+  <data name="Section_TranslationTitle" xml:space="preserve">
+    <value>Gói dịch ngoại tuyến</value>
+  </data>
+  <data name="Section_TranslationHint" xml:space="preserve">
+    <value>Các gói dịch nhẹ chạy trực tiếp trên máy, không cần tài khoản hay khóa kết nối.</value>
+  </data>
+  <data name="Section_OptionalTranslationTitle" xml:space="preserve">
+    <value>Mô hình dịch chất lượng cao (tùy chọn)</value>
+  </data>
+  <data name="Section_OptionalTranslationHint" xml:space="preserve">
+    <value>Mô hình cục bộ dung lượng lớn hơn, cần nhiều dung lượng ổ đĩa và RAM hơn.</value>
+  </data>
+  <data name="Badge_Recommended" xml:space="preserve">
+    <value>Khuyên dùng</value>
+  </data>
+  <data name="Badge_Active" xml:space="preserve">
+    <value>Đang dùng</value>
+  </data>
+  <data name="Badge_RequiredForPair" xml:space="preserve">
+    <value>Dùng cho cặp ngôn ngữ hiện tại</value>
+  </data>
+  <data name="State_NotInstalled" xml:space="preserve">
+    <value>Chưa cài đặt</value>
+  </data>
+  <data name="State_Partial" xml:space="preserve">
+    <value>Đã tải một phần</value>
+  </data>
+  <data name="State_Installed" xml:space="preserve">
+    <value>Đã cài đặt</value>
+  </data>
+  <data name="State_Verified" xml:space="preserve">
+    <value>Đã xác minh</value>
+  </data>
+  <data name="State_Corrupt" xml:space="preserve">
+    <value>Tệp bị hỏng</value>
+  </data>
+  <data name="State_NotPublished" xml:space="preserve">
+    <value>Chưa phát hành</value>
+  </data>
+  <data name="State_Starting" xml:space="preserve">
+    <value>Đang chuẩn bị tải…</value>
+  </data>
+  <data name="State_Downloading" xml:space="preserve">
+    <value>Đang tải…</value>
+  </data>
+  <data name="State_Verifying" xml:space="preserve">
+    <value>Đang kiểm tra tính toàn vẹn của tệp…</value>
+  </data>
+  <data name="State_Paused" xml:space="preserve">
+    <value>Đã tạm dừng tải</value>
+  </data>
+  <data name="State_Failed" xml:space="preserve">
+    <value>Tải không thành công</value>
+  </data>
+  <data name="State_AwaitingLicence" xml:space="preserve">
+    <value>Xác nhận giấy phép để tải</value>
+  </data>
+  <data name="State_ConfirmDelete" xml:space="preserve">
+    <value>Xác nhận xóa</value>
+  </data>
+  <data name="Action_Download" xml:space="preserve">
+    <value>Tải mô hình</value>
+  </data>
+  <data name="Action_Resume" xml:space="preserve">
+    <value>Tải tiếp</value>
+  </data>
+  <data name="Action_Pause" xml:space="preserve">
+    <value>Tạm dừng tải</value>
+  </data>
+  <data name="Action_Cancel" xml:space="preserve">
+    <value>Hủy</value>
+  </data>
+  <data name="Action_Retry" xml:space="preserve">
+    <value>Thử tải lại</value>
+  </data>
+  <data name="Action_Redownload" xml:space="preserve">
+    <value>Tải lại mô hình</value>
+  </data>
+  <data name="Action_Verify" xml:space="preserve">
+    <value>Kiểm tra lại</value>
+  </data>
+  <data name="Action_Delete" xml:space="preserve">
+    <value>Xóa mô hình</value>
+  </data>
+  <data name="Action_DeletePartial" xml:space="preserve">
+    <value>Xóa phần dở</value>
+  </data>
+  <data name="Action_ConfirmDelete" xml:space="preserve">
+    <value>Xác nhận xóa</value>
+  </data>
+  <data name="Action_UseModel" xml:space="preserve">
+    <value>Dùng cho phụ đề</value>
+  </data>
+  <data name="Action_OpenLicence" xml:space="preserve">
+    <value>Xem giấy phép</value>
+  </data>
+  <data name="Action_AcceptAndDownload" xml:space="preserve">
+    <value>Đồng ý giấy phép và tải</value>
+  </data>
+  <data name="Licence_Prompt" xml:space="preserve">
+    <value>Mô hình này được phát hành theo giấy phép {0}. Hãy xem giấy phép trước khi tải xuống.</value>
+  </data>
+  <data name="Delete_Prompt" xml:space="preserve">
+    <value>Xóa {0} ({1}) khỏi máy này? Bạn có thể tải lại bất cứ lúc nào.</value>
+  </data>
+  <data name="Delete_ActivePrompt" xml:space="preserve">
+    <value>Xóa mô hình đang dùng {0} ({1})? Phụ đề sẽ dừng cho đến khi bạn chọn mô hình giọng nói khác.</value>
+  </data>
+  <data name="Detail_NotPublished" xml:space="preserve">
+    <value>Gói mô hình này có trong danh mục nhưng chưa được phát hành để tải xuống.</value>
+  </data>
+  <data name="Detail_PartialSaved" xml:space="preserve">
+    <value>Đã tải {0} / {1}. Nhấn tải tiếp để hoàn tất mà không phải tải lại từ đầu.</value>
+  </data>
+  <data name="Detail_Paused" xml:space="preserve">
+    <value>Đã tạm dừng ở {0} / {1}. Phần dữ liệu đã tải vẫn được giữ trên máy.</value>
+  </data>
+  <data name="Detail_Verified" xml:space="preserve">
+    <value>Đã vượt qua kiểm tra SHA-256. Sẵn sàng chạy ngoại tuyến.</value>
+  </data>
+  <data name="Detail_Corrupt" xml:space="preserve">
+    <value>Kích thước hoặc mã kiểm tra SHA-256 không khớp danh mục. Hãy tải lại để lấy bản sạch.</value>
+  </data>
+  <data name="Error_HashMismatch" xml:space="preserve">
+    <value>Kiểm tra tính toàn vẹn thất bại và tệp lỗi đã bị xóa. Hãy thử tải lại bản sạch.</value>
+  </data>
+  <data name="Error_SizeMismatch" xml:space="preserve">
+    <value>Kích thước tệp tải về không khớp danh mục và đã bị xóa. Hãy thử tải lại.</value>
+  </data>
+  <data name="Error_DiskFull" xml:space="preserve">
+    <value>Ổ đĩa không đủ chỗ trống để hoàn tất tải xuống. Hãy giải phóng dung lượng rồi thử lại.</value>
+  </data>
+  <data name="Error_DiskFullWithSizes" xml:space="preserve">
+    <value>Ổ đĩa không đủ chỗ trống (cần {0}, còn trống {1}). Hãy giải phóng dung lượng rồi thử lại.</value>
+  </data>
+  <data name="Error_Network" xml:space="preserve">
+    <value>Kết nối bị gián đoạn. Phần đã tải vẫn được giữ lại để bạn thử tải tiếp.</value>
+  </data>
+  <data name="Error_Timeout" xml:space="preserve">
+    <value>Máy chủ tải xuống phản hồi quá chậm. Phần đã tải vẫn được giữ lại để bạn thử tải tiếp.</value>
+  </data>
+  <data name="Error_Http" xml:space="preserve">
+    <value>Máy chủ lưu trữ mô hình trả về lỗi. Hãy thử lại sau ít phút.</value>
+  </data>
+  <data name="Error_FileSystem" xml:space="preserve">
+    <value>Không thể ghi tệp mô hình xuống ổ đĩa. Hãy kiểm tra quyền thư mục hoặc đóng ứng dụng đang giữ tệp rồi thử lại.</value>
+  </data>
+  <data name="Error_LicenceRequired" xml:space="preserve">
+    <value>Hãy đồng ý với giấy phép mô hình trước khi tải xuống.</value>
+  </data>
+  <data name="Error_LinkOpenFailed" xml:space="preserve">
+    <value>Không thể mở liên kết giấy phép trong trình duyệt.</value>
+  </data>
+  <data name="Error_DeleteFailed" xml:space="preserve">
+    <value>Không thể xóa tệp mô hình. Hãy tắt phụ đề nếu mô hình đang được dùng rồi thử lại.</value>
+  </data>
+  <data name="Progress_EtaSeconds" xml:space="preserve">
+    <value>còn {0} giây</value>
+  </data>
+  <data name="Progress_EtaMinutes" xml:space="preserve">
+    <value>còn {0} phút {1} giây</value>
+  </data>
+  <data name="Progress_EtaHours" xml:space="preserve">
+    <value>còn {0} giờ {1} phút</value>
+  </data>
+  <data name="Progress_SpeedAndEta" xml:space="preserve">
+    <value>{0} — {1}</value>
+  </data>
+  <data name="Size_Unavailable" xml:space="preserve">
+    <value>Chưa rõ dung lượng</value>
+  </data>
+  <data name="ModelDesc_WhisperTiny" xml:space="preserve">
+    <value>Mô hình giọng nói nhỏ và nhanh nhất, phù hợp cho máy cấu hình thấp.</value>
+  </data>
+  <data name="ModelDesc_WhisperBase" xml:space="preserve">
+    <value>Mô hình giọng nói nhẹ RAM với tốc độ cân bằng.</value>
+  </data>
+  <data name="ModelDesc_WhisperSmallQ5" xml:space="preserve">
+    <value>Mô hình mặc định nhẹ RAM, nhận dạng tốt tiếng Việt và tiếng Anh.</value>
+  </data>
+  <data name="ModelDesc_WhisperSmallQ8" xml:space="preserve">
+    <value>Bản lượng tử hóa độ chính xác cao hơn của mô hình Small.</value>
+  </data>
+  <data name="ModelDesc_WhisperSmall" xml:space="preserve">
+    <value>Mô hình Small đầy đủ cho độ chính xác cao hơn.</value>
+  </data>
+  <data name="ModelDesc_WhisperLargeTurbo" xml:space="preserve">
+    <value>Mô hình độ chính xác cao, phù hợp cho máy có GPU hỗ trợ Vulkan.</value>
+  </data>
+  <data name="ModelDesc_OpusEnVi" xml:space="preserve">
+    <value>Gói dịch ngoại tuyến tiếng Anh sang tiếng Việt.</value>
+  </data>
+  <data name="ModelDesc_OpusViEn" xml:space="preserve">
+    <value>Gói dịch ngoại tuyến tiếng Việt sang tiếng Anh.</value>
+  </data>
+  <data name="ModelDesc_OpusJaEn" xml:space="preserve">
+    <value>Gói dịch ngoại tuyến tiếng Nhật sang tiếng Anh (chuyển tiếp sang tiếng Việt qua tiếng Anh).</value>
+  </data>
+  <data name="ModelDesc_OpusKoEn" xml:space="preserve">
+    <value>Gói dịch ngoại tuyến tiếng Hàn sang tiếng Anh (chuyển tiếp sang tiếng Việt qua tiếng Anh).</value>
+  </data>
+  <data name="ModelDesc_OpusZhEn" xml:space="preserve">
+    <value>Gói dịch ngoại tuyến tiếng Trung sang tiếng Anh (chuyển tiếp sang tiếng Việt qua tiếng Anh).</value>
+  </data>
+  <data name="ModelDesc_Qwen15B" xml:space="preserve">
+    <value>Mô hình cục bộ 1,5B tùy chọn cho câu dịch mượt hơn (tốn RAM hơn).</value>
+  </data>
+  <data name="ModelDesc_Qwen4B" xml:space="preserve">
+    <value>Mô hình cục bộ 4B tùy chọn cho máy tính có nhiều RAM.</value>
+  </data>
+  <data name="ModelDesc_GenericAsr" xml:space="preserve">
+    <value>Mô hình nhận dạng giọng nói chạy trên máy.</value>
+  </data>
+  <data name="ModelDesc_GenericTranslation" xml:space="preserve">
+    <value>Mô hình dịch chạy trên máy.</value>
+  </data>
+  <data name="Empty_Catalog" xml:space="preserve">
+    <value>Không có mô hình nào trong danh mục.</value>
+  </data>
+</root>

@@ -1,0 +1,207 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="Window_Title" xml:space="preserve">
+    <value>SubFloat — First-time setup</value>
+  </data>
+  <data name="Step_Language" xml:space="preserve">
+    <value>Language</value>
+  </data>
+  <data name="Step_Models" xml:space="preserve">
+    <value>Models</value>
+  </data>
+  <data name="Step_Download" xml:space="preserve">
+    <value>Download</value>
+  </data>
+  <data name="Step_ListeningTest" xml:space="preserve">
+    <value>Listening test</value>
+  </data>
+  <data name="Step_Done" xml:space="preserve">
+    <value>Ready</value>
+  </data>
+  <data name="StepCounter" xml:space="preserve">
+    <value>Step {0} of {1}</value>
+  </data>
+  <data name="Language_Heading" xml:space="preserve">
+    <value>Choose your languages</value>
+  </data>
+  <data name="Language_Subtitle" xml:space="preserve">
+    <value>SubFloat runs completely on your PC with no account or key required.</value>
+  </data>
+  <data name="Language_InterfaceLabel" xml:space="preserve">
+    <value>App interface language</value>
+  </data>
+  <data name="Language_OptionVietnamese" xml:space="preserve">
+    <value>Vietnamese (Tiếng Việt)</value>
+  </data>
+  <data name="Language_OptionEnglish" xml:space="preserve">
+    <value>English (Tiếng Anh)</value>
+  </data>
+  <data name="Language_SourceLabel" xml:space="preserve">
+    <value>Spoken audio language</value>
+  </data>
+  <data name="Language_TargetLabel" xml:space="preserve">
+    <value>Subtitle translation language</value>
+  </data>
+  <data name="Language_DefaultNote" xml:space="preserve">
+    <value>Auto-detect listens to English, Japanese, Korean, Chinese or Vietnamese and translates into your chosen subtitle language.</value>
+  </data>
+  <data name="Models_Heading" xml:space="preserve">
+    <value>Choose on-device models</value>
+  </data>
+  <data name="Models_Subtitle" xml:space="preserve">
+    <value>Models download once from official hosts and stay on this PC. Nothing downloads until you confirm.</value>
+  </data>
+  <data name="Models_SpeechSection" xml:space="preserve">
+    <value>Speech recognition model</value>
+  </data>
+  <data name="Models_TranslationSection" xml:space="preserve">
+    <value>Offline translation</value>
+  </data>
+  <data name="Models_IncludeTranslation" xml:space="preserve">
+    <value>Download offline translation pack for this language pair</value>
+  </data>
+  <data name="Models_SourceOnlyNote" xml:space="preserve">
+    <value>Source captions only — you can add translation packs later from Models.</value>
+  </data>
+  <data name="Models_SameLanguageNote" xml:space="preserve">
+    <value>Spoken and subtitle languages match, so no translation pack is needed.</value>
+  </data>
+  <data name="Models_NoPackNote" xml:space="preserve">
+    <value>No offline translation pack covers this pair yet; captions will show the spoken language.</value>
+  </data>
+  <data name="Models_UnpublishedNote" xml:space="preserve">
+    <value>One or more translation packs for this pair are not hosted yet and will be skipped for now.</value>
+  </data>
+  <data name="Models_AlreadyInstalled" xml:space="preserve">
+    <value>Already installed</value>
+  </data>
+  <data name="Models_TotalDownloadLabel" xml:space="preserve">
+    <value>Total download size</value>
+  </data>
+  <data name="Models_ZeroDownload" xml:space="preserve">
+    <value>0 B (all selected models are installed)</value>
+  </data>
+  <data name="Models_LicenceSection" xml:space="preserve">
+    <value>Model licences</value>
+  </data>
+  <data name="Models_LicenceCheckbox" xml:space="preserve">
+    <value>I accept the open licences for the selected models above</value>
+  </data>
+  <data name="Models_LicenceRequiredHint" xml:space="preserve">
+    <value>Accept the model licences above before downloading.</value>
+  </data>
+  <data name="Models_ActionDownload" xml:space="preserve">
+    <value>Download models</value>
+  </data>
+  <data name="Models_ActionContinueInstalled" xml:space="preserve">
+    <value>Continue with installed models</value>
+  </data>
+  <data name="Download_Heading" xml:space="preserve">
+    <value>Downloading models</value>
+  </data>
+  <data name="Download_Subtitle" xml:space="preserve">
+    <value>Captions start as soon as the speech model is verified while translation finishes downloading.</value>
+  </data>
+  <data name="Download_CurrentModel" xml:space="preserve">
+    <value>Model {0} of {1}: {2}</value>
+  </data>
+  <data name="Download_SpeechReadyNotice" xml:space="preserve">
+    <value>Speech model is ready and live captions have started. Translation pack is finishing in the background.</value>
+  </data>
+  <data name="Download_AllComplete" xml:space="preserve">
+    <value>All selected models are downloaded and verified.</value>
+  </data>
+  <data name="Download_PausedNotice" xml:space="preserve">
+    <value>Download paused. Progress is saved on disk so you can resume anytime.</value>
+  </data>
+  <data name="Download_ActionPause" xml:space="preserve">
+    <value>Pause download</value>
+  </data>
+  <data name="Download_ActionResume" xml:space="preserve">
+    <value>Resume download</value>
+  </data>
+  <data name="Download_ActionRetry" xml:space="preserve">
+    <value>Retry download</value>
+  </data>
+  <data name="Download_ActionChooseSmaller" xml:space="preserve">
+    <value>Choose smaller model</value>
+  </data>
+  <data name="Download_ActionContinueToTest" xml:space="preserve">
+    <value>Continue to listening test</value>
+  </data>
+  <data name="Test_Heading" xml:space="preserve">
+    <value>Listening test</value>
+  </data>
+  <data name="Test_Subtitle" xml:space="preserve">
+    <value>Play any video or audio on your PC to confirm live captions appear.</value>
+  </data>
+  <data name="Test_StatusLabel" xml:space="preserve">
+    <value>Live engine status</value>
+  </data>
+  <data name="Test_BackgroundTranslation" xml:space="preserve">
+    <value>Translation pack still downloading in the background ({0})</value>
+  </data>
+  <data name="Test_PreviewWaiting" xml:space="preserve">
+    <value>Waiting for speech… Play a video or speak to see captions here and in the overlay.</value>
+  </data>
+  <data name="Test_ActionStartListening" xml:space="preserve">
+    <value>Start listening</value>
+  </data>
+  <data name="Test_ActionRetryListening" xml:space="preserve">
+    <value>Try listening again</value>
+  </data>
+  <data name="Done_Heading" xml:space="preserve">
+    <value>SubFloat is ready</value>
+  </data>
+  <data name="Done_Subtitle" xml:space="preserve">
+    <value>Live captions are running in the overlay without restarting. SubFloat stays quietly in the system tray.</value>
+  </data>
+  <data name="Done_SummarySpeech" xml:space="preserve">
+    <value>Speech model</value>
+  </data>
+  <data name="Done_SummaryLanguages" xml:space="preserve">
+    <value>Languages</value>
+  </data>
+  <data name="Done_HotkeysHeading" xml:space="preserve">
+    <value>Quick keyboard shortcuts</value>
+  </data>
+  <data name="Done_HotkeyShowHide" xml:space="preserve">
+    <value>Ctrl+Alt+C — Show or hide captions</value>
+  </data>
+  <data name="Done_HotkeyLock" xml:space="preserve">
+    <value>Ctrl+Alt+L — Lock or unlock overlay position</value>
+  </data>
+  <data name="Done_HotkeyMode" xml:space="preserve">
+    <value>Ctrl+Alt+M — Switch Source, Translation, or Dual mode</value>
+  </data>
+  <data name="Done_HotkeyPause" xml:space="preserve">
+    <value>Ctrl+Alt+P — Pause or resume listening</value>
+  </data>
+  <data name="Action_Back" xml:space="preserve">
+    <value>Back</value>
+  </data>
+  <data name="Action_Continue" xml:space="preserve">
+    <value>Continue</value>
+  </data>
+  <data name="Action_Finish" xml:space="preserve">
+    <value>Start watching</value>
+  </data>
+  <data name="Action_OpenSettings" xml:space="preserve">
+    <value>Open settings</value>
+  </data>
+  <data name="Action_Close" xml:space="preserve">
+    <value>Close setup</value>
+  </data>
+</root>

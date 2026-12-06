@@ -1,0 +1,267 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="Nav_Title" xml:space="preserve">
+    <value>Models</value>
+  </data>
+  <data name="Page_Heading" xml:space="preserve">
+    <value>Models</value>
+  </data>
+  <data name="Page_Subtitle" xml:space="preserve">
+    <value>Manage on-device speech and translation models stored on this PC.</value>
+  </data>
+  <data name="Summary_InstalledCount" xml:space="preserve">
+    <value>{0} of {1} models installed</value>
+  </data>
+  <data name="Summary_DiskUsage" xml:space="preserve">
+    <value>Disk space used: {0}</value>
+  </data>
+  <data name="Summary_ActionOpenSetup" xml:space="preserve">
+    <value>Open guided setup</value>
+  </data>
+  <data name="Summary_ActionRefresh" xml:space="preserve">
+    <value>Refresh list</value>
+  </data>
+  <data name="Banner_MissingSpeechTitle" xml:space="preserve">
+    <value>Active speech model is not installed yet</value>
+  </data>
+  <data name="Banner_MissingSpeechDetail" xml:space="preserve">
+    <value>Download a speech model below or run guided setup to start live captions.</value>
+  </data>
+  <data name="Section_SpeechTitle" xml:space="preserve">
+    <value>Speech recognition models</value>
+  </data>
+  <data name="Section_SpeechHint" xml:space="preserve">
+    <value>Loaded only while captions are running and released when captions turn off.</value>
+  </data>
+  <data name="Section_TranslationTitle" xml:space="preserve">
+    <value>On-device translation packs</value>
+  </data>
+  <data name="Section_TranslationHint" xml:space="preserve">
+    <value>Lightweight offline language packs for local translation with no account or key.</value>
+  </data>
+  <data name="Section_OptionalTranslationTitle" xml:space="preserve">
+    <value>Optional quality-tier translation models</value>
+  </data>
+  <data name="Section_OptionalTranslationHint" xml:space="preserve">
+    <value>Larger local models requiring more disk space and memory.</value>
+  </data>
+  <data name="Badge_Recommended" xml:space="preserve">
+    <value>Recommended</value>
+  </data>
+  <data name="Badge_Active" xml:space="preserve">
+    <value>Active</value>
+  </data>
+  <data name="Badge_RequiredForPair" xml:space="preserve">
+    <value>Used for current languages</value>
+  </data>
+  <data name="State_NotInstalled" xml:space="preserve">
+    <value>Not installed</value>
+  </data>
+  <data name="State_Partial" xml:space="preserve">
+    <value>Partially downloaded</value>
+  </data>
+  <data name="State_Installed" xml:space="preserve">
+    <value>Installed</value>
+  </data>
+  <data name="State_Verified" xml:space="preserve">
+    <value>Verified</value>
+  </data>
+  <data name="State_Corrupt" xml:space="preserve">
+    <value>File damaged</value>
+  </data>
+  <data name="State_NotPublished" xml:space="preserve">
+    <value>Not hosted yet</value>
+  </data>
+  <data name="State_Starting" xml:space="preserve">
+    <value>Preparing download…</value>
+  </data>
+  <data name="State_Downloading" xml:space="preserve">
+    <value>Downloading…</value>
+  </data>
+  <data name="State_Verifying" xml:space="preserve">
+    <value>Verifying file integrity…</value>
+  </data>
+  <data name="State_Paused" xml:space="preserve">
+    <value>Download paused</value>
+  </data>
+  <data name="State_Failed" xml:space="preserve">
+    <value>Download failed</value>
+  </data>
+  <data name="State_AwaitingLicence" xml:space="preserve">
+    <value>Confirm licence to download</value>
+  </data>
+  <data name="State_ConfirmDelete" xml:space="preserve">
+    <value>Confirm deletion</value>
+  </data>
+  <data name="Action_Download" xml:space="preserve">
+    <value>Download model</value>
+  </data>
+  <data name="Action_Resume" xml:space="preserve">
+    <value>Resume download</value>
+  </data>
+  <data name="Action_Pause" xml:space="preserve">
+    <value>Pause download</value>
+  </data>
+  <data name="Action_Cancel" xml:space="preserve">
+    <value>Cancel</value>
+  </data>
+  <data name="Action_Retry" xml:space="preserve">
+    <value>Retry download</value>
+  </data>
+  <data name="Action_Redownload" xml:space="preserve">
+    <value>Download again</value>
+  </data>
+  <data name="Action_Verify" xml:space="preserve">
+    <value>Re-verify</value>
+  </data>
+  <data name="Action_Delete" xml:space="preserve">
+    <value>Delete model</value>
+  </data>
+  <data name="Action_DeletePartial" xml:space="preserve">
+    <value>Discard partial</value>
+  </data>
+  <data name="Action_ConfirmDelete" xml:space="preserve">
+    <value>Confirm delete</value>
+  </data>
+  <data name="Action_UseModel" xml:space="preserve">
+    <value>Use for captions</value>
+  </data>
+  <data name="Action_OpenLicence" xml:space="preserve">
+    <value>View licence</value>
+  </data>
+  <data name="Action_AcceptAndDownload" xml:space="preserve">
+    <value>Accept licence and download</value>
+  </data>
+  <data name="Licence_Prompt" xml:space="preserve">
+    <value>This model is distributed under {0}. Review the licence before downloading.</value>
+  </data>
+  <data name="Delete_Prompt" xml:space="preserve">
+    <value>Delete {0} ({1}) from this PC? You can download it again later.</value>
+  </data>
+  <data name="Delete_ActivePrompt" xml:space="preserve">
+    <value>Delete active model {0} ({1})? Captions will stop until another speech model is selected.</value>
+  </data>
+  <data name="Detail_NotPublished" xml:space="preserve">
+    <value>This model pack is listed in the catalog but not hosted for download yet.</value>
+  </data>
+  <data name="Detail_PartialSaved" xml:space="preserve">
+    <value>{0} of {1} downloaded. Resume to finish without starting over.</value>
+  </data>
+  <data name="Detail_Paused" xml:space="preserve">
+    <value>Paused at {0} of {1}. Partial progress is saved on disk.</value>
+  </data>
+  <data name="Detail_Verified" xml:space="preserve">
+    <value>SHA-256 check passed. Ready for offline use.</value>
+  </data>
+  <data name="Detail_Corrupt" xml:space="preserve">
+    <value>The file size or SHA-256 digest does not match the catalog. Download again for a clean copy.</value>
+  </data>
+  <data name="Error_HashMismatch" xml:space="preserve">
+    <value>File verification failed after download and the damaged file was removed. Retry to download a clean copy.</value>
+  </data>
+  <data name="Error_SizeMismatch" xml:space="preserve">
+    <value>The downloaded file size did not match the catalog and was removed. Retry the download.</value>
+  </data>
+  <data name="Error_DiskFull" xml:space="preserve">
+    <value>Not enough free disk space to complete the download. Free up space and retry.</value>
+  </data>
+  <data name="Error_DiskFullWithSizes" xml:space="preserve">
+    <value>Not enough free disk space (needs {0}, available {1}). Free up space and retry.</value>
+  </data>
+  <data name="Error_Network" xml:space="preserve">
+    <value>The connection was interrupted. Partial progress is kept so you can retry.</value>
+  </data>
+  <data name="Error_Timeout" xml:space="preserve">
+    <value>The download server took too long to respond. Partial progress is kept so you can retry.</value>
+  </data>
+  <data name="Error_Http" xml:space="preserve">
+    <value>The model host returned an error. Retry in a moment.</value>
+  </data>
+  <data name="Error_FileSystem" xml:space="preserve">
+    <value>Could not write the model file to disk. Check folder permissions or close apps locking the file, then retry.</value>
+  </data>
+  <data name="Error_LicenceRequired" xml:space="preserve">
+    <value>Accept the model licence before downloading.</value>
+  </data>
+  <data name="Error_LinkOpenFailed" xml:space="preserve">
+    <value>Could not open the licence link in your browser.</value>
+  </data>
+  <data name="Error_DeleteFailed" xml:space="preserve">
+    <value>Could not remove the model files. Stop captions if the model is in use and try again.</value>
+  </data>
+  <data name="Progress_EtaSeconds" xml:space="preserve">
+    <value>{0} s left</value>
+  </data>
+  <data name="Progress_EtaMinutes" xml:space="preserve">
+    <value>{0}m {1}s left</value>
+  </data>
+  <data name="Progress_EtaHours" xml:space="preserve">
+    <value>{0}h {1}m left</value>
+  </data>
+  <data name="Progress_SpeedAndEta" xml:space="preserve">
+    <value>{0} · {1}</value>
+  </data>
+  <data name="Size_Unavailable" xml:space="preserve">
+    <value>Size TBD</value>
+  </data>
+  <data name="ModelDesc_WhisperTiny" xml:space="preserve">
+    <value>Fastest and smallest speech model, suited for low-power CPUs.</value>
+  </data>
+  <data name="ModelDesc_WhisperBase" xml:space="preserve">
+    <value>Low-memory speech model with balanced speed.</value>
+  </data>
+  <data name="ModelDesc_WhisperSmallQ5" xml:space="preserve">
+    <value>Default RAM-light speech model with strong Vietnamese and English accuracy.</value>
+  </data>
+  <data name="ModelDesc_WhisperSmallQ8" xml:space="preserve">
+    <value>Higher-precision quantised small speech model.</value>
+  </data>
+  <data name="ModelDesc_WhisperSmall" xml:space="preserve">
+    <value>Full-precision small speech model for higher accuracy.</value>
+  </data>
+  <data name="ModelDesc_WhisperLargeTurbo" xml:space="preserve">
+    <value>High-accuracy speech model recommended for Vulkan GPU systems.</value>
+  </data>
+  <data name="ModelDesc_OpusEnVi" xml:space="preserve">
+    <value>Offline English to Vietnamese translation pack.</value>
+  </data>
+  <data name="ModelDesc_OpusViEn" xml:space="preserve">
+    <value>Offline Vietnamese to English translation pack.</value>
+  </data>
+  <data name="ModelDesc_OpusJaEn" xml:space="preserve">
+    <value>Offline Japanese to English translation pack (pivots to Vietnamese via English).</value>
+  </data>
+  <data name="ModelDesc_OpusKoEn" xml:space="preserve">
+    <value>Offline Korean to English translation pack (pivots to Vietnamese via English).</value>
+  </data>
+  <data name="ModelDesc_OpusZhEn" xml:space="preserve">
+    <value>Offline Chinese to English translation pack (pivots to Vietnamese via English).</value>
+  </data>
+  <data name="ModelDesc_Qwen15B" xml:space="preserve">
+    <value>Optional 1.5B local model for higher translation fluency (higher memory use).</value>
+  </data>
+  <data name="ModelDesc_Qwen4B" xml:space="preserve">
+    <value>Optional 4B local model for desktop systems with ample memory.</value>
+  </data>
+  <data name="ModelDesc_GenericAsr" xml:space="preserve">
+    <value>On-device speech recognition model.</value>
+  </data>
+  <data name="ModelDesc_GenericTranslation" xml:space="preserve">
+    <value>On-device translation model.</value>
+  </data>
+  <data name="Empty_Catalog" xml:space="preserve">
+    <value>No models are listed in the catalog.</value>
+  </data>
+</root>

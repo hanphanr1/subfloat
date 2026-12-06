@@ -1,0 +1,207 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="Window_Title" xml:space="preserve">
+    <value>SubFloat — Cài đặt ban đầu</value>
+  </data>
+  <data name="Step_Language" xml:space="preserve">
+    <value>Ngôn ngữ</value>
+  </data>
+  <data name="Step_Models" xml:space="preserve">
+    <value>Mô hình</value>
+  </data>
+  <data name="Step_Download" xml:space="preserve">
+    <value>Tải xuống</value>
+  </data>
+  <data name="Step_ListeningTest" xml:space="preserve">
+    <value>Nghe thử</value>
+  </data>
+  <data name="Step_Done" xml:space="preserve">
+    <value>Hoàn tất</value>
+  </data>
+  <data name="StepCounter" xml:space="preserve">
+    <value>Bước {0} / {1}</value>
+  </data>
+  <data name="Language_Heading" xml:space="preserve">
+    <value>Chọn ngôn ngữ của bạn</value>
+  </data>
+  <data name="Language_Subtitle" xml:space="preserve">
+    <value>SubFloat chạy hoàn toàn trên máy tính của bạn, không cần tài khoản hay khóa kết nối.</value>
+  </data>
+  <data name="Language_InterfaceLabel" xml:space="preserve">
+    <value>Ngôn ngữ giao diện ứng dụng</value>
+  </data>
+  <data name="Language_OptionVietnamese" xml:space="preserve">
+    <value>Tiếng Việt</value>
+  </data>
+  <data name="Language_OptionEnglish" xml:space="preserve">
+    <value>Tiếng Anh (English)</value>
+  </data>
+  <data name="Language_SourceLabel" xml:space="preserve">
+    <value>Ngôn ngữ giọng nói đầu vào</value>
+  </data>
+  <data name="Language_TargetLabel" xml:space="preserve">
+    <value>Ngôn ngữ phụ đề dịch</value>
+  </data>
+  <data name="Language_DefaultNote" xml:space="preserve">
+    <value>Chế độ tự động nhận diện tiếng Anh, Nhật, Hàn, Trung hoặc Việt rồi dịch sang ngôn ngữ phụ đề bạn chọn.</value>
+  </data>
+  <data name="Models_Heading" xml:space="preserve">
+    <value>Chọn mô hình chạy trên máy</value>
+  </data>
+  <data name="Models_Subtitle" xml:space="preserve">
+    <value>Mô hình chỉ tải một lần từ nguồn chính thức và lưu trên máy này. Không có gì được tải trước khi bạn xác nhận.</value>
+  </data>
+  <data name="Models_SpeechSection" xml:space="preserve">
+    <value>Mô hình nhận dạng giọng nói</value>
+  </data>
+  <data name="Models_TranslationSection" xml:space="preserve">
+    <value>Dịch ngoại tuyến</value>
+  </data>
+  <data name="Models_IncludeTranslation" xml:space="preserve">
+    <value>Tải gói dịch ngoại tuyến cho cặp ngôn ngữ này</value>
+  </data>
+  <data name="Models_SourceOnlyNote" xml:space="preserve">
+    <value>Chỉ hiện phụ đề gốc — bạn có thể tải thêm gói dịch sau trong mục Mô hình.</value>
+  </data>
+  <data name="Models_SameLanguageNote" xml:space="preserve">
+    <value>Ngôn ngữ giọng nói và phụ đề trùng nhau nên không cần gói dịch.</value>
+  </data>
+  <data name="Models_NoPackNote" xml:space="preserve">
+    <value>Chưa có gói dịch ngoại tuyến cho cặp ngôn ngữ này; phụ đề sẽ hiện ngôn ngữ gốc.</value>
+  </data>
+  <data name="Models_UnpublishedNote" xml:space="preserve">
+    <value>Một số gói dịch cho cặp ngôn ngữ này chưa được phát hành và sẽ được bỏ qua tạm thời.</value>
+  </data>
+  <data name="Models_AlreadyInstalled" xml:space="preserve">
+    <value>Đã cài sẵn</value>
+  </data>
+  <data name="Models_TotalDownloadLabel" xml:space="preserve">
+    <value>Tổng dung lượng cần tải</value>
+  </data>
+  <data name="Models_ZeroDownload" xml:space="preserve">
+    <value>0 B (các mô hình đã chọn đều có sẵn)</value>
+  </data>
+  <data name="Models_LicenceSection" xml:space="preserve">
+    <value>Giấy phép mô hình</value>
+  </data>
+  <data name="Models_LicenceCheckbox" xml:space="preserve">
+    <value>Tôi đồng ý với các giấy phép mở của những mô hình đã chọn ở trên</value>
+  </data>
+  <data name="Models_LicenceRequiredHint" xml:space="preserve">
+    <value>Hãy đồng ý với giấy phép mô hình ở trên trước khi tải xuống.</value>
+  </data>
+  <data name="Models_ActionDownload" xml:space="preserve">
+    <value>Tải mô hình</value>
+  </data>
+  <data name="Models_ActionContinueInstalled" xml:space="preserve">
+    <value>Tiếp tục với mô hình đã cài</value>
+  </data>
+  <data name="Download_Heading" xml:space="preserve">
+    <value>Đang tải mô hình</value>
+  </data>
+  <data name="Download_Subtitle" xml:space="preserve">
+    <value>Phụ đề sẽ bắt đầu ngay khi mô hình giọng nói xác minh xong trong lúc gói dịch tiếp tục tải.</value>
+  </data>
+  <data name="Download_CurrentModel" xml:space="preserve">
+    <value>Mô hình {0} / {1}: {2}</value>
+  </data>
+  <data name="Download_SpeechReadyNotice" xml:space="preserve">
+    <value>Mô hình giọng nói đã sẵn sàng và phụ đề trực tiếp đã khởi chạy. Gói dịch đang hoàn tất ở nền.</value>
+  </data>
+  <data name="Download_AllComplete" xml:space="preserve">
+    <value>Tất cả mô hình đã chọn đều đã tải và xác minh xong.</value>
+  </data>
+  <data name="Download_PausedNotice" xml:space="preserve">
+    <value>Đã tạm dừng tải. Tiến độ được lưu trên máy để bạn tiếp tục bất cứ lúc nào.</value>
+  </data>
+  <data name="Download_ActionPause" xml:space="preserve">
+    <value>Tạm dừng tải</value>
+  </data>
+  <data name="Download_ActionResume" xml:space="preserve">
+    <value>Tải tiếp</value>
+  </data>
+  <data name="Download_ActionRetry" xml:space="preserve">
+    <value>Thử tải lại</value>
+  </data>
+  <data name="Download_ActionChooseSmaller" xml:space="preserve">
+    <value>Chọn mô hình nhỏ hơn</value>
+  </data>
+  <data name="Download_ActionContinueToTest" xml:space="preserve">
+    <value>Sang bước nghe thử</value>
+  </data>
+  <data name="Test_Heading" xml:space="preserve">
+    <value>Kiểm tra nghe trực tiếp</value>
+  </data>
+  <data name="Test_Subtitle" xml:space="preserve">
+    <value>Hãy phát một video hoặc đoạn âm thanh trên máy để xác nhận phụ đề hiển thị.</value>
+  </data>
+  <data name="Test_StatusLabel" xml:space="preserve">
+    <value>Trạng thái bộ xử lý</value>
+  </data>
+  <data name="Test_BackgroundTranslation" xml:space="preserve">
+    <value>Gói dịch vẫn đang tải ở nền ({0})</value>
+  </data>
+  <data name="Test_PreviewWaiting" xml:space="preserve">
+    <value>Đang chờ giọng nói… Hãy phát video hoặc nói thử để xem phụ đề tại đây và trên lớp phủ.</value>
+  </data>
+  <data name="Test_ActionStartListening" xml:space="preserve">
+    <value>Bắt đầu nghe</value>
+  </data>
+  <data name="Test_ActionRetryListening" xml:space="preserve">
+    <value>Thử nghe lại</value>
+  </data>
+  <data name="Done_Heading" xml:space="preserve">
+    <value>SubFloat đã sẵn sàng</value>
+  </data>
+  <data name="Done_Subtitle" xml:space="preserve">
+    <value>Phụ đề trực tiếp đang chạy trên lớp phủ mà không cần khởi động lại. SubFloat sẽ nằm gọn ở khay hệ thống.</value>
+  </data>
+  <data name="Done_SummarySpeech" xml:space="preserve">
+    <value>Mô hình giọng nói</value>
+  </data>
+  <data name="Done_SummaryLanguages" xml:space="preserve">
+    <value>Ngôn ngữ</value>
+  </data>
+  <data name="Done_HotkeysHeading" xml:space="preserve">
+    <value>Phím tắt nhanh</value>
+  </data>
+  <data name="Done_HotkeyShowHide" xml:space="preserve">
+    <value>Ctrl+Alt+C — Hiện hoặc ẩn phụ đề</value>
+  </data>
+  <data name="Done_HotkeyLock" xml:space="preserve">
+    <value>Ctrl+Alt+L — Khóa hoặc mở khóa vị trí lớp phủ</value>
+  </data>
+  <data name="Done_HotkeyMode" xml:space="preserve">
+    <value>Ctrl+Alt+M — Chuyển chế độ Gốc, Dịch hoặc Song ngữ</value>
+  </data>
+  <data name="Done_HotkeyPause" xml:space="preserve">
+    <value>Ctrl+Alt+P — Tạm dừng hoặc tiếp tục nghe</value>
+  </data>
+  <data name="Action_Back" xml:space="preserve">
+    <value>Quay lại</value>
+  </data>
+  <data name="Action_Continue" xml:space="preserve">
+    <value>Tiếp tục</value>
+  </data>
+  <data name="Action_Finish" xml:space="preserve">
+    <value>Bắt đầu xem</value>
+  </data>
+  <data name="Action_OpenSettings" xml:space="preserve">
+    <value>Mở cài đặt</value>
+  </data>
+  <data name="Action_Close" xml:space="preserve">
+    <value>Đóng cài đặt</value>
+  </data>
+</root>
