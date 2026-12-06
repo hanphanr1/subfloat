@@ -178,6 +178,50 @@ public sealed class OverlayPlacementStoreTests
         Assert.Equal(OverlayPresets.Place(OverlayPreset.BottomCenter, Primary.WorkArea, 960, 120, 48), result.Rect);
     }
 
+    [Theory]
+    [InlineData(OverlayPreset.TopCenter)]
+    [InlineData(OverlayPreset.TopLeft)]
+    [InlineData(OverlayPreset.BottomRight)]
+    [InlineData(OverlayPreset.Center)]
+    public void A_preset_chosen_while_the_remembered_monitor_is_gone_applies_on_the_fallback_monitor(OverlayPreset preset)
+    {
+        var settings = new OverlaySettings();
+        var store = new OverlayPlacementStore(settings);
+        store.Save(Secondary, new PixelRect(-3000, 1500, 1440, 180));
+
+        store.SetPreset(preset);
+        OverlayPlacementResult result = store.Resolve([Primary], 960, 120);
+
+        Assert.True(result.FellBack);
+        Assert.Same(Primary, result.Monitor);
+        Assert.Equal(OverlayPresets.Place(preset, Primary.WorkArea, 960, 120, 48), result.Rect);
+        Assert.Equal(Secondary.Id, settings.MonitorId);
+    }
+
+    [Fact]
+    public void Top_centre_after_unplugging_the_dragged_to_monitor_goes_to_the_top()
+    {
+        var store = new OverlayPlacementStore(new OverlaySettings());
+        store.Save(Secondary, new PixelRect(-3000, 1500, 1440, 180));
+
+        store.SetPreset(OverlayPreset.TopCenter);
+
+        Assert.Equal(48, store.Resolve([Primary], 960, 120).Rect.Top);
+    }
+
+    [Fact]
+    public void A_null_saved_position_falls_back_to_bottom_centre_instead_of_throwing()
+    {
+        var settings = new OverlaySettings { MonitorId = Primary.Id, Preset = OverlayPreset.Custom };
+        settings.Placements[Primary.Id] = null!;
+        var store = new OverlayPlacementStore(settings);
+
+        OverlayPlacementResult result = store.Resolve(Both, 960, 120);
+
+        Assert.False(result.FellBack);
+        Assert.Equal(OverlayPresets.Place(OverlayPreset.BottomCenter, Primary.WorkArea, 960, 120, 48), result.Rect);
+    }
+
     [Fact]
     public void Fallback_does_not_forget_the_missing_monitor_so_it_restores_when_it_returns()
     {

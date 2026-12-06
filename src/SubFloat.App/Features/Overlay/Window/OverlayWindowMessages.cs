@@ -30,6 +30,7 @@ public static class OverlayWindowMessages
     public const uint SwpNoMove = 0x0002;
     public const uint SwpNoZOrder = 0x0004;
     public const uint SwpNoActivate = 0x0010;
+    public const uint SwpFrameChanged = 0x0020;
     public const uint SwpNoOwnerZOrder = 0x0200;
 
     /// <summary>
@@ -54,6 +55,12 @@ public static class OverlayWindowMessages
 
         return changed;
     }
+
+    /// <summary>
+    /// Whether the <c>WPARAM</c> of <c>WM_STYLECHANGING</c> names <c>GWL_EXSTYLE</c>; only the low 32 bits count, so a
+    /// zero-extended -20 on 64-bit matches too.
+    /// </summary>
+    public static bool IsExtendedStyleIndex(nint wParam) => unchecked((int)wParam) == GwlExStyle;
 
     /// <summary>For <c>WM_STYLECHANGING</c> on <c>GWL_EXSTYLE</c>: the requested style with the overlay bits enforced.</summary>
     public static long CorrectExtendedStyle(long requested, bool locked) => OverlayExtendedStyles.Apply(requested, locked);

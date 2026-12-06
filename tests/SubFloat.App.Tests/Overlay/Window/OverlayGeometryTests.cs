@@ -196,6 +196,111 @@ public sealed class OverlayGeometryTests
     }
 
     [Fact]
+    public void Maximum_threshold_snaps_to_the_nearest_candidate_without_overflowing()
+    {
+        var rect = new PixelRect(300, 300, 800, 100);
+
+        PixelRect snapped = OverlaySnap.Snap(rect, WorkArea, threshold: int.MaxValue);
+
+        Assert.Equal(560, snapped.Left); // centre (260 px away) beats the left edge (300 px)
+        Assert.Equal(470, snapped.Top); // centre (170 px away) beats the top edge (300 px)
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(100, -50)]
+    [InlineData(57, 0)]
+    [InlineData(-600, 700)]
+    [InlineData(3000, 3000)]
+    public void Cursor_move_on_one_monitor_equals_the_delta_move(int dx, int dy)
+    {
+        var monitor = new OverlayMonitor("A", new PixelRect(0, 0, 1920, 1080), WorkArea, 96, IsPrimary: true);
+        var start = new PixelRect(500, 500, 800, 100);
+
+        PixelRect moved = OverlayDrag.MoveWithCursor(start, 96, 900, 550, 900 + dx, 550 + dy, monitor);
+
+        Assert.Equal(OverlayDrag.Move(start, dx, dy, WorkArea, threshold: 8), moved);
+    }
+
+    [Fact]
+    public void Drag_from_100_to_150_percent_keeps_the_window_on_screen_and_under_the_cursor()
+    {
+        // 100 % primary on the left, 150 % monitor to its right.
+        var low = new OverlayMonitor("LOW", new PixelRect(0, 0, 1920, 1080), new PixelRect(0, 0, 1920, 1040), 96, IsPrimary: true);
+        var high = new OverlayMonitor("HIGH", new PixelRect(1920, 0, 3840, 2160), new PixelRect(1920, 0, 3840, 2100), 144, IsPrimary: false);
+        var start = new PixelRect(480, 800, 960, 120);
+
+        PixelRect last = SweepRight(start, startDpi: 96, grabX: 960, grabY: 850, toX: high.WorkArea.Right - 1, [low, high]);
+
+        Assert.Equal(new PixelRect(high.WorkArea.Right - 1440, last.Top, 1440, 180), last); // flush right, not off-screen
+    }
+
+    [Fact]
+    public void Drag_from_150_to_100_percent_reaches_the_far_edge_of_the_smaller_monitor()
+    {
+        // 150 % monitor on the left, 100 % primary to its right.
+        var high = new OverlayMonitor("HIGH", new PixelRect(-3840, 0, 3840, 2160), new PixelRect(-3840, 0, 3840, 2100), 144, IsPrimary: false);
+        var low = new OverlayMonitor("LOW", new PixelRect(0, 0, 1920, 1080), new PixelRect(0, 0, 1920, 1040), 96, IsPrimary: true);
+        var start = new PixelRect(-2640, 810, 1440, 180);
+
+        PixelRect last = SweepRight(start, startDpi: 144, grabX: -1920, grabY: 900, toX: low.WorkArea.Right - 1, [high, low]);
+
+        Assert.Equal(new PixelRect(low.WorkArea.Right - 960, last.Top, 960, 120), last); // reaches the right edge
+    }
+
+    [Fact]
+    public void Cursor_drag_maths_allocates_nothing()
+    {
+        var low = new OverlayMonitor("LOW", new PixelRect(0, 0, 1920, 1080), new PixelRect(0, 0, 1920, 1040), 96, IsPrimary: true);
+        var high = new OverlayMonitor("HIGH", new PixelRect(1920, 0, 3840, 2160), new PixelRect(1920, 0, 3840, 2100), 144, IsPrimary: false);
+        OverlayMonitor[] monitors = [low, high];
+        var start = new PixelRect(480, 800, 960, 120);
+        int sink = MoveOnce(start, monitors, 960);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int x = 0; x < 10_000; x++)
+        {
+            sink += MoveOnce(start, monitors, x % 5760);
+        }
+
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, allocated);
+        Assert.NotEqual(int.MinValue, sink);
+    }
+
+    private static int MoveOnce(PixelRect start, OverlayMonitor[] monitors, int cursorX)
+    {
+        OverlayMonitor monitor = OverlayMonitors.FromPoint(monitors, cursorX, 850);
+        return OverlayDrag.MoveWithCursor(start, 96, 960, 850, cursorX, 850, monitor).Left;
+    }
+
+    /// <summary>
+    /// Moves the cursor right one pixel at a time and checks every step: the window is fully inside the work area of
+    /// the monitor under the cursor at that monitor's DPI size, the cursor stays inside the window, and the window
+    /// never moves backwards (no stall-then-jump-back or early jump to the next monitor).
+    /// </summary>
+    private static PixelRect SweepRight(
+        PixelRect start, uint startDpi, int grabX, int grabY, int toX, IReadOnlyList<OverlayMonitor> monitors)
+    {
+        PixelRect previous = start;
+        for (int x = grabX; x <= toX; x++)
+        {
+            OverlayMonitor monitor = OverlayMonitors.FromPoint(monitors, x, grabY);
+            PixelRect moved = OverlayDrag.MoveWithCursor(start, startDpi, grabX, grabY, x, grabY, monitor);
+            PixelRect area = monitor.WorkArea;
+
+            Assert.Equal(DpiMath.ToPixels(DpiMath.ToDips(start.Width, startDpi), monitor.Dpi), moved.Width);
+            Assert.True(moved.Left >= area.Left && moved.Right <= area.Right, $"cursor {x}: {moved} outside {area}");
+            Assert.True(moved.Top >= area.Top && moved.Bottom <= area.Bottom, $"cursor {x}: {moved} outside {area}");
+            Assert.True(x >= moved.Left && x < moved.Right, $"cursor {x} left the window {moved}");
+            Assert.True(moved.Left >= previous.Left, $"cursor {x}: window went back from {previous.Left} to {moved.Left}");
+            previous = moved;
+        }
+
+        return previous;
+    }
+
+    [Fact]
     public void PixelRect_exposes_edges_and_centre()
     {
         var rect = new PixelRect(10, 20, 101, 51);

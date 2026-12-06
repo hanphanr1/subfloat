@@ -3,6 +3,8 @@ using System.Runtime.Versioning;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using SubFloat.App.Features.Overlay.Windowing;
@@ -60,6 +62,82 @@ public sealed class OverlayWindowWindowsTests
             Assert.Equal(lockedStyle, Native.GetExtendedStyle(window.Handle));
             Assert.True(settings.Locked);
             Assert.Equal([false, true], events);
+        });
+    }
+
+    [Fact]
+    public void Unlocked_hit_backing_and_corner_grips_show_only_while_unlocked()
+    {
+        RunOnSta(() =>
+        {
+            var window = new OverlayWindow(new OverlaySettings { Locked = true })
+            {
+                CaptionContent = new Border { Width = 600, Height = 80 },
+            };
+            window.Resources["Brush.Background"] = Brushes.Black;
+            window.Resources["Brush.Accent"] = Brushes.Orange;
+            window.Resources["Brush.Transparent"] = Brushes.Transparent;
+            window.Resources["Layout.MinHitTarget"] = 24.0;
+            window.Resources["Layout.FocusRingThickness"] = 2.0;
+            window.Resources["Radius.Card"] = new CornerRadius(10);
+            window.ShowOverlay();
+            Pump();
+            Rectangle backing = Find<Rectangle>(window, "UnlockedHitBacking");
+            string[] grips = ["GripTopLeft", "GripTopRight", "GripBottomLeft", "GripBottomRight"];
+
+            Assert.Equal(Visibility.Collapsed, backing.Visibility);
+            Assert.All(grips, name => Assert.Equal(Visibility.Hidden, Find<Grid>(window, name).Visibility));
+
+            window.SetLocked(false);
+            Pump();
+
+            Assert.Equal(Visibility.Visible, backing.Visibility);
+            Assert.True(backing.Opacity > 0, $"opacity {backing.Opacity}");
+            Assert.True(backing.ActualWidth > 0 && backing.ActualHeight > 0);
+            Assert.IsType<SolidColorBrush>(backing.Fill);
+            Assert.Equal(10, backing.RadiusX);
+            Assert.Equal(Find<Rectangle>(window, "UnlockedFrame").RadiusX, backing.RadiusX);
+            foreach (string name in grips)
+            {
+                Grid grip = Find<Grid>(window, name);
+                Assert.Equal(Visibility.Visible, grip.Visibility);
+                Rectangle hit = Assert.Single(grip.Children.OfType<Rectangle>());
+                Assert.True(hit.Opacity > 0 && hit.ActualWidth >= grip.ActualWidth && hit.ActualHeight >= grip.ActualHeight, name);
+                System.Windows.Shapes.Path mark = Assert.Single(grip.Children.OfType<System.Windows.Shapes.Path>());
+                Assert.Equal(1.0, mark.Opacity);
+                Assert.True(mark.StrokeThickness > 0, name);
+                SolidColorBrush stroke = Assert.IsType<SolidColorBrush>(mark.Stroke);
+                Assert.NotEqual(0, stroke.Color.A);
+            }
+
+            window.SetLocked(true);
+            Pump();
+
+            Assert.Equal(Visibility.Collapsed, backing.Visibility);
+        });
+    }
+
+    [Fact]
+    public void Service_recreates_the_window_after_it_was_closed_elsewhere()
+    {
+        RunOnSta(() =>
+        {
+            var service = new OverlayWindowService();
+            var settings = new OverlaySettings();
+            OverlayWindow first = service.Show(settings);
+            Pump();
+
+            first.Close();
+            Pump();
+
+            Assert.False(service.IsCreated);
+            OverlayWindow second = service.Show(settings);
+            Pump();
+            Assert.NotSame(first, second);
+            Assert.True(second.IsVisible);
+            Assert.NotEqual(0, second.Handle);
+            service.Dispose();
+            Pump();
         });
     }
 

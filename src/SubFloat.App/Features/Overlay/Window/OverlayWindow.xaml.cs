@@ -42,6 +42,10 @@ public partial class OverlayWindow
     private const uint MoveAndSizeFlags =
         OverlayWindowMessages.SwpNoZOrder | OverlayWindowMessages.SwpNoActivate | OverlayWindowMessages.SwpNoOwnerZOrder;
 
+    private const uint FrameChangedFlags =
+        OverlayWindowMessages.SwpNoMove | OverlayWindowMessages.SwpNoSize | OverlayWindowMessages.SwpNoZOrder
+        | OverlayWindowMessages.SwpNoActivate | OverlayWindowMessages.SwpNoOwnerZOrder | OverlayWindowMessages.SwpFrameChanged;
+
     private static readonly int WindowPosInsertAfterOffset = IntPtr.Size;
     private static readonly int WindowPosFlagsOffset = (IntPtr.Size * 2) + 16;
     private const int StyleStructNewOffset = 4;
@@ -55,11 +59,13 @@ public partial class OverlayWindow
     private TopmostKeeper? _topmost;
     private nint _hwnd;
     private bool _repositionQueued;
+    private bool _repositionDeferred;
     private double _captionWidthDips = DefaultCaptionWidthDips;
 
     private DragMode _drag;
     private OverlayNative.Point _dragCursor;
     private PixelRect _dragStart;
+    private uint _dragStartDpi;
 
     public OverlayWindow(OverlaySettings settings)
     {
@@ -168,9 +174,13 @@ public partial class OverlayWindow
     /// <summary>Shows the overlay without activating it and starts keeping it on top.</summary>
     public void ShowOverlay()
     {
-        Show();
+        bool created = _hwnd != 0;
+        Show(); // the first Show creates the handle, and OnSourceInitialized places the window
         _topmost?.Install();
-        Reposition();
+        if (created)
+        {
+            Reposition();
+        }
     }
 
     /// <summary>Hides the overlay and stops the topmost hook; the window and its handle are kept for the next show.</summary>
@@ -184,11 +194,18 @@ public partial class OverlayWindow
     /// <summary>Places the window from the settings on the current displays.</summary>
     public void Reposition()
     {
-        if (_hwnd == 0 || _drag != DragMode.None)
+        if (_hwnd == 0)
         {
             return;
         }
 
+        if (_drag != DragMode.None)
+        {
+            _repositionDeferred = true; // the drag owns the position; EndDrag places the window once it is over
+            return;
+        }
+
+        _repositionDeferred = false;
         _monitors = OverlayMonitorSource.Snapshot();
         if (_monitors.Count == 0)
         {
@@ -197,14 +214,7 @@ public partial class OverlayWindow
 
         OverlayPlacementResult placement = _store.Resolve(_monitors, _captionWidthDips, CurrentHeightDips());
         LastPlacement = placement;
-
-        // Never wider than the work area: a narrow screen gets a narrower caption block, not an off-screen one.
-        double maxWidth = DpiMath.ToDips(placement.Monitor.WorkArea.Width, placement.Monitor.Dpi);
-        if (MaxWidth != maxWidth)
-        {
-            MaxWidth = maxWidth; // re-layout raises SizeChanged, which places the window again with its final size
-        }
-
+        CapWidthTo(placement.Monitor);
         _ = OverlayNative.SetWindowPos(_hwnd, 0, placement.Rect.Left, placement.Rect.Top, 0, 0, MoveFlags);
     }
 
@@ -220,9 +230,10 @@ public partial class OverlayWindow
         int dy = cursor.Y - _dragCursor.Y;
         if (_drag == DragMode.Move)
         {
-            OverlayMonitor monitor = OverlayMonitors.FromPoint(
-                _monitors, (int)_dragStart.CenterX + dx, (int)_dragStart.CenterY + dy);
-            PixelRect moved = OverlayDrag.Move(_dragStart, dx, dy, monitor.WorkArea, OverlaySnap.ThresholdPixels(monitor.Dpi));
+            // The monitor under the cursor decides the window's DPI size, snapping and clamping (Per-Monitor-V2).
+            OverlayMonitor monitor = OverlayMonitors.FromPoint(_monitors, cursor.X, cursor.Y);
+            PixelRect moved = OverlayDrag.MoveWithCursor(
+                _dragStart, _dragStartDpi, _dragCursor.X, _dragCursor.Y, cursor.X, cursor.Y, monitor);
             _ = OverlayNative.SetWindowPos(_hwnd, 0, moved.Left, moved.Top, 0, 0, MoveFlags);
             return;
         }
@@ -276,6 +287,8 @@ public partial class OverlayWindow
         {
             UnlockedFrame.RadiusX = radius.TopLeft;
             UnlockedFrame.RadiusY = radius.TopLeft;
+            UnlockedHitBacking.RadiusX = radius.TopLeft;
+            UnlockedHitBacking.RadiusY = radius.TopLeft;
         }
     }
 
@@ -329,6 +342,7 @@ public partial class OverlayWindow
         }
 
         _dragStart = rect.ToPixelRect();
+        _dragStartDpi = (uint)Math.Round(VisualTreeHelper.GetDpi(this).PixelsPerInchX);
         _drag = mode;
         e.Handled = true;
         _ = CaptureMouse();
@@ -347,19 +361,32 @@ public partial class OverlayWindow
             ReleaseMouseCapture(); // re-enters through OnLostMouseCapture, which now returns at once
         }
 
-        if (!save || _hwnd == 0 || !OverlayNative.GetWindowRect(_hwnd, out OverlayNative.Rect rect))
+        if (save && _hwnd != 0 && OverlayNative.GetWindowRect(_hwnd, out OverlayNative.Rect rect))
         {
-            return;
+            PixelRect final = rect.ToPixelRect();
+            if (final != _dragStart) // otherwise a click, not a move: keep the preset
+            {
+                OverlayMonitor destination = OverlayMonitors.FromPoint(_monitors, (int)final.CenterX, (int)final.CenterY);
+                _store.Save(destination, final);
+                CapWidthTo(destination);
+                PlacementChanged?.Invoke(this, EventArgs.Empty);
+            }
         }
 
-        PixelRect final = rect.ToPixelRect();
-        if (final == _dragStart)
+        if (_repositionDeferred)
         {
-            return; // a click, not a move: keep the preset
+            QueueReposition(); // a display or DPI change arrived during the drag
         }
+    }
 
-        _store.Save(OverlayMonitors.FromPoint(_monitors, (int)final.CenterX, (int)final.CenterY), final);
-        PlacementChanged?.Invoke(this, EventArgs.Empty);
+    /// <summary>Never wider than the work area: a narrow screen gets a narrower caption block, not an off-screen one.</summary>
+    private void CapWidthTo(OverlayMonitor monitor)
+    {
+        double maxWidth = DpiMath.ToDips(monitor.WorkArea.Width, monitor.Dpi);
+        if (MaxWidth != maxWidth)
+        {
+            MaxWidth = maxWidth; // re-layout raises SizeChanged, which places the window again with its final size
+        }
     }
 
     private void ApplyChrome(bool locked)
@@ -367,6 +394,7 @@ public partial class OverlayWindow
         Visibility chrome = locked ? Visibility.Hidden : Visibility.Visible;
         UnlockedBar.Visibility = chrome;
         UnlockedFrame.Visibility = chrome;
+        UnlockedHitBacking.Visibility = locked ? Visibility.Collapsed : Visibility.Visible;
         GripTopLeft.Visibility = chrome;
         GripTopRight.Visibility = chrome;
         GripBottomLeft.Visibility = chrome;
@@ -378,6 +406,9 @@ public partial class OverlayWindow
         if (_hwnd != 0)
         {
             OverlayNative.SetExtendedStyle(_hwnd, OverlayExtendedStyles.Apply(OverlayNative.GetExtendedStyle(_hwnd), _lock.Locked));
+
+            // Some extended styles are cached until the frame is recalculated.
+            _ = OverlayNative.SetWindowPos(_hwnd, 0, 0, 0, 0, 0, FrameChangedFlags);
         }
     }
 
@@ -417,7 +448,7 @@ public partial class OverlayWindow
 
                 break;
 
-            case OverlayWindowMessages.StyleChanging when wParam == OverlayWindowMessages.GwlExStyle && lParam != 0:
+            case OverlayWindowMessages.StyleChanging when OverlayWindowMessages.IsExtendedStyleIndex(wParam) && lParam != 0:
                 uint requested = unchecked((uint)Marshal.ReadInt32(lParam, StyleStructNewOffset));
                 long corrected = OverlayWindowMessages.CorrectExtendedStyle(requested, _lock.Locked);
                 if (corrected != requested)

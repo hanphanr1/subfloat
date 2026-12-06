@@ -15,6 +15,7 @@ internal sealed class TopmostKeeper : IDisposable
     private readonly nint _hwnd;
     private readonly OverlayNative.WinEventProc _callback;
     private nint _hook;
+    private bool _reasserting;
 
     public TopmostKeeper(nint hwnd)
     {
@@ -24,9 +25,10 @@ internal sealed class TopmostKeeper : IDisposable
 
     public bool IsInstalled => _hook != 0;
 
+    /// <summary>Hooks foreground changes; does nothing for a zero window handle.</summary>
     public void Install()
     {
-        if (_hook != 0)
+        if (_hook != 0 || _hwnd == 0)
         {
             return;
         }
@@ -55,14 +57,30 @@ internal sealed class TopmostKeeper : IDisposable
     public void Dispose() => Uninstall();
 
     /// <summary>Back to the top of the topmost band, without moving, resizing or activating.</summary>
-    public void Reassert() =>
-        _ = OverlayNative.SetWindowPos(_hwnd, OverlayWindowMessages.HwndTopmost, 0, 0, 0, 0, ReassertFlags);
+    public void Reassert()
+    {
+        if (_hwnd != 0)
+        {
+            _ = OverlayNative.SetWindowPos(_hwnd, OverlayWindowMessages.HwndTopmost, 0, 0, 0, 0, ReassertFlags);
+        }
+    }
 
     private void OnForegroundChanged(nint hook, uint eventType, nint hwnd, int idObject, int idChild, uint eventThread, uint eventTime)
     {
-        if (_hook != 0 && hwnd != _hwnd)
+        // SetWindowPos dispatches sent messages synchronously, which can deliver another foreground event here.
+        if (_hook == 0 || hwnd == _hwnd || _reasserting)
+        {
+            return;
+        }
+
+        _reasserting = true;
+        try
         {
             Reassert();
+        }
+        finally
+        {
+            _reasserting = false;
         }
     }
 }

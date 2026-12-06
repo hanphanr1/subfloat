@@ -27,7 +27,12 @@ public sealed class OverlayWindowService : IDisposable
             throw new InvalidOperationException("The overlay window is bound to another settings object.");
         }
 
-        _window ??= new OverlayWindow(settings);
+        if (_window is null)
+        {
+            _window = new OverlayWindow(settings);
+            _window.Closed += OnWindowClosed;
+        }
+
         _window.ShowOverlay();
         return _window;
     }
@@ -54,6 +59,21 @@ public sealed class OverlayWindowService : IDisposable
         else if (!window.Dispatcher.HasShutdownStarted)
         {
             _ = window.Dispatcher.InvokeAsync(window.Close);
+        }
+    }
+
+    /// <summary>A window closed by someone else is forgotten, so the next <see cref="Show"/> creates a fresh one.</summary>
+    private void OnWindowClosed(object? sender, EventArgs e)
+    {
+        if (sender is not OverlayWindow window)
+        {
+            return;
+        }
+
+        window.Closed -= OnWindowClosed;
+        if (ReferenceEquals(_window, window))
+        {
+            _window = null;
         }
     }
 }

@@ -55,6 +55,16 @@
     </Border>
 
     <Grid x:Name="CaptionArea" Grid.Row="1">
+      <!--
+        A layered window lets clicks through every pixel whose alpha is 0. While unlocked this all but invisible
+        backing gives each pixel inside the frame a non-zero alpha, so the overlay drags from anywhere even when the
+        caption is empty (Silence) or the plate opacity is 0. Locked it is collapsed and the window is click-through.
+      -->
+      <Rectangle x:Name="UnlockedHitBacking"
+                 Visibility="Collapsed"
+                 Fill="{DynamicResource Brush.Background}"
+                 Opacity="0.01" />
+
       <ContentPresenter x:Name="CaptionHost" />
 
       <!-- 1 px dashed amber frame (the Rectangle default stroke), radius set from Radius.Card in code. -->
@@ -64,18 +74,39 @@
                  Stroke="{DynamicResource Brush.Accent}"
                  StrokeDashArray="4 3" />
 
-      <Border x:Name="GripTopLeft" Visibility="Hidden" HorizontalAlignment="Left" VerticalAlignment="Top"
-              Width="{DynamicResource Layout.MinHitTarget}" Height="{DynamicResource Layout.MinHitTarget}"
-              Background="{DynamicResource Brush.Transparent}" Cursor="SizeNWSE" />
-      <Border x:Name="GripTopRight" Visibility="Hidden" HorizontalAlignment="Right" VerticalAlignment="Top"
-              Width="{DynamicResource Layout.MinHitTarget}" Height="{DynamicResource Layout.MinHitTarget}"
-              Background="{DynamicResource Brush.Transparent}" Cursor="SizeNESW" />
-      <Border x:Name="GripBottomLeft" Visibility="Hidden" HorizontalAlignment="Left" VerticalAlignment="Bottom"
-              Width="{DynamicResource Layout.MinHitTarget}" Height="{DynamicResource Layout.MinHitTarget}"
-              Background="{DynamicResource Brush.Transparent}" Cursor="SizeNESW" />
-      <Border x:Name="GripBottomRight" Visibility="Hidden" HorizontalAlignment="Right" VerticalAlignment="Bottom"
-              Width="{DynamicResource Layout.MinHitTarget}" Height="{DynamicResource Layout.MinHitTarget}"
-              Background="{DynamicResource Brush.Transparent}" Cursor="SizeNWSE" />
+      <!-- Corner grips: a visible accent corner mark over a hit backing that covers the whole 24 x 24 target. -->
+      <Grid x:Name="GripTopLeft" Visibility="Hidden" HorizontalAlignment="Left" VerticalAlignment="Top"
+            Width="{DynamicResource Layout.MinHitTarget}" Height="{DynamicResource Layout.MinHitTarget}" Cursor="SizeNWSE">
+        <Rectangle Fill="{DynamicResource Brush.Background}" Opacity="0.01" />
+        <Path Data="M 3,13 L 3,3 L 13,3"
+              Stroke="{DynamicResource Brush.Accent}"
+              StrokeThickness="{DynamicResource Layout.FocusRingThickness}"
+              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+      </Grid>
+      <Grid x:Name="GripTopRight" Visibility="Hidden" HorizontalAlignment="Right" VerticalAlignment="Top"
+            Width="{DynamicResource Layout.MinHitTarget}" Height="{DynamicResource Layout.MinHitTarget}" Cursor="SizeNESW">
+        <Rectangle Fill="{DynamicResource Brush.Background}" Opacity="0.01" />
+        <Path Data="M 11,3 L 21,3 L 21,13"
+              Stroke="{DynamicResource Brush.Accent}"
+              StrokeThickness="{DynamicResource Layout.FocusRingThickness}"
+              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+      </Grid>
+      <Grid x:Name="GripBottomLeft" Visibility="Hidden" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+            Width="{DynamicResource Layout.MinHitTarget}" Height="{DynamicResource Layout.MinHitTarget}" Cursor="SizeNESW">
+        <Rectangle Fill="{DynamicResource Brush.Background}" Opacity="0.01" />
+        <Path Data="M 3,11 L 3,21 L 13,21"
+              Stroke="{DynamicResource Brush.Accent}"
+              StrokeThickness="{DynamicResource Layout.FocusRingThickness}"
+              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+      </Grid>
+      <Grid x:Name="GripBottomRight" Visibility="Hidden" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+            Width="{DynamicResource Layout.MinHitTarget}" Height="{DynamicResource Layout.MinHitTarget}" Cursor="SizeNWSE">
+        <Rectangle Fill="{DynamicResource Brush.Background}" Opacity="0.01" />
+        <Path Data="M 21,11 L 21,21 L 11,21"
+              Stroke="{DynamicResource Brush.Accent}"
+              StrokeThickness="{DynamicResource Layout.FocusRingThickness}"
+              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+      </Grid>
     </Grid>
   </Grid>
 </Window>

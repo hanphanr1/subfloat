@@ -37,16 +37,16 @@ public static class OverlaySnap
     private static int SnapAxis(int start, int size, int areaStart, int areaSize, int threshold)
     {
         int best = start;
-        int bestDistance = threshold + 1;
+        long bestDistance = (long)threshold + 1;
         Consider(areaStart, start, ref best, ref bestDistance);
         Consider(areaStart + areaSize - size, start, ref best, ref bestDistance);
         Consider(areaStart + ((areaSize - size) / 2), start, ref best, ref bestDistance);
         return best;
     }
 
-    private static void Consider(int candidate, int start, ref int best, ref int bestDistance)
+    private static void Consider(int candidate, int start, ref int best, ref long bestDistance)
     {
-        int distance = Math.Abs(candidate - start);
+        long distance = Math.Abs((long)candidate - start);
         if (distance < bestDistance)
         {
             best = candidate;
@@ -74,6 +74,43 @@ public static class OverlayDrag
     /// <summary>The window moved by the cursor delta since the drag started, snapped and kept on screen.</summary>
     public static PixelRect Move(PixelRect start, int dx, int dy, PixelRect workArea, int threshold) =>
         OverlaySnap.Snap(start with { Left = start.Left + dx, Top = start.Top + dy }, workArea, threshold);
+
+    /// <summary>
+    /// The window during a move drag that may cross monitors of different DPI (Per-Monitor-V2). The window takes the
+    /// pixel size it has at <paramref name="monitor"/>'s DPI (capped to its work area), the point the cursor grabbed
+    /// stays under the cursor at the same fraction of the window, and the result is snapped and kept inside the work
+    /// area of <paramref name="monitor"/>, the monitor under the cursor. On one monitor this equals <see cref="Move"/>.
+    /// </summary>
+    /// <param name="start">Window rectangle when the drag started.</param>
+    /// <param name="startDpi">DPI the window had when the drag started.</param>
+    /// <param name="startCursorX">Cursor x when the drag started.</param>
+    /// <param name="startCursorY">Cursor y when the drag started.</param>
+    /// <param name="cursorX">Cursor x now.</param>
+    /// <param name="cursorY">Cursor y now.</param>
+    /// <param name="monitor">The monitor under the cursor now.</param>
+    public static PixelRect MoveWithCursor(
+        PixelRect start, uint startDpi, int startCursorX, int startCursorY, int cursorX, int cursorY, OverlayMonitor monitor)
+    {
+        ArgumentNullException.ThrowIfNull(monitor);
+        ArgumentOutOfRangeException.ThrowIfZero(startDpi);
+
+        PixelRect area = monitor.WorkArea;
+        int width = Math.Min(Rescale(start.Width, startDpi, monitor.Dpi), area.Width);
+        int height = Math.Min(Rescale(start.Height, startDpi, monitor.Dpi), area.Height);
+        int left = cursorX - Rescale(startCursorX - start.Left, (uint)Math.Max(start.Width, 0), (uint)width);
+        int top = cursorY - Rescale(startCursorY - start.Top, (uint)Math.Max(start.Height, 0), (uint)height);
+        return OverlaySnap.Snap(new PixelRect(left, top, width, height), area, OverlaySnap.ThresholdPixels(monitor.Dpi));
+    }
+
+    private static int Rescale(int value, uint from, uint to)
+    {
+        if (from == 0)
+        {
+            return 0;
+        }
+
+        return from == to ? value : (int)Math.Round(value * (double)to / from, MidpointRounding.AwayFromZero);
+    }
 
     /// <summary>
     /// Width change from a corner grip: the dragged edge follows the cursor, the other edge stays, the width stays

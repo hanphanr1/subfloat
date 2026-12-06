@@ -5,7 +5,6 @@ namespace SubFloat.App.Features.Overlay.Windowing;
 /// <summary>Win32 calls used by the overlay window. Blittable signatures only; nothing here allocates per call.</summary>
 internal static class OverlayNative
 {
-    public const uint MonitorDefaultToPrimary = 0x0000_0001;
     public const uint MonitorInfoFPrimary = 0x0000_0001;
     public const int MdtEffectiveDpi = 0;
     public const uint EventSystemForeground = 0x0003;
@@ -49,7 +48,7 @@ internal static class OverlayNative
     public static long GetExtendedStyle(nint hwnd) =>
         IntPtr.Size == 8
             ? GetWindowLongPtr64(hwnd, OverlayWindowMessages.GwlExStyle)
-            : GetWindowLong32(hwnd, OverlayWindowMessages.GwlExStyle);
+            : unchecked((uint)GetWindowLong32(hwnd, OverlayWindowMessages.GwlExStyle));
 
     public static void SetExtendedStyle(nint hwnd, long style)
     {

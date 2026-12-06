@@ -110,8 +110,8 @@ public static class OverlayMonitors
 /// <summary>
 /// Reads and writes the overlay position in <see cref="OverlaySettings"/>: a preset, or a dragged position remembered
 /// per monitor id as the centre fraction of that monitor's work area (so it survives resolution and DPI changes).
-/// If the remembered monitor is gone the overlay goes bottom-centre on the primary monitor, and the remembered
-/// monitor is kept so the position comes back when it is reconnected (SPEC §5.2).
+/// If the remembered monitor is gone a dragged position goes bottom-centre on the primary monitor and a chosen preset
+/// applies there; either way the remembered monitor is kept so the overlay returns to it when it is reconnected (SPEC §5.2).
 /// </summary>
 /// <remarks>Not thread-safe: the overlay window owns it on the UI thread. Persisting the settings is the owner's job.</remarks>
 public sealed class OverlayPlacementStore(OverlaySettings settings)
@@ -138,11 +138,13 @@ public sealed class OverlayPlacementStore(OverlaySettings settings)
         int margin = OverlayPresets.EdgeMarginPixels(monitor.Dpi);
 
         PixelRect rect;
-        if (fellBack)
+        if (fellBack && _settings.Preset == OverlayPreset.Custom)
         {
             rect = OverlayPresets.Place(OverlayPreset.BottomCenter, area, width, height, margin);
         }
-        else if (_settings.Preset == OverlayPreset.Custom && _settings.Placements.TryGetValue(monitor.Id, out OverlayPlacement? saved))
+        else if (_settings.Preset == OverlayPreset.Custom
+            && _settings.Placements.TryGetValue(monitor.Id, out OverlayPlacement? saved)
+            && saved is not null)
         {
             int left = (int)Math.Round(area.Left + (saved.X * area.Width) - (width / 2.0), MidpointRounding.AwayFromZero);
             int top = (int)Math.Round(area.Top + (saved.Y * area.Height) - (height / 2.0), MidpointRounding.AwayFromZero);

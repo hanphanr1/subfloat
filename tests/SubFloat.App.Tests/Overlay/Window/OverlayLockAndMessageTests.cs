@@ -103,6 +103,21 @@ public sealed class OverlayLockAndMessageTests
     }
 
     [Fact]
+    public void Extended_style_index_matches_sign_and_zero_extended_wparam()
+    {
+        Assert.True(OverlayWindowMessages.IsExtendedStyleIndex(OverlayWindowMessages.GwlExStyle));
+        Assert.True(OverlayWindowMessages.IsExtendedStyleIndex(unchecked((nint)0xFFFF_FFECu)));
+        Assert.False(OverlayWindowMessages.IsExtendedStyleIndex(-16)); // GWL_STYLE
+        Assert.False(OverlayWindowMessages.IsExtendedStyleIndex(0));
+    }
+
+    [Fact]
+    public void Frame_changed_flag_is_the_win32_value()
+    {
+        Assert.Equal(0x0020u, OverlayWindowMessages.SwpFrameChanged);
+    }
+
+    [Fact]
     public void Display_and_work_area_changes_require_a_new_placement()
     {
         Assert.True(OverlayWindowMessages.RequiresReplacement(OverlayWindowMessages.DisplayChange, wParam: 0));
