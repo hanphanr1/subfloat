@@ -81,9 +81,10 @@ public sealed class CaptionEngineCoverageTests(ITestOutputHelper output)
         // No redundant re-decoding: the decoder keeps up with live audio instead of running over it.
         Assert.True(busy <= 1.0, $"Decoder busy {busy:P0} of the time.");
         Assert.True(gaps <= 15, $"Finals stalled for {gaps:0.0} s.");
-        if (lag > 10)
+        if (lag > 11)
         {
-            // Nobody is left more than ten seconds behind without the Slow warning (and the faster-model switch).
+            // Nobody is left more than one commit window plus its decode behind without the Slow warning (and the
+            // faster-model switch); the engine itself reports two finals in a row over ten seconds behind.
             Assert.True(run.SlowReports > 0, $"Captions lagged {lag:0.0} s with no Slow report.");
         }
 

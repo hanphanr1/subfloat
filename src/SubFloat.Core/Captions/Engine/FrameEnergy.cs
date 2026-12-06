@@ -10,8 +10,11 @@ internal sealed class FrameEnergy(int frameSize)
 {
     private const int LookbackSamples = 2 * AudioFormat.CaptionSampleRate;
 
-    /// <summary>Frames in the sliding window that locates a pause (100 ms at 20 ms frames).</summary>
-    private const int PauseFrames = 5;
+    /// <summary>
+    /// Frames in the sliding window that locates a pause (40 ms at 20 ms frames): as short as the gaps between words in
+    /// fluent speech, yet long enough that one quiet frame inside a word (a stop closure, a click) does not win.
+    /// </summary>
+    private const int PauseFrames = 2;
 
     private readonly double[] frames = new double[(LookbackSamples + frameSize - 1) / frameSize];
     private double totalPower;
@@ -59,7 +62,7 @@ internal sealed class FrameEnergy(int frameSize)
     }
 
     /// <summary>
-    /// Returns the frame boundary in the middle of the quietest 100 ms window that ends at or before
+    /// Returns the frame boundary in the middle of the quietest 40 ms window that ends at or before
     /// <paramref name="endSamples"/>, within the retained two seconds. A word gap is the quietest stretch
     /// of continuous speech, so the cut lands between words rather than inside one. Equally quiet windows
     /// prefer the one closest to <paramref name="endSamples"/>. Without a complete window in range, the

@@ -80,6 +80,8 @@ internal sealed class StreamingSimulation : IAsyncDisposable
         for (; position < end; position++)
         {
             Clock.Advance(20);
+            // A timer that fired above starts its decode before this frame arrives, never during the write.
+            await SettleAsync();
             Words.Render(position, frame);
             path.Write(new AudioFrame(AudioFormat.Caption, frame, written));
             written += FrameSize;

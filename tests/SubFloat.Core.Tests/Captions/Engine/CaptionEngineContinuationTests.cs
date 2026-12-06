@@ -43,7 +43,7 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task Forced_commit_cuts_in_the_quietest_100_ms_not_at_a_single_quiet_frame_or_mid_word()
+    public async Task Forced_commit_cuts_in_a_word_gap_not_at_a_single_quiet_frame_or_mid_word()
     {
         await using var run = new Run();
         run.Begin();
@@ -58,10 +58,10 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         run.Append(rest);
 
         var final = await run.Decoder.NextAsync();
-        const int cut = 7_360 * Rate / 1_000;
+        const int cut = 7_380 * Rate / 1_000;
         Assert.Equal(cut, final.Samples.Length);
         final.Complete("first words of the sentence", "en");
-        Assert.Equal(new FinalizedEvent(1, "first words of the sentence", TimeSpan.Zero, TimeSpan.FromMilliseconds(7_360), "en"),
+        Assert.Equal(new FinalizedEvent(1, "first words of the sentence", TimeSpan.Zero, TimeSpan.FromMilliseconds(7_380), "en"),
             Assert.IsType<FinalizedEvent>(await run.NextCaption()));
 
         var continuation = await run.Decoder.NextAsync();
@@ -73,7 +73,7 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         run.End();
         (await run.Decoder.NextAsync()).Complete("next words", "en");
         var last = Assert.IsType<FinalizedEvent>(await run.NextCaption());
-        Assert.Equal(TimeSpan.FromMilliseconds(7_360), last.Start);
+        Assert.Equal(TimeSpan.FromMilliseconds(7_380), last.Start);
         Assert.Equal(TimeSpan.FromSeconds(8), last.End);
 
         static int Offset(int milliseconds) => (milliseconds * Rate / 1_000) - 9_600;
@@ -100,7 +100,7 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         var next = await run.Decoder.NextAsync();
         Assert.Equal("first sentence", next.Options.Prompt);
         Assert.Equal(0.15f, next.Samples.Span[^1]);
-        Assert.Equal(17 * Rate - (8 * Rate - 640) - music.Samples.Length, next.Samples.Length);
+        Assert.Equal(17 * Rate - (8 * Rate - FrameSize) - music.Samples.Length, next.Samples.Length);
         next.Complete("brand new sentence", "en");
         Assert.Equal("brand new sentence", Assert.IsType<PartialUpdatedEvent>(await run.NextCaption()).Tail);
     }
@@ -117,7 +117,7 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         run.Append(Loud(Rate));
         var next = await run.Decoder.NextAsync();
         Assert.Equal(text, next.Options.Prompt);
-        Assert.Equal(Rate + 640, next.Samples.Length);
+        Assert.Equal(Rate + FrameSize, next.Samples.Length);
     }
 
     [Fact]
@@ -191,11 +191,11 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         // Without a trustworthy word end, the window is committed at a pause and decoded again as a whole.
         Assert.IsType<PartialUpdatedEvent>(await run.NextCaption());
         var final = await run.Decoder.NextAsync();
-        Assert.Equal(98 * FrameSize, final.Samples.Length);
+        Assert.Equal(99 * FrameSize, final.Samples.Length);
         final.Complete(text, language);
         var cut = Assert.IsType<FinalizedEvent>(await run.NextCaption());
         Assert.Equal(text, cut.Text);
-        Assert.Equal(TimeSpan.FromMilliseconds(1_960), cut.End);
+        Assert.Equal(TimeSpan.FromMilliseconds(1_980), cut.End);
         run.Append(Loud(Rate));
         Assert.Equal(text, (await run.Decoder.NextAsync()).Options.Prompt);
     }
@@ -344,7 +344,7 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         held.AcknowledgeCancellation();
         Assert.Equal(CaptionEngineState.Slow, (await run.NextState()).State);
         var final = await run.Decoder.NextAsync();
-        int cut = 9_600 + 18 * Rate + 8_000 + 3 * FrameSize;
+        int cut = 9_600 + 18 * Rate + 8_000 + 4 * FrameSize;
         Assert.Equal(cut, final.Samples.Length);
         Assert.Equal(0.5f, final.Samples.Span[0]);
         Assert.Equal(0.11f, final.Samples.Span[9_600]);

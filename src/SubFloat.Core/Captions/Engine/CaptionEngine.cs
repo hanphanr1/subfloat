@@ -21,7 +21,7 @@ namespace SubFloat.Core.Captions.Engine;
 /// Only the current segment can publish a partial. Ended segments are finalised in order before
 /// another partial decode starts. Continuous speech never waits for a VAD pause: once the active window
 /// reaches the soft-commit length (eight seconds), or its committed text fills the two visible lines, the
-/// window is split at the quietest 100 ms of its last two seconds (a word gap) and the audio before the
+/// window is split at the quietest 40 ms of its last two seconds (a word gap) and the audio before the
 /// cut is queued as a final, so every sample is decoded exactly once as a final and no word is cut in
 /// half. If the decoder is so slow that the window reaches 20 seconds, the split happens on input and the
 /// stale partial decode is cancelled; the audio is still kept. The final backlog is capped by segment

@@ -262,7 +262,7 @@ public sealed partial class CaptionEngine
     }
 
     /// <summary>
-    /// Ends the active window at the quietest 100 ms of its last two seconds and queues the audio before
+    /// Ends the active window at the quietest 40 ms of its last two seconds and queues the audio before
     /// the cut as a final, so it is decoded once in full. The rest continues as a new active window whose
     /// prompt is the final's text once that is known. No audio is discarded.
     /// </summary>
