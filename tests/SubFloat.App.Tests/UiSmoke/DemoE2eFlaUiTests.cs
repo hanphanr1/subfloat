@@ -34,10 +34,9 @@ namespace SubFloat.App.Tests.UiSmoke;
 public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
 {
     /// <summary>
-    /// CI hard working-set ceiling for idle WPF + WPF-UI + tray process (subtitles OFF, no model loaded).
+    /// CI hard working-set ceiling for idle WPF + tray process (subtitles OFF, no model loaded, no visible window).
     /// Product target for Release ReadyToRun is ~30-60 MB; Debug builds in CI carry JIT/symbol overhead while any
-    /// accidental eager model load adds >= 100 MB and trips this ceiling.
-    /// TODO(LC-44): document this CI hard ceiling alongside measured numbers in docs/PERF.md (SPEC AC22).
+    /// accidental eager model load adds >= 100 MB and trips this ceiling. Documented in docs/PERF.md (SPEC AC22).
     /// </summary>
     public const double CiIdleWorkingSetCeilingMb = 160.0;
 

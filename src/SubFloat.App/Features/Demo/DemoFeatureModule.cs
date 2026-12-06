@@ -6,7 +6,6 @@ using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.Controller.Runtime;
 using SubFloat.App.Hosting;
 using SubFloat.Core.Catalog;
-using SubFloat.Engines.Compute;
 
 namespace SubFloat.App.Features.Demo;
 
@@ -52,7 +51,7 @@ public sealed class DemoFeatureModule : IFeatureModule
                 var realFactory = new WhisperTranscriberFactory(
                     sp.GetRequiredService<ModelStore>(),
                     sp.GetRequiredService<ModelCatalog>(),
-                    new ComputeSelector(timeProvider: sp.GetRequiredService<TimeProvider>()));
+                    sp.GetRequiredService<TimeProvider>());
                 var demoInventory = (DemoModelInventory)sp.GetRequiredService<IModelInventory>();
                 return new DemoTranscriberFactory(realFactory, demoInventory);
             }));

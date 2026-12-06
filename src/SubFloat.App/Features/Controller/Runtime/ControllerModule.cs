@@ -3,7 +3,6 @@ using Microsoft.Extensions.Logging;
 using SubFloat.App.Hosting;
 using SubFloat.Core.Catalog;
 using SubFloat.Core.Settings;
-using SubFloat.Engines.Compute;
 using SubFloat.Engines.Memory;
 
 namespace SubFloat.App.Features.Controller.Runtime;
@@ -29,7 +28,7 @@ internal sealed class ControllerModule : IFeatureModule
             sp.GetRequiredService<ModelStore>(), sp.GetRequiredService<ModelCatalog>()));
         services.AddSingleton<ITranscriberFactory>(sp => new WhisperTranscriberFactory(
             sp.GetRequiredService<ModelStore>(), sp.GetRequiredService<ModelCatalog>(),
-            new ComputeSelector(timeProvider: sp.GetRequiredService<TimeProvider>())));
+            sp.GetRequiredService<TimeProvider>()));
         services.AddSingleton<ITranslatorFactory>(sp => new EngineTranslatorFactory(
             sp.GetRequiredService<ModelStore>(), sp.GetService<ISecretStore>(), sp.GetRequiredService<TimeProvider>()));
         services.AddSingleton<IAudioSourceFactory>(sp => new WindowsAudioSourceFactory(
