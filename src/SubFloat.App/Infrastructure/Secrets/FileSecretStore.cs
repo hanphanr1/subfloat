@@ -20,14 +20,22 @@ namespace SubFloat.App.Infrastructure.Secrets;
 /// Plain byte buffers used for sealing and opening are zeroed after use.
 /// </para>
 /// <para>
-/// A file that cannot be opened (another Windows user, corruption, oversized) reads as empty; the next
-/// <see cref="Set"/> replaces it and <see cref="Remove"/> deletes it. Exception messages never contain secret values.
+/// A file that can never be opened (another Windows user, corruption, oversized) reads as empty; the next
+/// <see cref="Set"/> replaces it and <see cref="Remove"/> deletes it. A file that is only busy for a moment (a backup or
+/// scanner holding it) also reads as empty, but nothing is cached, so the next call reads it again; while it is busy,
+/// <see cref="Set"/> refuses (so other secrets are not overwritten) and <see cref="Remove"/> leaves the file alone.
+/// Exception messages never contain secret values.
 /// </para>
 /// </remarks>
 public sealed class FileSecretStore : ISecretStore
 {
-    /// <summary>Largest secret file that is read (64 KiB); anything bigger is treated as unreadable.</summary>
-    public const int MaxFileBytes = 64 * 1024;
+    /// <summary>
+    /// Largest secret file that is written or read (512 KiB); anything bigger is treated as unreadable. It covers the
+    /// worst case <see cref="MaxEntries"/> × (<see cref="MaxNameChars"/> + <see cref="MaxSecretChars"/>) at 3 UTF-8 bytes
+    /// per character (about 393 KB) plus the protector's overhead, and <see cref="Set"/> refuses anything that would not
+    /// fit, so whatever is accepted can always be read back.
+    /// </summary>
+    public const int MaxFileBytes = 512 * 1024;
 
     /// <summary>Longest secret value accepted, in UTF-16 code units.</summary>
     public const int MaxSecretChars = 8 * 1024;
@@ -39,7 +47,21 @@ public sealed class FileSecretStore : ISecretStore
     public const int MaxEntries = 16;
 
     private const byte FormatVersion = 1;
+    private const string TempSuffix = ".tmp";
     private static readonly byte[] Magic = "SFSE"u8.ToArray();
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    private enum ReadOutcome
+    {
+        /// <summary>The file was read, or there is no file.</summary>
+        Loaded,
+
+        /// <summary>The file exists but can never be opened (corrupt, oversized, sealed for another user).</summary>
+        Unreadable,
+
+        /// <summary>The file could not be read right now (locked, access briefly denied); try again later.</summary>
+        Busy,
+    }
 
     private readonly string _filePath;
     private readonly ISecretProtector _protector;
@@ -59,7 +81,8 @@ public sealed class FileSecretStore : ISecretStore
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         lock (_gate)
         {
-            return LoadedLocked().TryGetValue(name, out secret);
+            secret = null;
+            return TryLoadLocked() is { } current && current.TryGetValue(name, out secret);
         }
     }
 
@@ -68,7 +91,7 @@ public sealed class FileSecretStore : ISecretStore
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         lock (_gate)
         {
-            return LoadedLocked().ContainsKey(name);
+            return TryLoadLocked() is { } current && current.ContainsKey(name);
         }
     }
 
@@ -88,7 +111,9 @@ public sealed class FileSecretStore : ISecretStore
 
         lock (_gate)
         {
-            Dictionary<string, Secret> current = LoadedLocked();
+            // Writing over a file that could not be read now would drop the secrets inside it.
+            Dictionary<string, Secret> current = TryLoadLocked()
+                ?? throw new IOException("The secret file is in use; try again.");
             if (!current.ContainsKey(name) && current.Count >= MaxEntries)
             {
                 throw new InvalidOperationException($"The secret store holds at most {MaxEntries} entries.");
@@ -105,7 +130,12 @@ public sealed class FileSecretStore : ISecretStore
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         lock (_gate)
         {
-            Dictionary<string, Secret> current = LoadedLocked();
+            if (TryLoadLocked() is not { } current)
+            {
+                // Busy right now: never delete a file whose contents were not seen.
+                return false;
+            }
+
             if (!current.ContainsKey(name))
             {
                 // Nothing readable is left: also clear an unreadable leftover so "remove" always ends with no file.
@@ -136,33 +166,60 @@ public sealed class FileSecretStore : ISecretStore
     /// <summary>Never shows the path (it contains the user name) or any secret.</summary>
     public override string ToString() => nameof(FileSecretStore);
 
-    private Dictionary<string, Secret> LoadedLocked() => _secrets ??= ReadFileLocked();
-
-    private Dictionary<string, Secret> ReadFileLocked()
+    /// <summary>The cached secrets, reading the file on first use; <see langword="null"/> while the file is busy.</summary>
+    private Dictionary<string, Secret>? TryLoadLocked()
     {
+        if (_secrets is not null)
+        {
+            return _secrets;
+        }
+
+        ReadOutcome outcome = ReadFileLocked(out Dictionary<string, Secret> read);
+        if (outcome == ReadOutcome.Busy)
+        {
+            return null;
+        }
+
+        _secrets = read;
+        return read;
+    }
+
+    private ReadOutcome ReadFileLocked(out Dictionary<string, Secret> secrets)
+    {
+        secrets = new Dictionary<string, Secret>(StringComparer.Ordinal);
+        byte[]? raw = null;
         byte[]? opened = null;
         try
         {
-            var info = new FileInfo(_filePath);
-            if (!info.Exists || info.Length > MaxFileBytes || info.Length <= Magic.Length + 1)
+            raw = ReadBounded();
+            if (raw is null)
             {
-                return new Dictionary<string, Secret>(StringComparer.Ordinal);
+                return ReadOutcome.Loaded;
             }
 
-            byte[] raw = File.ReadAllBytes(_filePath);
             if (raw.Length > MaxFileBytes
+                || raw.Length <= Magic.Length + 1
                 || !raw.AsSpan(0, Magic.Length).SequenceEqual(Magic)
                 || raw[Magic.Length] != FormatVersion)
             {
-                return new Dictionary<string, Secret>(StringComparer.Ordinal);
+                return ReadOutcome.Unreadable;
             }
 
             opened = _protector.Unprotect(raw[(Magic.Length + 1)..]);
-            return Parse(opened);
+            secrets = Parse(opened);
+            return ReadOutcome.Loaded;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidDataException)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            return new Dictionary<string, Secret>(StringComparer.Ordinal);
+            return ReadOutcome.Loaded;
+        }
+        catch (Exception ex) when (ex is CryptographicException or InvalidDataException)
+        {
+            return ReadOutcome.Unreadable;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ReadOutcome.Busy;
         }
         finally
         {
@@ -171,6 +228,41 @@ public sealed class FileSecretStore : ISecretStore
                 CryptographicOperations.ZeroMemory(opened);
             }
         }
+    }
+
+    /// <summary>
+    /// Reads at most <see cref="MaxFileBytes"/> + 1 bytes from one open handle (no size-then-read race), so an oversized
+    /// file never costs more than that. Returns <see langword="null"/> when there is no file.
+    /// </summary>
+    private byte[]? ReadBounded()
+    {
+        if (!File.Exists(_filePath))
+        {
+            return null;
+        }
+
+        using var stream = new FileStream(_filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan);
+        long hint = stream.Length;
+        if (hint > MaxFileBytes)
+        {
+            throw new InvalidDataException("Secret file is too large.");
+        }
+
+        byte[] buffer = new byte[(int)hint + 1];
+        int total = 0;
+        int read;
+        while (total < buffer.Length && (read = stream.Read(buffer, total, buffer.Length - total)) > 0)
+        {
+            total += read;
+        }
+
+        if (total == buffer.Length)
+        {
+            // The file grew while it was being read: another writer is busy with it.
+            throw new IOException("The secret file changed while it was read.");
+        }
+
+        return buffer[..total];
     }
 
     private void WriteLocked(Dictionary<string, Secret> secrets)
@@ -186,16 +278,23 @@ public sealed class FileSecretStore : ISecretStore
             CryptographicOperations.ZeroMemory(plain);
         }
 
+        if (Magic.Length + 1L + sealedPayload.Length > MaxFileBytes)
+        {
+            // Checked before any file is touched: a file this large would read back as unreadable.
+            throw new InvalidOperationException($"The secret store is limited to {MaxFileBytes} bytes on disk.");
+        }
+
         string? directory = Path.GetDirectoryName(_filePath);
         if (!string.IsNullOrEmpty(directory))
         {
             Directory.CreateDirectory(directory);
         }
 
-        string temp = _filePath + ".tmp";
+        // A fresh name created with CreateNew: an existing file or link at that path is never opened or overwritten.
+        string temp = $"{_filePath}.{Guid.NewGuid():N}{TempSuffix}";
         try
         {
-            using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
             {
                 stream.Write(Magic);
                 stream.WriteByte(FormatVersion);
@@ -214,8 +313,29 @@ public sealed class FileSecretStore : ISecretStore
 
     private void DeleteFileLocked()
     {
-        File.Delete(_filePath);
-        TryDelete(_filePath + ".tmp");
+        // File.Delete is a no-op for a missing file but throws when the folder is missing (fresh profile).
+        if (File.Exists(_filePath))
+        {
+            File.Delete(_filePath);
+        }
+
+        // Best effort: temp files left behind by an interrupted write.
+        string? directory = Path.GetDirectoryName(_filePath);
+        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+        {
+            return;
+        }
+
+        try
+        {
+            foreach (string leftover in Directory.EnumerateFiles(directory, Path.GetFileName(_filePath) + ".*" + TempSuffix))
+            {
+                TryDelete(leftover);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     private static void TryDelete(string path)
@@ -280,7 +400,10 @@ public sealed class FileSecretStore : ISecretStore
                 throw new InvalidDataException("Secret file has an empty entry.");
             }
 
-            result[name] = new Secret(value);
+            if (!result.TryAdd(name, new Secret(value)))
+            {
+                throw new InvalidDataException("Secret file has a repeated entry.");
+            }
         }
 
         if (offset != payload.Length)
@@ -295,12 +418,26 @@ public sealed class FileSecretStore : ISecretStore
     {
         int length = ReadInt(payload, offset);
         offset += sizeof(int);
-        if (length < 0 || length > maxChars * 4 || length > payload.Length - offset)
+        if (length < 0 || length > maxChars * 3 || length > payload.Length - offset)
         {
             throw new InvalidDataException("Secret file has an invalid entry length.");
         }
 
-        string value = Encoding.UTF8.GetString(payload.Slice(offset, length));
+        string value;
+        try
+        {
+            value = StrictUtf8.GetString(payload.Slice(offset, length));
+        }
+        catch (DecoderFallbackException)
+        {
+            throw new InvalidDataException("Secret file has an entry that is not valid text.");
+        }
+
+        if (value.Length > maxChars)
+        {
+            throw new InvalidDataException("Secret file has an entry that is too long.");
+        }
+
         offset += length;
         return value;
     }
