@@ -171,4 +171,24 @@ public sealed class UiScreenshotAndProbeTests(UiSmokeWpfHost wpf)
         TestContext.Current.TestOutputHelper?.WriteLine(
             $"Manifest complete: {UiSmokeManifest.RequiredScreenshots.Count} screenshots + {UiSmokeManifest.AnimationFrameCount} animation frames verified.");
     }
+
+    [Fact]
+    public void History_screenshots_contain_zero_saturated_blue_second_accent_pixels()
+    {
+        Generator.EnsureAllScreenshotsGenerated();
+
+        // Self-check the probe: WPF-UI's default CheckBox blue must be caught; SubFloat's amber accents must not.
+        Assert.True(UiSmokeManifest.IsSaturatedBlue(0x00, 0x91, 0xF8));
+        Assert.False(UiSmokeManifest.IsSaturatedBlue(0xF2, 0xB8, 0x4B));
+        Assert.False(UiSmokeManifest.IsSaturatedBlue(0x8A, 0x5A, 0x00));
+
+        foreach (string fileName in UiSmokeManifest.HistoryAccentProbeScreenshots)
+        {
+            string fullPath = Path.Combine(UiSmokePaths.ScreenshotsDir, fileName);
+            byte[] bgra = UiSmokeWpfHost.LoadPngAsBgra(fullPath, out int width, out int height);
+            int bluePixels = UiSmokeManifest.CountSaturatedBluePixels(bgra, width, height);
+            TestContext.Current.TestOutputHelper?.WriteLine($"Accent hue probe [{fileName}]: saturated blue pixels={bluePixels}");
+            Assert.True(bluePixels == 0, $"{fileName} contains {bluePixels} saturated blue pixels (second accent hue, SPEC §5.4 gate 1).");
+        }
+    }
 }

@@ -243,6 +243,97 @@
     </Setter>
   </Style>
 
+  <!--
+    Token-only CheckBox (SPEC §5.4 gate 1): replaces WPF-UI's default blue check with the single amber accent.
+    Unchecked box = surface + input hairline; checked/indeterminate = accent fill + accent-foreground glyph.
+    The implicit style below applies it to every CheckBox in the app (Dark, Light and High-Contrast via DynamicResource).
+  -->
+  <Style x:Key="SubFloat.CheckBox" TargetType="CheckBox">
+    <Setter Property="FontFamily" Value="{StaticResource Font.Chrome}" />
+    <Setter Property="FontSize" Value="{StaticResource Type.Size.Sm}" />
+    <Setter Property="Foreground" Value="{DynamicResource Brush.Foreground}" />
+    <Setter Property="Background" Value="{DynamicResource Brush.Surface}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Input}" />
+    <Setter Property="BorderThickness" Value="{StaticResource Border.Thickness.Hairline}" />
+    <Setter Property="MinHeight" Value="{StaticResource Layout.MinHitTarget}" />
+    <Setter Property="HorizontalContentAlignment" Value="Left" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusVisual.Accent}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="CheckBox">
+          <Grid x:Name="RootGrid"
+                Background="{DynamicResource Brush.Transparent}"
+                SnapsToDevicePixels="True">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Border x:Name="CheckBoxBox"
+                    Grid.Column="0"
+                    Width="{StaticResource Layout.IconSize.Md}"
+                    Height="{StaticResource Layout.IconSize.Md}"
+                    Margin="{StaticResource Margin.Right.8}"
+                    VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="{StaticResource Radius.Chip}"
+                    SnapsToDevicePixels="True">
+              <Grid>
+                <Path x:Name="CheckGlyph"
+                      Data="M3,8.5 L6.5,12 L13,4.5"
+                      Margin="{StaticResource Padding.4}"
+                      Stretch="Uniform"
+                      Stroke="{DynamicResource Brush.AccentForeground}"
+                      StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                      StrokeStartLineCap="Round"
+                      StrokeEndLineCap="Round"
+                      StrokeLineJoin="Round"
+                      Visibility="Collapsed" />
+                <Path x:Name="IndeterminateGlyph"
+                      Data="M4,8 L12,8"
+                      Margin="{StaticResource Padding.4}"
+                      Stretch="Uniform"
+                      VerticalAlignment="Center"
+                      Stroke="{DynamicResource Brush.AccentForeground}"
+                      StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                      StrokeStartLineCap="Round"
+                      StrokeEndLineCap="Round"
+                      Visibility="Collapsed" />
+              </Grid>
+            </Border>
+            <ContentPresenter Grid.Column="1"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                              RecognizesAccessKey="True" />
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="CheckBoxBox" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+            </Trigger>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="CheckBoxBox" Property="Background" Value="{DynamicResource Brush.Accent}" />
+              <Setter TargetName="CheckBoxBox" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+              <Setter TargetName="CheckGlyph" Property="Visibility" Value="Visible" />
+            </Trigger>
+            <Trigger Property="IsChecked" Value="{x:Null}">
+              <Setter TargetName="CheckBoxBox" Property="Background" Value="{DynamicResource Brush.Accent}" />
+              <Setter TargetName="CheckBoxBox" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+              <Setter TargetName="IndeterminateGlyph" Property="Visibility" Value="Visible" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="RootGrid" Property="Opacity" Value="0.45" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <Style TargetType="CheckBox" BasedOn="{StaticResource SubFloat.CheckBox}" />
+
   <!-- Standard 40 px settings/history row and 240 px nav rail item. -->
   <Style x:Key="SubFloat.ListBoxItem.Row" TargetType="ListBoxItem">
     <Setter Property="FontFamily" Value="{StaticResource Font.Chrome}" />

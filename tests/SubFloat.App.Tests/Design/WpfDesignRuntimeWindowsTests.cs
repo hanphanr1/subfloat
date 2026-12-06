@@ -119,6 +119,7 @@ public sealed class WpfDesignRuntimeWindowsTests
                 ("SubFloat.ListBoxItem.Row", new ListBoxItem { Content = "Hàng cài đặt" }),
                 ("SubFloat.ListBoxItem.Nav", new ListBoxItem { Content = "Lịch sử" }),
                 ("SubFloat.Separator", new Separator()),
+                ("SubFloat.CheckBox", new CheckBox { Content = "Lưu lịch sử", IsChecked = true }),
                 ("Text.Base", new TextBlock { Text = "Base" }),
                 ("Text.Caption", new TextBlock { Text = "Caption" }),
                 ("Text.CaptionMuted", new TextBlock { Text = "Muted" }),
@@ -148,6 +149,18 @@ public sealed class WpfDesignRuntimeWindowsTests
                 Assert.False(double.IsNaN(element.DesiredSize.Width));
                 Assert.False(double.IsNaN(element.DesiredSize.Height));
             }
+
+            // SPEC §5.4 gate 1: an unstyled CheckBox picks up the implicit token style (amber accent, never WPF-UI blue).
+            var implicitCheckBox = new CheckBox { Content = "Lưu lịch sử", IsChecked = true };
+            panel.Children.Add(implicitCheckBox);
+            Assert.True(implicitCheckBox.ApplyTemplate(), "Implicit CheckBox style failed ApplyTemplate().");
+            implicitCheckBox.Measure(available);
+            Border checkBoxBox = Assert.IsType<Border>(implicitCheckBox.Template.FindName("CheckBoxBox", implicitCheckBox));
+            Color accent = Assert.IsType<SolidColorBrush>(root[DesignTokenKeys.Brushes.Accent]).Color;
+            Assert.Equal(accent, Assert.IsType<SolidColorBrush>(checkBoxBox.Background).Color);
+            Assert.Equal(accent, Assert.IsType<SolidColorBrush>(checkBoxBox.BorderBrush).Color);
+            Assert.True(implicitCheckBox.MinHeight >= 24.0);
+            Assert.Same(root["FocusVisual.Accent"], implicitCheckBox.FocusVisualStyle);
 
             // Verify FocusVisual.Accent renders an outer 2 px ring outside primary button bounds (MAJOR-2).
             Style focusStyle = Assert.IsType<Style>(root["FocusVisual.Accent"]);

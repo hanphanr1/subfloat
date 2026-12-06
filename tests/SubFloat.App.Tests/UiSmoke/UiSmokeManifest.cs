@@ -190,6 +190,62 @@ public static class UiSmokeManifest
         return false;
     }
 
+    /// <summary>Screenshots that contain the History page (and therefore its CheckBox) for the single-accent hue probe.</summary>
+    public static readonly IReadOnlyList<string> HistoryAccentProbeScreenshots =
+    [
+        "page-history-dark-100.png",
+        "page-history-light-100.png",
+        "history-master-detail.png",
+        "history-empty.png",
+        "history-off.png",
+        "history-load-error.png",
+        "history-loading.png",
+    ];
+
+    /// <summary>
+    /// Counts opaque, strongly saturated blue pixels (HSV hue 190°–250°, saturation ≥ 0.6, value ≥ 0.4), e.g. the
+    /// WPF-UI default accent <c>#0091F8</c> (hue ≈ 205°). SubFloat's amber accent, neutrals and their anti-aliased
+    /// blends can never land in this band, so any hit is a second accent hue (SPEC §5.4 gate 1).
+    /// </summary>
+    public static int CountSaturatedBluePixels(ReadOnlySpan<byte> bgraPixels, int width, int height)
+    {
+        int count = 0;
+        int pixels = Math.Min(width * height, bgraPixels.Length / 4);
+        for (int p = 0; p < pixels; p++)
+        {
+            int offset = p * 4;
+            if (bgraPixels[offset + 3] >= 250
+                && IsSaturatedBlue(bgraPixels[offset + 2], bgraPixels[offset + 1], bgraPixels[offset]))
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    public static bool IsSaturatedBlue(byte red, byte green, byte blue)
+    {
+        int max = Math.Max(red, Math.Max(green, blue));
+        int min = Math.Min(red, Math.Min(green, blue));
+        int delta = max - min;
+
+        // Value < 0.4 or saturation < 0.6: too dark or too grey to read as an accent hue.
+        if (max * 10 < 255 * 4 || delta * 10 < max * 6)
+        {
+            return false;
+        }
+
+        // Hues 190°–250° need blue as the strict maximum (blue == green == max is cyan at 180°).
+        if (blue != max || green == max)
+        {
+            return false;
+        }
+
+        double hue = 240.0 + (60.0 * (red - green) / delta);
+        return hue is >= 190.0 and <= 250.0;
+    }
+
     /// <summary>
     /// Probes WCAG 2.1 contrast of rendered caption text pixels against the plate background inside
     /// <paramref name="plateRect"/> of a BGRA32 image (SPEC §5.4 gate 8).
