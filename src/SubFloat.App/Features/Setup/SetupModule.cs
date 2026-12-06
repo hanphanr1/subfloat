@@ -1,0 +1,65 @@
+using System.Windows;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using SubFloat.App.Features.Controller;
+using SubFloat.App.Features.ModelManager;
+using SubFloat.App.Features.Shell;
+using SubFloat.App.Features.Tray;
+using SubFloat.App.Hosting;
+using SubFloat.Core.Catalog;
+using SubFloat.Core.Localization;
+
+namespace SubFloat.App.Features.Setup;
+
+/// <summary>
+/// Registers the lazy Setup window coordinator and hosted service.
+/// Registration only: zero WPF windows are instantiated until Setup is opened on first run or from the tray/Models page.
+/// </summary>
+internal sealed class SetupModule : IFeatureModule
+{
+    public void ConfigureServices(IServiceCollection services, AppLaunchContext context)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(context);
+
+        services.TryAddSingleton<IModelTransferService>(sp => new RuntimeModelTransferService(
+            sp.GetRequiredService<ModelStore>(),
+            sp.GetRequiredService<IModelInventory>()));
+        services.TryAddSingleton<IModelLinkOpener, ShellModelLinkOpener>();
+
+        services.AddSingleton(sp =>
+        {
+            SetupCoordinator? coordinator = null;
+            coordinator = new SetupCoordinator(
+                sp.GetRequiredService<IUiDispatcher>(),
+                () =>
+                {
+                    AppController appController = sp.GetRequiredService<AppController>();
+                    IMainWindowService? mainWindow = sp.GetService<IMainWindowService>();
+                    var viewModel = new SetupViewModel(
+                        sp.GetRequiredService<ModelCatalog>(),
+                        sp.GetRequiredService<IModelTransferService>(),
+                        sp.GetRequiredService<IShellController>(),
+                        sp.GetRequiredService<Localizer>(),
+                        sp.GetRequiredService<IModelLinkOpener>(),
+                        sp.GetRequiredService<IUiDispatcher>(),
+                        sp.GetRequiredService<TimeProvider>(),
+                        requestClose: () => coordinator?.Close(),
+                        openMainWindow: mainWindow is not null ? () => mainWindow.Show("overview") : null,
+                        handoffBackgroundDownload: () => _ = appController.DownloadModelsAsync());
+                    return new WpfSetupWindowHost(new SetupWindow(viewModel));
+                });
+            return coordinator;
+        });
+
+        services.AddSingleton<ISetupWindowService>(sp => sp.GetRequiredService<SetupCoordinator>());
+        services.AddSingleton<IHostedService>(sp => new SetupHostedService(
+            sp.GetRequiredService<IShellController>(),
+            sp.GetRequiredService<ITrayNavigationService>(),
+            sp.GetRequiredService<SetupCoordinator>(),
+            context,
+            isInteractive: static () => Application.Current is not null,
+            sp.GetService<IAppShutdownHook>()));
+    }
+}

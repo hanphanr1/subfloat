@@ -1,0 +1,606 @@
+using System.Globalization;
+using System.IO;
+using SubFloat.App.Features.Controller;
+using SubFloat.App.Features.ModelManager;
+using SubFloat.App.Features.Setup;
+using SubFloat.App.Features.Tray;
+using SubFloat.App.Hosting;
+using SubFloat.App.Tests.ModelManager;
+using SubFloat.Core.Captions.Presentation;
+using SubFloat.Core.Catalog;
+using SubFloat.Core.Localization;
+using SubFloat.Core.Settings;
+using Xunit;
+
+namespace SubFloat.App.Tests.Setup;
+
+public sealed class SetupViewModelTests
+{
+    private static readonly string SampleCatalogJson = """
+        {
+          "entries": [
+            {
+              "id": "whisper-tiny",
+              "role": "Asr",
+              "fileName": "ggml-tiny.bin",
+              "downloadUrl": "https://example.test/ggml-tiny.bin",
+              "bytes": 77691713,
+              "sha256": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+              "licence": "MIT",
+              "licenceUrl": "https://spdx.org/licenses/MIT.html",
+              "attribution": "Whisper tiny",
+              "isDefault": false
+            },
+            {
+              "id": "whisper-small-q5_1",
+              "role": "Asr",
+              "fileName": "ggml-small-q5_1.bin",
+              "downloadUrl": "https://example.test/ggml-small-q5_1.bin",
+              "bytes": 190085487,
+              "sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+              "licence": "MIT",
+              "licenceUrl": "https://spdx.org/licenses/MIT.html",
+              "attribution": "Whisper small q5",
+              "isDefault": true
+            },
+            {
+              "id": "opus-mt-en-vi",
+              "role": "Translation",
+              "publicationState": "Published",
+              "files": [
+                {
+                  "name": "model.bin",
+                  "downloadUrl": "https://example.test/en-vi-model.bin",
+                  "bytes": 76183416,
+                  "sha256": "1d18bc1c4fa11ac7535cf62e9e4cf2fc437666368e9c2e15263fee0dea101b26"
+                }
+              ],
+              "licence": "Apache-2.0",
+              "licenceUrl": "https://spdx.org/licenses/Apache-2.0.html",
+              "attribution": "OPUS-MT en-vi",
+              "isDefault": true
+            },
+            {
+              "id": "opus-mt-ja-en",
+              "role": "Translation",
+              "publicationState": "Unpublished",
+              "files": [],
+              "upstreamSource": "Helsinki-NLP/opus-mt-ja-en@0770961a39ba6bd66305b149c3f4110bcafca2e6",
+              "conversionNote": "Pending hosting.",
+              "licence": "Apache-2.0",
+              "licenceUrl": "https://spdx.org/licenses/Apache-2.0.html",
+              "attribution": "OPUS-MT ja-en",
+              "isDefault": false
+            }
+          ]
+        }
+        """;
+
+    [Fact]
+    public async Task First_screen_provides_one_click_language_switch_and_zero_config_defaults()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        var localizer = new Localizer();
+
+        using var vm = new SetupViewModel(
+            catalog,
+            transfer,
+            controller,
+            localizer,
+            new FakeModelLinkOpener(),
+            new InlineUiDispatcher(),
+            new ManualTimeProvider());
+
+        Assert.Equal(SetupStep.Language, vm.CurrentStep);
+        Assert.True(vm.IsVietnameseUi);
+        Assert.False(vm.IsEnglishUi);
+        Assert.Equal("auto", vm.SelectedSourceLanguage);
+        Assert.Equal("vi", vm.SelectedTargetLanguage);
+        Assert.Equal("whisper-small-q5_1", vm.SelectedSpeechModelId);
+        Assert.Empty(transfer.DownloadCalls);
+
+        // One-click switch to English on screen 1.
+        await vm.SelectUiLanguageAsync("en");
+
+        Assert.True(vm.IsEnglishUi);
+        Assert.False(vm.IsVietnameseUi);
+        Assert.Equal("en", localizer.CurrentCulture.TwoLetterISOLanguageName);
+        Assert.Equal("en", controller.CurrentSettings.Ui.Language);
+        Assert.Equal("Choose your languages", vm.LanguageHeading);
+
+        // One-click switch back to Vietnamese.
+        await vm.SelectUiLanguageAsync("vi");
+
+        Assert.True(vm.IsVietnameseUi);
+        Assert.Equal("vi", localizer.CurrentCulture.TwoLetterISOLanguageName);
+        Assert.Equal("vi", controller.CurrentSettings.Ui.Language);
+        Assert.Equal("Chọn ngôn ngữ của bạn", vm.LanguageHeading);
+    }
+
+    [Fact]
+    public async Task Nothing_downloads_before_user_accepts_licences_and_confirms()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService { SharedEventLog = controller.EventLog };
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+        var time = new ManualTimeProvider();
+
+        using var vm = new SetupViewModel(
+            catalog,
+            transfer,
+            controller,
+            localizer,
+            new FakeModelLinkOpener(),
+            new InlineUiDispatcher(),
+            time);
+
+        vm.ContinueFromLanguage();
+
+        Assert.Equal(SetupStep.Models, vm.CurrentStep);
+        Assert.False(vm.LicencesAccepted);
+        Assert.False(vm.CanConfirmDownload);
+        Assert.Equal("266.3 MB", vm.TotalDownloadSizeText);
+        Assert.Empty(transfer.DownloadCalls);
+
+        // Calling confirm without licence acceptance must NOT download anything.
+        await vm.ConfirmAndStartDownloadAsync();
+        Assert.Equal(SetupStep.Models, vm.CurrentStep);
+        Assert.Empty(transfer.DownloadCalls);
+        Assert.Empty(controller.CurrentSettings.LicenceAcceptances);
+
+        // Accept licences and confirm.
+        vm.LicencesAccepted = true;
+        Assert.True(vm.CanConfirmDownload);
+
+        await vm.ConfirmAndStartDownloadAsync();
+
+        Assert.Equal(["whisper-small-q5_1", "opus-mt-en-vi"], transfer.DownloadCalls);
+        Assert.Equal(2, controller.CurrentSettings.LicenceAcceptances.Count);
+
+        int settingsIdx = controller.EventLog.FindIndex(e => e.StartsWith("settings:update:", StringComparison.Ordinal));
+        int firstDownloadIdx = controller.EventLog.FindIndex(e => e == "download:whisper-small-q5_1");
+        Assert.True(settingsIdx >= 0 && firstDownloadIdx > settingsIdx, "Licence acceptance must be stored before download starts.");
+    }
+
+    [Fact]
+    public async Task Captions_start_when_speech_model_is_ready_while_translation_keeps_downloading_ac17()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService { SharedEventLog = controller.EventLog };
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+        var time = new ManualTimeProvider();
+
+        var translationStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseTranslation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        transfer.OnDownload("opus-mt-en-vi", async (entry, progress, ct) =>
+        {
+            long total = entry.TotalBytes;
+            progress.Report(new ModelDownloadProgress(entry.Id, ModelDownloadPhase.Starting, 0, total, 0, null));
+            time.Advance(TimeSpan.FromMilliseconds(150));
+            progress.Report(new ModelDownloadProgress(entry.Id, ModelDownloadPhase.Downloading, total / 2, total, 8_000_000, TimeSpan.FromSeconds(4)));
+            translationStarted.TrySetResult();
+            await releaseTranslation.Task.WaitAsync(ct);
+            progress.Report(new ModelDownloadProgress(entry.Id, ModelDownloadPhase.Verifying, total, total, 0, TimeSpan.Zero));
+            progress.Report(new ModelDownloadProgress(entry.Id, ModelDownloadPhase.Completed, total, total, 8_000_000, TimeSpan.Zero));
+            transfer.SetState(entry.Id, ModelInstallState.Verified);
+        });
+
+        using var vm = new SetupViewModel(
+            catalog,
+            transfer,
+            controller,
+            localizer,
+            new FakeModelLinkOpener(),
+            new InlineUiDispatcher(),
+            time);
+
+        vm.ContinueFromLanguage();
+        vm.LicencesAccepted = true;
+
+        Task downloadFlow = vm.ConfirmAndStartDownloadAsync();
+        await translationStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        // Speech model finished -> controller already started captions while translation is still downloading!
+        Assert.True(vm.IsSpeechReady);
+        Assert.True(vm.CaptionsStarted);
+        Assert.Equal(1, controller.StartCallCount);
+        Assert.Equal(SetupDownloadState.SpeechReadyTranslationDownloading, vm.DownloadState);
+        Assert.True(vm.IsBackgroundTranslationDownloading);
+        Assert.True(vm.CanContinueToListeningTest);
+
+        // Verify ordering: speech download -> controller start -> translation download.
+        int speechIdx = controller.EventLog.IndexOf("download:whisper-small-q5_1");
+        int startIdx = controller.EventLog.IndexOf("controller:start");
+        int transIdx = controller.EventLog.IndexOf("download:opus-mt-en-vi");
+        Assert.True(speechIdx < startIdx && startIdx < transIdx, "Speech model must start captions before translation finishes.");
+
+        // User can move to Listening Test while translation continues in background.
+        vm.ContinueToListeningTest();
+        Assert.Equal(SetupStep.ListeningTest, vm.CurrentStep);
+        Assert.True(vm.IsBackgroundTranslationDownloading);
+
+        // Complete translation download.
+        releaseTranslation.TrySetResult();
+        await downloadFlow.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.Equal(SetupDownloadState.Completed, vm.DownloadState);
+        Assert.False(vm.IsBackgroundTranslationDownloading);
+    }
+
+    [Fact]
+    public async Task Pause_resume_hash_failure_and_disk_full_each_expose_copy_and_action()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+        var time = new ManualTimeProvider();
+
+        var pausedReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdDownload = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int speechAttempt = 0;
+
+        transfer.OnDownload("whisper-small-q5_1", async (entry, progress, ct) =>
+        {
+            speechAttempt++;
+            long total = entry.TotalBytes;
+            if (speechAttempt == 1)
+            {
+                time.Advance(TimeSpan.FromMilliseconds(150));
+                progress.Report(new ModelDownloadProgress(entry.Id, ModelDownloadPhase.Downloading, 40_000_000, total, 5_000_000, TimeSpan.FromSeconds(30)));
+                pausedReady.TrySetResult();
+                try
+                {
+                    await holdDownload.Task.WaitAsync(ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    transfer.SetState(entry.Id, ModelInstallState.Partial, partialBytes: 40_000_000);
+                    throw;
+                }
+            }
+            else if (speechAttempt == 2)
+            {
+                throw new ModelDownloadException(ModelDownloadErrorKind.HashMismatch, entry.Id, "Bad SHA-256.");
+            }
+            else if (speechAttempt == 3)
+            {
+                throw new ModelDownloadException(
+                    ModelDownloadErrorKind.DiskFull,
+                    entry.Id,
+                    "Disk full.",
+                    requiredBytes: 206_000_000,
+                    availableBytes: 50_000_000);
+            }
+            else
+            {
+                progress.Report(new ModelDownloadProgress(entry.Id, ModelDownloadPhase.Verifying, total, total, 0, TimeSpan.Zero));
+                progress.Report(new ModelDownloadProgress(entry.Id, ModelDownloadPhase.Completed, total, total, 10_000_000, TimeSpan.Zero));
+                transfer.SetState(entry.Id, ModelInstallState.Verified);
+            }
+        });
+
+        using var vm = new SetupViewModel(
+            catalog,
+            transfer,
+            controller,
+            localizer,
+            new FakeModelLinkOpener(),
+            new InlineUiDispatcher(),
+            time);
+
+        vm.IncludeTranslation = false;
+        vm.ContinueFromLanguage();
+        vm.LicencesAccepted = true;
+
+        // 1. Pause state
+        Task first = vm.ConfirmAndStartDownloadAsync();
+        await pausedReady.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.True(vm.CanPauseDownload);
+
+        vm.PauseDownload();
+        await first.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.Equal(SetupDownloadState.Paused, vm.DownloadState);
+        Assert.True(vm.CanResumeOrRetryDownload);
+        Assert.NotEmpty(vm.DownloadStatusLabel);
+        Assert.NotEmpty(vm.DownloadDetailText);
+        Assert.NotEmpty(vm.ResumeOrRetryLabel);
+
+        // 2. Resume -> Hash failure -> Retry state
+        await vm.ResumeOrRetryDownloadAsync();
+        Assert.Equal(SetupDownloadState.Failed, vm.DownloadState);
+        Assert.Equal(ModelDownloadErrorKind.HashMismatch, vm.LastDownloadErrorKind);
+        Assert.True(vm.CanResumeOrRetryDownload);
+        Assert.False(vm.ShowChooseSmallerModelAction);
+        Assert.Contains("verification", vm.DownloadDetailText, StringComparison.OrdinalIgnoreCase);
+
+        // 3. Retry -> Disk full -> Retry + Choose smaller model
+        await vm.ResumeOrRetryDownloadAsync();
+        Assert.Equal(SetupDownloadState.Failed, vm.DownloadState);
+        Assert.Equal(ModelDownloadErrorKind.DiskFull, vm.LastDownloadErrorKind);
+        Assert.True(vm.CanResumeOrRetryDownload);
+        Assert.True(vm.ShowChooseSmallerModelAction);
+        Assert.Contains("206.0 MB", vm.DownloadDetailText, StringComparison.Ordinal);
+
+        // 4. Retry -> Completes and triggers controller start without restart
+        await vm.ResumeOrRetryDownloadAsync();
+        Assert.Equal(SetupDownloadState.Completed, vm.DownloadState);
+        Assert.True(vm.IsSpeechReady);
+        Assert.Equal(1, controller.StartCallCount);
+    }
+
+    [Fact]
+    public async Task Unpublished_translation_pack_is_skipped_with_clear_copy_without_crashing()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+
+        using var vm = new SetupViewModel(
+            catalog,
+            transfer,
+            controller,
+            localizer,
+            new FakeModelLinkOpener(),
+            new InlineUiDispatcher(),
+            new ManualTimeProvider());
+
+        vm.SelectedSourceLanguage = "ja";
+        vm.SelectedTargetLanguage = "vi";
+        vm.ContinueFromLanguage();
+
+        // ja -> vi requires opus-mt-ja-en (Unpublished in sample) + opus-mt-en-vi (Published).
+        Assert.True(vm.HasUnpublishedTranslationPacks);
+        Assert.NotEmpty(vm.TranslationPlanNote);
+
+        vm.LicencesAccepted = true;
+        await vm.ConfirmAndStartDownloadAsync();
+
+        // Must never attempt to download the unpublished pack.
+        Assert.DoesNotContain("opus-mt-ja-en", transfer.DownloadCalls);
+        Assert.Contains("whisper-small-q5_1", transfer.DownloadCalls);
+        Assert.Contains("opus-mt-en-vi", transfer.DownloadCalls);
+        Assert.Equal(SetupDownloadState.Completed, vm.DownloadState);
+    }
+
+    [Fact]
+    public async Task Listening_test_and_done_step_trigger_controller_start_and_display_live_captions()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        transfer.SetState("whisper-small-q5_1", ModelInstallState.Verified);
+        transfer.SetState("opus-mt-en-vi", ModelInstallState.Verified);
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+
+        bool closed = false;
+        using var vm = new SetupViewModel(
+            catalog,
+            transfer,
+            controller,
+            localizer,
+            new FakeModelLinkOpener(),
+            new InlineUiDispatcher(),
+            new ManualTimeProvider(),
+            requestClose: () => closed = true);
+
+        vm.ContinueFromLanguage();
+        Assert.False(vm.NeedsDownload);
+        Assert.True(vm.CanConfirmDownload);
+
+        // Already installed -> skips download, starts controller immediately, lands on ListeningTest.
+        await vm.ConfirmAndStartDownloadAsync();
+        Assert.Equal(SetupStep.ListeningTest, vm.CurrentStep);
+        Assert.Equal(1, controller.StartCallCount);
+        Assert.Empty(transfer.DownloadCalls);
+
+        // Feed a live presenter snapshot and verify listening test updates without polling.
+        var presenterTime = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(new CaptionPresenterOptions(), presenterTime);
+        controller.SetPresenter(presenter);
+        presenter.UpdatePartial(new CaptionPartialUpdate(1, "Hello world", "live", "en"));
+        presenter.UpdateTranslation(new CaptionTranslationUpdate(1, "Xin chào thế giới", IsFinal: true));
+
+        Assert.True(vm.HasLivePreviewText);
+        Assert.Contains("Hello world", vm.PreviewSourceLine, StringComparison.Ordinal);
+        Assert.Contains("Xin chào thế giới", vm.PreviewTranslationLine, StringComparison.Ordinal);
+
+        await vm.ContinueToDoneAsync();
+        Assert.Equal(SetupStep.Done, vm.CurrentStep);
+
+        vm.FinishSetup();
+        Assert.True(closed);
+    }
+
+    [Fact]
+    public async Task Setup_coordinator_is_lazy_and_hosted_service_wires_tray_and_first_run_cleanly()
+    {
+        int hostCreations = 0;
+        int vmDisposals = 0;
+        FakeSetupWindowHost? currentHost = null;
+
+        using var coordinator = new SetupCoordinator(
+            new InlineUiDispatcher(),
+            () =>
+            {
+                hostCreations++;
+                currentHost = new FakeSetupWindowHost(() => vmDisposals++);
+                return currentHost;
+            });
+
+        // Lazy: zero window created on construction.
+        Assert.Equal(0, hostCreations);
+        Assert.False(coordinator.IsOpen);
+
+        var trayNav = new TrayNavigationService();
+        var controllerReady = new FakeShellController(initialStatus: AppStatus.Off);
+        var contextNormal = new AppLaunchContext(
+            CommandLineOptions.Default,
+            AppPaths.Resolve(Path.GetTempPath(), dataDirOverride: Path.GetTempPath()),
+            "0.1.0");
+
+        using var hostedWhenReady = new SetupHostedService(
+            controllerReady,
+            trayNav,
+            coordinator,
+            contextNormal,
+            isInteractive: () => true);
+
+        await hostedWhenReady.StartAsync(TestContext.Current.CancellationToken);
+
+        // Models already installed -> Setup window is NOT created on startup!
+        Assert.Equal(0, hostCreations);
+        Assert.True(trayNav.CanNavigate(TrayNavigationTarget.Setup));
+
+        // Clicking Tray Setup opens Setup lazily.
+        Assert.True(trayNav.RequestNavigation(TrayNavigationTarget.Setup));
+        Assert.Equal(1, hostCreations);
+        Assert.True(coordinator.IsOpen);
+
+        // Closing Setup disposes its resources and clears reference.
+        currentHost!.SimulateUserClose();
+        Assert.False(coordinator.IsOpen);
+        Assert.Equal(1, vmDisposals);
+
+        // Stopping unregisters the tray handler cleanly.
+        await hostedWhenReady.StopAsync(TestContext.Current.CancellationToken);
+        Assert.False(trayNav.CanNavigate(TrayNavigationTarget.Setup));
+
+        // First run with SetupRequired auto-opens Setup once using a fresh coordinator.
+        int firstRunHostCreations = 0;
+        FakeSetupWindowHost? firstRunHost = null;
+        using var firstRunCoordinator = new SetupCoordinator(
+            new InlineUiDispatcher(),
+            () =>
+            {
+                firstRunHostCreations++;
+                firstRunHost = new FakeSetupWindowHost(() => { });
+                return firstRunHost;
+            });
+
+        var controllerFirstRun = new FakeShellController(initialStatus: AppStatus.SetupRequired);
+        using var hostedFirstRun = new SetupHostedService(
+            controllerFirstRun,
+            trayNav,
+            firstRunCoordinator,
+            contextNormal,
+            isInteractive: () => true);
+
+        await hostedFirstRun.StartAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(1, firstRunHostCreations);
+        Assert.True(firstRunCoordinator.IsOpen);
+
+        await hostedFirstRun.StopAsync(TestContext.Current.CancellationToken);
+        Assert.False(trayNav.CanNavigate(TrayNavigationTarget.Setup));
+        Assert.False(firstRunCoordinator.IsOpen);
+    }
+
+    [Fact]
+    public async Task Closing_setup_while_background_translation_downloads_hands_off_to_controller()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+        var time = new ManualTimeProvider();
+
+        var translationStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdTranslation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        transfer.OnDownload("opus-mt-en-vi", async (entry, progress, ct) =>
+        {
+            progress.Report(new ModelDownloadProgress(entry.Id, ModelDownloadPhase.Downloading, 10_000_000, entry.TotalBytes, 5_000_000, TimeSpan.FromSeconds(10)));
+            translationStarted.TrySetResult();
+            await holdTranslation.Task.WaitAsync(ct);
+        });
+
+        bool handedOff = false;
+        var vm = new SetupViewModel(
+            catalog,
+            transfer,
+            controller,
+            localizer,
+            new FakeModelLinkOpener(),
+            new InlineUiDispatcher(),
+            time,
+            handoffBackgroundDownload: () => handedOff = true);
+
+        vm.ContinueFromLanguage();
+        vm.LicencesAccepted = true;
+
+        Task flow = vm.ConfirmAndStartDownloadAsync();
+        await translationStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        // User finishes/closes setup after speech is ready while translation is still downloading.
+        vm.Dispose();
+        await flow.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.True(handedOff);
+    }
+
+    [Fact]
+    public void Setup_sizes_update_in_vi_and_en_and_ignore_stale_culture_versions()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+
+        using var vm = new SetupViewModel(
+            catalog,
+            transfer,
+            controller,
+            localizer,
+            new FakeModelLinkOpener(),
+            new InlineUiDispatcher(),
+            new ManualTimeProvider());
+
+        vm.ContinueFromLanguage();
+        Assert.Equal("266.3 MB", vm.TotalDownloadSizeText);
+
+        localizer.SetCulture("vi");
+        Assert.Equal("266,3 MB", vm.TotalDownloadSizeText);
+        long latest = vm.AppliedCultureVersion;
+
+        vm.ApplyCultureChanged(new CultureChangedEventArgs(CultureInfo.GetCultureInfo("en"), latest - 1));
+        Assert.Equal(latest, vm.AppliedCultureVersion);
+        Assert.Equal("266,3 MB", vm.TotalDownloadSizeText);
+    }
+
+    private sealed class FakeSetupWindowHost(Action onDisposed) : ISetupWindowHost
+    {
+        public bool IsVisible { get; private set; }
+
+        public event EventHandler? Closed;
+
+        public void Show() => IsVisible = true;
+
+        public void Activate() => IsVisible = true;
+
+        public void Close()
+        {
+            if (IsVisible)
+            {
+                IsVisible = false;
+                onDisposed();
+                Closed?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
+        public void SimulateUserClose() => Close();
+    }
+}
