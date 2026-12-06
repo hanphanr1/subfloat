@@ -253,7 +253,8 @@
                     Style="{StaticResource SubFloat.Button.Primary}"
                     Command="{Binding OpenDeviceFixCommand}"
                     Margin="{StaticResource Margin.Right.8}" />
-            <Button Content="{Binding RefreshDevicesLabel}"
+            <Button x:Name="NoDeviceRefreshButton"
+                    Content="{Binding RefreshDevicesLabel}"
                     Style="{StaticResource SubFloat.Button.Secondary}"
                     Command="{Binding RefreshDevicesCommand}" />
           </WrapPanel>
@@ -266,10 +267,13 @@
               Visibility="{Binding IsSystemSectionVisible, Converter={StaticResource BoolToVisibility}}">
         <StackPanel>
           <DockPanel Margin="{StaticResource Margin.Bottom.12}">
-            <Button DockPanel.Dock="Right"
+            <!-- Hidden while the no-device banner shows its own refresh action (one button per intent, SPEC §5.4 gate 6). -->
+            <Button x:Name="SystemCardRefreshButton"
+                    DockPanel.Dock="Right"
                     Content="{Binding RefreshDevicesLabel}"
                     Style="{StaticResource SubFloat.Button.Secondary}"
-                    Command="{Binding RefreshDevicesCommand}" />
+                    Command="{Binding RefreshDevicesCommand}"
+                    Visibility="{Binding HasNoDevice, Converter={StaticResource InverseBoolToVisibility}}" />
             <TextBlock Text="{Binding DeviceSectionHeading}"
                        Style="{StaticResource Text.CaptionMuted}"
                        VerticalAlignment="Center" />
@@ -295,10 +299,13 @@
               Visibility="{Binding IsMicrophoneSectionVisible, Converter={StaticResource BoolToVisibility}}">
         <StackPanel>
           <DockPanel Margin="{StaticResource Margin.Bottom.12}">
-            <Button DockPanel.Dock="Right"
+            <!-- Hidden while the no-device banner shows its own refresh action (one button per intent, SPEC §5.4 gate 6). -->
+            <Button x:Name="MicrophoneCardRefreshButton"
+                    DockPanel.Dock="Right"
                     Content="{Binding RefreshDevicesLabel}"
                     Style="{StaticResource SubFloat.Button.Secondary}"
-                    Command="{Binding RefreshDevicesCommand}" />
+                    Command="{Binding RefreshDevicesCommand}"
+                    Visibility="{Binding HasNoDevice, Converter={StaticResource InverseBoolToVisibility}}" />
             <TextBlock Text="{Binding DeviceSectionHeading}"
                        Style="{StaticResource Text.CaptionMuted}"
                        VerticalAlignment="Center" />

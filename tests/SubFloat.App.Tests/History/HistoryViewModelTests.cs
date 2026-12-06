@@ -1,5 +1,7 @@
 using System.IO;
+using System.Xml.Linq;
 using SubFloat.App.Features.History;
+using SubFloat.App.Tests.Design;
 using SubFloat.App.Tests.Infrastructure;
 using SubFloat.App.Tests.Shell;
 using SubFloat.Core.History;
@@ -483,6 +485,42 @@ public sealed class HistoryViewModelTests : IDisposable
         Assert.True(vm.IsFeedbackError);
         Assert.Contains("2", vm.FeedbackText, StringComparison.Ordinal);
         Assert.Contains("1", vm.FeedbackText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sessions_load_error_shows_exactly_one_visible_refresh_button()
+    {
+        // SPEC §5.4 gate 6: during the load error the error card's primary action is the only refresh control.
+        XDocument view = XamlVisibilityGuards.Load("Features", "History", "HistoryView.xaml");
+        IReadOnlyList<XElement> refreshButtons = XamlVisibilityGuards.ButtonsBoundTo(view, "RefreshSessionsCommand");
+        Assert.Equal(2, refreshButtons.Count);
+
+        var clock = new FakeTimerTimeProvider();
+        var store = new HistoryStore(_temp.Combine("history-refresh"), clock);
+        SeedSession(store, clock, "Session", "en", "vi", (TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), "Line", "Dòng"));
+        var spy = new SpyHistoryRepository(new HistoryStoreRepository(store))
+        {
+            ListSessionsException = new IOException("Folder unavailable"),
+        };
+
+        using HistoryViewModel vm = CreateViewModel(spy, clock: clock);
+        await vm.LoadAsync();
+
+        IReadOnlyList<string> VisibleNow() => XamlVisibilityGuards.VisibleNames(
+            refreshButtons,
+            new Dictionary<string, bool>(StringComparer.Ordinal)
+            {
+                [nameof(HistoryViewModel.IsSessionsLoadErrorState)] = vm.IsSessionsLoadErrorState,
+            });
+
+        Assert.True(vm.IsSessionsLoadErrorState);
+        Assert.Equal("SessionsLoadErrorRefreshButton", Assert.Single(VisibleNow()));
+
+        spy.ListSessionsException = null;
+        await vm.RefreshSessionsCommand.ExecuteAsync(null);
+
+        Assert.False(vm.IsSessionsLoadErrorState);
+        Assert.Equal("HeaderRefreshButton", Assert.Single(VisibleNow()));
     }
 
     [Fact]

@@ -157,16 +157,16 @@
     <value>Hãy kiểm tra thiết bị phát âm thanh hoặc quyền micrô trong phần Âm thanh và Quyền riêng tư của Windows.</value>
   </data>
   <data name="Overview_FixUnavailable_Translation" xml:space="preserve">
-    <value>Trang cài đặt dịch chưa có trong bản dựng này; phụ đề vẫn tiếp tục hoạt động với ngôn ngữ gốc.</value>
+    <value>Mở mục Dịch ở thanh điều hướng bên trái để khắc phục; phụ đề vẫn tiếp tục hiển thị bằng ngôn ngữ gốc.</value>
   </data>
   <data name="Overview_FixUnavailable_Models" xml:space="preserve">
-    <value>Trang cài đặt và tải mô hình chưa có trong bản dựng này.</value>
+    <value>Mở mục Mô hình ở thanh điều hướng bên trái để tải, sửa hoặc đổi mô hình nhận dạng giọng nói.</value>
   </data>
   <data name="Overview_FixUnavailable_History" xml:space="preserve">
-    <value>Trang cài đặt lịch sử chưa có trong bản dựng này; phụ đề vẫn tiếp tục hoạt động bình thường.</value>
+    <value>Mở mục Lịch sử ở thanh điều hướng bên trái để thay đổi cài đặt lịch sử; phụ đề vẫn hoạt động bình thường.</value>
   </data>
   <data name="Overview_FixUnavailable_Default" xml:space="preserve">
-    <value>Trang cài đặt này chưa có trong bản dựng này.</value>
+    <value>Mở trang tương ứng ở thanh điều hướng bên trái để khắc phục.</value>
   </data>
   <data name="Mode_Dual" xml:space="preserve">
     <value>Song ngữ (gốc + dịch)</value>

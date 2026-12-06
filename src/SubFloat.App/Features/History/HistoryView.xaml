@@ -177,10 +177,13 @@
                       AutomationProperties.Name="{Binding Copy.RetentionLabel}" />
           </StackPanel>
 
-          <Button Content="{Binding Copy.ActionRefresh}"
+          <!-- Hidden during the sessions load error: the error card owns the single refresh action (SPEC §5.4 gate 6). -->
+          <Button x:Name="HeaderRefreshButton"
+                  Content="{Binding Copy.ActionRefresh}"
                   Style="{StaticResource SubFloat.Button.Ghost}"
                   Command="{Binding RefreshSessionsCommand}"
-                  Margin="{StaticResource Margin.Right.8}" />
+                  Margin="{StaticResource Margin.Right.8}"
+                  Visibility="{Binding IsSessionsLoadErrorState, Converter={StaticResource InverseBoolToVisibility}}" />
 
           <Button x:Name="DeleteAllButton"
                   Content="{Binding Copy.ActionDeleteAll}"

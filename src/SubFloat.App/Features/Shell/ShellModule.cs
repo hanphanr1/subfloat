@@ -26,13 +26,17 @@ internal sealed class ShellModule : IFeatureModule
         services.AddSingleton<ShellNavigationRouter>();
         services.AddSingleton<IShellNavigator>(sp => sp.GetRequiredService<ShellNavigationRouter>());
 
+        // The view model attaches itself to the router on construction, so fix actions are navigable as soon as the
+        // shell is resolved (before or without MainWindowCoordinator). The coordinator re-attaches itself on top when
+        // created and both detach on dispose (ShellNavigationRouter.Detach only clears the matching target).
         services.AddSingleton(sp => new ShellViewModel(
             sp.GetRequiredService<NavPageCatalog>(),
             sp.GetRequiredService<Localizer>(),
             sp.GetRequiredService<IShellController>(),
             sp.GetRequiredService<IThemeApplier>(),
             sp.GetRequiredService<IUiDispatcher>(),
-            WpfContentDisposer.DisposeContent));
+            WpfContentDisposer.DisposeContent,
+            sp.GetRequiredService<ShellNavigationRouter>()));
 
         services.AddSingleton(sp => new MainWindowCoordinator(
             sp.GetRequiredService<ShellViewModel>(),

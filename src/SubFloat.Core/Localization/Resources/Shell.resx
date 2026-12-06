@@ -157,16 +157,16 @@
     <value>Check your playback device or microphone permissions in Windows Sound and Privacy settings.</value>
   </data>
   <data name="Overview_FixUnavailable_Translation" xml:space="preserve">
-    <value>Translation settings are not available in this build yet; captions continue working in the original language.</value>
+    <value>Open Translation in the left navigation to fix this; captions keep working in the original language.</value>
   </data>
   <data name="Overview_FixUnavailable_Models" xml:space="preserve">
-    <value>Model setup and downloads are not available in this build yet.</value>
+    <value>Open Models in the left navigation to download, repair or change the speech model.</value>
   </data>
   <data name="Overview_FixUnavailable_History" xml:space="preserve">
-    <value>History settings are not available in this build yet; captions continue working normally.</value>
+    <value>Open History in the left navigation to change history settings; captions keep working normally.</value>
   </data>
   <data name="Overview_FixUnavailable_Default" xml:space="preserve">
-    <value>This settings page is not available in this build yet.</value>
+    <value>Open the matching page in the left navigation to fix this.</value>
   </data>
   <data name="Mode_Dual" xml:space="preserve">
     <value>Dual (source + translation)</value>

@@ -607,4 +607,55 @@ public sealed class AudioSettingsViewModelTests
 
         public AppIssueCode Classify(Exception failure) => AppIssueCode.AudioDeviceLost;
     }
+
+    [Fact]
+    public async Task Exactly_one_refresh_devices_button_is_visible_with_and_without_devices()
+    {
+        // SPEC §5.4 gate 6: one visible control per intent. The no-device banner owns the refresh action while it
+        // shows; otherwise the active device card header does.
+        XDocument view = XamlVisibilityGuards.Load("Features", "AudioSettings", "AudioSettingsView.xaml");
+        IReadOnlyList<XElement> refreshButtons = XamlVisibilityGuards.ButtonsBoundTo(view, "RefreshDevicesCommand");
+        Assert.Equal(3, refreshButtons.Count);
+
+        var (vm, _, devices, _, _, _, _, _, _) = CreateFixture();
+        using (vm)
+        {
+            CancellationToken ct = TestContext.Current.CancellationToken;
+
+            void AssertSingleVisible(string scenario, string expectedName)
+            {
+                var state = new Dictionary<string, bool>(StringComparer.Ordinal)
+                {
+                    [nameof(AudioSettingsViewModel.HasNoDevice)] = vm.HasNoDevice,
+                    [nameof(AudioSettingsViewModel.IsSystemSectionVisible)] = vm.IsSystemSectionVisible,
+                    [nameof(AudioSettingsViewModel.IsMicrophoneSectionVisible)] = vm.IsMicrophoneSectionVisible,
+                };
+
+                IReadOnlyList<string> visible = XamlVisibilityGuards.VisibleNames(refreshButtons, state);
+                Assert.True(
+                    visible.Count == 1,
+                    $"{scenario}: expected exactly one visible refresh button, saw [{string.Join(", ", visible)}].");
+                Assert.Equal(expectedName, visible[0]);
+            }
+
+            vm.RefreshDevicesCommand.Execute(null);
+            Assert.False(vm.HasNoDevice);
+            AssertSingleVisible("System with a playback device", "SystemCardRefreshButton");
+
+            devices.RenderDevices = [];
+            vm.RefreshDevicesCommand.Execute(null);
+            Assert.True(vm.HasNoDevice);
+            AssertSingleVisible("System without a playback device", "NoDeviceRefreshButton");
+
+            devices.CaptureDevices = [];
+            await vm.SelectSourceCommand.ExecuteAsync(AudioSourceKind.Microphone).WaitAsync(Bound, ct);
+            Assert.True(vm.HasNoDevice);
+            AssertSingleVisible("Microphone without a capture device", "NoDeviceRefreshButton");
+
+            devices.CaptureDevices = [new AudioDeviceInfo("mic-desk", "Desk Microphone", AudioDeviceFlow.Capture, IsDefault: true)];
+            vm.RefreshDevicesCommand.Execute(null);
+            Assert.False(vm.HasNoDevice);
+            AssertSingleVisible("Microphone with a capture device", "MicrophoneCardRefreshButton");
+        }
+    }
 }
