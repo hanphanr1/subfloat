@@ -30,13 +30,7 @@ public static class ThemeManager
     {
         ArgumentNullException.ThrowIfNull(rootResources);
 
-        ApplicationTheme wpfUiTheme = theme switch
-        {
-            ResolvedTheme.Light => ApplicationTheme.Light,
-            ResolvedTheme.HighContrast => ApplicationTheme.HighContrast,
-            _ => ApplicationTheme.Dark,
-        };
-
+        Uri wpfUiThemeUri = new(ThemeResolver.GetWpfUiThemePackUriString(theme), UriKind.Absolute);
         Uri targetUri = GetPackUri(ThemeResolver.GetDictionaryPath(theme));
         int themesIndex = -1;
         int tokenIndex = -1;
@@ -44,7 +38,7 @@ public static class ThemeManager
         for (int i = 0; i < rootResources.MergedDictionaries.Count; i++)
         {
             ResourceDictionary dict = rootResources.MergedDictionaries[i];
-            if (dict is ThemesDictionary)
+            if (dict is ThemesDictionary || ThemeResolver.IsWpfUiThemeDictionaryPath(dict.Source?.OriginalString))
             {
                 themesIndex = i;
                 continue;
@@ -58,8 +52,9 @@ public static class ThemeManager
 
         if (themesIndex >= 0)
         {
-            // Replace by index instead of mutating .Theme in place so WPF-UI does not keep stale state.
-            rootResources.MergedDictionaries[themesIndex] = new ThemesDictionary { Theme = wpfUiTheme };
+            // Replace by index with the verified WPF-UI theme BAML URI (Dark/Light/HCBlack).
+            // Avoids ThemesDictionary.Theme = HighContrast which references a non-existent highcontrast.xaml in WPF-UI 4.3.0.
+            rootResources.MergedDictionaries[themesIndex] = new ResourceDictionary { Source = wpfUiThemeUri };
         }
 
         var replacement = new ResourceDictionary { Source = targetUri };

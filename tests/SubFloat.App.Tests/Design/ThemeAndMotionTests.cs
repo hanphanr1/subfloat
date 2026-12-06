@@ -1,3 +1,5 @@
+using System.IO;
+using System.Text;
 using SubFloat.App.Design;
 using SubFloat.App.Infrastructure.Motion;
 using SubFloat.Core.Settings;
@@ -8,6 +10,24 @@ namespace SubFloat.App.Tests.Design;
 /// <summary>Verifies theme resolution, WCAG contrast maths, and motion policy / reduced-motion rules.</summary>
 public sealed class ThemeAndMotionTests
 {
+    [Theory]
+    [InlineData(ResolvedTheme.Dark, "Dark")]
+    [InlineData(ResolvedTheme.Light, "Light")]
+    [InlineData(ResolvedTheme.HighContrast, "HCBlack")]
+    public void Wpf_ui_theme_uri_maps_to_a_real_baml_resource_inside_wpf_ui_assembly(ResolvedTheme theme, string expectedName)
+    {
+        Assert.Equal(expectedName, ThemeResolver.GetWpfUiThemeResourceName(theme));
+        string uri = ThemeResolver.GetWpfUiThemePackUriString(theme);
+        Assert.True(ThemeResolver.IsWpfUiThemeDictionaryPath(uri));
+
+        string wpfUiDll = LocateWpfUiDll();
+        byte[] dllBytes = File.ReadAllBytes(wpfUiDll);
+        string expectedBaml = $"resources/theme/{expectedName.ToLowerInvariant()}.baml";
+        Assert.True(
+            ContainsUtf16LeAscii(dllBytes, expectedBaml),
+            $"Expected WPF-UI BAML resource '{expectedBaml}' inside '{wpfUiDll}'.");
+    }
+
     [Theory]
     [InlineData(ThemePreference.Dark, false, false, ResolvedTheme.Dark)]
     [InlineData(ThemePreference.Dark, false, true, ResolvedTheme.Dark)]
@@ -93,5 +113,48 @@ public sealed class ThemeAndMotionTests
             AnimationsEnabled = enabled;
             Changed?.Invoke(this, EventArgs.Empty);
         }
+    }
+
+    private static string LocateWpfUiDll()
+    {
+        string repoRoot = DesignTestPaths.FindRepoRoot();
+        string[] candidates =
+        [
+            Path.Combine(AppContext.BaseDirectory, "Wpf.Ui.dll"),
+            Path.Combine(repoRoot, "src", "SubFloat.App", "bin", "Debug", "net10.0-windows", "Wpf.Ui.dll"),
+            Path.Combine(repoRoot, "src", "SubFloat.App", "bin", "Release", "net10.0-windows", "Wpf.Ui.dll"),
+        ];
+
+        foreach (string path in candidates)
+        {
+            if (File.Exists(path))
+            {
+                return path;
+            }
+        }
+
+        string? nugetRoot = Environment.GetEnvironmentVariable("NUGET_PACKAGES");
+        if (!string.IsNullOrWhiteSpace(nugetRoot))
+        {
+            string pkgDir = Path.Combine(nugetRoot, "wpf-ui");
+            if (Directory.Exists(pkgDir))
+            {
+                string? found = Directory.EnumerateFiles(pkgDir, "Wpf.Ui.dll", SearchOption.AllDirectories)
+                    .FirstOrDefault(p => p.Contains("net10.0-windows", StringComparison.OrdinalIgnoreCase))
+                    ?? Directory.EnumerateFiles(pkgDir, "Wpf.Ui.dll", SearchOption.AllDirectories).FirstOrDefault();
+                if (found is not null)
+                {
+                    return found;
+                }
+            }
+        }
+
+        throw new FileNotFoundException("Could not locate Wpf.Ui.dll to verify embedded theme BAML resources.");
+    }
+
+    private static bool ContainsUtf16LeAscii(byte[] haystack, string needle)
+    {
+        byte[] pattern = Encoding.Unicode.GetBytes(needle);
+        return haystack.AsSpan().IndexOf(pattern) >= 0;
     }
 }

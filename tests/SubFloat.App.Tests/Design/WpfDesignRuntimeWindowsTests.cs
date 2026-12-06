@@ -57,25 +57,26 @@ public sealed class WpfDesignRuntimeWindowsTests
             int countBefore = root.MergedDictionaries.Count;
             ThemeManager.ApplyTo(root, ResolvedTheme.Light);
             Assert.Equal(countBefore, root.MergedDictionaries.Count);
-            ThemesDictionary lightThemesDict = Assert.IsType<ThemesDictionary>(root.MergedDictionaries[0]);
+            ResourceDictionary lightThemesDict = root.MergedDictionaries[0];
             Assert.NotSame(initialThemesDict, lightThemesDict);
-            Assert.Contains("Light", lightThemesDict.Source?.OriginalString ?? "", StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(ThemeResolver.GetWpfUiThemePackUriString(ResolvedTheme.Light), lightThemesDict.Source?.OriginalString);
             Assert.Equal(Color.FromRgb(0xFA, 0xFA, 0xFA), Assert.IsType<Color>(root[DesignTokenKeys.Colors.Background]));
             Assert.Equal(Color.FromRgb(0x8A, 0x5A, 0x00), Assert.IsType<Color>(root[DesignTokenKeys.Colors.Accent]));
             Assert.Equal(Color.FromRgb(0xFA, 0xFA, 0xFA), Assert.IsType<SolidColorBrush>(surfaceConsumer.Background).Color);
 
             ThemeManager.ApplyTo(root, ResolvedTheme.HighContrast);
             Assert.Equal(countBefore, root.MergedDictionaries.Count);
-            ThemesDictionary hcThemesDict = Assert.IsType<ThemesDictionary>(root.MergedDictionaries[0]);
+            ResourceDictionary hcThemesDict = root.MergedDictionaries[0];
             Assert.NotSame(lightThemesDict, hcThemesDict);
-            Assert.Contains("HighContrast", hcThemesDict.Source?.OriginalString ?? "", StringComparison.OrdinalIgnoreCase);
-            Assert.IsType<SolidColorBrush>(root[DesignTokenKeys.Brushes.Background]);
+            Assert.Equal(ThemeResolver.GetWpfUiThemePackUriString(ResolvedTheme.HighContrast), hcThemesDict.Source?.OriginalString);
+            Assert.EndsWith(ThemeResolver.HighContrastDictionaryPath, root.MergedDictionaries[2].Source?.OriginalString ?? "", StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(SystemColors.WindowColor, Assert.IsType<SolidColorBrush>(surfaceConsumer.Background).Color);
 
             ThemeManager.ApplyTo(root, ResolvedTheme.Dark);
             Assert.Equal(countBefore, root.MergedDictionaries.Count);
-            ThemesDictionary darkThemesDict = Assert.IsType<ThemesDictionary>(root.MergedDictionaries[0]);
+            ResourceDictionary darkThemesDict = root.MergedDictionaries[0];
             Assert.NotSame(hcThemesDict, darkThemesDict);
-            Assert.Contains("Dark", darkThemesDict.Source?.OriginalString ?? "", StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(ThemeResolver.GetWpfUiThemePackUriString(ResolvedTheme.Dark), darkThemesDict.Source?.OriginalString);
             Assert.Equal(Color.FromRgb(0x12, 0x12, 0x14), Assert.IsType<Color>(root[DesignTokenKeys.Colors.Background]));
             Assert.Equal(Color.FromRgb(0x12, 0x12, 0x14), Assert.IsType<SolidColorBrush>(surfaceConsumer.Background).Color);
         });

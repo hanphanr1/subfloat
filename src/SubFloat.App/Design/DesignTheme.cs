@@ -20,6 +20,8 @@ public static class ThemeResolver
     public const string LightDictionaryPath = "Design/Tokens.Light.xaml";
     public const string HighContrastDictionaryPath = "Design/Tokens.HighContrast.xaml";
 
+    public const string WpfUiThemePackPrefix = "pack://application:,,,/Wpf.Ui;component/Resources/Theme/";
+
     public static ResolvedTheme Resolve(ThemePreference preference, bool isSystemHighContrast, bool isSystemLight)
     {
         if (isSystemHighContrast)
@@ -41,6 +43,33 @@ public static class ThemeResolver
         ResolvedTheme.HighContrast => HighContrastDictionaryPath,
         _ => DarkDictionaryPath,
     };
+
+    /// <summary>
+    /// Returns the actual theme resource filename shipped in WPF-UI 4.x (<c>Dark</c>, <c>Light</c>, or <c>HCBlack</c>).
+    /// WPF-UI 4.3.0 ships <c>hc1/hc2/hcblack/hcwhite.baml</c> rather than <c>highcontrast.baml</c>, so setting
+    /// <c>ThemesDictionary.Theme = ApplicationTheme.HighContrast</c> throws <see cref="System.IO.IOException"/>.
+    /// SubFloat's <c>Design/Tokens.HighContrast.xaml</c> overrides all chrome brushes with dynamic <c>SystemColors</c>.
+    /// </summary>
+    public static string GetWpfUiThemeResourceName(ResolvedTheme theme) => theme switch
+    {
+        ResolvedTheme.Light => "Light",
+        ResolvedTheme.HighContrast => "HCBlack",
+        _ => "Dark",
+    };
+
+    public static string GetWpfUiThemePackUriString(ResolvedTheme theme) =>
+        $"{WpfUiThemePackPrefix}{GetWpfUiThemeResourceName(theme)}.xaml";
+
+    public static bool IsWpfUiThemeDictionaryPath(string? source)
+    {
+        if (string.IsNullOrWhiteSpace(source))
+        {
+            return false;
+        }
+
+        string normalized = source.Replace('\\', '/');
+        return normalized.Contains("Wpf.Ui;component/Resources/Theme/", StringComparison.OrdinalIgnoreCase);
+    }
 
     public static bool IsTokenDictionaryPath(string? source)
     {
