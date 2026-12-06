@@ -1,0 +1,696 @@
+<UserControl x:Class="SubFloat.App.Features.History.HistoryView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:SubFloat.App.Features.History"
+             xmlns:shell="clr-namespace:SubFloat.App.Features.Shell"
+             SnapsToDevicePixels="True"
+             UseLayoutRounding="True">
+  <UserControl.Resources>
+    <shell:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+    <shell:BoolToVisibilityConverter x:Key="InverseBoolToVisibility" Invert="True" />
+
+    <!-- Session list row: fixed 40 px height for smooth recycling virtualisation (SPEC §5.1). -->
+    <Style x:Key="History.SessionRow" TargetType="ListBoxItem" BasedOn="{StaticResource SubFloat.ListBoxItem.Row}">
+      <Setter Property="Height" Value="{StaticResource Layout.RowHeight}" />
+      <Setter Property="MinHeight" Value="{StaticResource Layout.RowHeight}" />
+    </Style>
+
+    <!-- Entry list row: 40 px baseline height, expands cleanly for wrapped bilingual captions. -->
+    <Style x:Key="History.EntryRow" TargetType="ListBoxItem" BasedOn="{StaticResource SubFloat.ListBoxItem.Row}">
+      <Setter Property="MinHeight" Value="{StaticResource Layout.RowHeight}" />
+      <Setter Property="VerticalContentAlignment" Value="Top" />
+      <Setter Property="Focusable" Value="True" />
+    </Style>
+
+    <!-- Accessible choice card for export format and content variants (never colour alone). -->
+    <Style x:Key="History.ChoiceCard" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Foreground}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Elevated}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+      <Setter Property="BorderThickness" Value="{StaticResource Border.Thickness.Hairline}" />
+      <Setter Property="Padding" Value="{StaticResource Padding.12}" />
+      <Setter Property="MinHeight" Value="{StaticResource Layout.RowHeight}" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusVisual.Accent}" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="CardBorder"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="{StaticResource Radius.Control}"
+                    Padding="{TemplateBinding Padding}"
+                    SnapsToDevicePixels="True">
+              <DockPanel>
+                <Path x:Name="CheckGlyph"
+                      DockPanel.Dock="Left"
+                      Data="M3,8.5 L6.5,12 L13,4.5"
+                      Stroke="{DynamicResource Brush.Accent}"
+                      StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                      StrokeStartLineCap="Round"
+                      StrokeEndLineCap="Round"
+                      StrokeLineJoin="Round"
+                      Width="{StaticResource Layout.IconSize.Sm}"
+                      Height="{StaticResource Layout.IconSize.Sm}"
+                      Stretch="Uniform"
+                      VerticalAlignment="Center"
+                      Margin="{StaticResource Margin.Right.12}"
+                      Opacity="0" />
+                <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True" />
+              </DockPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="CardBorder" Property="Background" Value="{DynamicResource Brush.Popover}" />
+                <Setter TargetName="CardBorder" Property="BorderBrush" Value="{DynamicResource Brush.Input}" />
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="CardBorder" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                <Setter TargetName="CheckGlyph" Property="Opacity" Value="1" />
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="CardBorder" Property="Opacity" Value="0.45" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- Disable page surface while any modal dialog is open so keyboard focus stays inside the dialog. -->
+    <Style x:Key="History.PageSurface" TargetType="Grid">
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsAnyModalOpen}" Value="True">
+          <Setter Property="IsEnabled" Value="False" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+
+    <!-- Feedback banner border shifts between neutral/success and destructive based on error state. -->
+    <Style x:Key="History.FeedbackBanner" TargetType="Border" BasedOn="{StaticResource SubFloat.Border.Elevated}">
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Success}" />
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsFeedbackError}" Value="True">
+          <Setter Property="BorderBrush" Value="{DynamicResource Brush.Destructive}" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+
+    <Style x:Key="History.FeedbackText" TargetType="TextBlock" BasedOn="{StaticResource Text.Body}">
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Foreground}" />
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsFeedbackError}" Value="True">
+          <Setter Property="Foreground" Value="{DynamicResource Brush.Destructive}" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+
+    <!-- Source text is muted when translation is present (dual hierarchy) and primary when source-only. -->
+    <Style x:Key="History.EntrySourceText" TargetType="TextBlock" BasedOn="{StaticResource Text.Body}">
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding HasTranslation}" Value="True">
+          <Setter Property="Foreground" Value="{DynamicResource Brush.MutedForeground}" />
+          <Setter Property="Margin" Value="{StaticResource Margin.Bottom.4}" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+  </UserControl.Resources>
+
+  <Grid>
+    <!-- Main History Surface -->
+    <Grid x:Name="PageRoot"
+          Style="{StaticResource History.PageSurface}"
+          Margin="{StaticResource Padding.24}">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="*" />
+      </Grid.RowDefinitions>
+
+      <!-- Header + History controls -->
+      <Grid Grid.Row="0" Margin="{StaticResource Margin.Bottom.24}">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+
+        <StackPanel Grid.Column="0" Margin="{StaticResource Margin.Right.12}">
+          <TextBlock Text="{Binding Copy.PageHeading}"
+                     Style="{StaticResource Text.Title}"
+                     Margin="{StaticResource Margin.Bottom.4}" />
+          <TextBlock Text="{Binding Copy.PageDescription}"
+                     Style="{StaticResource Text.Muted}"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+
+        <WrapPanel Grid.Column="1"
+                   Orientation="Horizontal"
+                   VerticalAlignment="Center">
+          <CheckBox Content="{Binding Copy.ToggleSaveHistory}"
+                    IsChecked="{Binding IsHistoryEnabled, Mode=TwoWay}"
+                    Foreground="{DynamicResource Brush.Foreground}"
+                    VerticalAlignment="Center"
+                    MinHeight="{StaticResource Space.32}"
+                    Margin="{StaticResource Margin.Right.12}"
+                    FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                    AutomationProperties.Name="{Binding Copy.ToggleSaveHistory}" />
+
+          <StackPanel Orientation="Horizontal"
+                      VerticalAlignment="Center"
+                      Margin="{StaticResource Margin.Right.12}">
+            <TextBlock Text="{Binding Copy.RetentionLabel}"
+                       Style="{StaticResource Text.CaptionMuted}"
+                       VerticalAlignment="Center"
+                       Margin="{StaticResource Margin.Right.8}" />
+            <ComboBox x:Name="RetentionSelector"
+                      ItemsSource="{Binding RetentionOptions}"
+                      SelectedValuePath="Days"
+                      SelectedValue="{Binding SelectedRetentionDays, Mode=TwoWay}"
+                      DisplayMemberPath="Label"
+                      MinHeight="{StaticResource Space.32}"
+                      FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                      AutomationProperties.Name="{Binding Copy.RetentionLabel}" />
+          </StackPanel>
+
+          <Button Content="{Binding Copy.ActionRefresh}"
+                  Style="{StaticResource SubFloat.Button.Ghost}"
+                  Command="{Binding RefreshSessionsCommand}"
+                  Margin="{StaticResource Margin.Right.8}" />
+
+          <Button x:Name="DeleteAllButton"
+                  Content="{Binding Copy.ActionDeleteAll}"
+                  Style="{StaticResource SubFloat.Button.Destructive}"
+                  Command="{Binding RequestDeleteAllCommand}" />
+        </WrapPanel>
+      </Grid>
+
+      <!-- History-off notice banner when older sessions are still present -->
+      <Border Grid.Row="1"
+              Style="{StaticResource SubFloat.Border.Elevated}"
+              BorderBrush="{DynamicResource Brush.Warning}"
+              Margin="{StaticResource Margin.Bottom.16}"
+              Visibility="{Binding IsHistoryOffBannerVisible, Converter={StaticResource BoolToVisibility}}"
+              AutomationProperties.LiveSetting="Polite">
+        <DockPanel>
+          <Button DockPanel.Dock="Right"
+                  Content="{Binding Copy.ActionEnableHistory}"
+                  Style="{StaticResource SubFloat.Button.Secondary}"
+                  Command="{Binding EnableHistoryCommand}"
+                  VerticalAlignment="Center"
+                  Margin="{StaticResource Margin.None}" />
+          <Path DockPanel.Dock="Left"
+                Data="{StaticResource Geometry.State.Warning}"
+                Stroke="{DynamicResource Brush.Warning}"
+                StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                Width="{StaticResource Layout.IconSize.Sm}"
+                Height="{StaticResource Layout.IconSize.Sm}"
+                Stretch="Uniform"
+                VerticalAlignment="Center"
+                Margin="{StaticResource Margin.Right.12}" />
+          <TextBlock Text="{Binding Copy.HistoryOffBanner}"
+                     Style="{StaticResource Text.Body}"
+                     TextWrapping="Wrap"
+                     VerticalAlignment="Center"
+                     Margin="{StaticResource Margin.Right.12}" />
+        </DockPanel>
+      </Border>
+
+      <!-- Operation feedback / error banner -->
+      <Border Grid.Row="2"
+              Style="{StaticResource History.FeedbackBanner}"
+              Margin="{StaticResource Margin.Bottom.16}"
+              Visibility="{Binding HasFeedback, Converter={StaticResource BoolToVisibility}}"
+              AutomationProperties.LiveSetting="Polite">
+        <DockPanel>
+          <Button DockPanel.Dock="Right"
+                  Content="{Binding Copy.ActionDismiss}"
+                  Style="{StaticResource SubFloat.Button.Ghost}"
+                  Command="{Binding DismissFeedbackCommand}"
+                  VerticalAlignment="Center" />
+          <TextBlock Text="{Binding FeedbackText}"
+                     Style="{StaticResource History.FeedbackText}"
+                     TextWrapping="Wrap"
+                     VerticalAlignment="Center"
+                     Margin="{StaticResource Margin.Right.12}" />
+        </DockPanel>
+      </Border>
+
+      <!-- Body: State 1 (History off + no sessions) -->
+      <Border Grid.Row="3"
+              Style="{StaticResource SubFloat.Border.Card}"
+              VerticalAlignment="Center"
+              HorizontalAlignment="Center"
+              MaxWidth="480"
+              Visibility="{Binding IsHistoryOffEmpty, Converter={StaticResource BoolToVisibility}}">
+        <StackPanel HorizontalAlignment="Center">
+          <Path Data="{StaticResource Geometry.State.Paused}"
+                Stroke="{DynamicResource Brush.MutedForeground}"
+                StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                Width="{StaticResource Layout.IconSize.Lg}"
+                Height="{StaticResource Layout.IconSize.Lg}"
+                Stretch="Uniform"
+                HorizontalAlignment="Center"
+                Margin="{StaticResource Margin.Bottom.12}" />
+          <TextBlock Text="{Binding Copy.HistoryOffTitle}"
+                     Style="{StaticResource Text.Subtitle}"
+                     HorizontalAlignment="Center"
+                     TextAlignment="Center"
+                     Margin="{StaticResource Margin.Bottom.8}" />
+          <TextBlock Text="{Binding Copy.HistoryOffDescription}"
+                     Style="{StaticResource Text.Muted}"
+                     TextWrapping="Wrap"
+                     TextAlignment="Center"
+                     Margin="{StaticResource Margin.Bottom.24}" />
+          <Button x:Name="EnableHistoryCtaButton"
+                  Content="{Binding Copy.ActionEnableHistory}"
+                  Style="{StaticResource SubFloat.Button.Primary}"
+                  Command="{Binding EnableHistoryCommand}"
+                  HorizontalAlignment="Center" />
+        </StackPanel>
+      </Border>
+
+      <!-- Body: State 2 (History on + no sessions yet, single primary action) -->
+      <Border Grid.Row="3"
+              Style="{StaticResource SubFloat.Border.Card}"
+              VerticalAlignment="Center"
+              HorizontalAlignment="Center"
+              MaxWidth="480"
+              Visibility="{Binding IsEmptyState, Converter={StaticResource BoolToVisibility}}">
+        <StackPanel HorizontalAlignment="Center">
+          <Path Data="{StaticResource Geometry.State.Idle}"
+                Stroke="{DynamicResource Brush.MutedForeground}"
+                StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                Width="{StaticResource Layout.IconSize.Lg}"
+                Height="{StaticResource Layout.IconSize.Lg}"
+                Stretch="Uniform"
+                HorizontalAlignment="Center"
+                Margin="{StaticResource Margin.Bottom.12}" />
+          <TextBlock Text="{Binding Copy.EmptyTitle}"
+                     Style="{StaticResource Text.Subtitle}"
+                     HorizontalAlignment="Center"
+                     TextAlignment="Center"
+                     Margin="{StaticResource Margin.Bottom.8}" />
+          <TextBlock Text="{Binding Copy.EmptyDescription}"
+                     Style="{StaticResource Text.Muted}"
+                     TextWrapping="Wrap"
+                     TextAlignment="Center"
+                     Margin="{StaticResource Margin.Bottom.24}" />
+          <Button x:Name="EmptyStateActionButton"
+                  Content="{Binding Copy.ActionOpenOverview}"
+                  Style="{StaticResource SubFloat.Button.Primary}"
+                  Command="{Binding OpenOverviewCommand}"
+                  HorizontalAlignment="Center" />
+        </StackPanel>
+      </Border>
+
+      <!-- Body: State 3 (Master-detail split with virtualised session and entry lists) -->
+      <Grid Grid.Row="3"
+            Visibility="{Binding HasSessions, Converter={StaticResource BoolToVisibility}}">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- Left pane: Virtualised session list (40 px rows) -->
+        <Border Grid.Column="0"
+                Style="{StaticResource SubFloat.Border.Card}"
+                Width="{StaticResource Layout.NavWidth}"
+                Padding="{StaticResource Padding.12}"
+                Margin="{StaticResource Margin.Right.12}">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <DockPanel Grid.Row="0" Margin="{StaticResource Margin.Bottom.12}">
+              <TextBlock DockPanel.Dock="Right"
+                         Text="{Binding SessionsCountText}"
+                         Style="{StaticResource Text.TabularMuted}"
+                         VerticalAlignment="Center" />
+              <TextBlock Text="{Binding Copy.SessionsHeading}"
+                         Style="{StaticResource Text.BodyStrong}"
+                         VerticalAlignment="Center" />
+            </DockPanel>
+
+            <ListBox x:Name="SessionList"
+                     Grid.Row="1"
+                     ItemsSource="{Binding Sessions}"
+                     SelectedItem="{Binding SelectedSession, Mode=TwoWay}"
+                     ItemContainerStyle="{StaticResource History.SessionRow}"
+                     Background="{DynamicResource Brush.Transparent}"
+                     BorderThickness="{StaticResource Border.Thickness.None}"
+                     VirtualizingPanel.IsVirtualizing="True"
+                     VirtualizingPanel.VirtualizationMode="Recycling"
+                     VirtualizingPanel.ScrollUnit="Item"
+                     ScrollViewer.CanContentScroll="True"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     AutomationProperties.Name="{Binding Copy.SessionsHeading}">
+              <ListBox.ItemTemplate>
+                <DataTemplate DataType="{x:Type local:HistorySessionItemViewModel}">
+                  <Grid ToolTip="{Binding ToolTipText}">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*" />
+                      <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0"
+                               Text="{Binding Title}"
+                               Foreground="{Binding RelativeSource={RelativeSource AncestorType=ListBoxItem}, Path=Foreground}"
+                               Style="{StaticResource Text.BodyStrong}"
+                               TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center"
+                               Margin="{StaticResource Margin.Right.8}" />
+                    <TextBlock Grid.Column="1"
+                               Text="{Binding ShortDateText}"
+                               Style="{StaticResource Text.TabularMuted}"
+                               VerticalAlignment="Center" />
+                  </Grid>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </Grid>
+        </Border>
+
+        <!-- Right pane: Selected session header, search bar, and virtualised entries -->
+        <Border Grid.Column="1"
+                Style="{StaticResource SubFloat.Border.Card}"
+                Padding="{StaticResource Padding.16}">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- Session detail header + primary Export action + Delete session -->
+            <Grid Grid.Row="0" Margin="{StaticResource Margin.Bottom.16}">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+
+              <StackPanel Grid.Column="0" Margin="{StaticResource Margin.Right.12}">
+                <TextBlock Text="{Binding SelectedSession.Title}"
+                           Style="{StaticResource Text.Subtitle}"
+                           TextTrimming="CharacterEllipsis"
+                           Margin="{StaticResource Margin.Bottom.4}" />
+                <WrapPanel Orientation="Horizontal">
+                  <TextBlock Text="{Binding SelectedSession.FullDateText}"
+                             Style="{StaticResource Text.TabularMuted}"
+                             VerticalAlignment="Center"
+                             Margin="{StaticResource Margin.Right.12}" />
+                  <Border Style="{StaticResource SubFloat.Border.Chip}"
+                          Margin="{StaticResource Margin.Right.12}"
+                          Visibility="{Binding SelectedSession.HasLanguagePair, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Text="{Binding SelectedSession.LanguagePairText}"
+                               Style="{StaticResource Text.Caption}" />
+                  </Border>
+                  <TextBlock Text="{Binding EntriesCountText}"
+                             Style="{StaticResource Text.TabularMuted}"
+                             VerticalAlignment="Center" />
+                </WrapPanel>
+              </StackPanel>
+
+              <StackPanel Grid.Column="1"
+                          Orientation="Horizontal"
+                          VerticalAlignment="Center">
+                <Button x:Name="ExportSessionButton"
+                        Content="{Binding Copy.ActionExport}"
+                        Style="{StaticResource SubFloat.Button.Primary}"
+                        Command="{Binding OpenExportDialogCommand}"
+                        Margin="{StaticResource Margin.Right.8}" />
+                <Button x:Name="DeleteSessionButton"
+                        Content="{Binding Copy.ActionDeleteSession}"
+                        Style="{StaticResource SubFloat.Button.Destructive}"
+                        Command="{Binding RequestDeleteSessionCommand}" />
+              </StackPanel>
+            </Grid>
+
+            <!-- Debounced search input -->
+            <Grid Grid.Row="1" Margin="{StaticResource Margin.Bottom.12}">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+
+              <Grid Grid.Column="0" Margin="{StaticResource Margin.Right.8}">
+                <TextBox x:Name="SearchBox"
+                         Style="{StaticResource SubFloat.TextBox}"
+                         Text="{Binding SearchQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                         AutomationProperties.Name="{Binding Copy.SearchLabel}"
+                         AutomationProperties.HelpText="{Binding Copy.SearchPlaceholder}" />
+                <TextBlock Text="{Binding Copy.SearchPlaceholder}"
+                           Style="{StaticResource Text.Muted}"
+                           Margin="{StaticResource Padding.Input}"
+                           VerticalAlignment="Center"
+                           IsHitTestVisible="False"
+                           Visibility="{Binding HasSearchQuery, Converter={StaticResource InverseBoolToVisibility}}" />
+              </Grid>
+
+              <Button Grid.Column="1"
+                      Content="{Binding Copy.ActionClearSearch}"
+                      Style="{StaticResource SubFloat.Button.Ghost}"
+                      Command="{Binding ClearSearchCommand}"
+                      Visibility="{Binding HasSearchQuery, Converter={StaticResource BoolToVisibility}}" />
+            </Grid>
+
+            <!-- Bounded-display truncation notice -->
+            <Border Grid.Row="2"
+                    Style="{StaticResource SubFloat.Border.Elevated}"
+                    Margin="{StaticResource Margin.Bottom.12}"
+                    Visibility="{Binding IsEntryListTruncated, Converter={StaticResource BoolToVisibility}}">
+              <TextBlock Text="{Binding EntryTruncationNotice}"
+                         Style="{StaticResource Text.CaptionMuted}"
+                         TextWrapping="Wrap" />
+            </Border>
+
+            <!-- Entries region: loading / empty / no matches / virtualised list -->
+            <Grid Grid.Row="3">
+              <TextBlock Text="{Binding Copy.EntriesLoading}"
+                         Style="{StaticResource Text.Muted}"
+                         HorizontalAlignment="Center"
+                         VerticalAlignment="Center"
+                         Visibility="{Binding IsLoadingEntries, Converter={StaticResource BoolToVisibility}}" />
+
+              <TextBlock Text="{Binding Copy.EntriesEmpty}"
+                         Style="{StaticResource Text.Muted}"
+                         TextWrapping="Wrap"
+                         HorizontalAlignment="Center"
+                         VerticalAlignment="Center"
+                         Visibility="{Binding ShowSessionEmpty, Converter={StaticResource BoolToVisibility}}" />
+
+              <StackPanel HorizontalAlignment="Center"
+                          VerticalAlignment="Center"
+                          Visibility="{Binding ShowNoSearchMatches, Converter={StaticResource BoolToVisibility}}">
+                <TextBlock Text="{Binding NoMatchesMessage}"
+                           Style="{StaticResource Text.Muted}"
+                           TextWrapping="Wrap"
+                           HorizontalAlignment="Center"
+                           Margin="{StaticResource Margin.Bottom.12}" />
+                <Button Content="{Binding Copy.ActionClearSearch}"
+                        Style="{StaticResource SubFloat.Button.Secondary}"
+                        Command="{Binding ClearSearchCommand}"
+                        HorizontalAlignment="Center" />
+              </StackPanel>
+
+              <ListBox x:Name="EntryList"
+                       ItemsSource="{Binding Entries}"
+                       ItemContainerStyle="{StaticResource History.EntryRow}"
+                       Background="{DynamicResource Brush.Transparent}"
+                       BorderThickness="{StaticResource Border.Thickness.None}"
+                       VirtualizingPanel.IsVirtualizing="True"
+                       VirtualizingPanel.VirtualizationMode="Recycling"
+                       VirtualizingPanel.ScrollUnit="Pixel"
+                       ScrollViewer.CanContentScroll="True"
+                       ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                       Visibility="{Binding HasEntries, Converter={StaticResource BoolToVisibility}}"
+                       AutomationProperties.Name="{Binding SelectedSession.Title}">
+                <ListBox.ItemTemplate>
+                  <DataTemplate DataType="{x:Type local:HistoryEntryItemViewModel}">
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="84" />
+                        <ColumnDefinition Width="*" />
+                      </Grid.ColumnDefinitions>
+
+                      <!-- Fixed-width tabular timestamp container prevents any horizontal shift while scrolling/filtering -->
+                      <TextBlock Grid.Column="0"
+                                 Text="{Binding TimestampText}"
+                                 Style="{StaticResource Text.TabularMuted}"
+                                 VerticalAlignment="Top"
+                                 Margin="{StaticResource Margin.Right.12}" />
+
+                      <StackPanel Grid.Column="1">
+                        <TextBlock Text="{Binding SourceText}"
+                                   Style="{StaticResource History.EntrySourceText}" />
+                        <TextBlock Text="{Binding TranslationText}"
+                                   Style="{StaticResource Text.Body}"
+                                   TextWrapping="Wrap"
+                                   Visibility="{Binding HasTranslation, Converter={StaticResource BoolToVisibility}}" />
+                      </StackPanel>
+                    </Grid>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </Grid>
+          </Grid>
+        </Border>
+      </Grid>
+    </Grid>
+
+    <!-- Export Modal Dialog (format x content variants, writes via Core HistoryExporter) -->
+    <Grid x:Name="ExportLayer"
+          Visibility="{Binding IsExportDialogOpen, Converter={StaticResource BoolToVisibility}}"
+          IsVisibleChanged="OnExportLayerVisibleChanged">
+      <Grid.InputBindings>
+        <KeyBinding Key="Escape" Command="{Binding CancelExportDialogCommand}" />
+      </Grid.InputBindings>
+      <Border Background="{DynamicResource Brush.Background}" Opacity="0.8" />
+      <Border Style="{StaticResource SubFloat.Border.Dialog}"
+              Width="520"
+              Margin="{StaticResource Padding.24}"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center"
+              AutomationProperties.Name="{Binding Copy.ExportTitle}"
+              KeyboardNavigation.TabNavigation="Cycle"
+              KeyboardNavigation.DirectionalNavigation="Cycle">
+        <StackPanel>
+          <TextBlock Text="{Binding Copy.ExportTitle}"
+                     Style="{StaticResource Text.Subtitle}"
+                     Margin="{StaticResource Margin.Bottom.4}" />
+          <TextBlock Text="{Binding Copy.ExportDescription}"
+                     Style="{StaticResource Text.Muted}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.16}" />
+
+          <!-- Format selection -->
+          <TextBlock Text="{Binding Copy.ExportFormatLabel}"
+                     Style="{StaticResource Text.BodyStrong}"
+                     Margin="{StaticResource Margin.Bottom.8}" />
+          <ItemsControl ItemsSource="{Binding ExportFormatOptions}"
+                        Focusable="False"
+                        Margin="{StaticResource Margin.Bottom.16}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="{x:Type local:HistoryExportFormatOption}">
+                <RadioButton GroupName="HistoryExportFormatGroup"
+                             Style="{StaticResource History.ChoiceCard}"
+                             Content="{Binding Label}"
+                             IsChecked="{Binding IsSelected, Mode=OneWay}"
+                             Command="{Binding DataContext.SelectExportFormatCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                             CommandParameter="{Binding Format}"
+                             Margin="{StaticResource Margin.Bottom.8}" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+
+          <!-- Content variant selection -->
+          <TextBlock Text="{Binding Copy.ExportContentLabel}"
+                     Style="{StaticResource Text.BodyStrong}"
+                     Margin="{StaticResource Margin.Bottom.8}" />
+          <ItemsControl ItemsSource="{Binding ExportContentOptions}"
+                        Focusable="False"
+                        Margin="{StaticResource Margin.Bottom.16}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="{x:Type local:HistoryExportContentOption}">
+                <RadioButton GroupName="HistoryExportContentGroup"
+                             Style="{StaticResource History.ChoiceCard}"
+                             Content="{Binding Label}"
+                             IsChecked="{Binding IsSelected, Mode=OneWay}"
+                             Command="{Binding DataContext.SelectExportContentCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                             CommandParameter="{Binding Content}"
+                             Margin="{StaticResource Margin.Bottom.8}" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+
+          <!-- Suggested file name preview -->
+          <TextBlock Text="{Binding Copy.ExportFileNameLabel}"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     Margin="{StaticResource Margin.Bottom.4}" />
+          <Border Style="{StaticResource SubFloat.Border.Elevated}"
+                  Padding="{StaticResource Padding.8}"
+                  Margin="{StaticResource Margin.Bottom.16}">
+            <TextBlock Text="{Binding SuggestedExportFileName}"
+                       Style="{StaticResource Text.TabularMuted}"
+                       TextTrimming="CharacterEllipsis" />
+          </Border>
+
+          <!-- Export error line -->
+          <TextBlock Text="{Binding ExportErrorText}"
+                     Style="{StaticResource Text.Caption}"
+                     Foreground="{DynamicResource Brush.Destructive}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.12}"
+                     AutomationProperties.LiveSetting="Assertive"
+                     Visibility="{Binding HasExportError, Converter={StaticResource BoolToVisibility}}" />
+
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="ExportCancelButton"
+                    Content="{Binding Copy.ExportCancel}"
+                    Style="{StaticResource SubFloat.Button.Secondary}"
+                    Command="{Binding CancelExportDialogCommand}"
+                    Margin="{StaticResource Margin.Right.8}" />
+            <Button x:Name="ExportConfirmButton"
+                    Content="{Binding Copy.ExportConfirm}"
+                    Style="{StaticResource SubFloat.Button.Primary}"
+                    Command="{Binding ConfirmExportCommand}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- Delete Confirmation Modal Dialog (Cancel focused by default, Esc cancels) -->
+    <Grid x:Name="ConfirmationLayer"
+          Visibility="{Binding IsConfirmationDialogOpen, Converter={StaticResource BoolToVisibility}}"
+          IsVisibleChanged="OnConfirmationLayerVisibleChanged">
+      <Grid.InputBindings>
+        <KeyBinding Key="Escape" Command="{Binding CancelConfirmationCommand}" />
+      </Grid.InputBindings>
+      <Border Background="{DynamicResource Brush.Background}" Opacity="0.8" />
+      <Border Style="{StaticResource SubFloat.Border.Dialog}"
+              MaxWidth="460"
+              Margin="{StaticResource Padding.24}"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center"
+              AutomationProperties.Name="{Binding ConfirmationTitle}"
+              KeyboardNavigation.TabNavigation="Cycle"
+              KeyboardNavigation.DirectionalNavigation="Cycle">
+        <StackPanel>
+          <Path Data="{StaticResource Geometry.State.Warning}"
+                Stroke="{DynamicResource Brush.Destructive}"
+                StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                Width="{StaticResource Layout.IconSize.Md}"
+                Height="{StaticResource Layout.IconSize.Md}"
+                Stretch="Uniform"
+                HorizontalAlignment="Left"
+                Margin="{StaticResource Margin.Bottom.12}" />
+          <TextBlock Text="{Binding ConfirmationTitle}"
+                     Style="{StaticResource Text.Subtitle}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.8}" />
+          <TextBlock Text="{Binding ConfirmationBody}"
+                     Style="{StaticResource Text.Body}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.24}" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="ConfirmCancelButton"
+                    Content="{Binding Copy.ConfirmCancel}"
+                    Style="{StaticResource SubFloat.Button.Secondary}"
+                    Command="{Binding CancelConfirmationCommand}"
+                    Margin="{StaticResource Margin.Right.8}" />
+            <Button x:Name="ConfirmDeleteButton"
+                    Content="{Binding ConfirmationConfirmLabel}"
+                    Style="{StaticResource SubFloat.Button.Destructive}"
+                    Command="{Binding ConfirmDeleteCommand}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Grid>
+  </Grid>
+</UserControl>
