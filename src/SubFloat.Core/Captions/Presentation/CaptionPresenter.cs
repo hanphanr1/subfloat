@@ -11,6 +11,16 @@ namespace SubFloat.Core.Captions.Presentation;
 /// </summary>
 /// <remarks>
 /// <para>
+/// Late translations (SPEC §4.3 "a translation that arrives after its line scrolled away goes to history only"): in
+/// Source and Dual mode "its line" is the on-screen source line, so a translation is shown only while its source segment
+/// is visible. Translation mode never shows the source track, so its scroll and expiry cannot decide what the user
+/// sees: there a translation is shown when it arrives within <see cref="CaptionPresenterOptions.MaxExpiryDuration"/> of
+/// its segment's last source update, even if the hidden source line already scrolled away or expired. Older or
+/// out-of-order translations still go to history only.
+/// </para>
+/// </remarks>
+/// <remarks>
+/// <para>
 /// Memory bounds: tracks at most 32 recent segments in a fixed ring and delegates layout to two bounded
 /// <see cref="CaptionLineLayouter"/> instances (2 visible lines, at most <c>max(8, ceil(512 / cellsPerLine) + 2)</c>
 /// buffered lines per track; 15 lines at default width 42, hard cap 514 at width 1). Overflow above 512 cells drops
@@ -132,7 +142,7 @@ public sealed class CaptionPresenter : IDisposable
             ProcessDueDeadlinesLocked(now, out changedSnapshot);
 
             int index = FindSegmentIndexLocked(update.SegmentId);
-            if (index < 0 || !IsSegmentCurrentlyVisibleLocked(ref _segments[index]))
+            if (index < 0 || !IsTranslationStillShownLocked(ref _segments[index], now))
             {
                 disposition = CaptionTranslationDisposition.HistoryOnly;
             }
@@ -386,7 +396,7 @@ public sealed class CaptionPresenter : IDisposable
                 }
                 else
                 {
-                    UpsertSegmentLocked(segmentId, committedText, tailText, language, isFinal, sameLang, lastLineId);
+                    UpsertSegmentLocked(segmentId, committedText, tailText, language, isFinal, sameLang, lastLineId, now);
                     _silencePillActive = false;
                     _silencePillEndsAtUtc = null;
                     _isSameLanguageActive = sameLang;
@@ -474,7 +484,8 @@ public sealed class CaptionPresenter : IDisposable
 
         if (_expiresAtUtc.HasValue && now >= _expiresAtUtc.Value)
         {
-            ClearTracksLocked(CaptionTrackTransition.Expired, out changedSnapshot);
+            // Expiry keeps the bounded segment ring: in Translation mode a translation may still arrive for it.
+            ClearTracksLocked(CaptionTrackTransition.Expired, out changedSnapshot, keepSegments: true);
             return;
         }
 
@@ -604,14 +615,26 @@ public sealed class CaptionPresenter : IDisposable
         return CaptionTrackTransition.Cleared;
     }
 
-    private void ClearTracksLocked(CaptionTrackTransition transition, out CaptionPresentationSnapshot snapshot)
+    private void ClearTracksLocked(CaptionTrackTransition transition, out CaptionPresentationSnapshot snapshot, bool keepSegments = false)
     {
         _source.Reset(trimOversized: true);
         _translation.Reset(trimOversized: true);
         _expiresAtUtc = null;
         _isSameLanguageActive = false;
-        _segmentCount = 0;
-        _segmentHead = 0;
+        if (keepSegments)
+        {
+            for (int i = 0; i < _segmentCount; i++)
+            {
+                ref TrackedSegment seg = ref _segments[(_segmentHead + i) % MaxTrackedSegments];
+                seg.LastVisibleLineId = 0;
+                seg.TranslationLastLineId = 0;
+            }
+        }
+        else
+        {
+            _segmentCount = 0;
+            _segmentHead = 0;
+        }
 
         snapshot = PublishSnapshotLocked(transition, transition, 0, 0);
     }
@@ -767,12 +790,14 @@ public sealed class CaptionPresenter : IDisposable
         string? language,
         bool isFinal,
         bool isSameLanguageSkip,
-        long lastVisibleLineId)
+        long lastVisibleLineId,
+        DateTimeOffset now)
     {
         int existingIndex = FindSegmentIndexLocked(segmentId);
         if (existingIndex >= 0)
         {
             ref TrackedSegment existing = ref _segments[existingIndex];
+            existing.SourceUpdatedAtUtc = now;
             existing.SourceCommittedText = committedText;
             existing.SourceTailText = tailText;
             existing.SourceLanguage = language;
@@ -807,6 +832,7 @@ public sealed class CaptionPresenter : IDisposable
             IsFinal = isFinal,
             IsSameLanguageSkip = isSameLanguageSkip,
             LastVisibleLineId = lastVisibleLineId,
+            SourceUpdatedAtUtc = now,
         };
     }
 
@@ -823,6 +849,15 @@ public sealed class CaptionPresenter : IDisposable
 
         return -1;
     }
+
+    /// <summary>
+    /// Whether a translation for <paramref name="segment"/> may still change the overlay. Source and Dual mode follow
+    /// the visible source line; Translation mode, which hides the source track, uses a bounded recency window instead.
+    /// </summary>
+    private bool IsTranslationStillShownLocked(ref TrackedSegment segment, DateTimeOffset now) =>
+        _mode == CaptionMode.Translation
+            ? now - segment.SourceUpdatedAtUtc <= _options.MaxExpiryDuration
+            : IsSegmentCurrentlyVisibleLocked(ref segment);
 
     private bool IsSegmentCurrentlyVisibleLocked(ref TrackedSegment segment)
     {
@@ -1121,5 +1156,8 @@ public sealed class CaptionPresenter : IDisposable
         public string? TranslationText;
         public bool IsTranslationFinal;
         public long TranslationLastLineId;
+
+        /// <summary>When the source text of this segment last changed (bounds Translation-mode late translations).</summary>
+        public DateTimeOffset SourceUpdatedAtUtc;
     }
 }
