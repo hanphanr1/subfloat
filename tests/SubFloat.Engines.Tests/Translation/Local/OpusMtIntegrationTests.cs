@@ -174,13 +174,15 @@ public sealed class OpusMtIntegrationTests
     }
 
     [Theory]
-    [InlineData("multi-agent orchestration, and")]
-    [InlineData("This is T3 code")]
-    [InlineData("...T3 code")]
-    [InlineData("working with T3 code")]
-    public async Task Technical_fragments_do_not_produce_degenerated_output(string text)
+    [InlineData("working with T3 code", true)]
+    [InlineData("This is T3 code", true)]
+    [InlineData("...T3 code", true)]
+    [InlineData("multi-agent orchestration, and", false)]
+    public async Task Technical_fragments_translate_cleanly_without_fallback(string text, bool expectT3Token)
     {
         await using OpusMtTranslator translator = CreateOrSkip();
+        await translator.LoadAsync("en", "vi", Ct);
+        await TranslateAsync(translator, EnglishSentences[0], "en", "vi");
 
         var stopwatch = Stopwatch.StartNew();
         TranslationResult result = await TranslateAsync(translator, text, "en", "vi");
@@ -190,12 +192,44 @@ public sealed class OpusMtIntegrationTests
             CultureInfo.InvariantCulture,
             $"fragment {stopwatch.Elapsed.TotalMilliseconds:F0} ms | src='{text}' -> status={result.Status} out='{result.Text}'"));
 
-        Assert.InRange(stopwatch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(10));
+        Assert.InRange(stopwatch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(5));
         Assert.True(result.IsSuccess, result.ToString());
+        Assert.False(string.Equals(result.Text, text, StringComparison.OrdinalIgnoreCase), $"Unexpected fallback to source text for '{text}'.");
+        Assert.True(HasVietnameseDiacritics(result.Text), $"Expected Vietnamese output for '{text}', got '{result.Text}'.");
         Assert.Equal(OpusMtDegenerationReason.None, OpusMtDegenerationGuard.Detect(text, result.Text));
+        if (expectT3Token)
+        {
+            Assert.Contains("T3", result.Text, StringComparison.OrdinalIgnoreCase);
+        }
+
         Assert.DoesNotContain("Đa đa chiều", result.Text, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("T3-3", result.Text, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("3 3 3", result.Text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Til 3", result.Text, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Unrecoverable_corrupted_token_falls_back_cleanly_within_budget()
+    {
+        OpusMtTranslatorOptions baseOptions = OptionsOrSkip();
+        var logs = new System.Collections.Concurrent.ConcurrentQueue<OpusMtLogEntry>();
+        var options = new OpusMtTranslatorOptions(baseOptions.PackRootDirectory, log: logs.Enqueue);
+        await using var translator = new OpusMtTranslator(options);
+        await translator.LoadAsync("en", "vi", Ct);
+        await TranslateAsync(translator, EnglishSentences[0], "en", "vi");
+
+        var stopwatch = Stopwatch.StartNew();
+        TranslationResult result = await TranslateAsync(translator, "T3", "en", "vi");
+        stopwatch.Stop();
+
+        Write(string.Create(
+            CultureInfo.InvariantCulture,
+            $"unrecoverable {stopwatch.Elapsed.TotalMilliseconds:F0} ms | src='T3' -> status={result.Status} out='{result.Text}'"));
+
+        Assert.InRange(stopwatch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(2));
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal("T3", result.Text);
+        Assert.Contains(logs, e => e.EventName == "degeneration.fallback");
     }
 
     [Fact]

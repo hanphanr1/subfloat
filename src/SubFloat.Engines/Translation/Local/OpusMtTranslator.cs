@@ -12,11 +12,15 @@ namespace SubFloat.Engines.Translation.Local;
 /// </summary>
 public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposable
 {
+    internal static readonly TimeSpan RetryFirstPassBudget = TimeSpan.FromMilliseconds(750);
+    internal static readonly TimeSpan RetryAttemptTimeout = TimeSpan.FromMilliseconds(750);
+
     private static readonly TimeSpan DisposeWait = TimeSpan.FromSeconds(10);
     private static readonly string[] RequiredPackFiles = ["model.bin", "config.json", "source.spm", "target.spm"];
 
     private readonly OpusMtTranslatorOptions _options;
     private readonly Func<IOpusMtNative> _nativeFactory;
+    private readonly TimeProvider _timeProvider;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     // _disposeCts and the _sessionCts instances are never disposed on purpose: they own no timer or wait handle, and
@@ -34,16 +38,17 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
     private int _disposed;
 
     public OpusMtTranslator(OpusMtTranslatorOptions options)
-        : this(options, () => OpusMtNative.Load(options.NativeLibraryPath))
+        : this(options, () => OpusMtNative.Load(options.NativeLibraryPath), TimeProvider.System)
     {
     }
 
-    internal OpusMtTranslator(OpusMtTranslatorOptions options, Func<IOpusMtNative> nativeFactory)
+    internal OpusMtTranslator(OpusMtTranslatorOptions options, Func<IOpusMtNative> nativeFactory, TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(nativeFactory);
         _options = options;
         _nativeFactory = nativeFactory;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public TranslatorCapabilities Capabilities => _capabilities;
@@ -231,7 +236,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
                 request.SourceText,
                 request.SourceLanguage,
                 request.TargetLanguage);
-            if (!sanitized.IsValid && output.RetriedAny)
+            if (!sanitized.IsValid && output.SingleSegmentRetried)
             {
                 EmitLog(
                     OpusMtLogLevel.Warning,
@@ -267,14 +272,14 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         }
     }
 
-    private readonly record struct RouteOutput(string Text, bool AllSegmentsFellBack, bool RetriedAny);
+    private readonly record struct RouteOutput(string Text, bool AllSegmentsFellBack, bool SingleSegmentRetried);
 
     // Runs on a pool thread while holding _gate. Latency is measured after loading, so a cold load never counts
     // against the partial-caption budget.
     private RouteOutput RunRoute(OpusMtRoute route, string text, CancellationToken cancellationToken)
     {
         IReadOnlyList<OpusMtPackModel> models = EnsureLoaded(route, cancellationToken);
-        long started = Stopwatch.GetTimestamp();
+        long started = _timeProvider.GetTimestamp();
         IReadOnlyList<string> originalSegments = OpusMtText.Segment(text, OpusMtTranslatorOptions.DefaultMaxSegmentChars, OpusMtTranslatorOptions.MaxSegments);
         int segmentCount = originalSegments.Count;
         var current = new string[segmentCount];
@@ -285,6 +290,8 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         }
 
         bool retriedAny = false;
+        bool degenerationOccurred = false;
+        TimeSpan retryElapsed = TimeSpan.Zero;
         for (int leg = 0; leg < models.Count; leg++)
         {
             int activeCount = 0;
@@ -314,14 +321,18 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
                 }
             }
 
+            string legSourceLanguage = leg == 0 ? route.SourceLanguage : "en";
             TranslateLegWithDegenerationGuard(
                 models[leg],
+                legSourceLanguage,
                 originalSegments,
                 current,
                 fellBack,
                 activeIndices,
                 legInputs,
                 ref retriedAny,
+                ref degenerationOccurred,
+                ref retryElapsed,
                 cancellationToken);
         }
 
@@ -336,33 +347,54 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         }
 
         string joined = allFellBack ? text : OpusMtText.Join(current, route.TargetLanguage);
-        RecordLatency(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
-        return new RouteOutput(joined, allFellBack, retriedAny);
+        double firstPassMs = Math.Max(0, _timeProvider.GetElapsedTime(started).TotalMilliseconds - retryElapsed.TotalMilliseconds);
+        if (degenerationOccurred)
+        {
+            firstPassMs = Math.Min(firstPassMs, OpusMtTranslatorOptions.PartialLatencyBudget.TotalMilliseconds);
+        }
+
+        RecordLatency(firstPassMs);
+        return new RouteOutput(joined, allFellBack, SingleSegmentRetried: segmentCount == 1 && retriedAny);
     }
 
     private void TranslateLegWithDegenerationGuard(
         OpusMtPackModel model,
+        string legSourceLanguage,
         IReadOnlyList<string> originalSegments,
         string[] current,
         bool[] fellBack,
         int[] activeIndices,
         string[] legInputs,
         ref bool retriedAny,
+        ref bool degenerationOccurred,
+        ref TimeSpan retryElapsed,
         CancellationToken cancellationToken)
     {
-        string[] initialOutputs = TranslateInBatches(model, legInputs, retry: false, cancellationToken);
-        List<(int ActiveIndex, OpusMtDegenerationReason Reason)>? degenerated = null;
-
+        var shapes = new OpusMtSegmentShape[legInputs.Length];
+        var shapedInputs = new string[legInputs.Length];
         for (int k = 0; k < legInputs.Length; k++)
         {
-            if (OpusMtDegenerationGuard.IsDegenerated(legInputs[k], initialOutputs[k], out OpusMtDegenerationReason reason))
+            shapes[k] = OpusMtText.ShapeSegment(legInputs[k], legSourceLanguage);
+            shapedInputs[k] = shapes[k].ShapedText;
+        }
+
+        long firstPassStart = _timeProvider.GetTimestamp();
+        string[] initialRawOutputs = TranslateInBatches(model, shapedInputs, retry: false, cancellationToken, out int[] initialDecodeLimits);
+        TimeSpan firstPassElapsed = _timeProvider.GetElapsedTime(firstPassStart);
+
+        List<(int ActiveIndex, OpusMtDegenerationReason Reason, bool HitCap)>? degenerated = null;
+        for (int k = 0; k < legInputs.Length; k++)
+        {
+            string restored = OpusMtText.RestoreShapedOutput(initialRawOutputs[k], shapes[k]);
+            if (OpusMtDegenerationGuard.IsDegenerated(legInputs[k], restored, out OpusMtDegenerationReason reason))
             {
-                degenerated ??= new List<(int, OpusMtDegenerationReason)>(legInputs.Length);
-                degenerated.Add((k, reason));
+                bool hitCap = HitDecodingCap(initialRawOutputs[k], initialDecodeLimits[k]);
+                degenerated ??= new List<(int, OpusMtDegenerationReason, bool)>(legInputs.Length);
+                degenerated.Add((k, reason, hitCap));
             }
             else
             {
-                current[activeIndices[k]] = initialOutputs[k];
+                current[activeIndices[k]] = restored;
             }
         }
 
@@ -371,31 +403,80 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
             return;
         }
 
+        degenerationOccurred = true;
         cancellationToken.ThrowIfCancellationRequested();
+
+        bool budgetExceeded = firstPassElapsed >= RetryFirstPassBudget;
+        List<(int ActiveIndex, OpusMtDegenerationReason Reason)>? toRetry = null;
+        int immediateFallbacks = 0;
+        OpusMtDegenerationReason lastSkipReason = OpusMtDegenerationReason.None;
+        bool skippedForCap = false;
+
+        for (int d = 0; d < degenerated.Count; d++)
+        {
+            (int activeIdx, OpusMtDegenerationReason reason, bool hitCap) = degenerated[d];
+            if (budgetExceeded || hitCap)
+            {
+                int segmentIndex = activeIndices[activeIdx];
+                current[segmentIndex] = originalSegments[segmentIndex];
+                fellBack[segmentIndex] = true;
+                immediateFallbacks++;
+                lastSkipReason = reason;
+                skippedForCap |= hitCap;
+            }
+            else
+            {
+                toRetry ??= new List<(int, OpusMtDegenerationReason)>(degenerated.Count);
+                toRetry.Add((activeIdx, reason));
+            }
+        }
+
+        if (immediateFallbacks > 0)
+        {
+            string skipCause = budgetExceeded ? "first-pass latency budget exceeded" : (skippedForCap ? "decoding cap approached" : "budget skipped");
+            EmitLog(
+                OpusMtLogLevel.Warning,
+                "degeneration.fallback",
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Degeneration detected ({lastSkipReason}); skipped retry ({skipCause}) and fell back to source text for {immediateFallbacks} segment(s)."));
+        }
+
+        if (toRetry is null)
+        {
+            return;
+        }
+
         retriedAny = true;
         EmitLog(
             OpusMtLogLevel.Warning,
             "degeneration.retry",
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"Degeneration detected ({degenerated[0].Reason}) in {degenerated.Count} segment(s); retrying once with stricter decoding."));
+                $"Degeneration detected ({toRetry[0].Reason}) in {toRetry.Count} segment(s); retrying once with greedy stricter penalty."));
 
-        var retryInputs = new string[degenerated.Count];
-        for (int r = 0; r < degenerated.Count; r++)
+        var retryInputs = new string[toRetry.Count];
+        for (int r = 0; r < toRetry.Count; r++)
         {
-            retryInputs[r] = legInputs[degenerated[r].ActiveIndex];
+            retryInputs[r] = shapedInputs[toRetry[r].ActiveIndex];
         }
 
-        string[] retryOutputs;
+        TimeSpan retryTimeout = RetryAttemptTimeout;
+
+        long retryStart = _timeProvider.GetTimestamp();
+        string[] retryRawOutputs;
+        using var retryTimeoutCts = new CancellationTokenSource(retryTimeout, _timeProvider);
+        using var retryLinked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, retryTimeoutCts.Token);
         try
         {
-            retryOutputs = TranslateInBatches(model, retryInputs, retry: true, cancellationToken);
+            retryRawOutputs = TranslateInBatches(model, retryInputs, retry: true, retryLinked.Token, out _);
         }
-        catch (OpusMtException ex)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && retryTimeoutCts.IsCancellationRequested)
         {
-            for (int r = 0; r < degenerated.Count; r++)
+            retryElapsed += _timeProvider.GetElapsedTime(retryStart);
+            for (int r = 0; r < toRetry.Count; r++)
             {
-                int segmentIndex = activeIndices[degenerated[r].ActiveIndex];
+                int segmentIndex = activeIndices[toRetry[r].ActiveIndex];
                 current[segmentIndex] = originalSegments[segmentIndex];
                 fellBack[segmentIndex] = true;
             }
@@ -405,25 +486,46 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
                 "degeneration.fallback",
                 string.Create(
                     CultureInfo.InvariantCulture,
-                    $"Degeneration retry failed ({ex.Kind}); fell back to source text for {degenerated.Count} segment(s)."));
+                    $"Degeneration retry exceeded {retryTimeout.TotalMilliseconds:F0} ms deadline; fell back to source text for {toRetry.Count} segment(s)."));
             return;
         }
+        catch (OpusMtException ex)
+        {
+            retryElapsed += _timeProvider.GetElapsedTime(retryStart);
+            for (int r = 0; r < toRetry.Count; r++)
+            {
+                int segmentIndex = activeIndices[toRetry[r].ActiveIndex];
+                current[segmentIndex] = originalSegments[segmentIndex];
+                fellBack[segmentIndex] = true;
+            }
+
+            EmitLog(
+                OpusMtLogLevel.Warning,
+                "degeneration.fallback",
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Degeneration retry failed ({ex.Kind}); fell back to source text for {toRetry.Count} segment(s)."));
+            return;
+        }
+
+        retryElapsed += _timeProvider.GetElapsedTime(retryStart);
 
         int recoveredCount = 0;
         int fallbackCount = 0;
         OpusMtDegenerationReason lastFallbackReason = OpusMtDegenerationReason.None;
-        for (int r = 0; r < degenerated.Count; r++)
+        for (int r = 0; r < toRetry.Count; r++)
         {
-            int segmentIndex = activeIndices[degenerated[r].ActiveIndex];
-            string candidate = retryOutputs[r];
+            int activeIdx = toRetry[r].ActiveIndex;
+            int segmentIndex = activeIndices[activeIdx];
+            string candidate = OpusMtText.RestoreShapedOutput(retryRawOutputs[r], shapes[activeIdx]);
             OpusMtDegenerationReason retryReason = OpusMtDegenerationReason.None;
             if (string.IsNullOrWhiteSpace(candidate)
-                || OpusMtDegenerationGuard.IsDegenerated(retryInputs[r], candidate, out retryReason))
+                || OpusMtDegenerationGuard.IsDegenerated(legInputs[activeIdx], candidate, out retryReason))
             {
                 current[segmentIndex] = originalSegments[segmentIndex];
                 fellBack[segmentIndex] = true;
                 fallbackCount++;
-                lastFallbackReason = retryReason == OpusMtDegenerationReason.None ? degenerated[r].Reason : retryReason;
+                lastFallbackReason = retryReason == OpusMtDegenerationReason.None ? toRetry[r].Reason : retryReason;
             }
             else
             {
@@ -455,9 +557,11 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         OpusMtPackModel model,
         IReadOnlyList<string> segments,
         bool retry,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        out int[] decodeLimits)
     {
         var translated = new string[segments.Count];
+        decodeLimits = new int[segments.Count];
         int batchSize = OpusMtTranslatorOptions.MaxBatchSize;
         for (int offset = 0; offset < segments.Count; offset += batchSize)
         {
@@ -472,6 +576,11 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
             OpusMtNativeTranslateOptions options = retry
                 ? CreateRetryTranslateOptions(batch)
                 : CreateTranslateOptions(batch);
+            for (int i = 0; i < count; i++)
+            {
+                decodeLimits[offset + i] = options.MaxDecodingLength;
+            }
+
             string[] output = model.Translate(batch, options, cancellationToken);
             Array.Copy(output, 0, translated, offset, count);
         }
@@ -491,25 +600,36 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
 
     private OpusMtNativeTranslateOptions CreateRetryTranslateOptions(IReadOnlyList<string> batch)
     {
-        int retryBeam = _options.BeamSize < 2 ? 2 : Math.Min(Math.Max(_options.BeamSize, 4), 8);
-        int retryNoRepeat = _options.NoRepeatNgramSize >= 3
-            ? 2
-            : (_options.NoRepeatNgramSize == 0 ? 3 : _options.NoRepeatNgramSize);
-        float retryPenalty = _options.RepetitionPenalty < 1.35f
-            ? 1.35f
-            : Math.Min(4.0f, _options.RepetitionPenalty + 0.15f);
+        // Keep retry greedy (beam_size = 1) so CTranslate2's per-token cancel callback remains active,
+        // keep no_repeat_ngram_size = 3 so Vietnamese 2-syllable function words are preserved, and raise penalty.
+        int retryNoRepeat = _options.NoRepeatNgramSize == 0
+            ? OpusMtTranslatorOptions.DefaultNoRepeatNgramSize
+            : Math.Max(_options.NoRepeatNgramSize, OpusMtTranslatorOptions.DefaultNoRepeatNgramSize);
+        float retryPenalty = Math.Min(4.0f, Math.Max(_options.RepetitionPenalty + 0.2f, 1.4f));
         int initialLimit = ComputeMaxDecodingLength(batch, retry: false);
         int retryLimit = Math.Min(ComputeMaxDecodingLength(batch, retry: true), initialLimit);
 
         return new OpusMtNativeTranslateOptions
         {
             StructSize = Marshal.SizeOf<OpusMtNativeTranslateOptions>(),
-            BeamSize = retryBeam,
+            BeamSize = OpusMtTranslatorOptions.DefaultBeamSize,
             NoRepeatNgramSize = retryNoRepeat,
             RepetitionPenalty = retryPenalty,
             MaxInputTokens = OpusMtTranslatorOptions.MaxInputTokens,
             MaxDecodingLength = retryLimit,
         };
+    }
+
+    private static bool HitDecodingCap(string output, int decodeLimit)
+    {
+        if (string.IsNullOrEmpty(output) || decodeLimit <= 0)
+        {
+            return false;
+        }
+
+        // Vietnamese words average ~1.3–1.5 SentencePiece tokens, so reaching ~2/3 of the token cap in words signals a cap hit.
+        int threshold = Math.Max(16, (decodeLimit * 2) / 3);
+        return OpusMtDegenerationGuard.CountEffectiveUnits(output) >= threshold;
     }
 
     private static int ComputeMaxDecodingLength(IReadOnlyList<string> batch, bool retry)

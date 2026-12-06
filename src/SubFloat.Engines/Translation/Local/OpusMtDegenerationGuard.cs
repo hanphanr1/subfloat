@@ -12,6 +12,8 @@ internal enum OpusMtDegenerationReason
     RepeatedSubstringRun,
     RunawayLengthExpansion,
     HyphenDigitStutter,
+    MissingSourceToken,
+    RestartLoop,
 }
 
 /// <summary>
@@ -58,6 +60,11 @@ internal static class OpusMtDegenerationGuard
             return OpusMtDegenerationReason.HyphenDigitStutter;
         }
 
+        if (HasMissingProtectedSourceToken(trimmedSource, sourceTokens, srcCount, trimmedOutput))
+        {
+            return OpusMtDegenerationReason.MissingSourceToken;
+        }
+
         if (HasRepeatedSubstringRun(trimmedSource, trimmedOutput, outputTokens, outCount))
         {
             return OpusMtDegenerationReason.RepeatedSubstringRun;
@@ -71,6 +78,11 @@ internal static class OpusMtDegenerationGuard
         if (outCount >= 6 && HasRepeatedNgramLoop(trimmedSource, sourceTokens, srcCount, trimmedOutput, outputTokens, outCount))
         {
             return OpusMtDegenerationReason.RepeatedNgramLoop;
+        }
+
+        if (outCount is >= 4 and <= 12 && HasRestartLoop(trimmedSource, sourceTokens, srcCount, trimmedOutput, outputTokens, outCount))
+        {
+            return OpusMtDegenerationReason.RestartLoop;
         }
 
         if (HasRunawayLengthExpansion(trimmedSource, srcEffectiveUnits, trimmedOutput, outTotalTokens))
@@ -470,27 +482,265 @@ internal static class OpusMtDegenerationGuard
             return true;
         }
 
-        // Any 3-gram occurring >= 3 times (non-overlapping) more than in the source.
+        // Any 3-gram occurring >= 3 times (non-overlapping) more than source 3-grams or 2-grams
+        // (a 2-word English anaphora like "we can" expands to a 4-syllable Vietnamese phrase "chúng ta có thể").
         int outMaxTrigram = MaxNonOverlappingNgramCount(output, outputTokens, outCount, n: 3);
         if (outMaxTrigram >= 3)
         {
             int srcMaxTrigram = MaxNonOverlappingNgramCount(source, sourceTokens, srcCount, n: 3);
-            if (outMaxTrigram > srcMaxTrigram)
+            int srcMaxBigramForTrigram = MaxNonOverlappingNgramCount(source, sourceTokens, srcCount, n: 2);
+            if (outMaxTrigram > Math.Max(srcMaxTrigram, srcMaxBigramForTrigram))
             {
                 return true;
             }
         }
 
-        // 2-gram loops: either >= 3 occurrences in a tight chain (gap <= 1 token) or >= 4 occurrences anywhere.
-        ComputeBigramStats(output, outputTokens, outCount, out int outMaxBigram, out int outMaxBigramChain);
-        if (outMaxBigramChain >= 3 || outMaxBigram >= 4)
+        // 2-gram loops: contiguous 3x loop (A B A B A B) is always a loop beyond source; gap-1 chains (A B x A B y A B)
+        // and 4+ total hits are compared against both source bigrams and source single-token frequency so legitimate
+        // Vietnamese anaphora where 1 English word maps to a 2-syllable Vietnamese pronoun ("we" -> "chúng ta") is allowed.
+        ComputeBigramStats(output, outputTokens, outCount, out int outMaxBigram, out int outContiguousChain, out int outNearChain);
+        if (outContiguousChain >= 3 || outNearChain >= 3 || outMaxBigram >= 4)
         {
-            ComputeBigramStats(source, sourceTokens, srcCount, out int srcMaxBigram, out int srcMaxBigramChain);
-            if ((outMaxBigramChain >= 3 && outMaxBigramChain > srcMaxBigramChain)
-                || (outMaxBigram >= 4 && outMaxBigram > srcMaxBigram))
+            ComputeBigramStats(source, sourceTokens, srcCount, out int srcMaxBigram, out int srcContiguousChain, out int srcNearChain);
+            ComputeTokenDiversity(source, sourceTokens, srcCount, out _, out int srcMaxTokenFreq);
+            int allowedNearChain = Math.Max(srcNearChain, srcMaxTokenFreq);
+            int allowedBigramHits = Math.Max(srcMaxBigram, srcMaxTokenFreq);
+
+            if ((outContiguousChain >= 3 && outContiguousChain > srcContiguousChain)
+                || (outNearChain >= 3 && outNearChain > allowedNearChain)
+                || (outMaxBigram >= 4 && outMaxBigram > allowedBigramHits))
             {
                 return true;
             }
+        }
+
+        return false;
+    }
+
+    private static bool HasMissingProtectedSourceToken(
+        ReadOnlySpan<char> source,
+        ReadOnlySpan<Range> sourceTokens,
+        int srcCount,
+        ReadOnlySpan<char> output)
+    {
+        for (int i = 0; i < srcCount; i++)
+        {
+            ReadOnlySpan<char> token = source[sourceTokens[i]];
+            if (IsProtectedAlphanumericToken(token) && !ContainsWholeTokenIgnoreCase(output, token))
+            {
+                return true;
+            }
+        }
+
+        // Also check hyphenated identifier-digit tokens like "COVID-19", "GPT-4", "UTF-8".
+        for (int h = 1; h < source.Length - 1; h++)
+        {
+            if (!IsHyphen(source[h]))
+            {
+                continue;
+            }
+
+            int rEnd = h + 1;
+            while (rEnd < source.Length && char.IsAsciiDigit(source[rEnd]))
+            {
+                rEnd++;
+            }
+
+            int dLen = rEnd - (h + 1);
+            if (dLen is < 1 or > 4 || (rEnd < source.Length && char.IsLetterOrDigit(source[rEnd])))
+            {
+                continue;
+            }
+
+            int lStart = h;
+            while (lStart > 0 && char.IsAsciiLetter(source[lStart - 1]))
+            {
+                lStart--;
+            }
+
+            int lLen = h - lStart;
+            if (lLen < 2 || (lStart > 0 && char.IsLetterOrDigit(source[lStart - 1])))
+            {
+                continue;
+            }
+
+            // Protect acronym/proper-style hyphenated identifiers (at least one uppercase letter, e.g., COVID-19, GPT-4, UTF-8).
+            bool hasUpper = false;
+            for (int k = lStart; k < h; k++)
+            {
+                if (char.IsAsciiLetterUpper(source[k]))
+                {
+                    hasUpper = true;
+                    break;
+                }
+            }
+
+            if (!hasUpper)
+            {
+                continue;
+            }
+
+            ReadOnlySpan<char> fullToken = source.Slice(lStart, rEnd - lStart);
+            ReadOnlySpan<char> digits = source.Slice(h + 1, dLen);
+            if (!ContainsWholeTokenIgnoreCase(output, fullToken) && !ContainsWholeTokenIgnoreCase(output, digits))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasRestartLoop(
+        ReadOnlySpan<char> source,
+        ReadOnlySpan<Range> sourceTokens,
+        int srcCount,
+        ReadOnlySpan<char> output,
+        ReadOnlySpan<Range> outputTokens,
+        int outCount)
+    {
+        if (srcCount < 2 || !SourceHasAllUniqueTokens(source, sourceTokens, srcCount))
+        {
+            return false;
+        }
+
+        for (int j = 2; j <= outCount - 2; j++)
+        {
+            if (NgramsEqual(output, outputTokens, 0, j, n: 2))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool SourceHasAllUniqueTokens(ReadOnlySpan<char> source, ReadOnlySpan<Range> tokens, int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            for (int j = i + 1; j < count; j++)
+            {
+                if (TokensEqual(source, tokens[i], tokens[j]))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsProtectedAlphanumericToken(ReadOnlySpan<char> token)
+    {
+        if (token.Length < 2)
+        {
+            return false;
+        }
+
+        bool hasAsciiLetter = false;
+        bool hasAsciiDigit = false;
+        for (int i = 0; i < token.Length; i++)
+        {
+            char c = token[i];
+            if (char.IsAsciiLetter(c))
+            {
+                hasAsciiLetter = true;
+            }
+            else if (char.IsAsciiDigit(c))
+            {
+                hasAsciiDigit = true;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        if (!hasAsciiLetter || !hasAsciiDigit)
+        {
+            return false;
+        }
+
+        // Exclude digit-prefixed English ordinals (1st, 2nd, 3rd, 4th) and common time/unit abbreviations (3pm, 5s, 10km)
+        // that translators legitimately render as Vietnamese words.
+        if (char.IsAsciiDigit(token[0]))
+        {
+            int letterStart = 0;
+            while (letterStart < token.Length && char.IsAsciiDigit(token[letterStart]))
+            {
+                letterStart++;
+            }
+
+            ReadOnlySpan<char> suffix = token[letterStart..];
+            bool allLettersSuffix = true;
+            for (int i = 0; i < suffix.Length; i++)
+            {
+                if (!char.IsAsciiLetter(suffix[i]))
+                {
+                    allLettersSuffix = false;
+                    break;
+                }
+            }
+
+            if (allLettersSuffix && IsTranslatableNumericSuffix(suffix))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsTranslatableNumericSuffix(ReadOnlySpan<char> suffix) =>
+        suffix.Equals("st", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("nd", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("rd", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("th", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("am", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("pm", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("s", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("ms", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("m", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("h", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("hr", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("hrs", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("min", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("mins", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("sec", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("secs", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("kg", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("g", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("mg", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("km", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("cm", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("mm", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("ft", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("lb", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("lbs", StringComparison.OrdinalIgnoreCase)
+        || suffix.Equals("oz", StringComparison.OrdinalIgnoreCase);
+
+    private static bool ContainsWholeTokenIgnoreCase(ReadOnlySpan<char> haystack, ReadOnlySpan<char> needle)
+    {
+        int offset = 0;
+        while (offset <= haystack.Length - needle.Length)
+        {
+            int idx = haystack[offset..].IndexOf(needle, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0)
+            {
+                return false;
+            }
+
+            int pos = offset + idx;
+            int end = pos + needle.Length;
+            bool leftOk = pos == 0 || !char.IsLetterOrDigit(haystack[pos - 1]);
+            bool rightOk = end == haystack.Length || !char.IsLetterOrDigit(haystack[end]);
+            if (leftOk && rightOk)
+            {
+                return true;
+            }
+
+            offset = pos + 1;
         }
 
         return false;
@@ -603,14 +853,18 @@ internal static class OpusMtDegenerationGuard
         ReadOnlySpan<Range> tokens,
         int count,
         out int maxCount,
+        out int maxContiguousChain,
         out int maxNearAdjacentChain)
     {
         maxCount = 0;
+        maxContiguousChain = 0;
         maxNearAdjacentChain = 0;
 
         for (int i = 0; i <= count - 2; i++)
         {
             int hits = 1;
+            int contiguous = 1;
+            int bestContiguous = 1;
             int chain = 1;
             int bestChain = 1;
             int lastEnd = i + 2;
@@ -621,7 +875,21 @@ internal static class OpusMtDegenerationGuard
                 if (NgramsEqual(text, tokens, i, cursor, n: 2))
                 {
                     hits++;
-                    if (cursor - lastEnd <= 1)
+                    int gap = cursor - lastEnd;
+                    if (gap == 0)
+                    {
+                        contiguous++;
+                        if (contiguous > bestContiguous)
+                        {
+                            bestContiguous = contiguous;
+                        }
+                    }
+                    else
+                    {
+                        contiguous = 1;
+                    }
+
+                    if (gap <= 1)
                     {
                         chain++;
                         if (chain > bestChain)
@@ -646,6 +914,11 @@ internal static class OpusMtDegenerationGuard
             if (hits > maxCount)
             {
                 maxCount = hits;
+            }
+
+            if (bestContiguous > maxContiguousChain)
+            {
+                maxContiguousChain = bestContiguous;
             }
 
             if (bestChain > maxNearAdjacentChain)
@@ -734,7 +1007,7 @@ internal static class OpusMtDegenerationGuard
     private static bool IsWordChar(char c) =>
         char.IsLetterOrDigit(c) || CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark;
 
-    private static bool IsCjk(char c) =>
+    internal static bool IsCjk(char c) =>
         c is (>= '\u3040' and <= '\u30FF')
             or (>= '\u3400' and <= '\u4DBF')
             or (>= '\u4E00' and <= '\u9FFF')

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using SubFloat.Core.Translation.Primitives;
+using SubFloat.Engines.Tests.Translation.Remote;
 using SubFloat.Engines.Translation.Local;
 using Xunit;
 
@@ -17,10 +18,15 @@ public sealed class OpusMtTranslatorTests : IDisposable
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private OpusMtTranslator Create(int intraThreads = 2, int maxSourceChars = OpusMtTranslatorOptions.DefaultMaxSourceChars, Func<IOpusMtNative>? factory = null) =>
+    private OpusMtTranslator Create(
+        int intraThreads = 2,
+        int maxSourceChars = OpusMtTranslatorOptions.DefaultMaxSourceChars,
+        Func<IOpusMtNative>? factory = null,
+        TimeProvider? timeProvider = null) =>
         new(
             new OpusMtTranslatorOptions(_packs.Root, intraThreads: intraThreads, maxSourceChars: maxSourceChars, log: _logs.Enqueue),
-            factory ?? (() => _native));
+            factory ?? (() => _native),
+            timeProvider);
 
     private static TranslationRequest Request(string text, string source = "en", string target = "vi") => new(text, source, target);
 
@@ -269,7 +275,7 @@ public sealed class OpusMtTranslatorTests : IDisposable
     [InlineData("今日は良い天気です。", "ja", "en")]
     [InlineData("오늘 날씨가 좋네요.", "ko", "en")]
     [InlineData("今天天气很好。", "zh", "en")]
-    [InlineData("Party time 😀🎉 with friends", "en", "vi")]
+    [InlineData("Party time 😀🎉 with friends.", "en", "vi")]
     public async Task Utf8_text_round_trips_through_the_native_boundary(string text, string source, string target)
     {
         using OpusMtTranslator translator = Create();
@@ -660,12 +666,12 @@ public sealed class OpusMtTranslatorTests : IDisposable
     }
 
     [Fact]
-    public async Task Degenerated_output_retries_once_with_stricter_options_and_returns_clean_retry()
+    public async Task Degenerated_output_retries_once_greedy_with_stricter_penalty_and_returns_clean_retry()
     {
         int calls = 0;
         _native.Transform = (_, _) => ++calls == 1
-            ? "Đa đa chiều đa tỉ tỷ đa đa kích nhiều tổ hợp, và"
-            : "Điều phối đa tác nhân, và";
+            ? "Đa đa chiều đa tỉ tỷ đa đa kích nhiều tổ hợp, và."
+            : "Điều phối đa tác nhân, và.";
         using OpusMtTranslator translator = Create();
 
         TranslationResult result = await translator.TranslateAsync(Request("multi-agent orchestration, and"), Ct);
@@ -680,15 +686,121 @@ public sealed class OpusMtTranslatorTests : IDisposable
         Assert.Equal(3, history[0].NoRepeatNgramSize);
         Assert.Equal(1.2f, history[0].RepetitionPenalty);
 
-        Assert.InRange(history[1].BeamSize, 2, 4);
-        Assert.Equal(2, history[1].NoRepeatNgramSize);
-        Assert.True(history[1].RepetitionPenalty >= 1.35f, $"Expected retry penalty >= 1.35, got {history[1].RepetitionPenalty}");
+        Assert.Equal(1, history[1].BeamSize);
+        Assert.Equal(3, history[1].NoRepeatNgramSize);
+        Assert.True(history[1].RepetitionPenalty >= 1.4f, $"Expected retry penalty >= 1.4, got {history[1].RepetitionPenalty}");
         Assert.InRange(history[1].MaxDecodingLength, 16, history[0].MaxDecodingLength);
 
         Assert.Contains(_logs, e => e.EventName == "degeneration.retry");
         Assert.Contains(_logs, e => e.EventName == "degeneration.recovered");
         Assert.All(_logs, e => Assert.DoesNotContain("orchestration", e.ToString(), StringComparison.OrdinalIgnoreCase));
         Assert.All(_logs, e => Assert.DoesNotContain("tổ hợp", e.ToString(), StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Slow_first_pass_exceeding_retry_budget_skips_retry_and_falls_back_in_one_call()
+    {
+        var time = new FakeTimeProvider();
+        _native.Transform = (_, _) =>
+        {
+            time.Advance(OpusMtTranslator.RetryFirstPassBudget + TimeSpan.FromMilliseconds(50));
+            return "Đa đa chiều đa tỉ tỷ đa đa kích nhiều tổ hợp, và.";
+        };
+        using OpusMtTranslator translator = Create(timeProvider: time);
+        const string source = "multi-agent orchestration, and";
+
+        TranslationResult result = await translator.TranslateAsync(Request(source), Ct);
+
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal(source, result.Text);
+        Assert.Equal(1, _native.TranslateCalls);
+        Assert.DoesNotContain(_logs, e => e.EventName == "degeneration.retry");
+        Assert.Contains(_logs, e => e.EventName == "degeneration.fallback");
+        Assert.True(translator.Capabilities.CanAffordPartials);
+    }
+
+    [Fact]
+    public async Task Runaway_output_approaching_decoding_cap_skips_retry_and_falls_back_in_one_call()
+    {
+        _native.Transform = static (_, _) => string.Join(' ', Enumerable.Repeat("cục", 45));
+        using OpusMtTranslator translator = Create();
+        const string source = "working with T3 code";
+
+        TranslationResult result = await translator.TranslateAsync(Request(source), Ct);
+
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal(source, result.Text);
+        Assert.Equal(1, _native.TranslateCalls);
+        Assert.DoesNotContain(_logs, e => e.EventName == "degeneration.retry");
+        Assert.Contains(_logs, e => e.EventName == "degeneration.fallback");
+    }
+
+    [Fact]
+    public async Task Stalled_retry_is_cancelled_by_deadline_and_falls_back_cleanly()
+    {
+        var time = new FakeTimeProvider();
+        var retryEntered = new SemaphoreSlim(0);
+        int calls = 0;
+        _native.TransformWithOptions = (_, _, _) =>
+        {
+            if (++calls == 1)
+            {
+                _native.BlockUntilCancelled = true;
+                _native.TranslateEntered = retryEntered;
+                return "Đa đa chiều đa tỉ tỷ đa đa kích nhiều tổ hợp, và.";
+            }
+
+            return "Điều phối đa tác nhân, và.";
+        };
+        using OpusMtTranslator translator = Create(timeProvider: time);
+        const string source = "multi-agent orchestration, and";
+
+        ValueTask<TranslationResult> pending = translator.TranslateAsync(Request(source), Ct);
+        Assert.True(await retryEntered.WaitAsync(TimeSpan.FromSeconds(10), Ct));
+        Assert.Equal(1, time.ActiveTimerCount);
+
+        time.Advance(OpusMtTranslator.RetryAttemptTimeout + TimeSpan.FromMilliseconds(50));
+        TranslationResult result = await pending.AsTask().WaitAsync(TimeSpan.FromSeconds(10), Ct);
+
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal(source, result.Text);
+        Assert.Equal(2, _native.TranslateCalls);
+        Assert.Contains(_logs, e => e.EventName == "degeneration.fallback" && e.Message.Contains("deadline", StringComparison.Ordinal));
+
+        _native.BlockUntilCancelled = false;
+        _native.TranslateEntered = null;
+        _native.TransformWithOptions = null;
+        _native.Transform = static (_, line) => FakeOpusMtNative.Mangle(line);
+
+        TranslationResult next = await translator.TranslateAsync(Request("Hello again."), Ct);
+        Assert.True(next.IsSuccess, next.ToString());
+    }
+
+    [Fact]
+    public async Task Multi_segment_unrelated_sanitiser_failure_stays_validation_failed_even_if_another_segment_retried()
+    {
+        string firstSegment = string.Join(' ', Enumerable.Range(1, 18).Select(i => $"Normal sentence number {i}."));
+        string secondSegment = "multi-agent orchestration, and";
+        string text = firstSegment + " " + secondSegment;
+
+        int secondCalls = 0;
+        _native.Transform = (_, line) =>
+        {
+            if (line.Contains("multi-agent", StringComparison.OrdinalIgnoreCase))
+            {
+                return ++secondCalls == 1
+                    ? "Đa đa chiều đa tỉ tỷ đa đa kích nhiều tổ hợp, và."
+                    : "Điều phối đa tác nhân, và.";
+            }
+
+            // Extremely short output for a 400-char segment trips OutputSanitizer LengthRatioTooLow.
+            return "Ok.";
+        };
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult result = await translator.TranslateAsync(Request(text), Ct);
+
+        Assert.Equal(TranslationStatus.ValidationFailed, result.Status);
     }
 
     [Fact]
@@ -812,11 +924,11 @@ public sealed class OpusMtTranslatorTests : IDisposable
         int secondCalls = 0;
         _native.Transform = (_, line) =>
         {
-            if (line.Contains("multi-agent", StringComparison.Ordinal))
+            if (line.Contains("multi-agent", StringComparison.OrdinalIgnoreCase))
             {
                 return ++secondCalls == 1
-                    ? "Đa đa chiều đa tỉ tỷ đa đa kích nhiều tổ hợp, và"
-                    : "Điều phối đa tác nhân, và";
+                    ? "Đa đa chiều đa tỉ tỷ đa đa kích nhiều tổ hợp, và."
+                    : "Điều phối đa tác nhân, và.";
             }
 
             return FakeOpusMtNative.Mangle(line);
@@ -831,6 +943,6 @@ public sealed class OpusMtTranslatorTests : IDisposable
         Assert.Equal(2, batches.Length);
         Assert.True(batches[0].Lines.Length >= 2);
         Assert.Equal([batches[0].Lines[^1]], batches[1].Lines);
-        Assert.Contains("multi-agent", batches[1].Lines[0], StringComparison.Ordinal);
+        Assert.Contains("multi-agent", batches[1].Lines[0], StringComparison.OrdinalIgnoreCase);
     }
 }

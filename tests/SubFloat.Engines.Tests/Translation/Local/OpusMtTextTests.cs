@@ -100,4 +100,43 @@ public sealed class OpusMtTextTests
         byte[] bytes = Encoding.UTF8.GetBytes("abc");
         Assert.Throws<OpusMtException>(() => OpusMtText.UnpackUtf8(bytes, bytes.Length, 1));
     }
+
+    [Theory]
+    [InlineData("working with T3 code", "en", "Working with T3 code.", true, null)]
+    [InlineData("This is T3 code", "en", "This is T3 code.", true, null)]
+    [InlineData("...T3 code", "en", "T3 code.", true, "...")]
+    [InlineData("… T3 code", "en", "T3 code.", true, "… ")]
+    [InlineData("multi-agent orchestration, and", "en", "Multi-agent orchestration, and.", true, null)]
+    [InlineData("iPhone 16 Pro", "en", "iPhone 16 Pro.", true, null)]
+    [InlineData("Hello world.", "en", "Hello world.", false, null)]
+    [InlineData("Are you ready?", "en", "Are you ready?", false, null)]
+    [InlineData("おはようございます", "ja", "おはようございます", false, null)]
+    public void Shape_segment_frames_latin_asr_fragments_without_distorting_sentences_or_cjk(
+        string input,
+        string sourceLanguage,
+        string expectedShaped,
+        bool expectedAddedPeriod,
+        string? expectedEllipsis)
+    {
+        OpusMtSegmentShape shape = OpusMtText.ShapeSegment(input, sourceLanguage);
+        Assert.Equal(expectedShaped, shape.ShapedText);
+        Assert.Equal(expectedAddedPeriod, shape.AddedTerminalPeriod);
+        Assert.Equal(expectedEllipsis, shape.StrippedLeadingEllipsis);
+    }
+
+    [Theory]
+    [InlineData("working with T3 code", "Làm việc với T3 code.", "Làm việc với T3 code")]
+    [InlineData("...T3 code", "T3 mã.", "...T3 mã")]
+    [InlineData("This is T3 code", "Đây là T3.", "Đây là T3")]
+    [InlineData("Hello world.", "Xin chào thế giới.", "Xin chào thế giới.")]
+    [InlineData("Visit the U.S", "Thăm U.S.", "Thăm U.S.")]
+    [InlineData("Waiting", "Đang chờ...", "Đang chờ...")]
+    public void Restore_shaped_output_strips_only_synthetic_period_and_restores_ellipsis(
+        string source,
+        string rawOutput,
+        string expected)
+    {
+        OpusMtSegmentShape shape = OpusMtText.ShapeSegment(source, "en");
+        Assert.Equal(expected, OpusMtText.RestoreShapedOutput(rawOutput, shape));
+    }
 }

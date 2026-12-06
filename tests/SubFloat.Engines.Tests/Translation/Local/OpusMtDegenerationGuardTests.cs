@@ -11,10 +11,18 @@ public sealed class OpusMtDegenerationGuardTests
     [InlineData("multi-agent orchestration, and", "Đa đa chiều đa đa tỉ tỷ đa đa kích nhiều tổ hợp, và")]
     [InlineData("multi-agent orchestration", "Khoảng có nhiều chiều đa khoảng cùng nhau giải nhiều chiều đơnCommentCommentComment")]
     [InlineData("...T3 code", "...T3-3")]
+    [InlineData("...T3 code", "Thật")]
+    [InlineData("T3 code", "T Ti")]
     [InlineData("T3 code", "T3-3-3")]
     [InlineData("T3 code", "3-3-3")]
     [InlineData("This is T3 code", "Đây là T3 3 3 3")]
     [InlineData("This is T3 code", "Đây là T3 đây là 3 3")]
+    [InlineData("This is T3 code", "Đây là T3 đây là Til 3")]
+    [InlineData("This is T3 code", "Đây là mã nguồn")]
+    [InlineData("Check v2 release", "Kiểm tra bản phát hành")]
+    [InlineData("Windows 24H2 update", "Cập nhật Windows")]
+    [InlineData("COVID-19 vaccine", "Vắc xin phòng bệnh")]
+    [InlineData("Check the microphone", "Kiểm tra mic kiểm tra loa")]
     [InlineData("using v2 engine", "sử dụng v2-2")]
     [InlineData("working with T3 code", "có liên kết với T333l cục cục cục không cùng việc bị hỏng với T 3 bởi Til33 cục cục với TL")]
     [InlineData("Hello there", "xin chào xin chào xin chào")]
@@ -40,6 +48,18 @@ public sealed class OpusMtDegenerationGuardTests
         Assert.Equal(
             OpusMtDegenerationReason.HyphenDigitStutter,
             OpusMtDegenerationGuard.Detect("...T3 code", "...T3-3"));
+
+        Assert.Equal(
+            OpusMtDegenerationReason.MissingSourceToken,
+            OpusMtDegenerationGuard.Detect("...T3 code", "Thật"));
+
+        Assert.Equal(
+            OpusMtDegenerationReason.MissingSourceToken,
+            OpusMtDegenerationGuard.Detect("T3 code", "T Ti"));
+
+        Assert.Equal(
+            OpusMtDegenerationReason.RestartLoop,
+            OpusMtDegenerationGuard.Detect("This is T3 code", "Đây là T3 đây là Til 3"));
 
         Assert.Equal(
             OpusMtDegenerationReason.ConsecutiveTokenRepeat,
@@ -75,13 +95,21 @@ public sealed class OpusMtDegenerationGuardTests
     [InlineData("Date 2026-12-06", "ngày 2026-12-06")]
     [InlineData("Completed 100%", "Hoàn thành 100%")]
     [InlineData("Model T3-3 is ready", "Mẫu T3-3 đã sẵn sàng")]
+    [InlineData("This is my 1st time.", "Đây là lần đầu tiên của tôi.")]
+    [InlineData("Meet at 3pm.", "Gặp lúc 3 giờ chiều.")]
+    [InlineData("Wait 5s please.", "Đợi 5 giây nhé.")]
+    [InlineData("We came, we saw, we conquered.", "Chúng ta đến, chúng ta thấy, chúng ta chinh phục.")]
+    [InlineData("We go, we see, we win.", "Chúng ta đi, chúng ta thấy, chúng ta thắng.")]
+    [InlineData("If we can try, we can learn, we can build, we can win.", "Nếu chúng ta có thể thử, chúng ta có thể học, chúng ta có thể xây, chúng ta có thể thắng.")]
     [InlineData("Good morning everyone, welcome back to the live stream.", "Chào buổi sáng mọi người, chào mừng trở lại với buổi phát trực tiếp.")]
     [InlineData("He said he will come, but he did not come.", "Anh ấy nói rằng anh ấy sẽ đến nhưng anh ấy không đến.")]
     [InlineData("I have a cat and a dog and a bird.", "Tôi có một con mèo và một con chó và một con chim.")]
     [InlineData("If you want, you can do it your way.", "Nếu bạn muốn thì bạn cứ làm theo cách của bạn.")]
-    [InlineData("multi-agent orchestration, and", "Tiện đa- nhiều tổ hợp, và")]
+    [InlineData("multi-agent orchestration, and", "Điều phối đa tác nhân, và")]
     [InlineData("This is T3 code.", "Đây là T3.")]
-    [InlineData("working with T3 code.", "đã làm việc với T3 code.")]
+    [InlineData("working with T3 code.", "Làm việc với T3 code.")]
+    [InlineData("...T3 code", "...T3 mã")]
+    [InlineData("COVID-19 vaccine", "Vắc xin COVID-19")]
     [InlineData("おはようございます、今日の配信へようこそ。", "Chào buổi sáng, chào mừng bạn đến với buổi phát trực tiếp hôm nay.")]
     [InlineData("今天天气很好。", "Today the weather is very nice.")]
     [InlineData("ha ha ha ha ha ha", "ha ha ha ha ha ha")]

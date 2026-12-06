@@ -4,7 +4,13 @@ using System.Text;
 
 namespace SubFloat.Engines.Translation.Local;
 
-/// <summary>Input normalisation, bounded sentence segmentation and the packed UTF-8 batch format of the native shim.</summary>
+/// <summary>Result of shaping a Latin-script ASR fragment for Opus-MT sentence translation.</summary>
+internal readonly record struct OpusMtSegmentShape(
+    string ShapedText,
+    bool AddedTerminalPeriod,
+    string? StrippedLeadingEllipsis);
+
+/// <summary>Input normalisation, sentence-aware fragment shaping, bounded segmentation and the packed UTF-8 batch format of the native shim.</summary>
 internal static class OpusMtText
 {
     /// <summary>Removes NUL/control/format characters, collapses whitespace to single spaces, repairs lone surrogates, and composes to NFC.</summary>
@@ -43,6 +49,118 @@ internal static class OpusMtText
 
         string result = sb.ToString();
         return result.IsNormalized(NormalizationForm.FormC) ? result : result.Normalize(NormalizationForm.FormC);
+    }
+
+    /// <summary>
+    /// Shapes a Latin-script ASR fragment into a sentence-framed input for Opus-MT (strips dangling leading ellipsis,
+    /// capitalises the opening lowercase word when not camelCase, and appends a synthetic terminal period when missing).
+    /// Returns the input unchanged for CJK sources or already-framed sentences.
+    /// </summary>
+    public static OpusMtSegmentShape ShapeSegment(string segment, string sourceLanguage)
+    {
+        if (string.IsNullOrEmpty(segment) || sourceLanguage is not ("en" or "vi"))
+        {
+            return new OpusMtSegmentShape(segment, AddedTerminalPeriod: false, StrippedLeadingEllipsis: null);
+        }
+
+        ReadOnlySpan<char> span = segment.AsSpan();
+        string? strippedEllipsis = null;
+
+        int ellipsisEnd = 0;
+        if (span.StartsWith("...", StringComparison.Ordinal))
+        {
+            ellipsisEnd = 3;
+            while (ellipsisEnd < span.Length && span[ellipsisEnd] == '.')
+            {
+                ellipsisEnd++;
+            }
+        }
+        else if (span[0] == '…')
+        {
+            ellipsisEnd = 1;
+            while (ellipsisEnd < span.Length && span[ellipsisEnd] == '…')
+            {
+                ellipsisEnd++;
+            }
+        }
+
+        if (ellipsisEnd > 0)
+        {
+            int afterSpaces = ellipsisEnd;
+            while (afterSpaces < span.Length && span[afterSpaces] == ' ')
+            {
+                afterSpaces++;
+            }
+
+            if (afterSpaces < span.Length && ContainsLatinLetter(span[afterSpaces..]))
+            {
+                strippedEllipsis = segment[..afterSpaces];
+                span = span[afterSpaces..];
+            }
+        }
+
+        if (!ContainsLatinLetter(span))
+        {
+            return new OpusMtSegmentShape(segment, AddedTerminalPeriod: false, StrippedLeadingEllipsis: null);
+        }
+
+        bool capitalizeFirst = char.IsLower(span[0]) && (span.Length == 1 || !char.IsUpper(span[1]));
+        bool addPeriod = !HasTerminalPunctuation(span) && CanAppendPeriod(span[^1]);
+
+        if (strippedEllipsis is null && !capitalizeFirst && !addPeriod)
+        {
+            return new OpusMtSegmentShape(segment, AddedTerminalPeriod: false, StrippedLeadingEllipsis: null);
+        }
+
+        var sb = new StringBuilder(span.Length + (addPeriod ? 1 : 0));
+        if (capitalizeFirst)
+        {
+            sb.Append(char.ToUpper(span[0], CultureInfo.InvariantCulture));
+            sb.Append(span[1..]);
+        }
+        else
+        {
+            sb.Append(span);
+        }
+
+        if (addPeriod)
+        {
+            sb.Append('.');
+        }
+
+        return new OpusMtSegmentShape(sb.ToString(), addPeriod, strippedEllipsis);
+    }
+
+    /// <summary>
+    /// Reverses synthetic punctuation added by <see cref="ShapeSegment"/> without disturbing abbreviations,
+    /// ellipses, or punctuation that was already present in the original source.
+    /// </summary>
+    public static string RestoreShapedOutput(string output, OpusMtSegmentShape shape)
+    {
+        if (string.IsNullOrEmpty(output) || (!shape.AddedTerminalPeriod && shape.StrippedLeadingEllipsis is null))
+        {
+            return output;
+        }
+
+        ReadOnlySpan<char> span = output.AsSpan().Trim();
+        if (span.IsEmpty)
+        {
+            return output;
+        }
+
+        if (shape.AddedTerminalPeriod && span[^1] == '.' && !ShouldKeepTrailingPeriod(span))
+        {
+            span = span[..^1].TrimEnd();
+        }
+
+        if (shape.StrippedLeadingEllipsis is not null
+            && !span.StartsWith("...", StringComparison.Ordinal)
+            && (span.IsEmpty || span[0] != '…'))
+        {
+            return string.Concat(shape.StrippedLeadingEllipsis, span);
+        }
+
+        return span.Length == output.Length ? output : span.ToString();
     }
 
     /// <summary>
@@ -257,5 +375,56 @@ internal static class OpusMtText
         {
             pieces.Add((sentence, spaceBefore));
         }
+    }
+
+    private static bool ContainsLatinLetter(ReadOnlySpan<char> span)
+    {
+        for (int i = 0; i < span.Length; i++)
+        {
+            char c = span[i];
+            if (char.IsLetter(c) && !OpusMtDegenerationGuard.IsCjk(c))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasTerminalPunctuation(ReadOnlySpan<char> span)
+    {
+        int i = span.Length - 1;
+        while (i >= 0 && span[i] is '"' or '\'' or '”' or '’' or ')' or ']' or '」' or '』')
+        {
+            i--;
+        }
+
+        return i >= 0 && span[i] is '.' or '!' or '?' or '…' or '。' or '！' or '？';
+    }
+
+    private static bool CanAppendPeriod(char last) =>
+        char.IsLetterOrDigit(last) || last is ')' or ']' or '"' or '\'' or '”' or '’';
+
+    private static bool ShouldKeepTrailingPeriod(ReadOnlySpan<char> span)
+    {
+        if (span.Length < 2)
+        {
+            return true;
+        }
+
+        // Preserve ellipses ("...").
+        if (span[^2] == '.')
+        {
+            return true;
+        }
+
+        // Preserve dotted abbreviations such as "U.S.", "e.g.", "i.e.", "a.m.".
+        int tokenStart = span.Length - 2;
+        while (tokenStart > 0 && !char.IsWhiteSpace(span[tokenStart - 1]))
+        {
+            tokenStart--;
+        }
+
+        return span[tokenStart..^1].IndexOf('.') >= 0;
     }
 }
