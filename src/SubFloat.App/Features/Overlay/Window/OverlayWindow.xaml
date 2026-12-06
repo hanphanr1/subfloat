@@ -1,0 +1,81 @@
+<Window x:Class="SubFloat.App.Features.Overlay.Windowing.OverlayWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SubFloat"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        Focusable="False"
+        Topmost="True"
+        SizeToContent="Height"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        Background="{DynamicResource Brush.Transparent}">
+  <!--
+    SPEC §5.2: the window is the caption block, not the screen. Row 0 holds the unlocked bar; it keeps its height
+    while locked (hidden, and click-through like the rest of the window), so locking never moves the captions.
+    Everything references design tokens dynamically, so the window also builds before the app dictionaries load.
+  -->
+  <Grid x:Name="Root" Background="{DynamicResource Brush.Transparent}">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+
+    <Border x:Name="UnlockedBar"
+            Grid.Row="0"
+            HorizontalAlignment="Center"
+            Visibility="Hidden"
+            Style="{DynamicResource SubFloat.Border.Chip}"
+            Margin="{DynamicResource Margin.Bottom.4}">
+      <StackPanel Orientation="Horizontal">
+        <TextBlock x:Name="DragHint"
+                   VerticalAlignment="Center"
+                   Style="{DynamicResource Text.Caption}"
+                   Margin="{DynamicResource Margin.Right.8}" />
+        <Button x:Name="LockButton"
+                Style="{DynamicResource SubFloat.Button.Ghost}"
+                Padding="{DynamicResource Padding.4}"
+                MinWidth="{DynamicResource Layout.MinHitTarget}"
+                MinHeight="{DynamicResource Layout.MinHitTarget}"
+                Focusable="False"
+                Click="OnLockButtonClick">
+          <Viewbox Width="{DynamicResource Layout.IconSize.Sm}" Height="{DynamicResource Layout.IconSize.Sm}">
+            <Path Data="{DynamicResource Geometry.Action.Lock}"
+                  Stroke="{DynamicResource Brush.Foreground}"
+                  StrokeThickness="{DynamicResource Layout.FocusRingThickness}"
+                  StrokeStartLineCap="Round"
+                  StrokeEndLineCap="Round"
+                  StrokeLineJoin="Round" />
+          </Viewbox>
+        </Button>
+      </StackPanel>
+    </Border>
+
+    <Grid x:Name="CaptionArea" Grid.Row="1">
+      <ContentPresenter x:Name="CaptionHost" />
+
+      <!-- 1 px dashed amber frame (the Rectangle default stroke), radius set from Radius.Card in code. -->
+      <Rectangle x:Name="UnlockedFrame"
+                 Visibility="Hidden"
+                 IsHitTestVisible="False"
+                 Stroke="{DynamicResource Brush.Accent}"
+                 StrokeDashArray="4 3" />
+
+      <Border x:Name="GripTopLeft" Visibility="Hidden" HorizontalAlignment="Left" VerticalAlignment="Top"
+              Width="{DynamicResource Layout.MinHitTarget}" Height="{DynamicResource Layout.MinHitTarget}"
+              Background="{DynamicResource Brush.Transparent}" Cursor="SizeNWSE" />
+      <Border x:Name="GripTopRight" Visibility="Hidden" HorizontalAlignment="Right" VerticalAlignment="Top"
+              Width="{DynamicResource Layout.MinHitTarget}" Height="{DynamicResource Layout.MinHitTarget}"
+              Background="{DynamicResource Brush.Transparent}" Cursor="SizeNESW" />
+      <Border x:Name="GripBottomLeft" Visibility="Hidden" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+              Width="{DynamicResource Layout.MinHitTarget}" Height="{DynamicResource Layout.MinHitTarget}"
+              Background="{DynamicResource Brush.Transparent}" Cursor="SizeNESW" />
+      <Border x:Name="GripBottomRight" Visibility="Hidden" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+              Width="{DynamicResource Layout.MinHitTarget}" Height="{DynamicResource Layout.MinHitTarget}"
+              Background="{DynamicResource Brush.Transparent}" Cursor="SizeNWSE" />
+    </Grid>
+  </Grid>
+</Window>
