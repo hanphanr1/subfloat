@@ -1,0 +1,186 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="Nav_Title" xml:space="preserve">
+    <value>Audio</value>
+  </data>
+  <data name="Page_Heading" xml:space="preserve">
+    <value>Audio</value>
+  </data>
+  <data name="Source_SectionHeading" xml:space="preserve">
+    <value>Audio source</value>
+  </data>
+  <data name="Source_Hint" xml:space="preserve">
+    <value>Choose where SubFloat listens for speech. Changes take effect immediately.</value>
+  </data>
+  <data name="Source_System" xml:space="preserve">
+    <value>System audio</value>
+  </data>
+  <data name="Source_SystemDescription" xml:space="preserve">
+    <value>Captures everything playing through your default speakers or headphones.</value>
+  </data>
+  <data name="Source_Microphone" xml:space="preserve">
+    <value>Microphone</value>
+  </data>
+  <data name="Source_MicrophoneDescription" xml:space="preserve">
+    <value>Captures live speech from a microphone or headset.</value>
+  </data>
+  <data name="Source_Application" xml:space="preserve">
+    <value>Single application</value>
+  </data>
+  <data name="Source_ApplicationDescription" xml:space="preserve">
+    <value>Captures audio from one chosen app only.</value>
+  </data>
+  <data name="Source_ApplicationUnsupportedTitle" xml:space="preserve">
+    <value>Single-application capture is not available on this Windows version</value>
+  </data>
+  <data name="Source_ApplicationUnsupportedDetail" xml:space="preserve">
+    <value>Per-application audio capture requires Windows 10 version 2004 (build {0}) or later. Use System audio to caption everything playing.</value>
+  </data>
+  <data name="Source_SwitchToSystemAction" xml:space="preserve">
+    <value>Use system audio</value>
+  </data>
+  <data name="Device_SectionHeading" xml:space="preserve">
+    <value>Device</value>
+  </data>
+  <data name="Device_SystemActiveLabel" xml:space="preserve">
+    <value>Current playback device</value>
+  </data>
+  <data name="Device_SystemFollowsDefaultHint" xml:space="preserve">
+    <value>System audio follows your Windows default playback device automatically.</value>
+  </data>
+  <data name="Device_MicrophoneLabel" xml:space="preserve">
+    <value>Microphone device</value>
+  </data>
+  <data name="Device_SystemDefaultOption" xml:space="preserve">
+    <value>Windows default ({0})</value>
+  </data>
+  <data name="Device_SystemDefaultUnknown" xml:space="preserve">
+    <value>Windows default microphone</value>
+  </data>
+  <data name="Device_SavedMissingHint" xml:space="preserve">
+    <value>The previously selected microphone is not connected. Falling back to the default device.</value>
+  </data>
+  <data name="Device_RefreshAction" xml:space="preserve">
+    <value>Refresh devices</value>
+  </data>
+  <data name="Device_NoRenderTitle" xml:space="preserve">
+    <value>No playback device found</value>
+  </data>
+  <data name="Device_NoRenderDetail" xml:space="preserve">
+    <value>Connect speakers or headphones, check your Windows default playback device, then refresh.</value>
+  </data>
+  <data name="Device_NoCaptureTitle" xml:space="preserve">
+    <value>No microphone found</value>
+  </data>
+  <data name="Device_NoCaptureDetail" xml:space="preserve">
+    <value>Connect a microphone or headset, check Windows input settings, then refresh.</value>
+  </data>
+  <data name="Device_AccessDeniedTitle" xml:space="preserve">
+    <value>Microphone access is blocked</value>
+  </data>
+  <data name="Device_AccessDeniedDetail" xml:space="preserve">
+    <value>Windows privacy settings prevent apps from using your microphone. Allow access, then refresh.</value>
+  </data>
+  <data name="Device_FixOpenSoundSettings" xml:space="preserve">
+    <value>Open Windows sound settings</value>
+  </data>
+  <data name="Device_FixOpenPrivacySettings" xml:space="preserve">
+    <value>Open microphone privacy settings</value>
+  </data>
+  <data name="Device_FixOpenSettingsFailed" xml:space="preserve">
+    <value>Could not open Windows settings automatically. Open Settings manually and try again.</value>
+  </data>
+  <data name="Process_SectionHeading" xml:space="preserve">
+    <value>Application</value>
+  </data>
+  <data name="Process_Hint" xml:space="preserve">
+    <value>Select an application currently playing or registered with Windows audio.</value>
+  </data>
+  <data name="Process_RefreshAction" xml:space="preserve">
+    <value>Refresh list</value>
+  </data>
+  <data name="Process_IncludeChildrenLabel" xml:space="preserve">
+    <value>Include child processes</value>
+  </data>
+  <data name="Process_IncludeChildrenHint" xml:space="preserve">
+    <value>Recommended for browsers and players that run audio in helper processes.</value>
+  </data>
+  <data name="Process_EmptyTitle" xml:space="preserve">
+    <value>No audio applications found</value>
+  </data>
+  <data name="Process_EmptyDetail" xml:space="preserve">
+    <value>Start playing audio in your browser or media player, then refresh this list.</value>
+  </data>
+  <data name="Process_StateActive" xml:space="preserve">
+    <value>Playing</value>
+  </data>
+  <data name="Process_StateInactive" xml:space="preserve">
+    <value>Idle</value>
+  </data>
+  <data name="Process_ElevatedBadge" xml:space="preserve">
+    <value>Administrator</value>
+  </data>
+  <data name="Process_ElevatedHint" xml:space="preserve">
+    <value>Apps running as administrator cannot be captured while SubFloat runs as a standard user. Switch to System audio or restart that app normally.</value>
+  </data>
+  <data name="Process_SelectedMissingHint" xml:space="preserve">
+    <value>Saved app "{0}" is not running right now. Start it and refresh, or choose another app.</value>
+  </data>
+  <data name="Meter_SectionHeading" xml:space="preserve">
+    <value>Input level</value>
+  </data>
+  <data name="Meter_Hint" xml:space="preserve">
+    <value>Check that audio reaches SubFloat before starting captions. Runs only while testing.</value>
+  </data>
+  <data name="Meter_StartAction" xml:space="preserve">
+    <value>Start level test</value>
+  </data>
+  <data name="Meter_StopAction" xml:space="preserve">
+    <value>Stop level test</value>
+  </data>
+  <data name="Meter_StatusIdle" xml:space="preserve">
+    <value>Ready to test</value>
+  </data>
+  <data name="Meter_StatusMeasuring" xml:space="preserve">
+    <value>Receiving audio</value>
+  </data>
+  <data name="Meter_StatusSilent" xml:space="preserve">
+    <value>Listening — no signal detected</value>
+  </data>
+  <data name="Meter_StatusClipping" xml:space="preserve">
+    <value>Input level is very loud</value>
+  </data>
+  <data name="Meter_StatusError" xml:space="preserve">
+    <value>Level test stopped: {0}</value>
+  </data>
+  <data name="Meter_ErrorNoDevice" xml:space="preserve">
+    <value>No audio device is available.</value>
+  </data>
+  <data name="Meter_ErrorAccessDenied" xml:space="preserve">
+    <value>Windows blocked access to this microphone.</value>
+  </data>
+  <data name="Meter_ErrorNoProcessSelected" xml:space="preserve">
+    <value>Choose an application first.</value>
+  </data>
+  <data name="Meter_ErrorElevatedProcess" xml:space="preserve">
+    <value>This app runs as administrator and cannot be captured.</value>
+  </data>
+  <data name="Meter_ErrorUnsupported" xml:space="preserve">
+    <value>Single-application capture is not supported on this Windows version.</value>
+  </data>
+  <data name="Meter_ErrorGeneric" xml:space="preserve">
+    <value>Could not open the selected audio source.</value>
+  </data>
+</root>

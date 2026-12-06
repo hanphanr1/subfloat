@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="Nav_Title" xml:space="preserve">
+    <value>Phím tắt</value>
+  </data>
+  <data name="Page_Heading" xml:space="preserve">
+    <value>Phím tắt</value>
+  </data>
+  <data name="Page_Subtitle" xml:space="preserve">
+    <value>Phím tắt toàn cục hoạt động ngay cả khi bạn đang xem video hoặc dùng cửa sổ khác. Thao tác có hiệu lực tức thì.</value>
+  </data>
+  <data name="Section_Shortcuts" xml:space="preserve">
+    <value>Phím tắt toàn cục</value>
+  </data>
+  <data name="ConflictBanner_Single" xml:space="preserve">
+    <value>Có 1 phím tắt bị xung đột và cần chọn tổ hợp khác.</value>
+  </data>
+  <data name="ConflictBanner_Multiple" xml:space="preserve">
+    <value>Có {0} phím tắt bị xung đột và cần chọn tổ hợp khác.</value>
+  </data>
+  <data name="Action_ShowHideCaptions_Name" xml:space="preserve">
+    <value>Hiện hoặc ẩn phụ đề</value>
+  </data>
+  <data name="Action_ShowHideCaptions_Desc" xml:space="preserve">
+    <value>Bật hoặc tắt hiển thị lớp phủ ngay lập tức mà không dừng thu âm.</value>
+  </data>
+  <data name="Action_ToggleLock_Name" xml:space="preserve">
+    <value>Khóa hoặc mở khóa vị trí</value>
+  </data>
+  <data name="Action_ToggleLock_Desc" xml:space="preserve">
+    <value>Chuyển giữa chế độ xuyên chuột và chế độ kéo thả vị trí.</value>
+  </data>
+  <data name="Action_CycleMode_Name" xml:space="preserve">
+    <value>Đổi chế độ phụ đề</value>
+  </data>
+  <data name="Action_CycleMode_Desc" xml:space="preserve">
+    <value>Chuyển lần lượt giữa Chỉ phụ đề gốc, Chỉ bản dịch và Song ngữ.</value>
+  </data>
+  <data name="Action_PauseResume_Name" xml:space="preserve">
+    <value>Tạm dừng hoặc tiếp tục phụ đề</value>
+  </data>
+  <data name="Action_PauseResume_Desc" xml:space="preserve">
+    <value>Tạm dừng nhận dạng trực tiếp mà vẫn giữ mô hình trong bộ nhớ.</value>
+  </data>
+  <data name="Status_Registered" xml:space="preserve">
+    <value>Đang hoạt động</value>
+  </data>
+  <data name="Status_Unbound" xml:space="preserve">
+    <value>Chưa gán</value>
+  </data>
+  <data name="Status_Conflict" xml:space="preserve">
+    <value>Xung đột</value>
+  </data>
+  <data name="Capture_PressKeys" xml:space="preserve">
+    <value>Nhấn tổ hợp phím…</value>
+  </data>
+  <data name="Capture_ModifiersHeld" xml:space="preserve">
+    <value>Đang giữ: {0}+…</value>
+  </data>
+  <data name="Capture_NotSet" xml:space="preserve">
+    <value>Chưa gán</value>
+  </data>
+  <data name="Capture_Hint" xml:space="preserve">
+    <value>Nhấn vào ô phím tắt rồi bấm tổ hợp phím mong muốn, hoặc nhấn Esc để hủy.</value>
+  </data>
+  <data name="Button_Change" xml:space="preserve">
+    <value>Đổi phím tắt</value>
+  </data>
+  <data name="Button_Cancel" xml:space="preserve">
+    <value>Hủy</value>
+  </data>
+  <data name="Button_Clear" xml:space="preserve">
+    <value>Xóa</value>
+  </data>
+  <data name="Button_RestoreDefaults" xml:space="preserve">
+    <value>Khôi phục mặc định</value>
+  </data>
+  <data name="RestoredActiveNotice" xml:space="preserve">
+    <value>Phím tắt cũ {0} vẫn đang hoạt động cho đến khi bạn chọn phím khác.</value>
+  </data>
+  <data name="Error_Duplicate" xml:space="preserve">
+    <value>{0} đã được gán cho {1}. Hãy chọn một tổ hợp phím khác.</value>
+  </data>
+  <data name="Error_RequiresModifier" xml:space="preserve">
+    <value>Cần kết hợp thêm Ctrl, Alt hoặc Win với phím này (phím chức năng và phím phương tiện có thể dùng đơn lẻ).</value>
+  </data>
+  <data name="Error_Reserved" xml:space="preserve">
+    <value>{0} là phím tắt dành riêng của Windows. Hãy chọn tổ hợp khác.</value>
+  </data>
+  <data name="Error_UnsupportedKey" xml:space="preserve">
+    <value>Phím này không được hỗ trợ làm phím tắt toàn cục. Hãy chọn phím khác.</value>
+  </data>
+  <data name="Conflict_Taken" xml:space="preserve">
+    <value>Phím tắt {0} đang được một ứng dụng khác sử dụng.</value>
+  </data>
+  <data name="Conflict_Duplicate" xml:space="preserve">
+    <value>Phím tắt {0} đã được gán cho {1}.</value>
+  </data>
+  <data name="Conflict_Invalid" xml:space="preserve">
+    <value>Phím tắt {0} không được hỗ trợ hoặc dành riêng cho Windows.</value>
+  </data>
+  <data name="Conflict_Failed" xml:space="preserve">
+    <value>Windows không thể đăng ký phím tắt {0}.</value>
+  </data>
+</root>
