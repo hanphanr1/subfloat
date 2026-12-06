@@ -553,9 +553,21 @@ public static partial class XamlTokenLinter
             return;
         }
 
-        if (LooksLikeRawColor(trimmed))
+        if (LooksLikeHexOrScRgbColor(trimmed))
         {
             violations.Add($"{relativePath}: {elementLocalName}.{propertyName} uses raw colour literal '{trimmed}' outside Design/.");
+            return;
+        }
+
+        if (IsColorOrBrushTimeline(elementLocalName) && LooksLikeRawColor(trimmed))
+        {
+            violations.Add($"{relativePath}: {elementLocalName}.{propertyName} uses raw colour literal '{trimmed}' outside Design/.");
+            return;
+        }
+
+        if (elementLocalName.Contains("Object", StringComparison.Ordinal))
+        {
+            violations.Add($"{relativePath}: {elementLocalName}.{propertyName} uses raw literal '{trimmed}' outside Design/ (use {{x:Static ...}} for typed values).");
             return;
         }
 
@@ -737,15 +749,15 @@ public static partial class XamlTokenLinter
         || localName.Contains("Thickness", StringComparison.Ordinal)
         || localName.Contains("Point", StringComparison.Ordinal);
 
-    private static bool LooksLikeRawColor(string value)
-    {
-        if (value.StartsWith('#') || value.StartsWith("sc#", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
+    private static bool IsColorOrBrushTimeline(string localName) =>
+        localName.Contains("Color", StringComparison.Ordinal)
+        || localName.Contains("Brush", StringComparison.Ordinal);
 
-        return NamedColorRegex().IsMatch(value);
-    }
+    private static bool LooksLikeHexOrScRgbColor(string value) =>
+        value.StartsWith('#') || value.StartsWith("sc#", StringComparison.OrdinalIgnoreCase);
+
+    private static bool LooksLikeRawColor(string value) =>
+        LooksLikeHexOrScRgbColor(value) || NamedColorRegex().IsMatch(value);
 
     public static bool TryParseDuration(string raw, out TimeSpan duration)
     {

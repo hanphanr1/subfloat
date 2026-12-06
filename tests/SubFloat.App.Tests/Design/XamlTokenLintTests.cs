@@ -140,6 +140,7 @@ public sealed class XamlTokenLintTests
     [InlineData("GridWidthHeight", "<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='240' Height='40' />")]
     [InlineData("ButtonContentText", "<Button xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Style='{StaticResource SubFloat.Button.Primary}' Content='Tải mô hình' />")]
     [InlineData("SystemColorsHighContrast", "<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' Background='{DynamicResource {x:Static SystemColors.WindowBrushKey}}' />")]
+    [InlineData("V04_BooleanKeyFrame", "<BooleanAnimationUsingKeyFrames xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Storyboard.TargetProperty='IsHitTestVisible'><DiscreteBooleanKeyFrame KeyTime='{StaticResource Motion.Duration.Fast}' Value='False' /></BooleanAnimationUsingKeyFrames>")]
     public void Idiomatic_token_based_feature_xaml_produces_zero_false_positives(string caseName, string sampleXaml)
     {
         IReadOnlyList<string> violations = XamlTokenLinter.LintXaml(sampleXaml, $"Features/Valid_{caseName}.xaml", isDesignFile: false);
@@ -147,5 +148,15 @@ public sealed class XamlTokenLintTests
         Assert.True(
             violations.Count == 0,
             $"Valid feature XAML '{caseName}' unexpectedly failed lint:\n" + string.Join('\n', violations));
+    }
+
+    [Fact]
+    public void Discrete_object_keyframe_with_raw_string_is_rejected_with_typed_value_hint()
+    {
+        const string v03 = "<ObjectAnimationUsingKeyFrames xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Storyboard.TargetProperty='Visibility'><DiscreteObjectKeyFrame KeyTime='{StaticResource Motion.Duration.Press}' Value='Collapsed' /></ObjectAnimationUsingKeyFrames>";
+
+        IReadOnlyList<string> violations = XamlTokenLinter.LintXaml(v03, "Features/Probe_V03.xaml", isDesignFile: false);
+
+        Assert.Contains(violations, v => v.Contains("{x:Static", StringComparison.Ordinal));
     }
 }
