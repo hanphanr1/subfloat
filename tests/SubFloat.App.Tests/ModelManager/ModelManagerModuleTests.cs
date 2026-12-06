@@ -2,6 +2,7 @@ using System.IO;
 using Microsoft.Extensions.DependencyInjection;
 using SubFloat.App.Features.ModelManager;
 using SubFloat.App.Features.Setup;
+using SubFloat.App.Features.Tray;
 using SubFloat.App.Hosting;
 using SubFloat.Core.Catalog;
 using SubFloat.Core.Localization;
@@ -50,7 +51,10 @@ public sealed class ModelManagerModuleTests
                 "0.1.0");
 
             IReadOnlyList<IFeatureModule> modules = FeatureModuleDiscovery.Discover(typeof(Program).Assembly);
-            await using AppHost host = AppHost.Build(context, modules);
+            await using AppHost host = AppHost.Build(
+                context,
+                modules,
+                s => s.AddHeadlessShellServices(context.Version));
 
             NavPageCatalog navCatalog = host.Services.GetRequiredService<NavPageCatalog>();
             Assert.Contains(navCatalog.Pages, p => p.Id == "models" && p.Order == 50);
@@ -61,6 +65,16 @@ public sealed class ModelManagerModuleTests
             // RAM-light rule: IDisposable page/window VMs must never be registered as AddTransient on the root DI container.
             Assert.Null(host.Services.GetService<ModelManagerViewModel>());
             Assert.Null(host.Services.GetService<SetupViewModel>());
+
+            // Start and stop headless host to verify SetupHostedService registers and unregisters TrayNavigationTarget.Setup via real DI.
+            ITrayNavigationService trayNav = host.Services.GetRequiredService<ITrayNavigationService>();
+            await host.StartAsync(TestContext.Current.CancellationToken);
+            Assert.True(trayNav.CanNavigate(TrayNavigationTarget.Setup));
+            Assert.False(setupWindow.IsOpen);
+
+            bool cleanStop = await host.StopAsync(AppHost.DefaultShutdownTimeout);
+            Assert.True(cleanStop);
+            Assert.False(trayNav.CanNavigate(TrayNavigationTarget.Setup));
         }
         finally
         {

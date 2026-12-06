@@ -521,6 +521,95 @@ public sealed class ModelManagerViewModelTests
         Assert.Equal(0, stillAlive);
     }
 
+    [Fact]
+    public async Task Deleting_in_use_translation_pack_warns_and_stops_active_controller_before_delete()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJsonWithUnpublished);
+        var controller = new FakeShellController(initialStatus: AppStatus.Listening);
+        var transfer = new FakeModelTransferService();
+        transfer.SetState("whisper-small-q5_1", ModelInstallState.Verified);
+        transfer.SetState("opus-mt-en-vi", ModelInstallState.Verified);
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+
+        using var vm = new ModelManagerViewModel(
+            catalog,
+            transfer,
+            controller,
+            localizer,
+            new FakeModelLinkOpener(),
+            new InlineUiDispatcher(),
+            new ManualTimeProvider());
+
+        ModelItemViewModel pack = vm.FindModel("opus-mt-en-vi")!;
+        Assert.True(pack.IsRequiredForCurrentLanguages);
+
+        vm.RequestDelete(pack);
+        Assert.Equal(ModelRowState.ConfirmDelete, pack.State);
+        Assert.Contains("current languages", pack.DeletePromptText, StringComparison.OrdinalIgnoreCase);
+
+        await vm.ConfirmDeleteAsync(pack);
+        Assert.Equal(1, controller.StopCallCount);
+        Assert.Single(transfer.DeleteCalls, "opus-mt-en-vi");
+        Assert.Equal(ModelRowState.NotInstalled, pack.State);
+    }
+
+    [Fact]
+    public async Task Immediate_retry_inside_failed_state_notification_is_never_inert()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJsonWithUnpublished);
+        var settings = new AppSettings();
+        new LicenceAcceptanceStore(settings).RecordAcceptance(catalog.GetRequired("whisper-tiny"));
+        var controller = new FakeShellController(settings);
+        var transfer = new FakeModelTransferService();
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+
+        int attempts = 0;
+        transfer.OnDownload("whisper-tiny", (entry, progress, _) =>
+        {
+            attempts++;
+            if (attempts == 1)
+            {
+                throw new ModelDownloadException(ModelDownloadErrorKind.HashMismatch, entry.Id, "Bad hash.");
+            }
+
+            progress.Report(new ModelDownloadProgress(entry.Id, ModelDownloadPhase.Completed, entry.TotalBytes, entry.TotalBytes, 0, TimeSpan.Zero));
+            transfer.SetState(entry.Id, ModelInstallState.Verified);
+            return Task.CompletedTask;
+        });
+
+        using var vm = new ModelManagerViewModel(
+            catalog,
+            transfer,
+            controller,
+            localizer,
+            new FakeModelLinkOpener(),
+            new InlineUiDispatcher(),
+            new ManualTimeProvider());
+
+        Assert.NotEmpty(vm.ProgressPauseHint);
+        localizer.SetCulture("vi");
+        Assert.NotEmpty(vm.ProgressPauseHint);
+
+        ModelItemViewModel tiny = vm.FindModel("whisper-tiny")!;
+        Task? immediateRetryTask = null;
+        tiny.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(ModelItemViewModel.State) && tiny.State == ModelRowState.Failed && immediateRetryTask is null)
+            {
+                immediateRetryTask = vm.RequestDownloadAsync(tiny);
+            }
+        };
+
+        await vm.RequestDownloadAsync(tiny);
+        Assert.NotNull(immediateRetryTask);
+        await immediateRetryTask!.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, attempts);
+        Assert.Equal(ModelRowState.Verified, tiny.State);
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference<ModelManagerViewModel> CreateAndDisposeVisit(
         ModelCatalog catalog,

@@ -153,6 +153,9 @@
   <data name="Delete_ActivePrompt" xml:space="preserve">
     <value>Delete active model {0} ({1})? Captions will stop until another speech model is selected.</value>
   </data>
+  <data name="Delete_ActiveTranslationPrompt" xml:space="preserve">
+    <value>Delete translation pack {0} ({1})? It is used for your current languages; captions will stop before removing it.</value>
+  </data>
   <data name="Detail_NotPublished" xml:space="preserve">
     <value>This model pack is listed in the catalog but not hosted for download yet.</value>
   </data>
@@ -212,6 +215,9 @@
   </data>
   <data name="Progress_SpeedAndEta" xml:space="preserve">
     <value>{0} · {1}</value>
+  </data>
+  <data name="Progress_PauseOnNavigateHint" xml:space="preserve">
+    <value>Download pauses if you leave this page; progress is saved so you can resume later.</value>
   </data>
   <data name="Size_Unavailable" xml:space="preserve">
     <value>Size TBD</value>

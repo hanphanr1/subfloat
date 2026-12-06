@@ -184,21 +184,23 @@
             </WrapPanel>
           </Grid>
 
-          <!-- Transfer progress readout (fixed-width tabular figures) -->
+          <!-- Transfer progress readout (tabular figures, expands cleanly at 150-200% scaling) -->
           <StackPanel Margin="{StaticResource Margin.Top.12}"
                       Visibility="{Binding IsTransferProgressVisible, Converter={StaticResource BoolToVisibility}}">
             <Grid Margin="{StaticResource Margin.Bottom.8}">
               <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="56" />
-                <ColumnDefinition Width="168" />
+                <ColumnDefinition Width="Auto" MinWidth="56" />
+                <ColumnDefinition Width="Auto" MinWidth="168" />
                 <ColumnDefinition Width="*" />
               </Grid.ColumnDefinitions>
               <TextBlock Grid.Column="0"
                          Style="{StaticResource Text.Tabular}"
-                         Text="{Binding PercentText}" />
+                         Text="{Binding PercentText}"
+                         Margin="{StaticResource Margin.Right.8}" />
               <TextBlock Grid.Column="1"
                          Style="{StaticResource Text.TabularMuted}"
-                         Text="{Binding BytesProgressText}" />
+                         Text="{Binding BytesProgressText}"
+                         Margin="{StaticResource Margin.Right.12}" />
               <TextBlock Grid.Column="2"
                          Style="{StaticResource Text.TabularMuted}"
                          Text="{Binding SpeedEtaText}"
@@ -211,6 +213,11 @@
                          Foreground="{DynamicResource Brush.Accent}"
                          Background="{DynamicResource Brush.Elevated}"
                          BorderThickness="{StaticResource Border.Thickness.None}" />
+            <TextBlock Style="{StaticResource Text.CaptionMuted}"
+                       Text="{Binding DataContext.ProgressPauseHint, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                       TextWrapping="Wrap"
+                       Margin="{StaticResource Margin.Top.12}"
+                       Visibility="{Binding CanPause, Converter={StaticResource BoolToVisibility}}" />
           </StackPanel>
 
           <!-- Contextual state detail copy (errors, paused, verified, unpublished) -->

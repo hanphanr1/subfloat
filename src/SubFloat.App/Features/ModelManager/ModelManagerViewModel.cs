@@ -37,6 +37,8 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
     private long _appliedSettingsVersion;
     private bool _disposed;
 
+    private bool IsDisposed => Volatile.Read(ref _disposed);
+
     public ModelManagerViewModel(
         ModelCatalog catalog,
         IModelTransferService transferService,
@@ -245,6 +247,9 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
     private string _emptyCatalogText = string.Empty;
 
     [ObservableProperty]
+    private string _progressPauseHint = string.Empty;
+
+    [ObservableProperty]
     private bool _hasLinkError;
 
     [ObservableProperty]
@@ -372,6 +377,7 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
         try
         {
             ModelInstallInfo verified = await _transferService.VerifyAsync(item.Entry, cts.Token).ConfigureAwait(false);
+            EndOperation(item.Id, cts);
             DispatchToUi(() =>
             {
                 item.ApplyDiskInfo(verified, _localizer);
@@ -381,6 +387,7 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
         catch (OperationCanceledException)
         {
             ModelInstallInfo latest = _transferService.GetInstallInfo(item.Entry);
+            EndOperation(item.Id, cts);
             DispatchToUi(() =>
             {
                 item.ApplyDiskInfo(latest, _localizer);
@@ -390,6 +397,7 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
         catch (Exception)
         {
             ModelInstallInfo latest = _transferService.GetInstallInfo(item.Entry);
+            EndOperation(item.Id, cts);
             DispatchToUi(() =>
             {
                 item.ApplyDiskInfo(latest with { State = ModelInstallState.Corrupt }, _localizer);
@@ -429,8 +437,10 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
             return;
         }
 
-        // Release active ASR weights before deleting the active speech model so files are not locked.
-        if (item.Role == ModelRole.Asr && item.IsActive && _controller.State.IsActive)
+        // Release active ASR or translation weights before deleting an in-use model so files are not locked (m4).
+        bool isInUseSpeech = item.Role == ModelRole.Asr && item.IsActive;
+        bool isInUseTranslation = item.Role == ModelRole.Translation && item.IsRequiredForCurrentLanguages;
+        if ((isInUseSpeech || isInUseTranslation) && _controller.State.IsActive)
         {
             try
             {
@@ -560,7 +570,7 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
                 return;
             }
 
-            _disposed = true;
+            Volatile.Write(ref _disposed, true);
             toCancel = [.. _activeOperations.Values];
             _activeOperations.Clear();
         }
@@ -615,7 +625,7 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
         ModelDownloadPhase? lastReportedPhase = null;
         var progress = new SyncProgress<ModelDownloadProgress>(snapshot =>
         {
-            if (_disposed)
+            if (IsDisposed)
             {
                 return;
             }
@@ -639,6 +649,7 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
         {
             await _transferService.DownloadAsync(item.Entry, progress, cts.Token).ConfigureAwait(false);
             ModelInstallInfo latest = _transferService.GetInstallInfo(item.Entry);
+            EndOperation(item.Id, cts);
             DispatchToUi(() =>
             {
                 item.ApplyDiskInfo(latest with { State = ModelInstallState.Verified }, _localizer);
@@ -649,6 +660,8 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
         catch (OperationCanceledException)
         {
             ModelInstallInfo latest = _transferService.GetInstallInfo(item.Entry);
+            // Release in-flight CTS before publishing Paused so an immediate Resume click is never inert (m3).
+            EndOperation(item.Id, cts);
             DispatchToUi(() =>
             {
                 item.ApplyPaused(latest, _localizer);
@@ -658,6 +671,7 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
         catch (ModelDownloadException ex)
         {
             ModelInstallInfo latest = _transferService.GetInstallInfo(item.Entry);
+            EndOperation(item.Id, cts);
             DispatchToUi(() =>
             {
                 item.ApplyDownloadFailure(ex, latest, _localizer);
@@ -668,6 +682,7 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
         {
             ModelInstallInfo latest = _transferService.GetInstallInfo(item.Entry);
             var wrapped = new ModelDownloadException(ModelDownloadErrorKind.NetworkError, item.Id, ex.Message, innerException: ex);
+            EndOperation(item.Id, cts);
             DispatchToUi(() =>
             {
                 item.ApplyDownloadFailure(wrapped, latest, _localizer);
@@ -853,6 +868,7 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
         ConfirmDeleteLabel = _localizer[ResourceArea, "Action_ConfirmDelete"];
         UseModelLabel = _localizer[ResourceArea, "Action_UseModel"];
         EmptyCatalogText = _localizer[ResourceArea, "Empty_Catalog"];
+        ProgressPauseHint = _localizer[ResourceArea, "Progress_PauseOnNavigateHint"];
 
         if (HasLinkError)
         {
@@ -862,7 +878,7 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
 
     private void DispatchToUi(Action action)
     {
-        if (_disposed)
+        if (IsDisposed)
         {
             return;
         }
@@ -875,7 +891,7 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
 
         _dispatcher.InvokeAsync(() =>
         {
-            if (!_disposed)
+            if (!IsDisposed)
             {
                 action();
             }

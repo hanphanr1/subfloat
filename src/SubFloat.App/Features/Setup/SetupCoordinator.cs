@@ -24,6 +24,8 @@ public sealed class SetupCoordinator : ISetupWindowService, IDisposable
 
     public bool IsOpen => _host is { IsVisible: true };
 
+    public bool IsShuttingDown => Volatile.Read(ref _isShuttingDown);
+
     public void Show()
     {
         if (_disposed || _isShuttingDown)
@@ -46,12 +48,12 @@ public sealed class SetupCoordinator : ISetupWindowService, IDisposable
 
     public void Shutdown()
     {
-        if (_isShuttingDown)
+        if (Volatile.Read(ref _isShuttingDown))
         {
             return;
         }
 
-        _isShuttingDown = true;
+        Volatile.Write(ref _isShuttingDown, true);
         if (_dispatcher.CheckAccess())
         {
             CloseOnUiThread();

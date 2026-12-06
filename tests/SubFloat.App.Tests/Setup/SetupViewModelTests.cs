@@ -578,6 +578,208 @@ public sealed class SetupViewModelTests
         Assert.Equal(0, stillAlive);
     }
 
+    [Fact]
+    public async Task Switching_from_installed_models_or_another_model_to_unaccepted_download_resets_licence_checkbox()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        transfer.SetState("whisper-small-q5_1", ModelInstallState.Verified);
+        transfer.SetState("opus-mt-en-vi", ModelInstallState.Verified);
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+
+        using var vm = new SetupViewModel(
+            catalog,
+            transfer,
+            controller,
+            localizer,
+            new FakeModelLinkOpener(),
+            new InlineUiDispatcher(),
+            new ManualTimeProvider());
+
+        // Scenario 1 (r1 M1 repro): all default models already installed -> NeedsDownload == false.
+        vm.ContinueFromLanguage();
+        Assert.False(vm.NeedsDownload);
+        Assert.True(vm.LicencesAccepted);
+        Assert.True(vm.CanConfirmDownload);
+
+        // User switches to uninstalled whisper-tiny -> checkbox MUST reset to unticked until explicit consent.
+        vm.SelectSpeechModel("whisper-tiny");
+        Assert.True(vm.NeedsDownload);
+        Assert.False(vm.LicencesAccepted);
+        Assert.False(vm.CanConfirmDownload);
+
+        // Calling ConfirmAndStartDownloadAsync before ticking must do nothing.
+        await vm.ConfirmAndStartDownloadAsync();
+        Assert.Equal(SetupStep.Models, vm.CurrentStep);
+        Assert.Empty(transfer.DownloadCalls);
+        Assert.Empty(controller.CurrentSettings.LicenceAcceptances);
+
+        // Scenario 2: tick for whisper-tiny, then switch back to uninstalled whisper-small-q5_1 -> resets again.
+        transfer.SetState("whisper-small-q5_1", ModelInstallState.NotInstalled);
+        vm.LicencesAccepted = true;
+        Assert.True(vm.CanConfirmDownload);
+
+        vm.SelectSpeechModel("whisper-small-q5_1");
+        Assert.False(vm.LicencesAccepted);
+        Assert.False(vm.CanConfirmDownload);
+
+        // Explicitly tick for whisper-small-q5_1 -> now downloads cleanly and records acceptance ONLY for downloaded model.
+        vm.LicencesAccepted = true;
+        await vm.ConfirmAndStartDownloadAsync();
+        Assert.Single(transfer.DownloadCalls, "whisper-small-q5_1");
+        Assert.Single(controller.CurrentSettings.LicenceAcceptances);
+        Assert.Equal("whisper-small-q5_1", controller.CurrentSettings.LicenceAcceptances[0].ModelId);
+    }
+
+    [Fact]
+    public async Task Continuing_with_already_installed_models_does_not_record_unshown_licence_acceptances()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        transfer.SetState("whisper-small-q5_1", ModelInstallState.Verified);
+        transfer.SetState("opus-mt-en-vi", ModelInstallState.Verified);
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+
+        using var vm = new SetupViewModel(
+            catalog,
+            transfer,
+            controller,
+            localizer,
+            new FakeModelLinkOpener(),
+            new InlineUiDispatcher(),
+            new ManualTimeProvider());
+
+        vm.ContinueFromLanguage();
+        Assert.False(vm.NeedsDownload);
+
+        await vm.ConfirmAndStartDownloadAsync();
+        Assert.Equal(SetupStep.ListeningTest, vm.CurrentStep);
+        Assert.Empty(transfer.DownloadCalls);
+        Assert.Empty(controller.CurrentSettings.LicenceAcceptances);
+    }
+
+    [Fact]
+    public async Task Immediate_retry_inside_failed_state_notification_is_never_inert()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+
+        int attempts = 0;
+        transfer.OnDownload("whisper-small-q5_1", (entry, progress, _) =>
+        {
+            attempts++;
+            if (attempts == 1)
+            {
+                throw new ModelDownloadException(ModelDownloadErrorKind.HashMismatch, entry.Id, "Bad hash.");
+            }
+
+            progress.Report(new ModelDownloadProgress(entry.Id, ModelDownloadPhase.Completed, entry.TotalBytes, entry.TotalBytes, 0, TimeSpan.Zero));
+            transfer.SetState(entry.Id, ModelInstallState.Verified);
+            return Task.CompletedTask;
+        });
+
+        using var vm = new SetupViewModel(
+            catalog,
+            transfer,
+            controller,
+            localizer,
+            new FakeModelLinkOpener(),
+            new InlineUiDispatcher(),
+            new ManualTimeProvider());
+
+        vm.IncludeTranslation = false;
+        vm.ContinueFromLanguage();
+        vm.LicencesAccepted = true;
+
+        Task? immediateRetryTask = null;
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(SetupViewModel.DownloadState)
+                && vm.DownloadState == SetupDownloadState.Failed
+                && immediateRetryTask is null)
+            {
+                immediateRetryTask = vm.ResumeOrRetryDownloadAsync();
+            }
+        };
+
+        await vm.ConfirmAndStartDownloadAsync();
+        Assert.NotNull(immediateRetryTask);
+        await immediateRetryTask!.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, attempts);
+        Assert.Equal(SetupDownloadState.Completed, vm.DownloadState);
+        Assert.True(vm.IsSpeechReady);
+    }
+
+    [Fact]
+    public async Task Shutdown_skips_background_download_handoff_while_user_close_runs_handoff()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+
+        var translationStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdTranslation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        transfer.OnDownload("opus-mt-en-vi", async (entry, progress, ct) =>
+        {
+            progress.Report(new ModelDownloadProgress(entry.Id, ModelDownloadPhase.Downloading, 10_000_000, entry.TotalBytes, 5_000_000, TimeSpan.FromSeconds(10)));
+            translationStarted.TrySetResult();
+            await holdTranslation.Task.WaitAsync(ct);
+        });
+
+        int handoffCalls = 0;
+        SetupCoordinator? coordinator = null;
+        SetupViewModel? activeVm = null;
+        coordinator = new SetupCoordinator(
+            new InlineUiDispatcher(),
+            () =>
+            {
+                activeVm = new SetupViewModel(
+                    catalog,
+                    transfer,
+                    controller,
+                    localizer,
+                    new FakeModelLinkOpener(),
+                    new InlineUiDispatcher(),
+                    new ManualTimeProvider(),
+                    handoffBackgroundDownload: () =>
+                    {
+                        if (coordinator is null || coordinator.IsShuttingDown)
+                        {
+                            return;
+                        }
+
+                        handoffCalls++;
+                    });
+                return new FakeSetupWindowHost(() => activeVm.Dispose());
+            });
+
+        coordinator.Show();
+        Assert.NotNull(activeVm);
+        activeVm!.ContinueFromLanguage();
+        activeVm.LicencesAccepted = true;
+
+        Task flow = activeVm.ConfirmAndStartDownloadAsync();
+        await translationStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        // App exit calls Shutdown(): must NOT hand off a new download to AppController.
+        coordinator.Shutdown();
+        await flow.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.True(coordinator.IsShuttingDown);
+        Assert.Equal(0, handoffCalls);
+        coordinator.Dispose();
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference<SetupViewModel> CreateAndDisposeSetup(
         ModelCatalog catalog,

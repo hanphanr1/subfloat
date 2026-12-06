@@ -2,6 +2,7 @@ using System.Windows;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.ModelManager;
 using SubFloat.App.Features.Shell;
@@ -37,6 +38,7 @@ internal sealed class SetupModule : IFeatureModule
                 {
                     AppController appController = sp.GetRequiredService<AppController>();
                     IMainWindowService? mainWindow = sp.GetService<IMainWindowService>();
+                    ILogger? logger = sp.GetService<ILoggerFactory>()?.CreateLogger("SubFloat.Setup");
                     var viewModel = new SetupViewModel(
                         sp.GetRequiredService<ModelCatalog>(),
                         sp.GetRequiredService<IModelTransferService>(),
@@ -47,7 +49,15 @@ internal sealed class SetupModule : IFeatureModule
                         sp.GetRequiredService<TimeProvider>(),
                         requestClose: () => coordinator?.Close(),
                         openMainWindow: mainWindow is not null ? () => mainWindow.Show("overview") : null,
-                        handoffBackgroundDownload: () => _ = appController.DownloadModelsAsync());
+                        handoffBackgroundDownload: () =>
+                        {
+                            if (coordinator is null || coordinator.IsShuttingDown)
+                            {
+                                return;
+                            }
+
+                            _ = RunObservedBackgroundHandoffAsync(appController, logger);
+                        });
                     return new WpfSetupWindowHost(new SetupWindow(viewModel));
                 });
             return coordinator;
@@ -61,5 +71,21 @@ internal sealed class SetupModule : IFeatureModule
             context,
             isInteractive: static () => Application.Current is not null,
             sp.GetService<IAppShutdownHook>()));
+    }
+
+    internal static async Task RunObservedBackgroundHandoffAsync(AppController controller, ILogger? logger)
+    {
+        try
+        {
+            await controller.DownloadModelsAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or OperationCanceledException)
+        {
+            // App is shutting down or download was cancelled; do not surface as an unobserved task exception.
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(ex, "Background model download handoff failed after closing Setup.");
+        }
     }
 }

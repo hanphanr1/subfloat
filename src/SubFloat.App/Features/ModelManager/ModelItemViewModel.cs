@@ -195,7 +195,7 @@ public sealed partial class ModelItemViewModel : ObservableObject
         _lastSpeedBytesPerSec = progress.BytesPerSecond;
         _lastEta = progress.EstimatedRemaining;
 
-        State = progress.Phase switch
+        ModelRowState nextState = progress.Phase switch
         {
             ModelDownloadPhase.Starting => ModelRowState.Starting,
             ModelDownloadPhase.Downloading => ModelRowState.Downloading,
@@ -204,6 +204,14 @@ public sealed partial class ModelItemViewModel : ObservableObject
             _ => ModelRowState.Downloading,
         };
 
+        // On steady-state Downloading ticks, update only the progress readouts without re-formatting static prompts.
+        if (State == nextState && nextState == ModelRowState.Downloading)
+        {
+            UpdateProgressReadouts(localizer);
+            return;
+        }
+
+        State = nextState;
         RefreshLocalizedText(localizer);
     }
 
@@ -252,19 +260,11 @@ public sealed partial class ModelItemViewModel : ObservableObject
         LicencePromptText = localizer.Format(Area, "Licence_Prompt", Entry.Licence);
         DeletePromptText = IsActive && Role == ModelRole.Asr
             ? localizer.Format(Area, "Delete_ActivePrompt", Entry.Id, SizeText)
-            : localizer.Format(Area, "Delete_Prompt", Entry.Id, SizeText);
+            : IsRequiredForCurrentLanguages && Role == ModelRole.Translation
+                ? localizer.Format(Area, "Delete_ActiveTranslationPrompt", Entry.Id, SizeText)
+                : localizer.Format(Area, "Delete_Prompt", Entry.Id, SizeText);
 
-        long total = _lastTotalBytes > 0 ? _lastTotalBytes : Entry.TotalBytes;
-        double fraction = State is ModelRowState.Installed or ModelRowState.Verified
-            ? 1.0
-            : total > 0 ? Math.Clamp((double)_lastDownloadedBytes / total, 0.0, 1.0) : 0.0;
-
-        ProgressFraction = fraction;
-        PercentText = ModelSizeFormatter.FormatPercent(fraction, localizer.CurrentCulture);
-        BytesProgressText = ModelSizeFormatter.FormatBytesProgress(_lastDownloadedBytes, total, localizer.CurrentCulture);
-        SpeedEtaText = State == ModelRowState.Downloading
-            ? ModelSizeFormatter.FormatSpeedAndEta(_lastSpeedBytesPerSec, _lastEta, localizer)
-            : string.Empty;
+        long total = UpdateProgressReadouts(localizer);
 
         IsLicenceConfirmationVisible = State == ModelRowState.AwaitingLicence;
         IsDeleteConfirmationVisible = State == ModelRowState.ConfirmDelete;
@@ -278,6 +278,22 @@ public sealed partial class ModelItemViewModel : ObservableObject
         CanSelectAsActive = Role == ModelRole.Asr && !IsActive && State is ModelRowState.Installed or ModelRowState.Verified;
 
         UpdateStateCopyAndActions(localizer, total);
+    }
+
+    private long UpdateProgressReadouts(Localizer localizer)
+    {
+        long total = _lastTotalBytes > 0 ? _lastTotalBytes : Entry.TotalBytes;
+        double fraction = State is ModelRowState.Installed or ModelRowState.Verified
+            ? 1.0
+            : total > 0 ? Math.Clamp((double)_lastDownloadedBytes / total, 0.0, 1.0) : 0.0;
+
+        ProgressFraction = fraction;
+        PercentText = ModelSizeFormatter.FormatPercent(fraction, localizer.CurrentCulture);
+        BytesProgressText = ModelSizeFormatter.FormatBytesProgress(_lastDownloadedBytes, total, localizer.CurrentCulture);
+        SpeedEtaText = State == ModelRowState.Downloading
+            ? ModelSizeFormatter.FormatSpeedAndEta(_lastSpeedBytesPerSec, _lastEta, localizer)
+            : string.Empty;
+        return total;
     }
 
     private void UpdateStateCopyAndActions(Localizer localizer, long total)

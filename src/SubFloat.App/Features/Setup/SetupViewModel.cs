@@ -41,6 +41,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
 
     private readonly List<ModelCatalogEntry> _downloadQueue = [];
     private int _currentQueueIndex;
+    private string _lastUnacceptedLicenceSignature = string.Empty;
     private CancellationTokenSource? _downloadCts;
     private CaptionPresenter? _attachedPresenter;
     private long _appliedCultureVersion;
@@ -53,6 +54,8 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
     private double _lastSpeedBytesPerSec;
     private TimeSpan? _lastEta;
     private bool _disposed;
+
+    private bool IsDisposed => Volatile.Read(ref _disposed);
 
     public SetupViewModel(
         ModelCatalog catalog,
@@ -590,7 +593,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
 
     public async Task ConfirmAndStartDownloadAsync()
     {
-        if (_disposed || IsDownloadActive)
+        if (IsDisposed || IsDownloadActive)
         {
             return;
         }
@@ -607,32 +610,53 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
             return;
         }
 
-        List<ModelCatalogEntry> selectedEntries = [speechEntry];
-        foreach (SetupTranslationPackViewModel pack in RequiredTranslationPacks)
+        bool useLocalTranslation = IncludeTranslation && RequiredTranslationPacks.Any(p => p.IsPublished);
+        bool speechAlreadyInstalled = _transferService.GetInstallInfo(speechEntry).IsInstalled;
+
+        // Build the exact download queue on the UI thread BEFORE persisting settings or starting transfers.
+        List<ModelCatalogEntry> toDownload = [];
+        if (!speechAlreadyInstalled)
         {
-            if (IncludeTranslation && pack.IsPublished)
+            toDownload.Add(speechEntry);
+        }
+
+        if (useLocalTranslation)
+        {
+            foreach (SetupTranslationPackViewModel pack in RequiredTranslationPacks)
             {
-                selectedEntries.Add(pack.Entry);
+                if (pack.IsPublished && !_transferService.GetInstallInfo(pack.Entry).IsInstalled)
+                {
+                    toDownload.Add(pack.Entry);
+                }
             }
         }
 
-        bool useLocalTranslation = IncludeTranslation && RequiredTranslationPacks.Any(p => p.IsPublished);
+        string uiLanguage = _localizer.CurrentCulture.TwoLetterISOLanguageName;
+        string sourceLanguage = SelectedSourceLanguage;
+        string targetLanguage = SelectedTargetLanguage;
 
-        // Persist language, model selections, AND licence acceptances BEFORE any download call.
+        _downloadQueue.Clear();
+        _downloadQueue.AddRange(toDownload);
+        Volatile.Write(ref _currentQueueIndex, 0);
+        _lastDownloadError = null;
+        IsSpeechReady = speechAlreadyInstalled;
+        CaptionsStarted = false;
+
+        // Persist language, model selections, AND licence acceptances ONLY for models actually queued for download.
         try
         {
             await _controller.UpdateSettingsAsync(s =>
             {
-                s.Ui.Language = _localizer.CurrentCulture.TwoLetterISOLanguageName;
-                s.Languages.Source = SelectedSourceLanguage;
-                s.Languages.Target = SelectedTargetLanguage;
+                s.Ui.Language = uiLanguage;
+                s.Languages.Source = sourceLanguage;
+                s.Languages.Target = targetLanguage;
                 s.Asr.ModelId = speechEntry.Id;
                 s.Translation.Provider = TranslationProvider.Local;
                 s.Translation.ModelId = Controller.TranslationPacks.FamilyId;
                 s.Captions.Mode = useLocalTranslation ? CaptionMode.Dual : CaptionMode.Source;
 
                 var acceptanceStore = new LicenceAcceptanceStore(s, _timeProvider);
-                foreach (ModelCatalogEntry entry in selectedEntries)
+                foreach (ModelCatalogEntry entry in toDownload)
                 {
                     if (!acceptanceStore.HasAccepted(entry))
                     {
@@ -646,30 +670,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _downloadQueue.Clear();
-        bool speechAlreadyInstalled = _transferService.GetInstallInfo(speechEntry).IsInstalled;
-        if (!speechAlreadyInstalled)
-        {
-            _downloadQueue.Add(speechEntry);
-        }
-
-        if (useLocalTranslation)
-        {
-            foreach (SetupTranslationPackViewModel pack in RequiredTranslationPacks)
-            {
-                if (pack.IsPublished && !_transferService.GetInstallInfo(pack.Entry).IsInstalled)
-                {
-                    _downloadQueue.Add(pack.Entry);
-                }
-            }
-        }
-
-        _currentQueueIndex = 0;
-        _lastDownloadError = null;
-        IsSpeechReady = speechAlreadyInstalled;
-        CaptionsStarted = false;
-
-        if (_downloadQueue.Count == 0)
+        if (toDownload.Count == 0)
         {
             await StartCaptionsOnceAsync().ConfigureAwait(false);
             DispatchToUi(() =>
@@ -689,12 +690,12 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         }
 
         DispatchToUi(() => SetStep(SetupStep.Download));
-        await RunDownloadQueueAsync().ConfigureAwait(false);
+        await RunDownloadQueueAsync(toDownload).ConfigureAwait(false);
     }
 
     public void PauseDownload()
     {
-        if (_disposed)
+        if (IsDisposed)
         {
             return;
         }
@@ -704,12 +705,13 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
 
     public Task ResumeOrRetryDownloadAsync()
     {
-        if (_disposed || IsDownloadActive || _downloadQueue.Count == 0 || _currentQueueIndex >= _downloadQueue.Count)
+        if (IsDisposed || IsDownloadActive || _downloadQueue.Count == 0 || Volatile.Read(ref _currentQueueIndex) >= _downloadQueue.Count)
         {
             return Task.CompletedTask;
         }
 
-        return RunDownloadQueueAsync();
+        ModelCatalogEntry[] snapshot = [.. _downloadQueue];
+        return RunDownloadQueueAsync(snapshot);
     }
 
     public void BackToModels()
@@ -858,7 +860,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
                 return;
             }
 
-            _disposed = true;
+            Volatile.Write(ref _disposed, true);
             cts = _downloadCts;
             _downloadCts = null;
             shouldHandoffBackgroundTranslation = IsSpeechReady && IsBackgroundTranslationDownloading;
@@ -939,7 +941,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         }
     }
 
-    private async Task RunDownloadQueueAsync()
+    private async Task RunDownloadQueueAsync(IReadOnlyList<ModelCatalogEntry> queue)
     {
         CancellationTokenSource? cts = TryCreateDownloadCts();
         if (cts is null)
@@ -949,22 +951,25 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
 
         try
         {
-            while (_currentQueueIndex < _downloadQueue.Count)
+            while (Volatile.Read(ref _currentQueueIndex) < queue.Count)
             {
-                ModelCatalogEntry entry = _downloadQueue[_currentQueueIndex];
-                int displayIndex = _currentQueueIndex + 1;
-                int totalCount = _downloadQueue.Count;
+                int currentIdx = Volatile.Read(ref _currentQueueIndex);
+                ModelCatalogEntry entry = queue[currentIdx];
+                int displayIndex = currentIdx + 1;
+                int totalCount = queue.Count;
                 bool isSpeech = entry.Role == ModelRole.Asr;
 
                 ModelInstallInfo existing = _transferService.GetInstallInfo(entry);
-                _lastDownloadError = null;
-                _lastDownloadedBytes = existing.PartialBytes;
-                _lastTotalBytes = entry.TotalBytes;
-                _lastSpeedBytesPerSec = 0;
-                _lastEta = null;
+                long initialPartial = existing.PartialBytes;
+                long expectedTotal = entry.TotalBytes;
 
                 DispatchToUi(() =>
                 {
+                    _lastDownloadError = null;
+                    _lastDownloadedBytes = initialPartial;
+                    _lastTotalBytes = expectedTotal;
+                    _lastSpeedBytesPerSec = 0;
+                    _lastEta = null;
                     DownloadState = isSpeech
                         ? SetupDownloadState.Starting
                         : IsSpeechReady
@@ -982,7 +987,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
                 ModelDownloadPhase? lastReportedPhase = null;
                 var progress = new SyncProgress<ModelDownloadProgress>(snapshot =>
                 {
-                    if (_disposed)
+                    if (IsDisposed)
                     {
                         return;
                     }
@@ -1003,7 +1008,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
                 });
 
                 await _transferService.DownloadAsync(entry, progress, cts.Token).ConfigureAwait(false);
-                _currentQueueIndex++;
+                int nextIdx = Interlocked.Increment(ref _currentQueueIndex);
 
                 if (isSpeech)
                 {
@@ -1016,7 +1021,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
                     // Start live captions immediately once speech model is ready while translation continues downloading.
                     await StartCaptionsOnceAsync().ConfigureAwait(false);
 
-                    if (_currentQueueIndex < _downloadQueue.Count)
+                    if (nextIdx < queue.Count)
                     {
                         DispatchToUi(() =>
                         {
@@ -1041,6 +1046,8 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
                 }
             }
 
+            // Release CTS before publishing terminal state so follow-up commands never see an in-flight CTS (m3).
+            ReleaseDownloadCts(cts);
             DispatchToUi(() =>
             {
                 _lastDownloadError = null;
@@ -1053,17 +1060,25 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         }
         catch (OperationCanceledException)
         {
-            if (_currentQueueIndex < _downloadQueue.Count)
+            long? savedPartial = null;
+            int idx = Volatile.Read(ref _currentQueueIndex);
+            if (idx < queue.Count)
             {
-                ModelInstallInfo partial = _transferService.GetInstallInfo(_downloadQueue[_currentQueueIndex]);
+                ModelInstallInfo partial = _transferService.GetInstallInfo(queue[idx]);
                 if (partial.PartialBytes > 0)
                 {
-                    _lastDownloadedBytes = partial.PartialBytes;
+                    savedPartial = partial.PartialBytes;
                 }
             }
 
+            ReleaseDownloadCts(cts);
             DispatchToUi(() =>
             {
+                if (savedPartial.HasValue)
+                {
+                    _lastDownloadedBytes = savedPartial.Value;
+                }
+
                 _lastSpeedBytesPerSec = 0;
                 _lastEta = null;
                 DownloadState = SetupDownloadState.Paused;
@@ -1073,14 +1088,21 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         }
         catch (ModelDownloadException ex)
         {
-            if (_currentQueueIndex < _downloadQueue.Count)
+            long? partialBytes = null;
+            int idx = Volatile.Read(ref _currentQueueIndex);
+            if (idx < queue.Count)
             {
-                ModelInstallInfo currentInfo = _transferService.GetInstallInfo(_downloadQueue[_currentQueueIndex]);
-                _lastDownloadedBytes = currentInfo.PartialBytes;
+                partialBytes = _transferService.GetInstallInfo(queue[idx]).PartialBytes;
             }
 
+            ReleaseDownloadCts(cts);
             DispatchToUi(() =>
             {
+                if (partialBytes.HasValue)
+                {
+                    _lastDownloadedBytes = partialBytes.Value;
+                }
+
                 _lastDownloadError = ex;
                 _lastSpeedBytesPerSec = 0;
                 _lastEta = null;
@@ -1091,8 +1113,10 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         }
         catch (Exception ex)
         {
-            string modelId = _currentQueueIndex < _downloadQueue.Count ? _downloadQueue[_currentQueueIndex].Id : SelectedSpeechModelId;
+            int idx = Volatile.Read(ref _currentQueueIndex);
+            string modelId = idx < queue.Count ? queue[idx].Id : SelectedSpeechModelId;
             var wrapped = new ModelDownloadException(ModelDownloadErrorKind.NetworkError, modelId, ex.Message, innerException: ex);
+            ReleaseDownloadCts(cts);
             DispatchToUi(() =>
             {
                 _lastDownloadError = wrapped;
@@ -1230,7 +1254,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         LicenceEntries.Clear();
         long downloadBytes = 0;
         var acceptanceStore = new LicenceAcceptanceStore(_controller.CurrentSettings, _timeProvider);
-        bool allNeededAlreadyAccepted = true;
+        List<string> unacceptedKeys = [];
 
         if (_catalog.FindById(SelectedSpeechModelId) is { IsPublished: true } speechEntry)
         {
@@ -1245,7 +1269,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
                 downloadBytes += speechEntry.TotalBytes;
                 if (!acceptanceStore.HasAccepted(speechEntry))
                 {
-                    allNeededAlreadyAccepted = false;
+                    unacceptedKeys.Add($"{speechEntry.Id}|{speechEntry.Licence}|{speechEntry.LicenceUrl}");
                 }
             }
         }
@@ -1270,7 +1294,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
                     downloadBytes += pack.Entry.TotalBytes;
                     if (!acceptanceStore.HasAccepted(pack.Entry))
                     {
-                        allNeededAlreadyAccepted = false;
+                        unacceptedKeys.Add($"{pack.Id}|{pack.Licence}|{pack.LicenceUrl}");
                     }
                 }
             }
@@ -1282,9 +1306,21 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
             ? ModelSizeFormatter.FormatBytes(downloadBytes, _localizer.CurrentCulture)
             : _localizer[ResourceArea, "Models_ZeroDownload"];
 
+        bool allNeededAlreadyAccepted = unacceptedKeys.Count == 0;
         if (!NeedsDownload || allNeededAlreadyAccepted)
         {
+            _lastUnacceptedLicenceSignature = string.Empty;
             LicencesAccepted = true;
+        }
+        else
+        {
+            unacceptedKeys.Sort(StringComparer.OrdinalIgnoreCase);
+            string signature = string.Join('\n', unacceptedKeys);
+            if (!string.Equals(signature, _lastUnacceptedLicenceSignature, StringComparison.Ordinal))
+            {
+                _lastUnacceptedLicenceSignature = signature;
+                LicencesAccepted = false;
+            }
         }
 
         UpdateConfirmState();
@@ -1692,7 +1728,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
 
     private void DispatchToUi(Action action)
     {
-        if (_disposed)
+        if (IsDisposed)
         {
             return;
         }
@@ -1705,7 +1741,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
 
         _dispatcher.InvokeAsync(() =>
         {
-            if (!_disposed)
+            if (!IsDisposed)
             {
                 action();
             }

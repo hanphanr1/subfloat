@@ -509,19 +509,21 @@
                          Text="{Binding DownloadStatusLabel}"
                          Margin="{StaticResource Margin.Bottom.8}" />
 
-              <!-- Tabular progress counters in fixed-width columns (0 layout shift) -->
+              <!-- Tabular progress counters (fixed min-width, expands cleanly at 150-200% scaling) -->
               <Grid Margin="{StaticResource Margin.Bottom.8}">
                 <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="56" />
-                  <ColumnDefinition Width="168" />
+                  <ColumnDefinition Width="Auto" MinWidth="56" />
+                  <ColumnDefinition Width="Auto" MinWidth="168" />
                   <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0"
                            Style="{StaticResource Text.Tabular}"
-                           Text="{Binding PercentText}" />
+                           Text="{Binding PercentText}"
+                           Margin="{StaticResource Margin.Right.8}" />
                 <TextBlock Grid.Column="1"
                            Style="{StaticResource Text.TabularMuted}"
-                           Text="{Binding BytesProgressText}" />
+                           Text="{Binding BytesProgressText}"
+                           Margin="{StaticResource Margin.Right.12}" />
                 <TextBlock Grid.Column="2"
                            Style="{StaticResource Text.TabularMuted}"
                            Text="{Binding SpeedEtaText}"

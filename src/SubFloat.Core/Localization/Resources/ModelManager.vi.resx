@@ -153,6 +153,9 @@
   <data name="Delete_ActivePrompt" xml:space="preserve">
     <value>Xóa mô hình đang dùng {0} ({1})? Phụ đề sẽ dừng cho đến khi bạn chọn mô hình giọng nói khác.</value>
   </data>
+  <data name="Delete_ActiveTranslationPrompt" xml:space="preserve">
+    <value>Xóa gói dịch {0} ({1})? Gói này đang dùng cho cặp ngôn ngữ hiện tại; phụ đề sẽ tạm dừng trước khi xóa.</value>
+  </data>
   <data name="Detail_NotPublished" xml:space="preserve">
     <value>Gói mô hình này có trong danh mục nhưng chưa được phát hành để tải xuống.</value>
   </data>
@@ -212,6 +215,9 @@
   </data>
   <data name="Progress_SpeedAndEta" xml:space="preserve">
     <value>{0} — {1}</value>
+  </data>
+  <data name="Progress_PauseOnNavigateHint" xml:space="preserve">
+    <value>Tải xuống sẽ tạm dừng nếu bạn rời khỏi trang này; tiến độ được lưu lại để tải tiếp.</value>
   </data>
   <data name="Size_Unavailable" xml:space="preserve">
     <value>Chưa rõ dung lượng</value>
