@@ -256,17 +256,27 @@ public sealed class OutlinedCaptionLine : FrameworkElement
         double width = TotalAdvance();
         FitScale = width > 0 && size.Width > 0 && width > size.Width ? size.Width / width : 1;
         double height = _committed?.Height ?? _tail?.Height ?? 0;
-        SetIfChanged(_origin, TranslateTransform.XProperty, Math.Round((size.Width - (width * FitScale)) / 2));
-        SetIfChanged(_origin, TranslateTransform.YProperty, Math.Round((size.Height - height) / 2));
-        SetIfChanged(_fit, ScaleTransform.ScaleXProperty, FitScale);
-        SetIfChanged(_tailShift, TranslateTransform.XProperty, _committed?.Advance ?? 0);
-    }
-
-    private static void SetIfChanged(DependencyObject target, DependencyProperty property, double value)
-    {
-        if ((double)target.GetValue(property) != value)
+        double x = Math.Round((size.Width - (width * FitScale)) / 2);
+        double y = Math.Round((size.Height - height) / 2);
+        double tailX = _committed?.Advance ?? 0;
+        if (_origin.X != x)
         {
-            target.SetValue(property, value);
+            _origin.X = x;
+        }
+
+        if (_origin.Y != y)
+        {
+            _origin.Y = y;
+        }
+
+        if (_fit.ScaleX != FitScale)
+        {
+            _fit.ScaleX = FitScale;
+        }
+
+        if (_tailShift.X != tailX)
+        {
+            _tailShift.X = tailX;
         }
     }
 

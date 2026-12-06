@@ -131,9 +131,9 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
     internal static Dispatcher? ResolveDispatcher(Thread thread, Dispatcher? application)
     {
         ArgumentNullException.ThrowIfNull(thread);
-        if (Dispatcher.FromThread(thread) is { HasShutdownStarted: false } own)
+        if (Dispatcher.FromThread(thread) is { } own)
         {
-            return own;
+            return own.HasShutdownStarted ? null : own;
         }
 
         if (ReferenceEquals(thread, Thread.CurrentThread) && thread.GetApartmentState() == ApartmentState.STA)
