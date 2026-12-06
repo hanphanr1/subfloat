@@ -454,10 +454,12 @@ public sealed class HotkeySettingsViewModelTests
         pageServices.AddSingleton<IGlobalHotkeyService>(hotkeyService);
         pageServices.AddSingleton(new Localizer());
         pageServices.AddSingleton<IUiDispatcher>(new InlineUiDispatcher());
-        pageServices.AddSingleton<IHotkeySettingsViewFactory>(sp => new HeadlessFactory(sp));
         module.ConfigureServices(pageServices, context);
+        // Register the headless factory AFTER ConfigureServices so last-registration-wins overrides WpfHotkeySettingsViewFactory on Windows.
+        pageServices.AddSingleton<IHotkeySettingsViewFactory>(sp => new HeadlessFactory(sp));
 
         using ServiceProvider pageProvider = pageServices.BuildServiceProvider();
+        Assert.IsType<HeadlessFactory>(pageProvider.GetRequiredService<IHotkeySettingsViewFactory>());
         INavPage page = Assert.Single(pageProvider.GetServices<INavPage>());
 
         var pageRefs = new List<WeakReference>(50);
@@ -617,6 +619,42 @@ public sealed class HotkeySettingsViewModelTests
             vm.AssignGestureAsync(HotkeyAction.ToggleLock, HotkeyGesture.Parse("Ctrl+Shift+L")).WaitAsync(Bound, ct));
         Assert.Null(ex);
         Assert.Equal("Ctrl+Alt+L", vm.GetRow(HotkeyAction.ToggleLock).GestureDisplay);
+    }
+
+    [Fact]
+    public async Task Capture_cancel_during_in_flight_assign_keeps_os_hotkeys_in_sync_with_settings()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using var backend = new TestHotkeyBackend();
+        using var service = new GlobalHotkeyService(backend);
+        var inner = new FakeShellController(new AppSettings());
+        var gated = new GatedTestShellController(inner)
+        {
+            WriteGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+        };
+        service.ApplySettings(inner.CurrentSettings.Hotkeys);
+
+        var loc = new Localizer();
+        loc.SetCulture("en");
+        using var vm = new HotkeySettingsViewModel(gated, service, loc, new InlineUiDispatcher());
+
+        HotkeyGesture nextGesture = HotkeyGesture.Parse("Ctrl+Alt+K");
+        Task<HotkeyAssignOutcome> assign = vm.AssignGestureAsync(HotkeyAction.ShowHideCaptions, nextGesture);
+
+        // User starts and cancels capture on another row while Row A's settings write is still in flight.
+        vm.BeginCapture(HotkeyAction.ToggleLock);
+        Assert.Equal(0, backend.ActiveCount);
+        vm.CancelCapture();
+
+        gated.WriteGate.TrySetResult();
+        HotkeyAssignOutcome outcome = await assign.WaitAsync(Bound, ct);
+
+        Assert.Equal(HotkeyAssignOutcome.Assigned, outcome);
+        Assert.Equal("Ctrl+Alt+K", inner.CurrentSettings.Hotkeys.ShowHideCaptions);
+        HotkeyRegistrationEntry liveEntry = service.Snapshot.GetEntry(HotkeyAction.ShowHideCaptions);
+        Assert.True(liveEntry.IsRegistered);
+        Assert.Equal(nextGesture, liveEntry.Gesture);
+        Assert.Equal(4, backend.ActiveCount);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

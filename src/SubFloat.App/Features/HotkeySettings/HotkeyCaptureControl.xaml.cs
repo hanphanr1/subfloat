@@ -9,7 +9,7 @@ namespace SubFloat.App.Features.HotkeyPreferences;
 
 /// <summary>
 /// Interactive shortcut capture field. Click or press Enter/Space (or click the row's Change button)
-/// to record a key combination; Escape cancels, Backspace/Delete clears, unmodified Tab moves focus cleanly.
+/// to record a key combination; Escape cancels, Backspace/Delete clears, Tab/Shift+Tab moves focus cleanly.
 /// </summary>
 public partial class HotkeyCaptureControl : UserControl
 {

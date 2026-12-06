@@ -524,6 +524,27 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
                     row.ConfiguredGesture = gesture;
                     row.ConfiguredRawGesture = canonical;
                     row.InlineError = null;
+
+                    // If a capture begin/cancel raced with this in-flight save, ResumeHotkeysIfSuspended re-applied
+                    // pre-save settings. Reconcile OS registrations whenever capture is not currently active.
+                    bool suspended;
+                    lock (_syncGate)
+                    {
+                        suspended = _hotkeysSuspended || _disposed;
+                    }
+
+                    if (!suspended)
+                    {
+                        HotkeyRegistrationEntry liveEntry = _hotkeyService.Snapshot.GetEntry(action);
+                        if (!liveEntry.IsRegistered || liveEntry.Gesture != gesture)
+                        {
+                            HotkeyRegistrationSnapshot? reconciled = TryApplyHotkeySettings(_controller.CurrentSettings.Hotkeys);
+                            if (reconciled is not null)
+                            {
+                                snap = reconciled;
+                            }
+                        }
+                    }
                 }
                 else if (!_disposed)
                 {

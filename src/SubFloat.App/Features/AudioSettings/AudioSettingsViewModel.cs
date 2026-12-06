@@ -645,7 +645,7 @@ public sealed partial class AudioSettingsViewModel : ObservableObject, IDisposab
         await StartMonitorForCurrentSelectionAsync().ConfigureAwait(false);
     }
 
-    /// <summary>Stops the active input level test (called by button, 60 s auto-stop timer, or window deactivate/minimise).</summary>
+    /// <summary>Stops the active input level test (called by button, 60 s auto-stop timer, window minimise, or page unload).</summary>
     public async Task StopLevelTestAsync()
     {
         DisarmLevelTestTimeout();

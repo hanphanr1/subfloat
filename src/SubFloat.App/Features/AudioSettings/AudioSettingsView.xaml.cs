@@ -5,7 +5,7 @@ namespace SubFloat.App.Features.AudioPreferences;
 
 /// <summary>
 /// Audio settings page hosting source selection, device/application pickers, recovery banners, and level meter.
-/// Stops the live level test automatically when the host window is minimised or deactivated to keep idle CPU at 0 %.
+/// Stops the live level test automatically when the host window is minimised or the page unloads to keep idle CPU at 0 %.
 /// </summary>
 public partial class AudioSettingsView : UserControl
 {
@@ -52,23 +52,13 @@ public partial class AudioSettingsView : UserControl
 
         if (_hostWindow is not null)
         {
-            _hostWindow.Deactivated -= OnHostWindowDeactivated;
             _hostWindow.StateChanged -= OnHostWindowStateChanged;
         }
 
         _hostWindow = window;
         if (_hostWindow is not null)
         {
-            _hostWindow.Deactivated += OnHostWindowDeactivated;
             _hostWindow.StateChanged += OnHostWindowStateChanged;
-        }
-    }
-
-    private void OnHostWindowDeactivated(object? sender, EventArgs e)
-    {
-        if (DataContext is AudioSettingsViewModel vm)
-        {
-            _ = vm.StopLevelTestAsync();
         }
     }
 

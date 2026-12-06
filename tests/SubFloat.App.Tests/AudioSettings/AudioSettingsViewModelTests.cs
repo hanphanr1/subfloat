@@ -470,10 +470,12 @@ public sealed class AudioSettingsViewModelTests
         pageServices.AddSingleton<IAudioSessionEnumerator>(new FakeAudioSessionEnumerator());
         pageServices.AddSingleton<IAudioCapabilityProvider>(FakeAudioCapabilityProvider.Supported());
         pageServices.AddSingleton<ISystemSettingsLauncher>(new FakeSystemSettingsLauncher());
-        pageServices.AddSingleton<IAudioSettingsViewFactory>(sp => new HeadlessFactory(sp));
         module.ConfigureServices(pageServices, context);
+        // Register the headless factory AFTER ConfigureServices so last-registration-wins overrides WpfAudioSettingsViewFactory on Windows.
+        pageServices.AddSingleton<IAudioSettingsViewFactory>(sp => new HeadlessFactory(sp));
 
         using ServiceProvider pageProvider = pageServices.BuildServiceProvider();
+        Assert.IsType<HeadlessFactory>(pageProvider.GetRequiredService<IAudioSettingsViewFactory>());
         INavPage page = Assert.Single(pageProvider.GetServices<INavPage>());
 
         var pageRefs = new List<WeakReference>(50);

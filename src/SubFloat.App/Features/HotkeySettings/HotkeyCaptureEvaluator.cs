@@ -28,7 +28,7 @@ public readonly record struct HotkeyCaptureResult(
 /// <summary>
 /// Platform-independent key capture evaluator for the hotkey recorder control.
 /// Validates modifiers, rejects reserved Windows combinations and unmodified standard keys,
-/// handles Esc (cancel), Backspace/Delete (clear), and unmodified Tab (keyboard focus exit).
+/// handles Esc (cancel), Backspace/Delete (clear), and Tab/Shift+Tab (keyboard focus exit).
 /// </summary>
 public static class HotkeyCaptureEvaluator
 {
