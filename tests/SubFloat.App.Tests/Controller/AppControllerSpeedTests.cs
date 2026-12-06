@@ -106,11 +106,16 @@ public sealed class AppControllerSpeedTests
     [Fact]
     public async Task Stopping_captions_releases_and_unreferences_the_speech_model_and_translator()
     {
-        await using var rig = new ControllerRig();
+        int memoryReleases = 0;
+        await using var rig = new ControllerRig(releaseMemory: () => Interlocked.Increment(ref memoryReleases));
         await rig.StartListeningAsync();
         Assert.NotEmpty(rig.Translators.Loads);
+        Assert.Equal(0, Volatile.Read(ref memoryReleases));
 
         await rig.Controller.StopAsync().WaitAsync(ControllerRig.Bound, Token);
+
+        // Freed native and managed memory is handed back once, after the engines are released.
+        Assert.Equal(1, Volatile.Read(ref memoryReleases));
 
         Assert.Equal(AppStatus.Off, rig.Controller.State.Status);
         Assert.Equal(1, rig.Transcribers.Releases);

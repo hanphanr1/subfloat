@@ -65,6 +65,7 @@ public sealed class AppController : IAsyncDisposable
     private readonly ICaptionPipelineFactory pipelines;
     private readonly ILogger logger;
     private readonly TimeProvider time;
+    private readonly Action? releaseMemory;
 
     // Command queue: commands run one after another in arrival order. A stop or dispose bumps `stopEpoch` when it is
     // queued; a command queued before that bump finds its operation cancelled and skips any load or download.
@@ -110,7 +111,8 @@ public sealed class AppController : IAsyncDisposable
         IAudioSourceFactory sources,
         ICaptionPipelineFactory pipelines,
         ILogger<AppController>? logger = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        Action? releaseMemory = null)
     {
         settingsStore = settings ?? throw new ArgumentNullException(nameof(settings));
         this.models = models ?? throw new ArgumentNullException(nameof(models));
@@ -121,6 +123,7 @@ public sealed class AppController : IAsyncDisposable
         this.pipelines = pipelines ?? throw new ArgumentNullException(nameof(pipelines));
         this.logger = logger ?? NullLogger<AppController>.Instance;
         this.time = time ?? TimeProvider.System;
+        this.releaseMemory = releaseMemory;
     }
 
     /// <summary>Raised with every new snapshot. See the class remarks for threading.</summary>
@@ -1290,6 +1293,10 @@ public sealed class AppController : IAsyncDisposable
         Task drained = await TearDownPipelineAsync(s).ConfigureAwait(false);
         logger.LogInformation("Captions stopped; speech model and translator released.");
         await ReleaseAfterAsync(drained, s.Local, s.Remote, s.Asr).ConfigureAwait(false);
+        if (drained.IsCompleted)
+        {
+            ReleaseMemory();
+        }
     }
 
     /// <summary>Stops and disposes the pipeline and its source; returns the provider-drain task (bounded wait done).</summary>
@@ -1358,8 +1365,24 @@ public sealed class AppController : IAsyncDisposable
             return;
         }
 
-        Track(drained.ContinueWith(_ => ReleaseAsync(engines), CancellationToken.None,
-            TaskContinuationOptions.None, TaskScheduler.Default).Unwrap());
+        Track(drained.ContinueWith(async _ =>
+        {
+            await ReleaseAsync(engines).ConfigureAwait(false);
+            ReleaseMemory();
+        }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap());
+    }
+
+    /// <summary>Hands freed model memory back to the system after engines are released (once per release, never per frame).</summary>
+    private void ReleaseMemory()
+    {
+        try
+        {
+            releaseMemory?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning("Releasing memory failed ({Error}).", ex.GetType().Name);
+        }
     }
 
     private async Task ReleaseAsync(IAsyncDisposable?[] engines)

@@ -3,6 +3,7 @@ using System.Text;
 using SubFloat.Core.Audio;
 using SubFloat.Core.Languages;
 using SubFloat.Core.Transcription;
+using SubFloat.Engines.Memory;
 using Whisper.net;
 
 namespace SubFloat.Engines.Transcription;
@@ -457,6 +458,8 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
             WhisperRuntimeConfigurator.ConfigureBeforeFirstLoad(_options.RuntimeLibraryOrder);
         }
 
+        NativeHeap.ConfigureForModels();
+
         var factoryOptions = new WhisperFactoryOptions
         {
             UseGpu = _options.UseGpu,
@@ -571,7 +574,11 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
         WhisperFactory? factory = Volatile.Read(ref _factory);
         Volatile.Write(ref _factory, null);
         Volatile.Write(ref _loadedModelPath, null);
-        factory?.Dispose();
+        if (factory is not null)
+        {
+            factory.Dispose();
+            NativeHeap.Trim();
+        }
     }
 
     private async Task<TranscriptionResult> TranscribeLockedAsync(

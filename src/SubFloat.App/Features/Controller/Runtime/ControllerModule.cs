@@ -4,6 +4,7 @@ using SubFloat.App.Hosting;
 using SubFloat.Core.Catalog;
 using SubFloat.Core.Settings;
 using SubFloat.Engines.Compute;
+using SubFloat.Engines.Memory;
 
 namespace SubFloat.App.Features.Controller.Runtime;
 
@@ -45,7 +46,8 @@ internal sealed class ControllerModule : IFeatureModule
             sp.GetRequiredService<IAudioSourceFactory>(),
             sp.GetRequiredService<ICaptionPipelineFactory>(),
             sp.GetService<ILogger<AppController>>(),
-            sp.GetRequiredService<TimeProvider>()));
+            sp.GetRequiredService<TimeProvider>(),
+            NativeHeap.ReleaseAfterUnload));
         services.AddSingleton(sp => new LocalizedAppState(
             sp.GetRequiredService<Core.Localization.Localizer>(), sp.GetRequiredService<AppController>()));
     }

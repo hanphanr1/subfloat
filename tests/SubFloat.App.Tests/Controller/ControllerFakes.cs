@@ -18,7 +18,8 @@ internal sealed class ControllerRig : IAsyncDisposable
 {
     public static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
-    public ControllerRig(AppSettings? settings = null, bool modelsReady = true, ILogger<AppController>? logger = null)
+    public ControllerRig(
+        AppSettings? settings = null, bool modelsReady = true, ILogger<AppController>? logger = null, Action? releaseMemory = null)
     {
         settings ??= new AppSettings();
         Catalog = ModelCatalog.LoadDefault();
@@ -36,7 +37,7 @@ internal sealed class ControllerRig : IAsyncDisposable
             }
         }
 
-        Controller = new AppController(Settings, Models, Catalog, Transcribers, Translators, Sources, Pipelines, logger);
+        Controller = new AppController(Settings, Models, Catalog, Transcribers, Translators, Sources, Pipelines, logger, releaseMemory: releaseMemory);
         Controller.StateChanged += s =>
         {
             lock (History)
