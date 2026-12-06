@@ -19,7 +19,7 @@ public sealed partial class AboutFeatureModule : IFeatureModule
 
         services.TryAddSingleton(static _ => ModelCatalog.LoadDefault());
         services.TryAddSingleton<IThirdPartyNoticesProvider>(
-            static _ => new FileThirdPartyNoticesProvider(AppContext.BaseDirectory));
+            static _ => new FileThirdPartyNoticesProvider(AppContext.BaseDirectory, searchParentDirectories: false));
         services.TryAddSingleton<IAboutLinkOpener, AboutShellLinkOpener>();
 
         services.AddTransient(sp => new AboutViewModel(

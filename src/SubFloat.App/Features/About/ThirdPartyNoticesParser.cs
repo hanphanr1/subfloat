@@ -42,6 +42,7 @@ public static class ThirdPartyNoticesParser
         }
 
         var packages = new List<ThirdPartyNoticeEntry>();
+        var toolingPackages = new List<ThirdPartyNoticeEntry>();
         var nativeLibs = new List<ThirdPartyNoticeEntry>();
         var fonts = new List<ThirdPartyNoticeEntry>();
         var datasets = new List<ThirdPartyNoticeEntry>();
@@ -81,8 +82,10 @@ public static class ThirdPartyNoticesParser
                     switch (category)
                     {
                         case NoticeCategory.Package:
-                        case NoticeCategory.ToolingPackage:
                             packages.Add(entry);
+                            break;
+                        case NoticeCategory.ToolingPackage:
+                            toolingPackages.Add(entry);
                             break;
                         case NoticeCategory.NativeLibrary:
                             nativeLibs.Add(entry);
@@ -106,6 +109,7 @@ public static class ThirdPartyNoticesParser
 
         return new ThirdPartyNoticesDocument(
             Packages: packages,
+            ToolingPackages: toolingPackages,
             NativeLibraries: nativeLibs,
             Fonts: fonts,
             Datasets: datasets,
@@ -155,8 +159,10 @@ public static class ThirdPartyNoticesParser
     {
         entry = null;
 
-        // Split top-level pipe columns into up to 6 cells without allocating regex objects.
-        var cells = new List<string>(6);
+        // Parse at most 5 pipe-delimited columns (Name, Version, Licence, Attribution, Source)
+        // so pathological lines with thousands of pipes stay O(1) in allocations.
+        const int MaxColumns = 5;
+        var cells = new List<string>(MaxColumns);
         int start = 0;
         if (line.Length > 0 && line[0] == '|')
         {
@@ -170,7 +176,7 @@ public static class ThirdPartyNoticesParser
         }
 
         int index = start;
-        while (index <= end)
+        while (index <= end && cells.Count < MaxColumns)
         {
             int pipe = line[index..end].IndexOf('|');
             ReadOnlySpan<char> cell = pipe < 0

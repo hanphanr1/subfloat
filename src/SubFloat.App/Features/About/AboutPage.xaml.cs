@@ -4,8 +4,9 @@ using System.Windows.Controls;
 namespace SubFloat.App.Features.About;
 
 /// <summary>
-/// About &amp; Licences page view. Lazy-loads <c>THIRD_PARTY_NOTICES.md</c> on first load
-/// and forwards disposal to <see cref="AboutViewModel"/> to unsubscribe cleanly from localisation events.
+/// About &amp; Licences page view. Self-manages its localisation subscription across
+/// <see cref="FrameworkElement.Loaded"/> and <see cref="FrameworkElement.Unloaded"/> so navigating away
+/// never leaks a subscription even if the hosting shell does not call <see cref="Dispose"/>.
 /// </summary>
 public sealed partial class AboutPage : UserControl, IDisposable
 {
@@ -18,6 +19,7 @@ public sealed partial class AboutPage : UserControl, IDisposable
         InitializeComponent();
         DataContext = _viewModel;
         Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
     }
 
     public AboutViewModel ViewModel => _viewModel;
@@ -31,6 +33,7 @@ public sealed partial class AboutPage : UserControl, IDisposable
 
         _disposed = true;
         Loaded -= OnLoaded;
+        Unloaded -= OnUnloaded;
         _viewModel.Dispose();
     }
 
@@ -38,7 +41,15 @@ public sealed partial class AboutPage : UserControl, IDisposable
     {
         if (!_disposed)
         {
-            _viewModel.EnsureNoticesLoaded();
+            _viewModel.OnPageLoaded();
+        }
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (!_disposed)
+        {
+            _viewModel.Detach();
         }
     }
 }

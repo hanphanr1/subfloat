@@ -12,6 +12,9 @@ public sealed class AboutViewModelTests
         [
             new ThirdPartyNoticeEntry("CommunityToolkit.Mvvm", "8.4.2", "MIT", "Copyright .NET Foundation", "https://github.com/CommunityToolkit/dotnet", NoticeCategory.Package),
             new ThirdPartyNoticeEntry("WPF-UI", "4.3.0", "MIT", "Copyright WPF UI Contributors", "https://github.com/lepoco/wpfui", NoticeCategory.Package),
+        ],
+        ToolingPackages:
+        [
             new ThirdPartyNoticeEntry("xunit.v3", "4.0.3", "Apache-2.0", "Copyright .NET Foundation", "https://github.com/xunit/xunit", NoticeCategory.ToolingPackage),
         ],
         NativeLibraries:
@@ -68,7 +71,8 @@ public sealed class AboutViewModelTests
 
         Assert.Equal(1, provider.LoadCalls);
         Assert.Equal(NoticesLoadState.Loaded, vm.NoticesState);
-        Assert.Equal(3, vm.Packages.Count);
+        Assert.Equal(2, vm.Packages.Count);
+        Assert.DoesNotContain(vm.Packages, p => p.Name == "xunit.v3");
         Assert.Single(vm.NativeLibraries);
         Assert.Single(vm.Fonts);
         Assert.Single(vm.Datasets);
@@ -110,17 +114,21 @@ public sealed class AboutViewModelTests
     }
 
     [Fact]
-    public void Error_loading_notices_exposes_localized_error_message()
+    public void Error_loading_notices_exposes_localized_error_message_without_raw_exception_text()
     {
-        var provider = new FakeNoticesProvider(() => NoticesLoadResult.Error("File exceeds size limit."));
+        var provider = new FakeNoticesProvider(() => NoticesLoadResult.Error("Internal IO exception detail"));
         var localizer = new Localizer();
-        localizer.SetCulture("en");
 
         using var vm = new AboutViewModel("0.1.0", ModelCatalog.LoadDefault(), provider, localizer, new RecordingLinkOpener());
         vm.EnsureNoticesLoaded();
 
         Assert.True(vm.IsNoticesError);
-        Assert.Contains("File exceeds size limit.", vm.NoticesErrorMessage, StringComparison.Ordinal);
+        Assert.Equal(localizer.GetString(AboutViewModel.Area, "Notices_LoadError"), vm.NoticesErrorMessage);
+        Assert.DoesNotContain("Internal IO exception detail", vm.NoticesErrorMessage, StringComparison.Ordinal);
+
+        localizer.SetCulture("en");
+        Assert.Equal(localizer.GetString(AboutViewModel.Area, "Notices_LoadError"), vm.NoticesErrorMessage);
+        Assert.DoesNotContain("Internal IO exception detail", vm.NoticesErrorMessage, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -189,6 +197,47 @@ public sealed class AboutViewModelTests
     }
 
     [Fact]
+    public void Detach_releases_culture_subscription_and_OnPageLoaded_reattaches_and_syncs()
+    {
+        var localizer = new Localizer();
+        int dispatchCount = 0;
+        var provider = new FakeNoticesProvider(() => NoticesLoadResult.Loaded(SampleDocument(), "THIRD_PARTY_NOTICES.md"));
+
+        using var vm = new AboutViewModel(
+            "0.1.0",
+            ModelCatalog.LoadDefault(),
+            provider,
+            localizer,
+            new RecordingLinkOpener(),
+            dispatchToUi: action =>
+            {
+                dispatchCount++;
+                action();
+            },
+            copyText: _ => { });
+
+        vm.CopyVersionCommand.Execute(null);
+        Assert.True(vm.IsVersionCopied);
+
+        // Simulate WPF Unloaded: must stop receiving CultureChanged from singleton Localizer.
+        vm.Detach();
+        localizer.SetCulture("en");
+        Assert.Equal(0, dispatchCount);
+
+        // Simulate WPF Loaded on revisit: re-attaches, catches up to active culture, resets copy flag, lazy-loads notices.
+        vm.OnPageLoaded();
+        Assert.Equal("About SubFloat", vm.PageTitle);
+        Assert.False(vm.IsVersionCopied);
+        Assert.Equal(NoticesLoadState.Loaded, vm.NoticesState);
+        Assert.Equal(1, provider.LoadCalls);
+
+        // Subsequent culture switches flow again.
+        localizer.SetCulture("vi");
+        Assert.Equal(1, dispatchCount);
+        Assert.Equal("Giới thiệu về SubFloat", vm.PageTitle);
+    }
+
+    [Fact]
     public void Filtering_matches_models_packages_fonts_datasets_and_clear_restores_all()
     {
         var provider = new FakeNoticesProvider(() => NoticesLoadResult.Loaded(SampleDocument(), "THIRD_PARTY_NOTICES.md"));
@@ -212,34 +261,58 @@ public sealed class AboutViewModelTests
         vm.ClearFilterCommand.Execute(null);
         Assert.Equal(string.Empty, vm.FilterText);
         Assert.False(vm.HasNoFilterMatches);
-        Assert.Equal(3, vm.FilteredPackages.Count);
+        Assert.Equal(2, vm.FilteredPackages.Count);
     }
 
     [Fact]
-    public void OpenLink_validates_https_and_surfaces_opener_errors_without_throwing()
+    public void OpenLink_validates_https_and_surfaces_localized_errors_without_raw_exception_text()
     {
         var opener = new RecordingLinkOpener();
         var provider = new FakeNoticesProvider(() => NoticesLoadResult.Loaded(SampleDocument(), "THIRD_PARTY_NOTICES.md"));
         var localizer = new Localizer();
-        localizer.SetCulture("en");
 
-        using var vm = new AboutViewModel("0.1.0", ModelCatalog.LoadDefault(), provider, localizer, opener);
+        using var vm = new AboutViewModel(
+            "0.1.0",
+            ModelCatalog.LoadDefault(),
+            provider,
+            localizer,
+            opener,
+            copyText: _ => throw new InvalidOperationException("Raw clipboard failure"));
+        vm.EnsureNoticesLoaded();
 
         vm.OpenLinkCommand.Execute("https://github.com/hanphanr1/subfloat");
         Assert.Equal(["https://github.com/hanphanr1/subfloat"], opener.OpenedUrls);
         Assert.Equal(string.Empty, vm.LinkErrorMessage);
 
+        // Non-HTTPS link shows localized Link_NotHttps in vi, then updates to en on culture switch.
         vm.OpenLinkCommand.Execute("javascript:alert(1)");
         Assert.Single(opener.OpenedUrls);
-        Assert.False(string.IsNullOrWhiteSpace(vm.LinkErrorMessage));
+        Assert.Equal(localizer.GetString(AboutViewModel.Area, "Link_NotHttps"), vm.LinkErrorMessage);
+        Assert.DoesNotContain("Only HTTPS", vm.LinkErrorMessage, StringComparison.Ordinal);
 
+        localizer.SetCulture("en");
+        Assert.Equal(localizer.GetString(AboutViewModel.Area, "Link_NotHttps"), vm.LinkErrorMessage);
+
+        // Opener exception shows localized Link_OpenError without raw ex.Message.
         opener.ThrowOnOpen = new InvalidOperationException("No browser registered");
         vm.OpenLinkCommand.Execute("https://spdx.org/licenses/MIT.html");
-        Assert.Contains("No browser registered", vm.LinkErrorMessage, StringComparison.Ordinal);
+        Assert.Equal(localizer.GetString(AboutViewModel.Area, "Link_OpenError"), vm.LinkErrorMessage);
+        Assert.DoesNotContain("No browser registered", vm.LinkErrorMessage, StringComparison.Ordinal);
+
+        // Notices file open error shows localized Notices_OpenFileError.
+        vm.OpenNoticesFileCommand.Execute(null);
+        Assert.Equal(localizer.GetString(AboutViewModel.Area, "Notices_OpenFileError"), vm.LinkErrorMessage);
+        Assert.DoesNotContain("No browser registered", vm.LinkErrorMessage, StringComparison.Ordinal);
+
+        // Clipboard error shows localized Copy_Failed (not link error) and does not set IsVersionCopied.
+        vm.CopyVersionCommand.Execute(null);
+        Assert.False(vm.IsVersionCopied);
+        Assert.Equal(localizer.GetString(AboutViewModel.Area, "Copy_Failed"), vm.LinkErrorMessage);
+        Assert.DoesNotContain("Raw clipboard failure", vm.LinkErrorMessage, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void CopyVersion_and_toggle_full_licences_update_state()
+    public void CopyVersion_resets_on_filter_change_and_toggle_full_licences_updates_state()
     {
         string? copied = null;
         var provider = new FakeNoticesProvider(() => NoticesLoadResult.Loaded(SampleDocument(), "THIRD_PARTY_NOTICES.md"));
@@ -256,6 +329,9 @@ public sealed class AboutViewModelTests
         vm.CopyVersionCommand.Execute(null);
         Assert.Equal("0.1.0+abc1234", copied);
         Assert.True(vm.IsVersionCopied);
+
+        vm.FilterText = "wpf";
+        Assert.False(vm.IsVersionCopied);
 
         Assert.False(vm.IsFullLicenceTextExpanded);
         vm.ToggleFullLicenceTextsCommand.Execute(null);

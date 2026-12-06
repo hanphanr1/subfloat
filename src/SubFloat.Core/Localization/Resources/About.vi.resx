@@ -61,7 +61,7 @@
     <value>Không cần tài khoản, không thu thập dữ liệu phân tích và không gửi thông số sử dụng.</value>
   </data>
   <data name="Privacy_OptionalRemote" xml:space="preserve">
-    <value>Địa chỉ OpenAI-compatible API tùy chọn chỉ hoạt động khi bạn tự nhập địa chỉ, khóa riêng và xác nhận cho phép.</value>
+    <value>Dịch vụ dịch trực tuyến tùy chọn chỉ hoạt động khi bạn tự nhập địa chỉ, khóa riêng và xác nhận cho phép.</value>
   </data>
   <data name="Privacy_LocalData" xml:space="preserve">
     <value>Lịch sử phụ đề được lưu cục bộ trên máy và có thể tắt hoặc xóa bất cứ lúc nào. Khóa API được mã hóa bằng Windows DPAPI.</value>
@@ -85,7 +85,7 @@
     <value>Mở giấy phép</value>
   </data>
   <data name="Action_OpenSource" xml:space="preserve">
-    <value>Mở nguồn</value>
+    <value>Xem mã nguồn</value>
   </data>
   <data name="Section_Fonts" xml:space="preserve">
     <value>Phông chữ đi kèm</value>
@@ -100,7 +100,7 @@
     <value>Ghi công bộ dữ liệu giọng nói</value>
   </data>
   <data name="Filter_Label" xml:space="preserve">
-    <value>Lọc ghi chú</value>
+    <value>Lọc danh sách giấy phép</value>
   </data>
   <data name="Filter_Clear" xml:space="preserve">
     <value>Xóa bộ lọc</value>
@@ -115,7 +115,7 @@
     <value>Cần có tệp THIRD_PARTY_NOTICES.md nằm cùng thư mục với tệp thực thi ứng dụng.</value>
   </data>
   <data name="Notices_LoadError" xml:space="preserve">
-    <value>Không thể đọc tệp ghi chú bên thứ ba: {0}</value>
+    <value>Không thể đọc tệp ghi chú bên thứ ba. Hãy kiểm tra tệp còn nguyên vẹn rồi thử lại.</value>
   </data>
   <data name="Notices_Retry" xml:space="preserve">
     <value>Tải lại ghi chú</value>
@@ -133,6 +133,15 @@
     <value>{0} mục</value>
   </data>
   <data name="Link_OpenError" xml:space="preserve">
-    <value>Không thể mở liên kết: {0}</value>
+    <value>Không thể mở liên kết. Hãy kiểm tra trình duyệt mặc định rồi thử lại.</value>
+  </data>
+  <data name="Link_NotHttps" xml:space="preserve">
+    <value>Chỉ có thể mở các liên kết HTTPS.</value>
+  </data>
+  <data name="Notices_OpenFileError" xml:space="preserve">
+    <value>Không thể mở tệp ghi chú. Hãy kiểm tra trình xem văn bản mặc định rồi thử lại.</value>
+  </data>
+  <data name="Copy_Failed" xml:space="preserve">
+    <value>Không thể sao chép phiên bản vào bộ nhớ tạm.</value>
   </data>
 </root>

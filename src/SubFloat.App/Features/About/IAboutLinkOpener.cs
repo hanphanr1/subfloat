@@ -16,28 +16,37 @@ public interface IAboutLinkOpener
 /// </summary>
 public sealed class AboutShellLinkOpener : IAboutLinkOpener
 {
-    public static bool IsAllowedExternalUrl(string? url)
+    public static bool TryGetAllowedExternalUri(string? url, out Uri? uri)
     {
+        uri = null;
         if (string.IsNullOrWhiteSpace(url))
         {
             return false;
         }
 
-        return Uri.TryCreate(url.Trim(), UriKind.Absolute, out Uri? uri)
-            && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
-            && !string.IsNullOrWhiteSpace(uri.Host);
+        if (Uri.TryCreate(url.Trim(), UriKind.Absolute, out Uri? parsed)
+            && string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(parsed.Host))
+        {
+            uri = parsed;
+            return true;
+        }
+
+        return false;
     }
+
+    public static bool IsAllowedExternalUrl(string? url) => TryGetAllowedExternalUri(url, out _);
 
     public void OpenExternalUrl(string url)
     {
-        if (!IsAllowedExternalUrl(url))
+        if (!TryGetAllowedExternalUri(url, out Uri? uri) || uri is null)
         {
             throw new InvalidOperationException("Only HTTPS links can be opened.");
         }
 
         Process.Start(new ProcessStartInfo
         {
-            FileName = url.Trim(),
+            FileName = uri.AbsoluteUri,
             UseShellExecute = true,
         });
     }

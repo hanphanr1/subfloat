@@ -28,14 +28,14 @@ public sealed class AboutViewModel : ObservableObject, IDisposable
     private readonly Lock _cultureGate = new();
 
     private long _lastAppliedCultureVersion;
+    private bool _isAttached;
     private bool _disposed;
 
     private NoticesLoadState _noticesState = NoticesLoadState.Idle;
     private string? _noticesFilePath;
-    private string _rawNoticesError = string.Empty;
     private string _fullLicenceText = string.Empty;
     private string _filterText = string.Empty;
-    private string _linkErrorMessage = string.Empty;
+    private string? _linkErrorKey;
     private bool _isVersionCopied;
     private bool _isFullLicenceTextExpanded;
 
@@ -80,6 +80,7 @@ public sealed class AboutViewModel : ObservableObject, IDisposable
         RebuildLocalizedCollections();
         ApplyFilter();
 
+        _isAttached = true;
         _localizer.CultureChanged += OnCultureChanged;
     }
 
@@ -153,9 +154,9 @@ public sealed class AboutViewModel : ObservableObject, IDisposable
         ? string.Empty
         : _localizer.Format(Area, "Empty_NoMatches", FilterText.Trim());
 
-    public string NoticesErrorMessage => string.IsNullOrWhiteSpace(_rawNoticesError)
-        ? string.Empty
-        : _localizer.Format(Area, "Notices_LoadError", _rawNoticesError);
+    public string NoticesErrorMessage => IsNoticesError
+        ? _localizer.GetString(Area, "Notices_LoadError")
+        : string.Empty;
 
     public NoticesLoadState NoticesState
     {
@@ -167,6 +168,7 @@ public sealed class AboutViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(IsNoticesLoaded));
                 OnPropertyChanged(nameof(IsNoticesMissing));
                 OnPropertyChanged(nameof(IsNoticesError));
+                OnPropertyChanged(nameof(NoticesErrorMessage));
                 OnPropertyChanged(nameof(HasFullLicenceTexts));
             }
         }
@@ -226,6 +228,7 @@ public sealed class AboutViewModel : ObservableObject, IDisposable
             string normalized = value ?? string.Empty;
             if (SetProperty(ref _filterText, normalized))
             {
+                IsVersionCopied = false;
                 ApplyFilter();
                 OnPropertyChanged(nameof(HasFilterText));
                 OnPropertyChanged(nameof(NoMatchesMessage));
@@ -252,19 +255,11 @@ public sealed class AboutViewModel : ObservableObject, IDisposable
 
     public bool HasFilteredPackages => FilteredPackages.Count > 0;
 
-    public string LinkErrorMessage
-    {
-        get => _linkErrorMessage;
-        private set
-        {
-            if (SetProperty(ref _linkErrorMessage, value))
-            {
-                OnPropertyChanged(nameof(HasLinkError));
-            }
-        }
-    }
+    public string LinkErrorMessage => string.IsNullOrEmpty(_linkErrorKey)
+        ? string.Empty
+        : _localizer.GetString(Area, _linkErrorKey);
 
-    public bool HasLinkError => !string.IsNullOrWhiteSpace(LinkErrorMessage);
+    public bool HasLinkError => !string.IsNullOrEmpty(_linkErrorKey);
 
     public IReadOnlyList<AboutLinkViewItem> Links
     {
@@ -396,8 +391,65 @@ public sealed class AboutViewModel : ObservableObject, IDisposable
         LoadNoticesCore();
     }
 
+    /// <summary>
+    /// Handles page activation: re-attaches localisation notifications, resets transient copy state,
+    /// and lazy-loads third-party notices on first visit.
+    /// </summary>
+    public void OnPageLoaded()
+    {
+        Attach();
+        IsVersionCopied = false;
+        EnsureNoticesLoaded();
+    }
+
+    /// <summary>Re-subscribes to <see cref="Localizer.CultureChanged"/> and synchronises copy after a prior <see cref="Detach"/>.</summary>
+    public void Attach()
+    {
+        bool shouldSubscribe;
+        lock (_cultureGate)
+        {
+            if (_disposed || _isAttached)
+            {
+                return;
+            }
+
+            _isAttached = true;
+            shouldSubscribe = true;
+        }
+
+        if (shouldSubscribe)
+        {
+            _localizer.CultureChanged += OnCultureChanged;
+            RebuildLocalizedCollections();
+            ApplyFilter();
+            RaiseAllLocalizedPropertiesChanged();
+        }
+    }
+
+    /// <summary>Unsubscribes from <see cref="Localizer.CultureChanged"/> so an unloaded page never leaks.</summary>
+    public void Detach()
+    {
+        bool shouldUnsubscribe;
+        lock (_cultureGate)
+        {
+            if (!_isAttached)
+            {
+                return;
+            }
+
+            _isAttached = false;
+            shouldUnsubscribe = true;
+        }
+
+        if (shouldUnsubscribe)
+        {
+            _localizer.CultureChanged -= OnCultureChanged;
+        }
+    }
+
     public void Dispose()
     {
+        bool shouldUnsubscribe;
         lock (_cultureGate)
         {
             if (_disposed)
@@ -406,16 +458,20 @@ public sealed class AboutViewModel : ObservableObject, IDisposable
             }
 
             _disposed = true;
+            shouldUnsubscribe = _isAttached;
+            _isAttached = false;
         }
 
-        _localizer.CultureChanged -= OnCultureChanged;
+        if (shouldUnsubscribe)
+        {
+            _localizer.CultureChanged -= OnCultureChanged;
+        }
     }
 
     private void LoadNoticesCore()
     {
         NoticesLoadResult result = _noticesProvider.Load();
         _noticesFilePath = result.FilePath;
-        _rawNoticesError = result.ErrorMessage ?? string.Empty;
 
         if (result.State == NoticesLoadState.Loaded && result.Document is not null)
         {
@@ -448,7 +504,7 @@ public sealed class AboutViewModel : ObservableObject, IDisposable
         {
             lock (_cultureGate)
             {
-                if (_disposed || version <= _lastAppliedCultureVersion)
+                if (_disposed || !_isAttached || version <= _lastAppliedCultureVersion)
                 {
                     return;
                 }
@@ -535,6 +591,7 @@ public sealed class AboutViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(PackagesCountLabel));
         OnPropertyChanged(nameof(NoMatchesMessage));
         OnPropertyChanged(nameof(NoticesErrorMessage));
+        OnPropertyChanged(nameof(LinkErrorMessage));
     }
 
     private void ApplyFilter()
@@ -596,28 +653,40 @@ public sealed class AboutViewModel : ObservableObject, IDisposable
         return matches;
     }
 
+    private void SetLinkErrorKey(string? key)
+    {
+        if (string.Equals(_linkErrorKey, key, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _linkErrorKey = key;
+        OnPropertyChanged(nameof(LinkErrorMessage));
+        OnPropertyChanged(nameof(HasLinkError));
+    }
+
     private void OpenLink(string? url)
     {
-        LinkErrorMessage = string.Empty;
-        if (!AboutShellLinkOpener.IsAllowedExternalUrl(url))
+        SetLinkErrorKey(null);
+        if (!AboutShellLinkOpener.TryGetAllowedExternalUri(url, out Uri? uri) || uri is null)
         {
-            LinkErrorMessage = _localizer.Format(Area, "Link_OpenError", "Only HTTPS links are allowed.");
+            SetLinkErrorKey("Link_NotHttps");
             return;
         }
 
         try
         {
-            _linkOpener.OpenExternalUrl(url!);
+            _linkOpener.OpenExternalUrl(uri.AbsoluteUri);
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            LinkErrorMessage = _localizer.Format(Area, "Link_OpenError", ex.Message);
+            SetLinkErrorKey("Link_OpenError");
         }
     }
 
     private void OpenNoticesFile()
     {
-        LinkErrorMessage = string.Empty;
+        SetLinkErrorKey(null);
         if (string.IsNullOrWhiteSpace(_noticesFilePath))
         {
             return;
@@ -627,22 +696,24 @@ public sealed class AboutViewModel : ObservableObject, IDisposable
         {
             _linkOpener.OpenLocalNoticesFile(_noticesFilePath);
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            LinkErrorMessage = _localizer.Format(Area, "Link_OpenError", ex.Message);
+            SetLinkErrorKey("Notices_OpenFileError");
         }
     }
 
     private void CopyVersion()
     {
+        SetLinkErrorKey(null);
         try
         {
             _copyText?.Invoke(Version);
             IsVersionCopied = true;
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            LinkErrorMessage = _localizer.Format(Area, "Link_OpenError", ex.Message);
+            IsVersionCopied = false;
+            SetLinkErrorKey("Copy_Failed");
         }
     }
 

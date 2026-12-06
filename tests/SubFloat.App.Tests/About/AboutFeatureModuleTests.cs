@@ -74,4 +74,12 @@ public sealed class AboutFeatureModuleTests : IDisposable
     {
         Assert.Equal(expectedAllowed, AboutShellLinkOpener.IsAllowedExternalUrl(url));
     }
+
+    [Fact]
+    public void Link_opener_normalizes_valid_https_uri()
+    {
+        Assert.True(AboutShellLinkOpener.TryGetAllowedExternalUri("  https://github.com/hanphanr1/subfloat  ", out Uri? uri));
+        Assert.NotNull(uri);
+        Assert.Equal("https://github.com/hanphanr1/subfloat", uri!.AbsoluteUri);
+    }
 }

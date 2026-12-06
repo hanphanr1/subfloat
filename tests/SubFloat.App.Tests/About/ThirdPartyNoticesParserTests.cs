@@ -44,6 +44,12 @@ public sealed class ThirdPartyNoticesParserTests : IDisposable
         Assert.Contains(doc.Packages, p => p.Name == "Whisper.net" && p.Licence == "MIT");
         Assert.Contains(doc.Packages, p => p.Name == "Velopack" && p.Licence == "MIT");
         Assert.Contains(doc.Packages, p => p.Name == "Microsoft.Extensions.Hosting" && p.Licence == "MIT");
+        Assert.DoesNotContain(doc.Packages, p => p.Category == NoticeCategory.ToolingPackage);
+        Assert.DoesNotContain(doc.Packages, p => p.Name == "xunit.v3");
+        Assert.DoesNotContain(doc.Packages, p => p.Name == "FlaUI.Core");
+
+        Assert.Contains(doc.ToolingPackages, p => p.Name == "xunit.v3" && p.Licence == "Apache-2.0");
+        Assert.Contains(doc.ToolingPackages, p => p.Name == "FlaUI.Core" && p.Licence == "MIT");
 
         Assert.Contains(doc.NativeLibraries, n => n.Name == "CTranslate2" && n.Licence == "MIT");
         Assert.Contains(doc.NativeLibraries, n => n.Name == "SentencePiece" && n.Licence == "Apache-2.0");
@@ -153,6 +159,16 @@ public sealed class ThirdPartyNoticesParserTests : IDisposable
         Assert.Equal("SampleVoice", dataset.Name);
 
         Assert.Contains("MIT License text here.", doc.FullLicenceTexts, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Parser_caps_columns_on_pathological_pipe_heavy_line()
+    {
+        string header = "## Shipped NuGet packages\n";
+        string pipes = new('|', ThirdPartyNoticesParser.MaxNoticesBytes - header.Length);
+        ThirdPartyNoticesDocument doc = ThirdPartyNoticesParser.Parse(header + pipes);
+
+        Assert.Empty(doc.Packages);
     }
 
     private static string FindRepoNoticesFile([CallerFilePath] string callerPath = "")

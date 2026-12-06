@@ -33,6 +33,7 @@ public sealed record ThirdPartyNoticeEntry(
 
 public sealed record ThirdPartyNoticesDocument(
     IReadOnlyList<ThirdPartyNoticeEntry> Packages,
+    IReadOnlyList<ThirdPartyNoticeEntry> ToolingPackages,
     IReadOnlyList<ThirdPartyNoticeEntry> NativeLibraries,
     IReadOnlyList<ThirdPartyNoticeEntry> Fonts,
     IReadOnlyList<ThirdPartyNoticeEntry> Datasets,
