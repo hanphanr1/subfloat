@@ -13,3 +13,21 @@ public enum CaptionEngineState
 }
 
 public sealed record CaptionEngineStateChange(CaptionEngineState State, int? SegmentId = null, Exception? Error = null);
+
+/// <summary>
+/// Cumulative decode statistics: completed decodes, their wall time and the audio they covered, plus the last one.
+/// Real-time factor is decode time / audio duration (below 1 keeps up with live audio).
+/// </summary>
+public readonly record struct CaptionDecodeStats(long Decodes, TimeSpan DecodeTime, TimeSpan Audio, TimeSpan LastDecodeTime, TimeSpan LastAudio)
+{
+    public double AverageRealTimeFactor => Audio > TimeSpan.Zero ? DecodeTime / Audio : 0;
+
+    public double LastRealTimeFactor => LastAudio > TimeSpan.Zero ? LastDecodeTime / LastAudio : 0;
+
+    public static CaptionDecodeStats operator +(CaptionDecodeStats left, CaptionDecodeStats right) => new(
+        left.Decodes + right.Decodes,
+        left.DecodeTime + right.DecodeTime,
+        left.Audio + right.Audio,
+        right.Decodes > 0 ? right.LastDecodeTime : left.LastDecodeTime,
+        right.Decodes > 0 ? right.LastAudio : left.LastAudio);
+}

@@ -80,6 +80,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
     private long retiredProcessed;
     private long retiredDropped;
     private long retiredDroppedFinals;
+    private CaptionDecodeStats retiredDecodes;
+    private long translationFailures;
 
     private readonly Lock drainGate = new();
     private readonly List<Task> drains = [];
@@ -188,15 +190,17 @@ public sealed class CaptionPipeline : IAsyncDisposable
         long processed;
         long dropped;
         long droppedFinals;
+        CaptionDecodeStats decodes;
         lock (metricsGate)
         {
             processed = retiredProcessed + (run?.Path.Processed ?? 0);
             dropped = retiredDropped + (run?.Path.Dropped ?? 0);
             droppedFinals = retiredDroppedFinals + (run?.Engine.DroppedFinalCount ?? 0);
+            decodes = run is null ? retiredDecodes : retiredDecodes + run.Engine.DecodeStats;
         }
 
         return new CaptionPipelineMetrics(latency.GetSnapshot(), processed, dropped, droppedFinals,
-            Interlocked.Read(ref droppedNotices));
+            Interlocked.Read(ref droppedNotices), decodes, Interlocked.Read(ref translationFailures));
     }
 
     /// <summary>
@@ -470,6 +474,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
                 // A failed partial is retried by later text and never changes the state.
                 if (value.IsFinal)
                 {
+                    Interlocked.Increment(ref translationFailures);
                     Post(new Notice(NoticeKind.TranslationUnavailable, next, value.SegmentId, Code: (int)value.Reason,
                         IsFinal: true));
                 }
@@ -516,6 +521,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
             retiredProcessed += current.Path.Processed;
             retiredDropped += current.Path.Dropped;
             retiredDroppedFinals += current.Engine.DroppedFinalCount;
+            retiredDecodes += current.Engine.DecodeStats;
         }
     }
 

@@ -1,3 +1,4 @@
+using SubFloat.Core.Captions.Engine;
 using SubFloat.Core.Metrics;
 using SubFloat.Core.Translation.Scheduling;
 
@@ -44,10 +45,16 @@ public sealed record CaptionPipelineState(
     CaptionPipelineError Error = CaptionPipelineError.None,
     TranslationUnavailableReason? TranslationIssue = null);
 
-/// <summary>Point-in-time counters. Audio counts are 20 ms caption frames, cumulative for the pipeline's lifetime.</summary>
+/// <summary>
+/// Point-in-time counters. Audio counts are 20 ms caption frames, cumulative for the pipeline's lifetime, as are
+/// <see cref="Decodes"/> (completed speech decodes and their real-time factor) and <see cref="TranslationFailures"/>
+/// (finals whose translation was unavailable).
+/// </summary>
 public sealed record CaptionPipelineMetrics(
     LatencySnapshot Latency,
     long ProcessedAudioFrames,
     long DroppedAudioFrames,
     long DroppedFinalSegments,
-    long DroppedNotices);
+    long DroppedNotices,
+    CaptionDecodeStats Decodes = default,
+    long TranslationFailures = 0);

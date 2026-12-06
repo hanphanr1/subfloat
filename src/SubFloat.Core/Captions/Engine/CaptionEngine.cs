@@ -51,6 +51,10 @@ public sealed partial class CaptionEngine : IAsyncDisposable
     private readonly List<CaptionEngineStateChange> stateChanges = new(4);
     private int queuedFinalSamples;
     private long droppedFinalCount;
+    private long decodeCount;
+    private long decodeTicks;
+    private long decodedSamples;
+    private long lastDecode;
     private long liveSample;
     private CaptionEngineState state;
     private Segment? active;
@@ -100,6 +104,21 @@ public sealed partial class CaptionEngine : IAsyncDisposable
 
     /// <summary>Number of finals dropped because of queue limits or age, cumulative across starts and stops.</summary>
     public long DroppedFinalCount => Interlocked.Read(ref droppedFinalCount);
+
+    /// <summary>Completed decodes and their real-time factor, cumulative across starts and stops (diagnostics only).</summary>
+    public CaptionDecodeStats DecodeStats
+    {
+        get
+        {
+            long last = Interlocked.Read(ref lastDecode);
+            return new CaptionDecodeStats(
+                Interlocked.Read(ref decodeCount),
+                TimeSpan.FromTicks(Interlocked.Read(ref decodeTicks)),
+                SamplesToTime(Interlocked.Read(ref decodedSamples)),
+                TimeSpan.FromTicks(last >>> 24),
+                SamplesToTime(last & 0xFF_FFFF));
+        }
+    }
 
     /// <summary>Begins accepting VAD events. Safe to call again after stopping.</summary>
     public void Start()
@@ -540,6 +559,22 @@ public sealed partial class CaptionEngine : IAsyncDisposable
         }
     }
 
+    private static TimeSpan SamplesToTime(long samples) =>
+        TimeSpan.FromTicks(samples * TimeSpan.TicksPerSecond / AudioFormat.CaptionSampleRate);
+
+    /// <summary>Lock-free and allocation-free: four interlocked writes per completed decode.</summary>
+    private void RecordDecode(TimeSpan elapsed, int samples)
+    {
+        long ticks = Math.Max(0, elapsed.Ticks);
+        Interlocked.Increment(ref decodeCount);
+        Interlocked.Add(ref decodeTicks, ticks);
+        Interlocked.Add(ref decodedSamples, samples);
+
+        // The last decode packs its time (upper 39 bits, ~15 h) and samples (lower 24 bits, ~17 min) into one word.
+        long packed = (Math.Min(ticks, (1L << 39) - 1) << 24) | (long)(uint)Math.Clamp(samples, 0, 0xFF_FFFF);
+        Interlocked.Exchange(ref lastDecode, packed);
+    }
+
     private async Task DecodeAsync(Decode decode)
     {
         var segment = decode.Segment;
@@ -573,6 +608,7 @@ public sealed partial class CaptionEngine : IAsyncDisposable
 
                 token.ThrowIfCancellationRequested();
                 completed = true;
+                RecordDecode(elapsed, decode.SampleCount);
 
                 string? language = string.IsNullOrWhiteSpace(result.Language) ? options.Language : result.Language;
                 string hypothesis = PrepareHypothesis(decode, result, language);
