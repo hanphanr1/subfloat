@@ -21,7 +21,7 @@ FileAudioSource (1.00x real-time) -> Resampler -> SpeechSegmenter (VAD)
 - **Playback speed:** `1.00x` (real-time simulation via `FileAudioSource` paced on `TimeProvider.System`).
 - **Build configuration:** `Release` (`make bench` runs `dotnet run --project tools/SubFloat.Bench -c Release --`).
 - **Default ASR settings (engine & bench):** `whisper-tiny`, 2 CPU threads, `AutoScaleAudioContext = true`, `MinAudioContextSize = 256`, `VadEndSilenceMs = 500`, `Temperature = 0`, `TemperatureInc = 0`.
-  > **Engine default note:** `WhisperTranscriberOptions` defaults to `AutoScaleAudioContext = true` and `MinAudioContextSize = 256` (updated by LC-22b so the shipped engine matches the measured `audio_ctx`-scaled configuration). The pre-LC-22b unscaled default (`AutoScaleAudioContext = false`, full 1500-step encoder context) missed the AC4 latency target and hard bound on CPU; see the unscaled comparison row in §3 and verbatim run in §4.4.
+  > **Engine default note:** `WhisperTranscriberOptions` defaults to `AutoScaleAudioContext = true` and `MinAudioContextSize = 256` (so the shipped engine matches the measured `audio_ctx`-scaled configuration). The previous unscaled default (`AutoScaleAudioContext = false`, full 1500-step encoder context) missed the AC4 latency target and hard bound on CPU; see the unscaled comparison row in §3 and verbatim run in §4.4.
 - **Optional local translation:** `--local-translator=opus-mt-ct2` runs `OpusMtTranslator` (CTranslate2 `int8`, 2 intra-op threads, 1 inter-op thread, greedy decoding, target `vi`; Vietnamese fixtures trigger same-language skip per the presentation contract).
 
 ### Metric definitions
@@ -49,7 +49,7 @@ export SUBFLOAT_CT2_MODEL_DIR=/path/to/opus-mt-ct2-packs
 export SUBFLOAT_CT2_NATIVE=/path/to/libsubfloat_ct2.so
 make bench BENCH_ARGS="--local-translator=opus-mt-ct2"
 
-# Alternate ASR model or unscaled (pre-LC-22b default) comparison
+# Alternate ASR model or unscaled (previous default) comparison
 make bench BENCH_ARGS="--model whisper-base"
 make bench BENCH_ARGS="--model whisper-tiny --auto-audio-ctx=false --fixture en_weather_forecast,en_kitchen_recipe,en_pauses_segments"
 
@@ -72,21 +72,21 @@ On Windows (extra arguments are forwarded only for `-Task Bench`; use `--help` r
 | Environment | CPU model | Cores | OS / Arch | Runtime | Notes |
 |---|---|---:|---|---|---|
 | Linux VPS (KVM) | Intel Xeon Processor (Skylake, IBRS) | 4 logical (2 physical) | Ubuntu 26.04.1 LTS (X64) | .NET 10.0.15 | CPU-only; calm-host runs measured at 1-min load 1.85–4.18, 3.2–4.0 GB RAM available |
-| GitHub Actions `windows-latest` | Hosted Azure VM (4 vCPU) | 4 logical | Microsoft Windows Server 2025 (`10.0.26100.0`, X64) | .NET 10 | Debug idle RAM/CPU & render-loop probe measured in run `47687617105` (see §5); Release `SubFloat.Bench` not yet measured |
+| GitHub Actions `windows-latest` | GitHub-hosted runner (`windows-2025` image, 4 vCPU) | 4 logical | Microsoft Windows Server 2025 (`10.0.26100.0`, X64) | .NET 10 | Debug idle RAM/CPU & render-loop probe measured in run `47687617105` (see §5); Release `SubFloat.Bench` not yet measured |
 | Desktop Windows PC (CPU + Vulkan GPU) | *Not yet measured* | - | - | - | To be populated from manual hardware testing |
 
 ---
 
 ## 3. Summary Results (Linux VPS — Intel Xeon Skylake, 4 logical / 2 physical cores)
 
-Each p95 below is computed from a single-shot run over `n = 6` fixtures (`n = 3` for the unscaled pre-LC-22b comparison); sample counts are shown in brackets.
+Each p95 below is computed from a single-shot run over `n = 6` fixtures (`n = 3` for the unscaled previous-default comparison); sample counts are shown in brackets.
 
 | Run | ASR Model | Translator | Audio (s) | First Partial (AC4) p50 / p95 | AC4 Hard Bound (`<= 2500 ms`) | VAD->1st Partial p50 / p95 | End->Final p50 / p95 | Final->Trans p50 / p95 | Stream RTF | Decode RTF p50 / p95 | Peak RSS (MB) | Post-Unload RSS (MB) | Dropped / Errors |
 |---|---|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | Engine & bench default (`make bench`) | `whisper-tiny` (2T, ctx >= 256) | `none` | 53.82 | **630.2 / 771.8 ms** (`n=6`) | **PASSED** (6/6; max 784.2 ms) | 643.4 / 692.2 ms (`n=8`) | 615.7 / 2021.7 ms (`n=11`) | - | **0.740** | 0.124 / 0.400 (`n=95`) | 383.0 | 252.7 | 0 / 0 |
 | Local MT (`--local-translator=opus-mt-ct2`) | `whisper-tiny` (2T, ctx >= 256) | `opus-mt-ct2` (2T, `vi`) | 53.82 | **647.2 / 795.8 ms** (`n=6`) | **PASSED** (6/6; max 815.5 ms) | 672.5 / 695.0 ms (`n=8`) | 742.2 / 2160.1 ms (`n=11`) | **435.7 / 674.8 ms** (`n=6`) | **0.758** | 0.137 / 0.448 (`n=96`) | 329.6 | 78.6 | 0 / 0 |
 | Larger ASR (`--model whisper-base`) | `whisper-base` (2T, ctx >= 256) | `none` | 53.82 | **921.8 / 1041.2 ms** (`n=6`) | **PASSED** (6/6; max 1055.1 ms) | 939.4 / 969.8 ms (`n=8`) | 1365.1 / 2861.5 ms (`n=10`) | - | **0.952** | 0.230 / 0.858 (`n=67`) | 442.1 | 234.4 | 0 / 0 |
-| Unscaled (`AutoScaleAudioContext = false`, pre-LC-22b default) | `whisper-tiny` (2T, ctx 1500) | `none` | 29.58 | 2800.9 / 5718.8 ms (`n=3`) | **MISSED** (2/3 fixtures > 2500 ms; max 6043.0 ms) | 2581.9 / 2660.6 ms (`n=2`) | 3863.6 / 5785.8 ms (`n=6`) | - | 1.238 | 1.058 / 4.168 (`n=14`) | 413.5 | 252.3 | 0 / 0 |
+| Unscaled (`AutoScaleAudioContext = false`, previous default) | `whisper-tiny` (2T, ctx 1500) | `none` | 29.58 | 2800.9 / 5718.8 ms (`n=3`) | **MISSED** (2/3 fixtures > 2500 ms; max 6043.0 ms) | 2581.9 / 2660.6 ms (`n=2`) | 3863.6 / 5785.8 ms (`n=6`) | - | 1.238 | 1.058 / 4.168 (`n=14`) | 413.5 | 252.3 | 0 / 0 |
 
 ### AC4 status and run-to-run variance
 
@@ -98,20 +98,20 @@ Each p95 below is computed from a single-shot run over `n = 6` fixtures (`n = 3`
   - Under higher concurrent VPS load observed in an earlier run (`load1 = 4.80`): AC4 hard bound was **MISSED on 2/6 fixtures** (`vi_morning_market = 4207 ms`; `p50 = 1152.8 ms`, `p95 = 3534.2 ms [n = 6]`, streaming RTF `1.025`).
 - **Larger ASR (`whisper-base`, `auto audio_ctx: on, min 256`):**
   - Calm host (`load1 = 1.85`, §4.3): AC4 hard bound **PASSED on 6/6 fixtures** (`p50 = 921.8 ms`, `p95 = 1041.2 ms [n = 6]`, `max = 1055.1 ms`), streaming RTF `0.952`.
-- **Unscaled (`AutoScaleAudioContext = false`, pre-LC-22b default, §4.4):**
+- **Unscaled (`AutoScaleAudioContext = false`, previous default, §4.4):**
   - Calm host (`load1 = 1.85`, §4.4): AC4 hard bound **MISSED on 2/3 fixtures** (`en_weather_forecast = 2801 ms`, `en_pauses_segments = 6043 ms`; `en_kitchen_recipe = 2459 ms`; `p50 = 2800.9 ms`, `p95 = 5718.8 ms [n = 3]`, streaming RTF `1.238`). Under moderate load (`load1 = 5.02` in an earlier run), it **MISSED on 3/3 fixtures** (`p50 = 2887.0 ms`, `p95 = 4288.9 ms [n = 3]`).
-  - Enabling `AutoScaleAudioContext = true` with `MinAudioContextSize = 256` (the `WhisperTranscriberOptions` default since LC-22b) reduces first-partial p50 from `2800.9 ms` (`n = 3` unscaled subset) to `630.2 ms` (`n = 6` full set; ~4.4x reduction, with similar per-fixture gains on the 3 shared fixtures) and brings streaming RTF well below real time (`1.238 -> 0.740`).
+  - Enabling `AutoScaleAudioContext = true` with `MinAudioContextSize = 256` (the current `WhisperTranscriberOptions` default) reduces first-partial p50 from `2800.9 ms` (`n = 3` unscaled subset) to `630.2 ms` (`n = 6` full set; ~4.4x reduction, with similar per-fixture gains on the 3 shared fixtures) and brings streaming RTF well below real time (`1.238 -> 0.740`).
 
 ### Memory footprint and unload behavior
 
 - Baseline CLI RSS before model load is **45.3–45.4 MB** (managed heap **0.3 MB**).
 - Loading `whisper-tiny` raises RSS to **132.7–132.8 MB** (`+87 MB`); loading `opus-mt-en-vi` (`int8`) raises RSS to **224.3 MB** (`+92 MB`); active peak (`VmHWM`) is **383.0 MB** (`whisper-tiny` alone), **329.6 MB** (`whisper-tiny` + `opus-mt-ct2`), and **442.1 MB** (`whisper-base`).
 - Managed heap stays bounded at **3.0–6.8 MB** active and drops to **1.0–2.0 MB** after unload.
-- **Post-unload RSS (verified and fixed in LC-P0-3):** After `UnloadAsync` + GC, the combined ASR + Opus-MT run returned RSS to **78.6 MB**, whereas the ASR-only runs retained **234.4–252.7 MB**. The cause is glibc, not a retained reference: Whisper allocates its decode state (KV caches and compute buffers sized for 30 s) on every decode, glibc raises its mmap threshold after the first large free, and later states come from per-thread arenas that keep a freed copy resident per pool thread. `libsubfloat_ct2.so` calls `mallopt(M_MMAP_THRESHOLD, 128 KiB)` when it loads, which is why the combined run did not show it. Verified by running ASR-only with `GLIBC_TUNABLES=glibc.malloc.mmap_threshold=131072`: active peak `335.4 -> 210.5 MB`, post-unload `250.9 -> 88.8 MB`. `NativeHeap` (`SubFloat.Engines/Memory`) now pins the threshold before any model loads and trims after unload; see §3.1. Windows returns blocks of this size to the system on free; after captions stop, the app also compacts the managed heap once and trims the working set (target 30–60 MB idle, still to be measured on Windows hardware).
+- **Post-unload RSS (verified and fixed in the continuous-speech and RAM update):** After `UnloadAsync` + GC, the combined ASR + Opus-MT run returned RSS to **78.6 MB**, whereas the ASR-only runs retained **234.4–252.7 MB**. The cause is glibc, not a retained reference: Whisper allocates its decode state (KV caches and compute buffers sized for 30 s) on every decode, glibc raises its mmap threshold after the first large free, and later states come from per-thread arenas that keep a freed copy resident per pool thread. `libsubfloat_ct2.so` calls `mallopt(M_MMAP_THRESHOLD, 128 KiB)` when it loads, which is why the combined run did not show it. Verified by running ASR-only with `GLIBC_TUNABLES=glibc.malloc.mmap_threshold=131072`: active peak `335.4 -> 210.5 MB`, post-unload `250.9 -> 88.8 MB`. `NativeHeap` (`SubFloat.Engines/Memory`) now pins the threshold before any model loads and trims after unload; see §3.1. Windows returns blocks of this size to the system on free; after captions stop, the app also compacts the managed heap once and trims the working set (target 30–60 MB idle, still to be measured on Windows hardware).
 
-### 3.1 LC-P0-3 results (continuous-speech coverage and RAM)
+### 3.1 Continuous-speech coverage and RAM update results
 
-Same host and fixtures as §3, measured after the LC-P0-3 changes (word-gap commits, native heap release).
+Same host and fixtures as §3, measured after the continuous-speech and RAM update (word-gap commits, native heap release).
 
 | Run | Stream RTF | Decode RTF p50 / p95 | First Partial (AC4) p50 / p95 | Final->Trans p50 / p95 | ASR Loaded RSS (MB) | Active Peak RSS (MB) | Active End RSS (MB) | Post-Unload RSS (MB) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -301,7 +301,7 @@ Command: `make bench BENCH_ARGS="--model whisper-base"` (host load1 `1.85`, avai
 | `vi_train_station` | vi | 6.88 | 1/1 | 937 | 976 | 1872 | - | 8 | 1.042 | 0.251 | 0 | 0 | 0 |
 ```
 
-### 4.4 Unscaled comparison (`--auto-audio-ctx=false`, pre-LC-22b default)
+### 4.4 Unscaled comparison (`--auto-audio-ctx=false`, previous default)
 
 Command: `make bench BENCH_ARGS="--model whisper-tiny --auto-audio-ctx=false --fixture en_weather_forecast,en_kitchen_recipe,en_pauses_segments"` (host load1 `1.85`, available RAM `3969 MB`).
 
@@ -368,5 +368,7 @@ Measured automatically on GitHub Actions `windows-latest` (`CI Windows` run `476
 | Idle Private Memory (`idlePrivateMemoryMb`) | **61.39 MB** | - | `idlePagedMemoryMb = 61.39 MB` |
 | Idle CPU (`idleCpuPercent`, 5 s window) | **0.00%** | `<= 2.0%` | Zero polling timers while idle |
 | Idle overlay render-loop probe (2.0 s) | `layoutUpdates = 0`, `geometryBuildDelta = 0`, `compositionRenderingSubscribers = 0` | `0` / `0` / `0` | Static bilingual caption snapshot over 2.0 s (`DemoE2eFlaUiTests`) |
+
+*Unit note: memory values reported as `MB` in `ram-metrics.json` are binary `MiB` (`bytes / 1,048,576`), consistent with `SubFloat.Bench`.*
 
 > **Scope note:** These CI Windows values verify idle CPU discipline, zero continuous WPF render loops, and bounded Debug-build working set on the hosted runner. Release-build idle/active RAM on a physical Windows desktop and Vulkan GPU decode latency have **not yet been measured** on physical hardware (tracked in [`docs/MANUAL-TEST.md`](MANUAL-TEST.md)).

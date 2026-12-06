@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-07
+## [0.1.0] - Unreleased
 
 First public release of SubFloat — live bilingual captions on Windows, Vietnamese-first and offline by default.
 
@@ -24,14 +24,14 @@ First public release of SubFloat — live bilingual captions on Windows, Vietnam
 - **Offline neural translation:** Helsinki-NLP Opus-MT models via CTranslate2 (`int8`) supporting direct `en <-> vi`
   and `ja`/`ko`/`zh` pivoted through `en`, with repetition/degeneration guards, LRU caching, custom glossary support,
   and on-demand load/unload lifecycle.
-- **Optional remote translation:** OpenAI-compatible `/chat/completions` adapter enforcing HTTPS for non-loopback hosts,
-  explicit one-time consent dialog with persistent remote indicator, connection testing, and Windows DPAPI
-  (CurrentUser) encryption for API keys.
+- **Optional remote translation:** OpenAI-compatible `/chat/completions` adapter enforcing HTTPS for public
+  (non-private) hosts, explicit one-time consent dialog with persistent remote indicator for non-loopback hosts,
+  connection testing, and Windows DPAPI (CurrentUser) encryption for API keys.
 - **Floating bilingual WPF overlay:** always-on-top click-through locked mode without focus theft, unlocked drag/resize
   with 8 px magnetic snap, per-monitor placement (Per-Monitor-V2 DPI), Dual / Source-only / Translation-only modes,
   bundled Be Vietnam Pro typeface with full Vietnamese diacritic coverage and CJK fallback, forced text outline below
   70% plate opacity, and Dark, Light, and High-Contrast themes with reduced-motion support.
-- **System tray and global hotkeys:** shape-differentiated tray status icons, complete right-click menu, and rebindable
+- **System tray and global hotkeys:** shape-differentiated tray status icons, tray menu, and rebindable
   global hotkeys (`Ctrl+Alt+C`, `Ctrl+Alt+L`, `Ctrl+Alt+M`, `Ctrl+Alt+P`) with conflict detection.
 - **First-run setup and model manager:** one-click Vietnamese/English switching, license acceptance gate, resumable
   HTTPS downloads with progress/ETA and SHA-256 verification, and progressive caption startup.

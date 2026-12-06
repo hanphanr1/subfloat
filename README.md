@@ -22,15 +22,15 @@ SubFloat là ứng dụng khay hệ thống cho Windows giúp nghe âm thanh đa
 ### Tính năng chính
 
 - **Thu âm linh hoạt:** thu âm thanh hệ thống (WASAPI loopback, tự theo khi đổi thiết bị phát mặc định), micro và thu âm theo từng ứng dụng (Windows 10 phiên bản 2004 trở lên / Windows 11).
-- **Lớp phủ phụ đề song ngữ ưu tiên tiếng Việt:** luôn nổi trên cùng, khóa xuyên chuột không cướp tiêu điểm, kéo/thay đổi kích thước/hít cạnh 8 px, ghi nhớ vị trí theo từng màn hình (Per-Monitor-V2 DPI), ba chế độ **Song ngữ (gốc + dịch)** / **Chỉ phụ đề gốc** / **Chỉ bản dịch**, tích hợp sẵn phông chữ **Be Vietnam Pro** hiển thị trọn vẹn dấu thanh tiếng Việt và hỗ trợ phông dự phòng CJK, tự động bật viền chữ khi độ mờ nền dưới 70%.
+- **Lớp phủ phụ đề song ngữ ưu tiên tiếng Việt:** luôn nổi trên cùng, khóa xuyên chuột không cướp tiêu điểm, kéo/thay đổi kích thước/bám cạnh 8 px, ghi nhớ vị trí theo từng màn hình (Per-Monitor-V2 DPI), ba chế độ **Song ngữ (gốc + dịch)** / **Chỉ phụ đề gốc** / **Chỉ bản dịch**, tích hợp sẵn phông chữ **Be Vietnam Pro** hiển thị trọn vẹn dấu thanh tiếng Việt và hỗ trợ phông dự phòng CJK, tự động bật viền chữ khi độ đậm của nền dưới 70%.
 - **Nhận dạng giọng nói ngoại tuyến:** chạy `whisper.cpp` qua `Whisper.net` với phân đoạn giọng nói liên tục, tự động hạ bậc mô hình khi CPU không theo kịp thời gian thực và hỗ trợ tăng tốc GPU Vulkan thử nghiệm (tự động quay về CPU nếu không tương thích).
 - **Dịch máy ngoại tuyến nhẹ RAM:** dùng mô hình Helsinki-NLP Opus-MT qua CTranslate2 (`int8`) với cơ chế chống lặp từ; tự nạp mô hình khi bật phụ đề và giải phóng bộ nhớ khi dừng.
-- **Tùy chọn dịch qua API tương thích OpenAI:** tắt mặc định; hỗ trợ máy chủ cục bộ hoặc máy chủ từ xa tương thích OpenAI, yêu cầu xác nhận một lần cho máy chủ ngoài mạng nội bộ, hiển thị chỉ báo rõ ràng khi văn bản rời khỏi thiết bị và mã hóa khóa API bằng Windows DPAPI.
+- **Tùy chọn dịch qua API tương thích OpenAI:** tắt mặc định; hỗ trợ máy chủ cục bộ hoặc máy chủ từ xa tương thích OpenAI, yêu cầu xác nhận một lần cho mọi máy chủ không phải `localhost`/loopback (kể cả máy trong mạng LAN), hiển thị chỉ báo rõ ràng khi văn bản rời khỏi thiết bị và mã hóa khóa API bằng Windows DPAPI.
 - **Điều khiển hằng ngày tiện lợi:** giao diện Tối / Sáng / Tương phản cao, biểu tượng khay hệ thống phân biệt trạng thái theo hình dạng, phím tắt toàn cục tùy chỉnh được và lịch sử cục bộ cho phép tìm kiếm, xuất tệp `.txt`, `.srt`, `.vtt`.
 
 ### Ảnh chụp màn hình thực tế
 
-Tất cả ảnh dưới đây được chụp trực tiếp từ quy trình kiểm thử giao diện Windows tự động trên nền đồ họa tổng hợp (không dùng thương hiệu hay nội dung bên thứ ba).
+Tất cả ảnh dưới đây được dựng bởi SubFloat trên máy chủ kiểm thử CI Windows tự động; các ảnh lớp phủ được ghép trên nền đồ họa tổng hợp (không dùng thương hiệu hay nội dung bên thứ ba).
 
 | Lớp phủ song ngữ (nền tối) | Khả năng đọc trên nền tương phản cao |
 |---|---|
@@ -51,7 +51,7 @@ flowchart LR
     capture["WASAPI Loopback / Micro / Từng ứng dụng"] --> resample["Bộ lấy mẫu lại 16 kHz Mono"]
     resample --> vad["VAD năng lượng & Phân đoạn"]
     vad --> asr["Whisper.net ASR (CPU / Vulkan)"]
-    asr --> presenter["Trình trình bày phụ đề & Lớp phủ WPF"]
+    asr --> presenter["Bộ trình bày phụ đề & Lớp phủ WPF"]
     asr --> local["Opus-MT CTranslate2 int8"]
     asr -.-> remote["API tương thích OpenAI (tùy chọn)"]
     local --> presenter
@@ -66,12 +66,12 @@ flowchart LR
   - `SubFloat-0.1.0-win-x64-Setup.exe` (~96.4 MiB / 101,057,816 byte) — bộ cài đặt cho từng người dùng, không cần quyền quản trị viên.
   - `SubFloat-0.1.0-win-x64-Portable.zip` (~89.2 MiB / 93,547,136 byte) — gói di động giải nén là chạy.
   - `SHA256SUMS.txt` — mã băm SHA-256 để đối chiếu tính toàn vẹn tệp tải về.
-- **Cảnh báo Windows SmartScreen:** bản phát hành `v0.1.0` chưa được ký số nên Windows Defender SmartScreen có thể hiển thị cảnh báo. Hãy kiểm tra mã băm SHA-256 trước khi chạy bằng PowerShell, sau đó chọn **More info -> Run anyway**:
+- **Cảnh báo Windows SmartScreen:** bản phát hành `v0.1.0` chưa được ký số nên Windows Defender SmartScreen có thể hiển thị cảnh báo. Hãy kiểm tra mã băm SHA-256 trước khi chạy bằng PowerShell, sau đó chọn **Thông tin thêm → Vẫn chạy** (**More info → Run anyway**):
   ```powershell
   Get-FileHash .\SubFloat-0.1.0-win-x64-Setup.exe -Algorithm SHA256
   Get-Content .\SHA256SUMS.txt
   ```
-- **Chế độ di động (Portable):** gói `Portable.zip` kèm sẵn tệp `portable.flag` cạnh tệp thực thi ứng dụng (`current\portable.flag`), lưu toàn bộ cài đặt, mô hình, lịch sử và nhật ký trong thư mục `.\data\` thay vì `%AppData%\SubFloat` và `%LocalAppData%\SubFloat`. Bạn cũng có thể khởi chạy với tham số `--data-dir <thư-mục>` để chỉ định thư mục dữ liệu riêng.
+- **Chế độ di động (Portable):** gói `Portable.zip` kèm sẵn tệp `portable.flag` cạnh tệp thực thi ứng dụng (`current\portable.flag`), lưu toàn bộ cài đặt, mô hình, lịch sử và nhật ký trong thư mục `current\data\` thay vì `%AppData%\SubFloat` và `%LocalAppData%\SubFloat`. Bất kỳ bản dựng nào cũng có thể chạy với tham số `--data-dir <thư-mục>` để thay đổi thư mục dữ liệu.
 
 **Bắt đầu nhanh:**
 1. Mở SubFloat và chọn ngôn ngữ giao diện (**Tiếng Việt** hoặc **English**).
@@ -81,15 +81,15 @@ flowchart LR
 
 ### Mô hình tải lần đầu và giấy phép
 
-Các mô hình không được đóng gói sẵn trong bộ cài mà chỉ tải một lần khi bạn xác nhận trong cửa sổ Cài đặt ban đầu hoặc trang **Mô hình**. Mọi tệp đều được ghim phiên bản, dung lượng và mã băm SHA-256 trong [`catalog.json`](src/SubFloat.Core/Catalog/catalog.json). Các gói dịch Opus-MT `int8` được lưu trữ tại kho [subfloat-models](https://github.com/hanphanr1/subfloat-models).
+Các mô hình không được commit vào kho mã nguồn này hay đóng gói sẵn trong bộ cài, mà chỉ tải theo yêu cầu sau khi bạn xác nhận trong cửa sổ Cài đặt ban đầu hoặc trang **Mô hình**. Mọi tệp đều được ghim phiên bản, dung lượng và mã băm SHA-256 trong [`catalog.json`](src/SubFloat.Core/Catalog/catalog.json). Các gói dịch Opus-MT `int8` được lưu trữ tại kho [subfloat-models](https://github.com/hanphanr1/subfloat-models).
 
-Tổng dung lượng tải mặc định lần đầu (`whisper-small-q5_1` + `opus-mt-en-vi`): **~254.0 MiB** (~266.3 MB hệ thập phân).
+Tổng dung lượng tải mặc định lần đầu (`whisper-small-q5_1` + `opus-mt-en-vi`): **~253.9 MiB** (~266.3 MB hệ thập phân).
 
 | Mô hình | Vai trò | Dung lượng tải | Giấy phép |
 |---|---|---:|---|
-| `whisper-tiny` | Nhận dạng giọng nói (nhẹ nhất) | 74.1 MiB (77.7 MB) | MIT |
+| `whisper-tiny` | Nhận dạng giọng nói (nhỏ nhất / nhanh nhất) | 74.1 MiB (77.7 MB) | MIT |
 | `whisper-base` | Nhận dạng giọng nói (nhẹ RAM) | 141.1 MiB (148.0 MB) | MIT |
-| `whisper-small-q5_1` *(mặc định)* | Nhận dạng giọng nói (cân bằng nhẹ RAM) | 181.3 MiB (190.1 MB) | MIT |
+| `whisper-small-q5_1` *(mặc định)* | Nhận dạng giọng nói (mặc định nhẹ RAM) | 181.3 MiB (190.1 MB) | MIT |
 | `whisper-small-q8_0` | Nhận dạng giọng nói (lượng tử hóa cao hơn) | 252.2 MiB (264.5 MB) | MIT |
 | `whisper-small` | Nhận dạng giọng nói (bản đầy đủ) | 465.0 MiB (487.6 MB) | MIT |
 | `whisper-large-v3-turbo-q5` | Nhận dạng giọng nói (khuyến nghị GPU) | 547.4 MiB (574.0 MB) | MIT |
@@ -117,7 +117,7 @@ Xem toàn bộ ghi nhận nguồn và văn bản giấy phép tại [THIRD_PARTY
 |---|---|
 | `Ctrl+Alt+C` | Hiện / ẩn lớp phủ phụ đề |
 | `Ctrl+Alt+L` | Khóa / mở khóa lớp phủ (bật/tắt xuyên chuột) |
-| `Ctrl+Alt+M` | Đổi vòng chế độ hiển thị (Song ngữ / Chỉ phụ đề gốc / Chỉ bản dịch) |
+| `Ctrl+Alt+M` | Đổi chế độ phụ đề (Song ngữ / Chỉ phụ đề gốc / Chỉ bản dịch) |
 | `Ctrl+Alt+P` | Tạm dừng / tiếp tục nghe trực tiếp |
 
 Mọi phím tắt đều có thể gán lại trong **Phím tắt** (hỗ trợ phát hiện xung đột và khôi phục mặc định).
@@ -134,6 +134,8 @@ Mọi phím tắt đều có thể gán lại trong **Phím tắt** (hỗ trợ 
 | `whisper-tiny` + `opus-mt-ct2` (`en->vi`, `int8`) | 649.1 / 814.3 ms | 286.9 / 659.8 ms | 0.772 | 224.5 MB | 332.4 MB | 79.0 MB |
 | `whisper-base` + `opus-mt-ct2` (`en->vi`, `int8`) | 1019.1 / 1198.1 ms | 392.5 / 777.2 ms | 0.922 | 291.7 MB | 418.6 MB | 80.9 MB |
 
+*Lưu ý mô hình mặc định:* `whisper-small-q5_1` (mặc định) chưa được đo hiệu năng bằng `SubFloat.Bench`; hãy kỳ vọng độ trễ trên CPU cao hơn so với `whisper-base`.
+
 #### 2. RAM và CPU lúc rảnh trên `CI Windows` (bản dựng Debug)
 
 Đo tự động trên GitHub Actions `windows-latest` (`Microsoft Windows Server 2025`, build `10.0.26100`, 4 vCPU, **bản dựng Debug**, phụ đề đang tắt và không nạp mô hình, cửa sổ quan sát 5 giây sau 3 giây ổn định):
@@ -143,7 +145,7 @@ Mọi phím tắt đều có thể gán lại trong **Phím tắt** (hỗ trợ 
 | Working Set lúc rảnh (`idleWorkingSetMb`) | 139.55 MB | <= 160 MB |
 | Private Memory lúc rảnh (`idlePrivateMemoryMb`) | 61.39 MB | - |
 | CPU lúc rảnh (`idleCpuPercent`, cửa sổ 5 giây) | 0.00% | <= 2.0% |
-| Kiểm tra vòng lặp vẽ khi rảnh (2.0 giây) | `layoutUpdates = 0`, `geometryBuildDelta = 0`, `compositionRenderingSubscribers = 0` | 0 / 0 / 0 |
+| Kiểm tra vòng lặp vẽ khi rảnh (2.0 giây; phụ đề song ngữ tĩnh trên lớp phủ kiểm thử, bật giảm chuyển động) | `layoutUpdates = 0`, `geometryBuildDelta = 0`, `compositionRenderingSubscribers = 0` | 0 / 0 / 0 |
 
 > **Lưu ý trung thực:** Các số liệu Windows trên được đo từ **bản dựng Debug** trên máy chủ CI tự động (mục tiêu bản dựng Release trên máy Windows vật lý là ~30–60 MB Working Set khi rảnh). Hiệu năng bản dựng Release trên máy tính Windows vật lý và độ trễ GPU Vulkan **chưa được đo trên phần cứng thực tế**. Phương pháp đo, cấu hình phần cứng và toàn bộ nhật ký gốc nằm trong [docs/PERF.md](docs/PERF.md).
 
@@ -165,7 +167,7 @@ Xem chi tiết danh sách những gì có thể rời khỏi thiết bị và qu
 5. **Âm thanh không phải lời nói:** nhạc nền, hiệu ứng âm thanh và tạp âm lớn không được tạo phụ đề ổn định.
 6. **Phạm vi kiểm chứng `ja`, `ko`, `zh`:** tiếng Nhật, tiếng Hàn và tiếng Trung hiện mới được kiểm chứng ở mức văn bản, chưa có bộ mẫu âm thanh giọng nói tổng hợp.
 7. **Thu âm theo từng ứng dụng:** tính năng chọn riêng một ứng dụng yêu cầu Windows 10 phiên bản 2004 (bản dựng 19041) trở lên.
-8. **Kiểm thử trên phần cứng Windows vật lý:** các hạng mục kiểm thử thực tế trong [docs/MANUAL-TEST.md](docs/MANUAL-TEST.md) (thu âm WASAPI/micro/từng ứng dụng trên thiết bị thật, kéo thả đa màn hình 150% DPI, GPU Vulkan thực tế và chạy bền dài giờ) chưa được thực hiện trên máy tính Windows vật lý cho `v0.1.0` — bản này hiện dựa trên bằng chứng từ CI Windows tự động và bộ đo hiệu năng Linux.
+8. **Kiểm thử trên phần cứng Windows vật lý:** các hạng mục kiểm thử thực tế trong [docs/MANUAL-TEST.md](docs/MANUAL-TEST.md) (thu âm WASAPI/micro/từng ứng dụng trên thiết bị thật, kéo thả đa màn hình 150% DPI, GPU Vulkan thực tế và chạy bền 30–60 phút / 2 giờ) chưa được thực hiện trên máy tính Windows vật lý cho `v0.1.0` — bản này hiện dựa trên bằng chứng từ CI Windows tự động và bộ đo hiệu năng Linux.
 
 ### Biên dịch từ mã nguồn
 
@@ -220,7 +222,7 @@ SubFloat is a Windows tray application that listens to any audio playing on your
 
 ### Real screenshots
 
-All screenshots below are captured directly from the automated Windows UI test pipeline over procedural backdrops (no third-party media or brands).
+All screenshots below are rendered by SubFloat on the Windows CI runner; overlay images are composited over a procedural backdrop (no third-party media or brands).
 
 | Dual bilingual overlay (dark backdrop) | Readability over high-contrast busy backdrop |
 |---|---|
@@ -261,7 +263,7 @@ flowchart LR
   Get-FileHash .\SubFloat-0.1.0-win-x64-Setup.exe -Algorithm SHA256
   Get-Content .\SHA256SUMS.txt
   ```
-- **Portable mode:** the portable zip includes a `portable.flag` file beside the app executable (`current\portable.flag`), keeping settings, models, history, and logs inside `.\data\` rather than `%AppData%\SubFloat` and `%LocalAppData%\SubFloat`. Any build can also be launched with `--data-dir <folder>` to override the data directory.
+- **Portable mode:** the portable zip includes a `portable.flag` file beside the app executable (`current\portable.flag`), keeping settings, models, history, and logs inside `current\data\` rather than `%AppData%\SubFloat` and `%LocalAppData%\SubFloat`. Any build can also be launched with `--data-dir <folder>` to override the data directory.
 
 **Quick start:**
 1. Launch SubFloat and choose your UI language (**Tiếng Việt** or **English**).
@@ -273,7 +275,7 @@ flowchart LR
 
 Model files are not committed to this repository or bundled in the installer. They are downloaded on demand after you confirm in first-run Setup or the **Models** page, with pinned revisions, byte sizes, and SHA-256 hashes in [`catalog.json`](src/SubFloat.Core/Catalog/catalog.json). Quantized Opus-MT `int8` translation packs are hosted on the [subfloat-models](https://github.com/hanphanr1/subfloat-models) mirror.
 
-Default first-run download total (`whisper-small-q5_1` + `opus-mt-en-vi`): **~254.0 MiB** (~266.3 MB decimal).
+Default first-run download total (`whisper-small-q5_1` + `opus-mt-en-vi`): **~253.9 MiB** (~266.3 MB decimal).
 
 | Model | Role | Download size | License |
 |---|---|---:|---|
@@ -324,6 +326,8 @@ Measured with `SubFloat.Bench` on a Linux KVM VPS (Intel Xeon Skylake, 4 logical
 | `whisper-tiny` + `opus-mt-ct2` (`en->vi`, `int8`) | 649.1 / 814.3 ms | 286.9 / 659.8 ms | 0.772 | 224.5 MB | 332.4 MB | 79.0 MB |
 | `whisper-base` + `opus-mt-ct2` (`en->vi`, `int8`) | 1019.1 / 1198.1 ms | 392.5 / 777.2 ms | 0.922 | 291.7 MB | 418.6 MB | 80.9 MB |
 
+*Default model note:* `whisper-small-q5_1` (default) has not been benchmarked yet; expect higher latency than `whisper-base` on CPU.
+
 #### 2. Idle RAM and CPU on `CI Windows` (Debug build)
 
 Measured automatically on GitHub Actions `windows-latest` (`Microsoft Windows Server 2025`, build `10.0.26100`, 4 vCPU, **Debug build**, subtitles off with no model loaded, 5 s observation window after 3 s settle):
@@ -333,7 +337,7 @@ Measured automatically on GitHub Actions `windows-latest` (`Microsoft Windows Se
 | Idle working set (`idleWorkingSetMb`) | 139.55 MB | <= 160 MB |
 | Idle private memory (`idlePrivateMemoryMb`) | 61.39 MB | - |
 | Idle CPU (`idleCpuPercent`, 5 s window) | 0.00% | <= 2.0% |
-| Idle render-loop probe (2.0 s) | `layoutUpdates = 0`, `geometryBuildDelta = 0`, `compositionRenderingSubscribers = 0` | 0 / 0 / 0 |
+| Idle render-loop probe (2.0 s; static bilingual caption in test overlay, reduced motion on) | `layoutUpdates = 0`, `geometryBuildDelta = 0`, `compositionRenderingSubscribers = 0` | 0 / 0 / 0 |
 
 > **Measurement honesty note:** The Windows figures above come from an automated CI **Debug** build (Release idle working-set target on physical Windows hardware is ~30–60 MB). Physical Windows desktop Release benchmarks and Vulkan GPU latency **have not yet been measured on real hardware**. Full methodology, hardware specs, and verbatim benchmark outputs are recorded in [docs/PERF.md](docs/PERF.md).
 
