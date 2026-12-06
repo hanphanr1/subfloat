@@ -65,7 +65,7 @@ public sealed class AppController : IAsyncDisposable
     private readonly ICaptionPipelineFactory pipelines;
     private readonly ILogger logger;
     private readonly TimeProvider time;
-    private readonly Action? releaseMemory;
+    private readonly Action<bool>? releaseMemory;
 
     // Command queue: commands run one after another in arrival order. A stop or dispose bumps `stopEpoch` when it is
     // queued; a command queued before that bump finds its operation cancelled and skips any load or download.
@@ -112,7 +112,7 @@ public sealed class AppController : IAsyncDisposable
         ICaptionPipelineFactory pipelines,
         ILogger<AppController>? logger = null,
         TimeProvider? time = null,
-        Action? releaseMemory = null)
+        Action<bool>? releaseMemory = null)
     {
         settingsStore = settings ?? throw new ArgumentNullException(nameof(settings));
         this.models = models ?? throw new ArgumentNullException(nameof(models));
@@ -756,6 +756,7 @@ public sealed class AppController : IAsyncDisposable
             return;
         }
 
+        s.DisarmCooldown();
         await pipeline.PauseAsync().ConfigureAwait(false);
         s.Paused = true;
         s.Log?.Pause();
@@ -805,7 +806,7 @@ public sealed class AppController : IAsyncDisposable
         Task drained = await TearDownPipelineAsync(s).ConfigureAwait(false);
         if (reloadTranslators)
         {
-            await ReleaseAfterAsync(drained, s.Local, s.Remote).ConfigureAwait(false);
+            await ReleaseAfterAsync(drained, handBackMemory: false, s.Local, s.Remote).ConfigureAwait(false);
             s.Local = null;
             s.Remote = null;
         }
@@ -1194,27 +1195,84 @@ public sealed class AppController : IAsyncDisposable
     private async Task AutoDowngradeCoreAsync(Session s, string faster, double factor)
     {
         string from = settings.Asr.ModelId;
-        if (!ReferenceEquals(session, s) || s.Paused || operationToken.IsCancellationRequested ||
+        if (!ReferenceEquals(session, s) || operationToken.IsCancellationRequested ||
             autoDowngradedFrom.Contains(from) || !IsReady(faster))
         {
             return;
         }
 
-        if (lastAutoDowngrade is { } last && time.GetElapsedTime(last) < AutoDowngradeCooldown)
+        if (s.Paused)
         {
-            // Too soon after the last switch to judge this model: a later Slow report may try again.
+            // Judged again after resume: the resumed run reports Slow afresh if it still is.
             s.ReleaseAutoDowngrade();
+            return;
+        }
+
+        if (lastAutoDowngrade is { } last && time.GetElapsedTime(last) is var elapsed && elapsed < AutoDowngradeCooldown)
+        {
+            // Too soon after the last switch to judge this model. Slow is reported once per episode, so look
+            // again when the cooldown ends instead of waiting for a report that may never come.
+            s.ReleaseAutoDowngrade();
+            s.ArmCooldown(time.CreateTimer(
+                static state => ((CooldownCheck)state!).Run(), new CooldownCheck(this, s),
+                AutoDowngradeCooldown - elapsed, Timeout.InfiniteTimeSpan));
             return;
         }
 
         autoDowngradedFrom.Add(from);
         lastAutoDowngrade = time.GetTimestamp();
         logger.LogInformation(
-            "Auto-downgraded ASR model from {FromModelId} to {ToModelId} due to sustained RTF {RealTimeFactor:0.00} (limit {Limit:0.00}).",
+            "Switching ASR model from {FromModelId} to {ToModelId} due to sustained RTF {RealTimeFactor:0.00} (limit {Limit:0.00}).",
             from, faster, factor, AutoDowngradeRealTimeFactor);
         AppSettings next = Clone(settings);
         next.Asr.ModelId = faster;
         await ApplySettingsCoreAsync(next).ConfigureAwait(false);
+
+        if (session is not null && string.Equals(settings.Asr.ModelId, faster, StringComparison.Ordinal))
+        {
+            logger.LogInformation(
+                "Auto-downgraded ASR model from {FromModelId} to {ToModelId} due to sustained RTF {RealTimeFactor:0.00} (limit {Limit:0.00}).",
+                from, faster, factor, AutoDowngradeRealTimeFactor);
+            return;
+        }
+
+        if (session is null && State.Status == AppStatus.Error && string.Equals(settings.Asr.ModelId, faster, StringComparison.Ordinal))
+        {
+            // The faster model did not load: keep the user's model and its captions rather than an error.
+            logger.LogWarning("Automatic switch from {FromModelId} to {ToModelId} failed ({Code}); keeping {FromModelId}.",
+                from, faster, State.Issue?.Code, from);
+            AppSettings revert = Clone(settings);
+            revert.Asr.ModelId = from;
+            settings = revert;
+            Save();
+            await StartCoreAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Runs on the timer thread when a deferred switch's cooldown ends; never blocks.</summary>
+    private void RecheckAutoDowngrade(Session s)
+    {
+        s.DisarmCooldown();
+        if (ReferenceEquals(Volatile.Read(ref session), s) && !s.Paused &&
+            s.Pipeline is { State.Status: CaptionPipelineStatus.Slow })
+        {
+            TryAutoDowngrade(s);
+        }
+    }
+
+    private sealed class CooldownCheck(AppController owner, Session session)
+    {
+        public void Run()
+        {
+            try
+            {
+                owner.RecheckAutoDowngrade(session);
+            }
+            catch (Exception ex)
+            {
+                owner.logger.LogWarning("Re-checking the speech model speed failed ({Error}).", ex.GetType().Name);
+            }
+        }
     }
 
     /// <summary>Maps a pipeline snapshot to the app state. Runs on the pipeline worker; never blocks.</summary>
@@ -1290,13 +1348,10 @@ public sealed class AppController : IAsyncDisposable
         }
 
         session = null;
+        s.DisarmCooldown();
         Task drained = await TearDownPipelineAsync(s).ConfigureAwait(false);
         logger.LogInformation("Captions stopped; speech model and translator released.");
-        await ReleaseAfterAsync(drained, s.Local, s.Remote, s.Asr).ConfigureAwait(false);
-        if (drained.IsCompleted)
-        {
-            ReleaseMemory();
-        }
+        await ReleaseAfterAsync(drained, handBackMemory: true, s.Local, s.Remote, s.Asr).ConfigureAwait(false);
     }
 
     /// <summary>Stops and disposes the pipeline and its source; returns the provider-drain task (bounded wait done).</summary>
@@ -1356,19 +1411,31 @@ public sealed class AppController : IAsyncDisposable
         return drained;
     }
 
-    /// <summary>Releases engines now, or after <paramref name="drained"/> on a tracked background task.</summary>
-    private async Task ReleaseAfterAsync(Task drained, params IAsyncDisposable?[] engines)
+    /// <summary>
+    /// Releases engines now, or after <paramref name="drained"/> on a tracked background task. With
+    /// <paramref name="handBackMemory"/>, freed memory is then handed back to the system: fully only while no session runs
+    /// (a late drain must not stall live captions with a full collection), otherwise just the native heap.
+    /// </summary>
+    private async Task ReleaseAfterAsync(Task drained, bool handBackMemory, params IAsyncDisposable?[] engines)
     {
         if (drained.IsCompleted)
         {
             await ReleaseAsync(engines).ConfigureAwait(false);
+            if (handBackMemory)
+            {
+                ReleaseMemory();
+            }
+
             return;
         }
 
         Track(drained.ContinueWith(async _ =>
         {
             await ReleaseAsync(engines).ConfigureAwait(false);
-            ReleaseMemory();
+            if (handBackMemory)
+            {
+                ReleaseMemory();
+            }
         }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap());
     }
 
@@ -1377,7 +1444,7 @@ public sealed class AppController : IAsyncDisposable
     {
         try
         {
-            releaseMemory?.Invoke();
+            releaseMemory?.Invoke(Volatile.Read(ref session) is null);
         }
         catch (Exception ex)
         {
@@ -1600,6 +1667,7 @@ public sealed class AppController : IAsyncDisposable
     private sealed class Session(LoadedTranscriber asr, string asrKey, string? smallerModel, string? fasterInstalled)
     {
         private int autoDowngradeQueued;
+        private ITimer? cooldown;
 
         public LoadedTranscriber Asr { get; } = asr;
 
@@ -1617,6 +1685,12 @@ public sealed class AppController : IAsyncDisposable
         public bool TryQueueAutoDowngrade() => Interlocked.Exchange(ref autoDowngradeQueued, 1) == 0;
 
         public void ReleaseAutoDowngrade() => Interlocked.Exchange(ref autoDowngradeQueued, 0);
+
+        /// <summary>Keeps one pending cooldown re-check; a newer one replaces (and disposes) an older one.</summary>
+        public void ArmCooldown(ITimer timer) => Interlocked.Exchange(ref cooldown, timer)?.Dispose();
+
+        /// <summary>Cancels a pending cooldown re-check (session end, pause, or the check itself running).</summary>
+        public void DisarmCooldown() => Interlocked.Exchange(ref cooldown, null)?.Dispose();
 
         public LoadedTranslator? Local { get; set; }
 

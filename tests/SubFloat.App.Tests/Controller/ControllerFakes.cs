@@ -19,7 +19,11 @@ internal sealed class ControllerRig : IAsyncDisposable
     public static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
     public ControllerRig(
-        AppSettings? settings = null, bool modelsReady = true, ILogger<AppController>? logger = null, Action? releaseMemory = null)
+        AppSettings? settings = null,
+        bool modelsReady = true,
+        ILogger<AppController>? logger = null,
+        Action<bool>? releaseMemory = null,
+        TimeProvider? time = null)
     {
         settings ??= new AppSettings();
         Catalog = ModelCatalog.LoadDefault();
@@ -37,7 +41,7 @@ internal sealed class ControllerRig : IAsyncDisposable
             }
         }
 
-        Controller = new AppController(Settings, Models, Catalog, Transcribers, Translators, Sources, Pipelines, logger, releaseMemory: releaseMemory);
+        Controller = new AppController(Settings, Models, Catalog, Transcribers, Translators, Sources, Pipelines, logger, time, releaseMemory);
         Controller.StateChanged += s =>
         {
             lock (History)
@@ -283,6 +287,9 @@ internal sealed class FakeTranscriberFactory : ITranscriberFactory
 
     public Exception? Failure { get; set; }
 
+    /// <summary>Speech models whose load fails as a corrupt or unloadable model would.</summary>
+    public HashSet<string> FailingModels { get; } = new(StringComparer.Ordinal);
+
     public TaskCompletionSource? Hold { get; set; }
 
     /// <summary>How many loaded speech engines are still reachable (call after a full collection).</summary>
@@ -330,6 +337,11 @@ internal sealed class FakeTranscriberFactory : ITranscriberFactory
         if (Failure is { } failure)
         {
             throw failure;
+        }
+
+        if (FailingModels.Contains(modelId))
+        {
+            throw new ControllerIssueException(AppIssueCode.ModelLoadFailed, "The speech model could not be loaded.");
         }
 
         var transcriber = new SilentTranscriber();

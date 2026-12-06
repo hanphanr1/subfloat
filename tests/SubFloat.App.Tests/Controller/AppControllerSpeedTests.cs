@@ -106,16 +106,22 @@ public sealed class AppControllerSpeedTests
     [Fact]
     public async Task Stopping_captions_releases_and_unreferences_the_speech_model_and_translator()
     {
-        int memoryReleases = 0;
-        await using var rig = new ControllerRig(releaseMemory: () => Interlocked.Increment(ref memoryReleases));
+        var releases = new List<bool>();
+        await using var rig = new ControllerRig(releaseMemory: idle =>
+        {
+            lock (releases)
+            {
+                releases.Add(idle);
+            }
+        });
         await rig.StartListeningAsync();
         Assert.NotEmpty(rig.Translators.Loads);
-        Assert.Equal(0, Volatile.Read(ref memoryReleases));
+        Assert.Empty(releases);
 
         await rig.Controller.StopAsync().WaitAsync(ControllerRig.Bound, Token);
 
-        // Freed native and managed memory is handed back once, after the engines are released.
-        Assert.Equal(1, Volatile.Read(ref memoryReleases));
+        // Freed native and managed memory is handed back once, fully, after the engines are released.
+        Assert.Equal([true], releases);
 
         Assert.Equal(AppStatus.Off, rig.Controller.State.Status);
         Assert.Equal(1, rig.Transcribers.Releases);
@@ -126,6 +132,144 @@ public sealed class AppControllerSpeedTests
         Assert.Null(rig.Controller.Presenter);
         Collect();
         Assert.Equal(0, rig.Transcribers.Alive);
+    }
+
+    [Fact]
+    public async Task A_deferred_second_step_runs_when_the_cooldown_ends_without_another_slow_report()
+    {
+        var clock = new ControllerClock();
+        await using var rig = new ControllerRig(time: clock);
+        await rig.StartListeningAsync();
+        rig.Pipeline.Metrics = Metrics(recentFactor: 1.1);
+        rig.Pipeline.Emit(new CaptionPipelineState(CaptionPipelineStatus.Slow));
+        await rig.WaitForAsync(s => s.Status == AppStatus.Silence && rig.Transcribers.Loads.Count == 2);
+        Assert.Equal("whisper-base", rig.Settings.Current.Asr.ModelId);
+
+        // base is slow too, inside the cooldown: the switch waits, and Slow is not reported again during the episode.
+        clock.Advance(TimeSpan.FromSeconds(10));
+        rig.Pipeline.Metrics = Metrics(recentFactor: 1.1);
+        rig.Pipeline.Emit(new CaptionPipelineState(CaptionPipelineStatus.Slow));
+        await rig.Controller.GetSettingsAsync().WaitAsync(ControllerRig.Bound, Token);
+        Assert.Equal(2, rig.Transcribers.Loads.Count);
+        Assert.Equal(1, clock.PendingOneShots);
+
+        clock.Advance(TimeSpan.FromSeconds(19));
+        await rig.Controller.GetSettingsAsync().WaitAsync(ControllerRig.Bound, Token);
+        Assert.Equal(2, rig.Transcribers.Loads.Count);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await rig.WaitForAsync(s => s.Status == AppStatus.Silence && rig.Transcribers.Loads.Count == 3);
+        Assert.Equal(["whisper-small-q5_1", "whisper-base", "whisper-tiny"], rig.Transcribers.Loads);
+        Assert.Equal("whisper-tiny", rig.Settings.Current.Asr.ModelId);
+        Assert.Equal(0, clock.PendingOneShots);
+    }
+
+    [Fact]
+    public async Task Stopping_cancels_a_pending_cooldown_recheck()
+    {
+        var clock = new ControllerClock();
+        await using var rig = new ControllerRig(time: clock);
+        await rig.StartListeningAsync();
+        rig.Pipeline.Metrics = Metrics(recentFactor: 1.1);
+        rig.Pipeline.Emit(new CaptionPipelineState(CaptionPipelineStatus.Slow));
+        await rig.WaitForAsync(s => s.Status == AppStatus.Silence && rig.Transcribers.Loads.Count == 2);
+        rig.Pipeline.Metrics = Metrics(recentFactor: 1.1);
+        rig.Pipeline.Emit(new CaptionPipelineState(CaptionPipelineStatus.Slow));
+        await rig.Controller.GetSettingsAsync().WaitAsync(ControllerRig.Bound, Token);
+        Assert.Equal(1, clock.PendingOneShots);
+
+        await rig.Controller.StopAsync().WaitAsync(ControllerRig.Bound, Token);
+
+        Assert.Equal(0, clock.PendingOneShots);
+        Assert.Equal(0, clock.ActiveTimers);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await rig.Controller.GetSettingsAsync().WaitAsync(ControllerRig.Bound, Token);
+        Assert.Equal(2, rig.Transcribers.Loads.Count);
+        Assert.Equal(AppStatus.Off, rig.Controller.State.Status);
+    }
+
+    [Fact]
+    public async Task A_slow_report_that_races_a_pause_is_judged_again_after_resume()
+    {
+        await using var rig = new ControllerRig();
+        await rig.StartListeningAsync();
+        await rig.Controller.PauseAsync().WaitAsync(ControllerRig.Bound, Token);
+
+        rig.Pipeline.Metrics = Metrics(recentFactor: 1.1);
+        rig.Pipeline.Emit(new CaptionPipelineState(CaptionPipelineStatus.Slow));
+        await rig.Controller.GetSettingsAsync().WaitAsync(ControllerRig.Bound, Token);
+        Assert.Single(rig.Transcribers.Loads);
+
+        await rig.Controller.ResumeAsync().WaitAsync(ControllerRig.Bound, Token);
+        rig.Pipeline.Emit(new CaptionPipelineState(CaptionPipelineStatus.Slow));
+        await rig.WaitForAsync(s => s.Status == AppStatus.Silence && rig.Transcribers.Loads.Count == 2);
+        Assert.Equal("whisper-base", rig.Settings.Current.Asr.ModelId);
+    }
+
+    [Fact]
+    public async Task A_faster_model_that_fails_to_load_keeps_the_current_model_and_its_captions()
+    {
+        var log = new ListLogger();
+        await using var rig = new ControllerRig(logger: log);
+        rig.Models.Set("whisper-base", ModelReadiness.Missing);
+        rig.Transcribers.FailingModels.Add("whisper-tiny");
+        await rig.StartListeningAsync();
+
+        rig.Pipeline.Metrics = Metrics(recentFactor: 0.95);
+        rig.Pipeline.Emit(new CaptionPipelineState(CaptionPipelineStatus.Slow));
+        await rig.WaitForAsync(s => s.Status == AppStatus.Silence && rig.Transcribers.Loads.Count == 3);
+
+        Assert.Equal(["whisper-small-q5_1", "whisper-tiny", "whisper-small-q5_1"], rig.Transcribers.Loads);
+        Assert.Equal("whisper-small-q5_1", rig.Settings.Current.Asr.ModelId);
+        Assert.DoesNotContain(log.Entries, e => e.Message.StartsWith("Auto-downgraded", StringComparison.Ordinal));
+        var failed = Assert.Single(log.Entries, e => e.Message.StartsWith("Automatic switch", StringComparison.Ordinal));
+        Assert.Equal(LogLevel.Warning, failed.Level);
+
+        // The model that was left is not tried again, so a failing switch cannot loop.
+        rig.Pipeline.Metrics = Metrics(recentFactor: 0.95);
+        rig.Pipeline.Emit(new CaptionPipelineState(CaptionPipelineStatus.Slow));
+        await rig.Controller.GetSettingsAsync().WaitAsync(ControllerRig.Bound, Token);
+        Assert.Equal(3, rig.Transcribers.Loads.Count);
+    }
+
+    [Fact]
+    public async Task A_late_drain_never_runs_the_full_memory_release_while_captions_run()
+    {
+        var releases = new List<bool>();
+        await using var rig = new ControllerRig(releaseMemory: idle =>
+        {
+            lock (releases)
+            {
+                releases.Add(idle);
+            }
+        });
+        await rig.StartListeningAsync();
+        var abandoned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Pipeline.DrainOverride = abandoned.Task;
+
+        // A translation change rebuilds the pipeline on the loaded speech model: no memory release at all.
+        await rig.Controller.UpdateSettingsAsync(s => s.Languages.Target = "en").WaitAsync(ControllerRig.Bound, Token);
+        await rig.WaitForAsync(s => s.Status == AppStatus.Silence);
+        abandoned.SetResult();
+        await rig.Controller.GetSettingsAsync().WaitAsync(ControllerRig.Bound, Token);
+        Assert.Empty(releases);
+
+        // Captions stop with a call still running, then start again before it returns: only the light trim runs.
+        var stalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Pipeline.DrainOverride = stalled.Task;
+        await rig.Controller.StopAsync().WaitAsync(ControllerRig.Bound, Token);
+        await rig.StartListeningAsync();
+        stalled.SetResult();
+        await rig.Controller.GetSettingsAsync().WaitAsync(ControllerRig.Bound, Token);
+        for (int attempt = 0; attempt < 100 && Volatile.Read(ref releases).Count == 0; attempt++)
+        {
+            await Task.Delay(10, Token);
+        }
+
+        lock (releases)
+        {
+            Assert.Equal([false], releases);
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -173,6 +317,122 @@ public sealed class AppControllerSpeedTests
             lock (gate)
             {
                 entries.Add((logLevel, formatter(state, exception)));
+            }
+        }
+    }
+
+    /// <summary>Manual time whose timers fire synchronously inside <see cref="Advance"/>.</summary>
+    private sealed class ControllerClock : TimeProvider
+    {
+        private readonly Lock gate = new();
+        private readonly List<Timer> timers = [];
+        private DateTimeOffset now = new(2026, 12, 6, 9, 0, 0, TimeSpan.Zero);
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public int ActiveTimers
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return timers.Count(timer => timer.Due is not null);
+                }
+            }
+        }
+
+        public int PendingOneShots
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return timers.Count(timer => timer.Due is not null && timer.Period == Timeout.InfiniteTimeSpan);
+                }
+            }
+        }
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            lock (gate)
+            {
+                return now;
+            }
+        }
+
+        public override long GetTimestamp() => GetUtcNow().UtcTicks;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new Timer(this, callback, state);
+            lock (gate)
+            {
+                timers.Add(timer);
+            }
+
+            timer.Change(dueTime, period);
+            return timer;
+        }
+
+        public void Advance(TimeSpan delta)
+        {
+            DateTimeOffset target;
+            lock (gate)
+            {
+                target = now + delta;
+            }
+
+            while (true)
+            {
+                Timer? next;
+                lock (gate)
+                {
+                    next = timers.Where(timer => timer.Due <= target).MinBy(timer => timer.Due);
+                    if (next is null)
+                    {
+                        now = target;
+                        return;
+                    }
+
+                    now = next.Due!.Value;
+                    next.Due = next.Period == Timeout.InfiniteTimeSpan ? null : now + next.Period;
+                }
+
+                next.Fire();
+            }
+        }
+
+        private sealed class Timer(ControllerClock owner, TimerCallback callback, object? state) : ITimer
+        {
+            public DateTimeOffset? Due { get; set; }
+
+            public TimeSpan Period { get; private set; } = Timeout.InfiniteTimeSpan;
+
+            public void Fire() => callback(state);
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                lock (owner.gate)
+                {
+                    Due = dueTime == Timeout.InfiniteTimeSpan ? null : owner.now + dueTime;
+                    Period = period;
+                    return true;
+                }
+            }
+
+            public void Dispose()
+            {
+                lock (owner.gate)
+                {
+                    Due = null;
+                    owner.timers.Remove(this);
+                }
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
             }
         }
     }

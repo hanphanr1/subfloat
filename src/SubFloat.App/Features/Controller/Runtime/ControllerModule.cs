@@ -47,7 +47,17 @@ internal sealed class ControllerModule : IFeatureModule
             sp.GetRequiredService<ICaptionPipelineFactory>(),
             sp.GetService<ILogger<AppController>>(),
             sp.GetRequiredService<TimeProvider>(),
-            NativeHeap.ReleaseAfterUnload));
+            idle =>
+            {
+                if (idle)
+                {
+                    NativeHeap.ReleaseAfterUnload();
+                }
+                else
+                {
+                    NativeHeap.Trim();
+                }
+            }));
         services.AddSingleton(sp => new LocalizedAppState(
             sp.GetRequiredService<Core.Localization.Localizer>(), sp.GetRequiredService<AppController>()));
     }
