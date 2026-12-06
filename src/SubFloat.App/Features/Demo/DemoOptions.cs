@@ -4,16 +4,18 @@ namespace SubFloat.App.Features.Demo;
 
 /// <summary>
 /// Options parsed for <c>--demo</c> sessions. Inactive (zero overhead) unless <see cref="CommandLineOptions.Demo"/> is true.
+/// Real on-device ASR is always the default; scripted fallback captions require explicit opt-in via
+/// <see cref="ScriptedAsrFlag"/> or <see cref="ScriptedAsrEnvVar"/> so missing or corrupt models are never masked.
 /// </summary>
 public sealed record DemoOptions(
     bool Enabled,
     string? SourcePath,
     bool AutoExitOnComplete,
-    bool RequireRealAsr)
+    bool AllowScriptedFallback)
 {
     public const string AutoExitFlag = "--demo-auto-exit";
-    public const string RequireRealAsrFlag = "--demo-require-real-asr";
-    public const string RequireRealAsrEnvVar = "SUBFLOAT_DEMO_REQUIRE_REAL_ASR";
+    public const string ScriptedAsrFlag = "--demo-scripted-asr";
+    public const string ScriptedAsrEnvVar = "SUBFLOAT_DEMO_SCRIPTED_ASR";
 
     public static DemoOptions Disabled { get; } = new(false, null, false, false);
 
@@ -28,7 +30,7 @@ public sealed record DemoOptions(
         }
 
         bool autoExit = false;
-        bool requireRealAsr = false;
+        bool allowScriptedFallback = false;
 
         foreach (string arg in options.Unrecognized)
         {
@@ -36,24 +38,24 @@ public sealed record DemoOptions(
             {
                 autoExit = true;
             }
-            else if (string.Equals(arg, RequireRealAsrFlag, StringComparison.OrdinalIgnoreCase))
+            else if (string.Equals(arg, ScriptedAsrFlag, StringComparison.OrdinalIgnoreCase))
             {
-                requireRealAsr = true;
+                allowScriptedFallback = true;
             }
         }
 
         Func<string, string?> env = getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
-        string? envFlag = env(RequireRealAsrEnvVar);
+        string? envFlag = env(ScriptedAsrEnvVar);
         if (string.Equals(envFlag, "1", StringComparison.Ordinal)
             || string.Equals(envFlag, "true", StringComparison.OrdinalIgnoreCase))
         {
-            requireRealAsr = true;
+            allowScriptedFallback = true;
         }
 
         return new DemoOptions(
             Enabled: true,
             SourcePath: options.DemoSource,
             AutoExitOnComplete: autoExit,
-            RequireRealAsr: requireRealAsr);
+            AllowScriptedFallback: allowScriptedFallback);
     }
 }

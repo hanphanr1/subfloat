@@ -15,6 +15,8 @@ namespace SubFloat.App.Features.Demo;
 /// Strictly zero overhead when <c>--demo</c> is NOT passed: registers no services, no hosted services, no windows,
 /// and no timers. Discovered by <see cref="FeatureModuleDiscovery"/> in alphabetical order after
 /// <see cref="ControllerModule"/> so its replacements cleanly override the default hardware audio source factory.
+/// Real on-device ASR stays the default; scripted fallback wrappers are registered ONLY when
+/// <see cref="DemoOptions.AllowScriptedFallback"/> is explicitly enabled.
 /// </summary>
 public sealed class DemoFeatureModule : IFeatureModule
 {
@@ -35,24 +37,26 @@ public sealed class DemoFeatureModule : IFeatureModule
         services.Replace(ServiceDescriptor.Singleton<IAudioSourceFactory>(sp =>
             new DemoAudioSourceFactory(resolvedWav, sp.GetRequiredService<TimeProvider>())));
 
-        bool allowOfflineFallback = !demoOptions.RequireRealAsr;
-        services.Replace(ServiceDescriptor.Singleton<IModelInventory>(sp =>
+        if (demoOptions.AllowScriptedFallback)
         {
-            var realInventory = new CatalogModelInventory(
-                sp.GetRequiredService<ModelStore>(),
-                sp.GetRequiredService<ModelCatalog>());
-            return new DemoModelInventory(realInventory, sp.GetRequiredService<ModelCatalog>(), allowOfflineFallback);
-        }));
+            services.Replace(ServiceDescriptor.Singleton<IModelInventory>(sp =>
+            {
+                var realInventory = new CatalogModelInventory(
+                    sp.GetRequiredService<ModelStore>(),
+                    sp.GetRequiredService<ModelCatalog>());
+                return new DemoModelInventory(realInventory, sp.GetRequiredService<ModelCatalog>(), allowScriptedFallback: true);
+            }));
 
-        services.Replace(ServiceDescriptor.Singleton<ITranscriberFactory>(sp =>
-        {
-            var realFactory = new WhisperTranscriberFactory(
-                sp.GetRequiredService<ModelStore>(),
-                sp.GetRequiredService<ModelCatalog>(),
-                new ComputeSelector(timeProvider: sp.GetRequiredService<TimeProvider>()));
-            var demoInventory = (DemoModelInventory)sp.GetRequiredService<IModelInventory>();
-            return new DemoTranscriberFactory(realFactory, demoInventory, allowOfflineFallback);
-        }));
+            services.Replace(ServiceDescriptor.Singleton<ITranscriberFactory>(sp =>
+            {
+                var realFactory = new WhisperTranscriberFactory(
+                    sp.GetRequiredService<ModelStore>(),
+                    sp.GetRequiredService<ModelCatalog>(),
+                    new ComputeSelector(timeProvider: sp.GetRequiredService<TimeProvider>()));
+                var demoInventory = (DemoModelInventory)sp.GetRequiredService<IModelInventory>();
+                return new DemoTranscriberFactory(realFactory, demoInventory);
+            }));
+        }
 
         if (context.Options.Command == ShellCommand.Run)
         {
@@ -61,6 +65,7 @@ public sealed class DemoFeatureModule : IFeatureModule
                 sp.GetRequiredService<ModelCatalog>(),
                 sp.GetRequiredService<IModelInventory>(),
                 sp.GetRequiredService<IAppShell>(),
+                sp.GetRequiredService<IHostApplicationLifetime>(),
                 sp.GetRequiredService<DemoOptions>(),
                 sp.GetRequiredService<TimeProvider>(),
                 sp.GetService<ILogger<DemoHostedService>>()));
