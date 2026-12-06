@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="DragHint" xml:space="preserve">
+    <value>Drag to move</value>
+  </data>
+  <data name="LockButton" xml:space="preserve">
+    <value>Lock position</value>
+  </data>
+  <data name="CaptionsName" xml:space="preserve">
+    <value>Live captions</value>
+  </data>
+  <data name="Pill_Loading" xml:space="preserve">
+    <value>Loading model…</value>
+  </data>
+  <data name="Pill_Listening" xml:space="preserve">
+    <value>Listening…</value>
+  </data>
+  <data name="Pill_Paused" xml:space="preserve">
+    <value>Paused</value>
+  </data>
+  <data name="Badge_SourceOnly" xml:space="preserve">
+    <value>Source only</value>
+  </data>
+  <data name="Error_SourceUnreadable" xml:space="preserve">
+    <value>Can't read the audio source</value>
+  </data>
+  <data name="Error_SourceFailed" xml:space="preserve">
+    <value>The audio device stopped</value>
+  </data>
+  <data name="Error_TranscriptionFailed" xml:space="preserve">
+    <value>Couldn't caption the last part</value>
+  </data>
+  <data name="Error_HistoryFailed" xml:space="preserve">
+    <value>History isn't being saved</value>
+  </data>
+  <data name="Error_Generic" xml:space="preserve">
+    <value>Captions stopped</value>
+  </data>
+</root>

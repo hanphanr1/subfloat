@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="DragHint" xml:space="preserve">
+    <value>Kéo để di chuyển</value>
+  </data>
+  <data name="LockButton" xml:space="preserve">
+    <value>Khóa vị trí</value>
+  </data>
+  <data name="CaptionsName" xml:space="preserve">
+    <value>Phụ đề trực tiếp</value>
+  </data>
+  <data name="Pill_Loading" xml:space="preserve">
+    <value>Đang nạp mô hình…</value>
+  </data>
+  <data name="Pill_Listening" xml:space="preserve">
+    <value>Đang nghe…</value>
+  </data>
+  <data name="Pill_Paused" xml:space="preserve">
+    <value>Đã tạm dừng</value>
+  </data>
+  <data name="Badge_SourceOnly" xml:space="preserve">
+    <value>Chỉ phụ đề gốc</value>
+  </data>
+  <data name="Error_SourceUnreadable" xml:space="preserve">
+    <value>Không đọc được nguồn âm thanh</value>
+  </data>
+  <data name="Error_SourceFailed" xml:space="preserve">
+    <value>Thiết bị âm thanh đã ngừng</value>
+  </data>
+  <data name="Error_TranscriptionFailed" xml:space="preserve">
+    <value>Không tạo được phụ đề cho đoạn vừa rồi</value>
+  </data>
+  <data name="Error_HistoryFailed" xml:space="preserve">
+    <value>Không lưu được lịch sử</value>
+  </data>
+  <data name="Error_Generic" xml:space="preserve">
+    <value>Phụ đề đã dừng</value>
+  </data>
+</root>
