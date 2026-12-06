@@ -150,10 +150,20 @@
                 <Border Grid.Column="3" Background="{DynamicResource Brush.Overlay.Translation}" />
               </Grid>
 
-              <captions:CaptionPreviewRenderer x:Name="LiveCaptionPreview"
-                                               Snapshot="{Binding PreviewSnapshot}"
-                                               RenderStyle="{Binding PreviewStyle}"
-                                               Margin="{StaticResource Padding.16}" />
+              <!--
+                DownOnly Viewbox: 1:1 when the plate fits; scales the whole preview down (never clips) on narrow
+                windows, 200% scaling and large caption sizes up to 64 px (SPEC §5.4 gate 11). Pure layout, no timers.
+              -->
+              <Viewbox x:Name="LiveCaptionPreviewFit"
+                       Stretch="Uniform"
+                       StretchDirection="DownOnly"
+                       HorizontalAlignment="Center"
+                       VerticalAlignment="Center"
+                       Margin="{StaticResource Padding.16}">
+                <captions:CaptionPreviewRenderer x:Name="LiveCaptionPreview"
+                                                 Snapshot="{Binding PreviewSnapshot}"
+                                                 RenderStyle="{Binding PreviewStyle}" />
+              </Viewbox>
             </Grid>
           </Border>
         </StackPanel>
