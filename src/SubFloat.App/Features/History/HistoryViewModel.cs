@@ -125,9 +125,18 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
     public const int DefaultMaxLoadedEntries = 5_000;
     public const int DefaultMaxListedSessions = 2_000;
     public static readonly TimeSpan SearchDebounceDelay = TimeSpan.FromMilliseconds(180);
+    public static readonly TimeSpan LoadingIndicatorDelay = TimeSpan.FromMilliseconds(200);
+    public static readonly TimeSpan LoadingIndicatorMinVisible = TimeSpan.FromMilliseconds(400);
     public static readonly int[] StandardRetentionPresets = [7, 14, 30, 90, 365];
 
     private const string Area = HistoryPageCopy.Area;
+
+    private enum SessionsLoadingTimerMode
+    {
+        None,
+        ShowDelay,
+        MinVisibleHold,
+    }
 
     private readonly IHistoryRepository _repository;
     private readonly IShellController _controller;
@@ -137,16 +146,21 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
     private readonly IUiDispatcher _dispatcher;
     private readonly TimeProvider _time;
     private readonly int _maxLoadedEntries;
+    private readonly int _maxListedSessions;
     private readonly Lock _gate = new();
     private readonly CancellationTokenSource _disposeCts = new();
 
     private ITimer? _searchTimer;
+    private ITimer? _sessionsLoadingTimer;
+    private SessionsLoadingTimerMode _sessionsLoadingTimerMode;
+    private long _sessionsLoadingShownTimestamp;
     private CancellationTokenSource? _entryLoadCts;
     private CancellationTokenSource? _exportCts;
     private IReadOnlyList<HistoryEntry> _loadedSessionEntries = [];
     private string? _loadedSessionId;
     private bool _loadedSessionWasTruncated;
     private int _loadedSessionTotalCount;
+    private int? _exactSearchSessionTotal;
     private long _sessionLoadGeneration;
     private long _entryLoadGeneration;
     private long _appliedSettingsVersion = -1;
@@ -163,7 +177,8 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
         IShellNavigator navigator,
         IUiDispatcher dispatcher,
         TimeProvider? timeProvider = null,
-        int maxLoadedEntries = DefaultMaxLoadedEntries)
+        int maxLoadedEntries = DefaultMaxLoadedEntries,
+        int maxListedSessions = DefaultMaxListedSessions)
     {
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
         _controller = controller ?? throw new ArgumentNullException(nameof(controller));
@@ -173,7 +188,9 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
         _time = timeProvider ?? TimeProvider.System;
         ArgumentOutOfRangeException.ThrowIfLessThan(maxLoadedEntries, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxListedSessions, 1);
         _maxLoadedEntries = maxLoadedEntries;
+        _maxListedSessions = maxListedSessions;
 
         _copy = HistoryPageCopy.Create(_localizer);
         _exportFormatOptions = BuildExportFormatOptions(_copy, _selectedExportFormat);
@@ -194,6 +211,7 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
     public Task PendingWriteTask { get; private set; } = Task.CompletedTask;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ExportConfirmButtonText))]
     private HistoryPageCopy _copy;
 
     [ObservableProperty]
@@ -201,8 +219,31 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(IsEmptyState))]
     [NotifyPropertyChangedFor(nameof(IsHistoryOffEmpty))]
     [NotifyPropertyChangedFor(nameof(IsHistoryOffBannerVisible))]
+    [NotifyPropertyChangedFor(nameof(IsSessionsLoadErrorState))]
+    [NotifyPropertyChangedFor(nameof(ShowSessionsLoadingCard))]
     [NotifyCanExecuteChangedFor(nameof(RequestDeleteAllCommand))]
     private IReadOnlyList<HistorySessionItemViewModel> _sessions = [];
+
+    [ObservableProperty]
+    private int _totalSessionCount;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsEmptyState))]
+    [NotifyPropertyChangedFor(nameof(IsHistoryOffEmpty))]
+    private bool _hasLoadedSessions;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsEmptyState))]
+    [NotifyPropertyChangedFor(nameof(IsHistoryOffEmpty))]
+    [NotifyPropertyChangedFor(nameof(IsSessionsLoadErrorState))]
+    [NotifyPropertyChangedFor(nameof(ShowSessionsLoadingCard))]
+    private bool _sessionsLoadFailed;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsEmptyState))]
+    [NotifyPropertyChangedFor(nameof(IsHistoryOffEmpty))]
+    [NotifyPropertyChangedFor(nameof(ShowSessionsLoadingCard))]
+    private bool _isSessionsLoadingVisible;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasSelectedSession))]
@@ -214,6 +255,7 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasEntries))]
+    [NotifyPropertyChangedFor(nameof(ShowEntriesList))]
     [NotifyPropertyChangedFor(nameof(ShowNoSearchMatches))]
     [NotifyPropertyChangedFor(nameof(ShowSessionEmpty))]
     private IReadOnlyList<HistoryEntryItemViewModel> _entries = [];
@@ -247,11 +289,13 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
     private bool _isLoadingSessions;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowEntriesList))]
     [NotifyPropertyChangedFor(nameof(ShowNoSearchMatches))]
     [NotifyPropertyChangedFor(nameof(ShowSessionEmpty))]
     private bool _isLoadingEntries;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ExportConfirmButtonText))]
     [NotifyCanExecuteChangedFor(nameof(OpenExportDialogCommand))]
     [NotifyCanExecuteChangedFor(nameof(ConfirmExportCommand))]
     [NotifyCanExecuteChangedFor(nameof(RequestDeleteSessionCommand))]
@@ -325,13 +369,23 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
 
     public bool HasEntries => Entries.Count > 0;
 
+    public bool ShowEntriesList => HasEntries && !IsLoadingEntries;
+
     public bool HasSearchQuery => !string.IsNullOrWhiteSpace(SearchQuery);
 
-    public bool IsHistoryOffEmpty => !IsHistoryEnabled && !HasSessions;
+    public bool IsHistoryOffEmpty =>
+        !IsHistoryEnabled && HasLoadedSessions && !SessionsLoadFailed && !HasSessions && !IsSessionsLoadingVisible;
 
     public bool IsHistoryOffBannerVisible => !IsHistoryEnabled && HasSessions;
 
-    public bool IsEmptyState => IsHistoryEnabled && !HasSessions;
+    public bool IsEmptyState =>
+        IsHistoryEnabled && HasLoadedSessions && !SessionsLoadFailed && !HasSessions && !IsSessionsLoadingVisible;
+
+    public bool IsSessionsLoadErrorState => SessionsLoadFailed && !HasSessions;
+
+    public bool ShowSessionsLoadingCard => IsSessionsLoadingVisible && !HasSessions && !SessionsLoadFailed;
+
+    public string ExportConfirmButtonText => IsExporting ? Copy.ExportExporting : Copy.ExportConfirm;
 
     public bool ShowNoSearchMatches => HasSelectedSession && !IsLoadingEntries && !HasEntries && HasSearchQuery;
 
@@ -376,26 +430,37 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
 
         long generation = Interlocked.Increment(ref _sessionLoadGeneration);
         string? previousSelectedId = SelectedSession?.Id;
-        await DispatchAsync(() => IsLoadingSessions = true).ConfigureAwait(false);
+        await DispatchAsync(() =>
+        {
+            if (IsDisposed() || generation != Volatile.Read(ref _sessionLoadGeneration))
+            {
+                return;
+            }
+
+            SessionsLoadFailed = false;
+            IsLoadingSessions = true;
+            BeginSessionsLoadingIndicator();
+        }).ConfigureAwait(false);
 
         IReadOnlyList<HistorySession> loaded;
+        int totalCount;
         try
         {
-            loaded = await Task.Run(() =>
+            (loaded, totalCount) = await Task.Run(() =>
             {
                 IReadOnlyList<HistorySession> all = _repository.ListSessions();
-                if (all.Count <= DefaultMaxListedSessions)
+                if (all.Count <= _maxListedSessions)
                 {
-                    return all;
+                    return (all, all.Count);
                 }
 
-                var capped = new HistorySession[DefaultMaxListedSessions];
-                for (int i = 0; i < DefaultMaxListedSessions; i++)
+                var capped = new HistorySession[_maxListedSessions];
+                for (int i = 0; i < _maxListedSessions; i++)
                 {
                     capped[i] = all[i];
                 }
 
-                return (IReadOnlyList<HistorySession>)capped;
+                return ((IReadOnlyList<HistorySession>)capped, all.Count);
             }, _disposeCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -412,7 +477,18 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
                 }
 
                 IsLoadingSessions = false;
-                SetFeedback(_localizer[Area, "Error_LoadSessions"], isError: true);
+                SessionsLoadFailed = true;
+                CompleteSessionsLoadingIndicator(hasSessionsOrError: true);
+
+                if (HasSessions)
+                {
+                    SetFeedback(_localizer[Area, "Error_LoadSessions"], isError: true);
+                }
+                else
+                {
+                    FeedbackText = string.Empty;
+                    IsFeedbackError = false;
+                }
             }).ConfigureAwait(false);
             return;
         }
@@ -426,6 +502,10 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
             }
 
             IsLoadingSessions = false;
+            HasLoadedSessions = true;
+            SessionsLoadFailed = false;
+            TotalSessionCount = totalCount;
+
             var items = new HistorySessionItemViewModel[loaded.Count];
             for (int i = 0; i < loaded.Count; i++)
             {
@@ -433,6 +513,7 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
             }
 
             Sessions = items;
+            CompleteSessionsLoadingIndicator(hasSessionsOrError: items.Length > 0);
             HistorySessionItemViewModel? nextSelection = null;
             if (previousSelectedId is not null)
             {
@@ -670,6 +751,10 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
                 }
             }).ConfigureAwait(false);
         }
+        finally
+        {
+            ReleaseExportCts(exportCts);
+        }
     }
 
     private bool CanConfirmExport() => HasSelectedSession && !IsExporting;
@@ -700,8 +785,9 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
         }
 
         IsExportDialogOpen = false;
+        int deleteCount = TotalSessionCount > 0 ? TotalSessionCount : Sessions.Count;
         ConfirmationTitle = _localizer[Area, "ConfirmDeleteAll_Title"];
-        ConfirmationBody = _localizer.Format(Area, "ConfirmDeleteAll_Body", Sessions.Count);
+        ConfirmationBody = _localizer.Format(Area, "ConfirmDeleteAll_Body", deleteCount);
         ConfirmationConfirmLabel = _localizer[Area, "ConfirmDeleteAll_Confirm"];
         ConfirmationKind = HistoryConfirmationKind.DeleteAll;
     }
@@ -836,7 +922,8 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
-        ITimer? timer;
+        ITimer? searchTimer;
+        ITimer? loadingTimer;
         CancellationTokenSource? loadCts;
         CancellationTokenSource? exportCts;
 
@@ -848,8 +935,11 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
             }
 
             _disposed = true;
-            timer = _searchTimer;
+            searchTimer = _searchTimer;
             _searchTimer = null;
+            loadingTimer = _sessionsLoadingTimer;
+            _sessionsLoadingTimer = null;
+            _sessionsLoadingTimerMode = SessionsLoadingTimerMode.None;
             loadCts = _entryLoadCts;
             _entryLoadCts = null;
             exportCts = _exportCts;
@@ -859,13 +949,16 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
         _localizer.CultureChanged -= OnLocalizerCultureChanged;
         _controller.SettingsChanged -= OnControllerSettingsChanged;
 
-        timer?.Dispose();
+        searchTimer?.Dispose();
+        loadingTimer?.Dispose();
         CancelAndDispose(loadCts);
         CancelAndDispose(exportCts);
         CancelAndDispose(_disposeCts);
 
         _loadedSessionEntries = [];
         _loadedSessionId = null;
+        _exactSearchSessionTotal = null;
+        TotalSessionCount = 0;
         Sessions = [];
         Entries = [];
         SelectedSession = null;
@@ -941,6 +1034,12 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
         CancellationTokenSource cts = ResetEntryLoadCts();
         string sessionId = sessionItem.Id;
         string currentQuery = SearchQuery.Trim();
+
+        if (!string.Equals(_loadedSessionId, sessionId, StringComparison.Ordinal))
+        {
+            ClearLoadedEntries();
+        }
+
         IsLoadingEntries = true;
 
         return LoadSelectedSessionCoreAsync(sessionId, currentQuery, generation, cts.Token);
@@ -971,7 +1070,7 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
                     else
                     {
                         truncated = true;
-                        // Stop scanning early when there is no active search; export streams the full file on demand.
+                        // Cap in-memory rows at _maxLoadedEntries; search and export stream the full file from disk on demand.
                         break;
                     }
                 }
@@ -1061,6 +1160,7 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
 
         List<HistoryEntryItemViewModel> matched = [];
         bool truncated = false;
+        int scannedCount = 0;
 
         try
         {
@@ -1073,6 +1173,7 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
                 foreach (HistoryEntry entry in source)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    scannedCount++;
                     if (trimmedQuery.Length > 0 && !HistoryFormatting.MatchesSearch(entry, trimmedQuery))
                     {
                         continue;
@@ -1114,6 +1215,11 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
             if (IsDisposed() || generation != Volatile.Read(ref _entryLoadGeneration))
             {
                 return;
+            }
+
+            if (useDiskStream && !truncated)
+            {
+                _exactSearchSessionTotal = scannedCount;
             }
 
             Entries = matched;
@@ -1299,8 +1405,9 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
         }
         else if (ConfirmationKind == HistoryConfirmationKind.DeleteAll)
         {
+            int deleteCount = TotalSessionCount > 0 ? TotalSessionCount : Sessions.Count;
             ConfirmationTitle = _localizer[Area, "ConfirmDeleteAll_Title"];
-            ConfirmationBody = _localizer.Format(Area, "ConfirmDeleteAll_Body", Sessions.Count);
+            ConfirmationBody = _localizer.Format(Area, "ConfirmDeleteAll_Body", deleteCount);
             ConfirmationConfirmLabel = _localizer[Area, "ConfirmDeleteAll_Confirm"];
         }
 
@@ -1309,14 +1416,23 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
 
     private void RefreshDerivedLabels()
     {
-        SessionsCountText = Sessions.Count == 1
-            ? _localizer[Area, "Sessions_CountSingle"]
-            : _localizer.Format(Area, "Sessions_Count", Sessions.Count);
+        if (TotalSessionCount > Sessions.Count)
+        {
+            SessionsCountText = _localizer.Format(Area, "Sessions_CountTruncated", Sessions.Count, TotalSessionCount);
+        }
+        else
+        {
+            SessionsCountText = Sessions.Count == 1
+                ? _localizer[Area, "Sessions_CountSingle"]
+                : _localizer.Format(Area, "Sessions_Count", Sessions.Count);
+        }
 
         string trimmedQuery = SearchQuery.Trim();
-        if (trimmedQuery.Length > 0 && !_loadedSessionWasTruncated && _loadedSessionTotalCount > 0)
+        int? knownTotal = _exactSearchSessionTotal
+            ?? (!_loadedSessionWasTruncated && _loadedSessionTotalCount > 0 ? _loadedSessionTotalCount : null);
+        if (trimmedQuery.Length > 0 && knownTotal is int total && total > 0 && !IsEntryListTruncated)
         {
-            EntriesCountText = _localizer.Format(Area, "Entries_FilteredCount", Entries.Count, _loadedSessionTotalCount);
+            EntriesCountText = _localizer.Format(Area, "Entries_FilteredCount", Entries.Count, total);
         }
         else
         {
@@ -1347,6 +1463,7 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
         _loadedSessionId = null;
         _loadedSessionWasTruncated = false;
         _loadedSessionTotalCount = 0;
+        _exactSearchSessionTotal = null;
         Entries = [];
         IsEntryListTruncated = false;
     }
@@ -1395,6 +1512,143 @@ public sealed partial class HistoryViewModel : ObservableObject, IDisposable
         }
 
         CancelAndDispose(previous);
+    }
+
+    private void ReleaseExportCts(CancellationTokenSource completed)
+    {
+        bool shouldDispose = false;
+        lock (_gate)
+        {
+            if (ReferenceEquals(_exportCts, completed))
+            {
+                _exportCts = null;
+                shouldDispose = true;
+            }
+        }
+
+        if (shouldDispose)
+        {
+            completed.Dispose();
+        }
+    }
+
+    private void BeginSessionsLoadingIndicator()
+    {
+        if (HasSessions || IsSessionsLoadingVisible)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _sessionsLoadingTimerMode = SessionsLoadingTimerMode.ShowDelay;
+            _sessionsLoadingTimer ??= _time.CreateTimer(
+                OnSessionsLoadingTimerElapsed,
+                state: null,
+                Timeout.InfiniteTimeSpan,
+                Timeout.InfiniteTimeSpan);
+            _sessionsLoadingTimer.Change(LoadingIndicatorDelay, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void CompleteSessionsLoadingIndicator(bool hasSessionsOrError)
+    {
+        if (hasSessionsOrError || !IsSessionsLoadingVisible)
+        {
+            lock (_gate)
+            {
+                _sessionsLoadingTimerMode = SessionsLoadingTimerMode.None;
+                if (!_disposed && _sessionsLoadingTimer is not null)
+                {
+                    _sessionsLoadingTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                }
+            }
+
+            IsSessionsLoadingVisible = false;
+            return;
+        }
+
+        TimeSpan elapsed = _time.GetElapsedTime(_sessionsLoadingShownTimestamp);
+        TimeSpan remaining = LoadingIndicatorMinVisible - elapsed;
+        if (remaining <= TimeSpan.Zero)
+        {
+            lock (_gate)
+            {
+                _sessionsLoadingTimerMode = SessionsLoadingTimerMode.None;
+                if (!_disposed && _sessionsLoadingTimer is not null)
+                {
+                    _sessionsLoadingTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                }
+            }
+
+            IsSessionsLoadingVisible = false;
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _sessionsLoadingTimerMode = SessionsLoadingTimerMode.MinVisibleHold;
+            _sessionsLoadingTimer ??= _time.CreateTimer(
+                OnSessionsLoadingTimerElapsed,
+                state: null,
+                Timeout.InfiniteTimeSpan,
+                Timeout.InfiniteTimeSpan);
+            _sessionsLoadingTimer.Change(remaining, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void OnSessionsLoadingTimerElapsed(object? state)
+    {
+        SessionsLoadingTimerMode mode;
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            mode = _sessionsLoadingTimerMode;
+            _sessionsLoadingTimerMode = SessionsLoadingTimerMode.None;
+        }
+
+        if (mode == SessionsLoadingTimerMode.None)
+        {
+            return;
+        }
+
+        _dispatcher.InvokeAsync(() =>
+        {
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            if (mode == SessionsLoadingTimerMode.ShowDelay)
+            {
+                if (IsLoadingSessions && !HasSessions && !SessionsLoadFailed)
+                {
+                    _sessionsLoadingShownTimestamp = _time.GetTimestamp();
+                    IsSessionsLoadingVisible = true;
+                }
+            }
+            else if (mode == SessionsLoadingTimerMode.MinVisibleHold)
+            {
+                if (!IsLoadingSessions)
+                {
+                    IsSessionsLoadingVisible = false;
+                }
+            }
+        });
     }
 
     private bool IsDisposed()

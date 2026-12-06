@@ -60,11 +60,20 @@
   <data name="Sessions_Heading" xml:space="preserve">
     <value>Các phiên</value>
   </data>
+  <data name="Sessions_Loading" xml:space="preserve">
+    <value>Đang tải các phiên…</value>
+  </data>
+  <data name="Sessions_LoadErrorTitle" xml:space="preserve">
+    <value>Không thể tải lịch sử</value>
+  </data>
   <data name="Sessions_Count" xml:space="preserve">
     <value>{0} phiên</value>
   </data>
   <data name="Sessions_CountSingle" xml:space="preserve">
     <value>1 phiên</value>
+  </data>
+  <data name="Sessions_CountTruncated" xml:space="preserve">
+    <value>{0} phiên mới nhất / {1}</value>
   </data>
   <data name="Session_Untitled" xml:space="preserve">
     <value>Phiên phụ đề</value>
@@ -94,7 +103,7 @@
     <value>{0} sang {1}</value>
   </data>
   <data name="Search_Label" xml:space="preserve">
-    <value>Tìm trong bản chép</value>
+    <value>Tìm trong phụ đề</value>
   </data>
   <data name="Search_Placeholder" xml:space="preserve">
     <value>Tìm lời nói hoặc bản dịch…</value>

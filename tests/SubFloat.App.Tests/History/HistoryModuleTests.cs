@@ -32,7 +32,7 @@ public sealed class HistoryModuleTests : IDisposable
             new FakeShellController(),
             new Localizer(),
             new ScriptedExportFileDialog(),
-            new RecordingShellNavigator(),
+            new RecordingHistoryNavigator(),
             new InlineUiDispatcher(),
             TimeProvider.System);
 
@@ -144,20 +144,39 @@ public sealed class HistoryModuleTests : IDisposable
     }
 
     [Fact]
-    public void Disposed_viewmodel_is_eligible_for_gc_without_retaining_root_references()
+    public async Task Disposed_viewmodel_is_eligible_for_gc_without_retaining_root_references()
     {
         var controller = new FakeShellController();
         var localizer = new Localizer();
-        var store = new HistoryStore(_temp.Combine("history"));
+        var clock = new FakeTimerTimeProvider();
+        var store = new HistoryStore(_temp.Combine("history"), clock);
+        using (HistorySessionWriter writer = store.StartSession("Session for GC", "en", "vi"))
+        {
+            writer.Append(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), "Hello world", "en", "Xin chào thế giới", "vi");
+        }
+
         var repository = new HistoryStoreRepository(store);
         var dialog = new ScriptedExportFileDialog();
-        var navigator = new RecordingShellNavigator();
+        var navigator = new RecordingHistoryNavigator();
         var dispatcher = new InlineUiDispatcher();
-        var clock = new FakeTimerTimeProvider();
 
-        WeakReference weak = CreateAndDisposeViewModel(repository, controller, localizer, dialog, navigator, dispatcher, clock);
+        // Load a real session and arm the search debounce timer in an isolated state machine (returned via TCS so
+        // the caller's Debug awaiter slot never roots the helper's AsyncStateMachineBox), then assert GC collection.
+        var done = new TaskCompletionSource<WeakReference>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = CreateLoadArmAndDisposeViewModelAsync(
+            done,
+            repository,
+            controller,
+            localizer,
+            dialog,
+            navigator,
+            dispatcher,
+            clock);
 
-        for (int attempt = 0; attempt < 6 && weak.IsAlive; attempt++)
+        WeakReference weak = await done.Task.WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Equal(0, clock.ActiveTimerCount);
+
+        for (int attempt = 0; attempt < 8 && weak.IsAlive; attempt++)
         {
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
             GC.WaitForPendingFinalizers();
@@ -168,17 +187,33 @@ public sealed class HistoryModuleTests : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference CreateAndDisposeViewModel(
+    private static async Task CreateLoadArmAndDisposeViewModelAsync(
+        TaskCompletionSource<WeakReference> done,
         IHistoryRepository repository,
         IShellController controller,
         Localizer localizer,
         IHistoryExportFileDialog dialog,
         IShellNavigator navigator,
         IUiDispatcher dispatcher,
-        TimeProvider clock)
+        FakeTimerTimeProvider clock)
     {
-        var vm = new HistoryViewModel(repository, controller, localizer, dialog, navigator, dispatcher, clock);
-        vm.Dispose();
-        return new WeakReference(vm);
+        try
+        {
+            var vm = new HistoryViewModel(repository, controller, localizer, dialog, navigator, dispatcher, clock);
+            await vm.LoadAsync();
+            Assert.Single(vm.Sessions);
+            Assert.Single(vm.Entries);
+
+            vm.SearchQuery = "hello";
+            Assert.Equal(1, clock.ActiveTimerCount);
+
+            var weak = new WeakReference(vm);
+            vm.Dispose();
+            done.TrySetResult(weak);
+        }
+        catch (Exception ex)
+        {
+            done.TrySetException(ex);
+        }
     }
 }

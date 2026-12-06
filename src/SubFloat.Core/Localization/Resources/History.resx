@@ -60,11 +60,20 @@
   <data name="Sessions_Heading" xml:space="preserve">
     <value>Sessions</value>
   </data>
+  <data name="Sessions_Loading" xml:space="preserve">
+    <value>Loading sessions…</value>
+  </data>
+  <data name="Sessions_LoadErrorTitle" xml:space="preserve">
+    <value>Could not load history</value>
+  </data>
   <data name="Sessions_Count" xml:space="preserve">
     <value>{0} sessions</value>
   </data>
   <data name="Sessions_CountSingle" xml:space="preserve">
     <value>1 session</value>
+  </data>
+  <data name="Sessions_CountTruncated" xml:space="preserve">
+    <value>Newest {0} of {1}</value>
   </data>
   <data name="Session_Untitled" xml:space="preserve">
     <value>Caption session</value>

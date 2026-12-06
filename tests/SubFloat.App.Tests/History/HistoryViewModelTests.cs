@@ -56,7 +56,7 @@ public sealed class HistoryViewModelTests : IDisposable
     public async Task Empty_state_has_one_working_action_that_opens_overview()
     {
         var store = new HistoryStore(_temp.Combine("history"));
-        var navigator = new RecordingShellNavigator(canNavigateOverview: true);
+        var navigator = new RecordingHistoryNavigator(canNavigateOverview: true);
         using HistoryViewModel vm = CreateViewModel(new HistoryStoreRepository(store), navigator: navigator);
 
         await vm.LoadAsync();
@@ -397,7 +397,7 @@ public sealed class HistoryViewModelTests : IDisposable
             new FakeShellController(),
             localizer,
             new ScriptedExportFileDialog(),
-            new RecordingShellNavigator(),
+            new RecordingHistoryNavigator(),
             queued,
             new FakeTimerTimeProvider());
 
@@ -501,8 +501,10 @@ public sealed class HistoryViewModelTests : IDisposable
         using HistoryViewModel vm = CreateViewModel(spy, clock: clock);
         await vm.LoadAsync();
 
-        Assert.True(vm.HasFeedback);
-        Assert.True(vm.IsFeedbackError);
+        Assert.True(vm.SessionsLoadFailed);
+        Assert.True(vm.IsSessionsLoadErrorState);
+        Assert.False(vm.IsEmptyState);
+        Assert.False(vm.IsHistoryOffEmpty);
         Assert.Empty(vm.Sessions);
 
         // Recover listing, inject read error.
@@ -510,6 +512,8 @@ public sealed class HistoryViewModelTests : IDisposable
         spy.ReadEntriesException = new UnauthorizedAccessException("Locked");
         await vm.RefreshSessionsCommand.ExecuteAsync(null);
 
+        Assert.False(vm.SessionsLoadFailed);
+        Assert.False(vm.IsSessionsLoadErrorState);
         Assert.Single(vm.Sessions);
         Assert.Empty(vm.Entries);
         Assert.True(vm.IsFeedbackError);
@@ -632,24 +636,225 @@ public sealed class HistoryViewModelTests : IDisposable
         Assert.False(HistoryFormatting.MatchesSearch(entry, "unrelated"));
     }
 
+    [Fact]
+    public async Task Before_initial_load_empty_and_history_off_cards_stay_hidden_and_delayed_loading_honours_spec_timing()
+    {
+        var clock = new FakeTimerTimeProvider();
+        var store = new HistoryStore(_temp.Combine("history"), clock);
+
+        // History ON before load: neither empty card nor loading card flashes prematurely.
+        var spy = new SpyHistoryRepository(new HistoryStoreRepository(store));
+        using HistoryViewModel vm = CreateViewModel(spy, clock: clock);
+
+        Assert.False(vm.HasLoadedSessions);
+        Assert.False(vm.IsEmptyState);
+        Assert.False(vm.IsHistoryOffEmpty);
+        Assert.False(vm.ShowSessionsLoadingCard);
+
+        // History OFF before load: history-off empty card also stays hidden until load finishes.
+        var offController = new FakeShellController(new AppSettings { History = new HistorySettings { Enabled = false } });
+        using HistoryViewModel vmOff = CreateViewModel(new HistoryStoreRepository(store), controller: offController, clock: clock);
+        Assert.False(vmOff.HasLoadedSessions);
+        Assert.False(vmOff.IsHistoryOffEmpty);
+        Assert.False(vmOff.IsEmptyState);
+
+        // Gate initial load to verify 200 ms delay and 400 ms minimum visible duration (SPEC §5.3).
+        var listGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        spy.ListGate = listGate;
+
+        Task loadTask = vm.LoadAsync();
+        Assert.True(vm.IsLoadingSessions);
+        Assert.False(vm.IsEmptyState);
+        Assert.False(vm.ShowSessionsLoadingCard);
+
+        clock.Advance(TimeSpan.FromMilliseconds(199));
+        Assert.False(vm.ShowSessionsLoadingCard);
+
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.True(vm.ShowSessionsLoadingCard);
+        Assert.False(vm.IsEmptyState);
+
+        // Finish empty load 50 ms after indicator appeared -> stays visible for remaining 350 ms.
+        clock.Advance(TimeSpan.FromMilliseconds(50));
+        listGate.TrySetResult(true);
+        await loadTask;
+
+        Assert.True(vm.HasLoadedSessions);
+        Assert.True(vm.ShowSessionsLoadingCard);
+        Assert.False(vm.IsEmptyState);
+
+        clock.Advance(TimeSpan.FromMilliseconds(349));
+        Assert.True(vm.ShowSessionsLoadingCard);
+
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.False(vm.ShowSessionsLoadingCard);
+        Assert.True(vm.IsEmptyState);
+        Assert.Equal(0, clock.ActiveTimerCount);
+    }
+
+    [Fact]
+    public async Task Session_cap_tracks_total_on_disk_count_for_header_and_delete_all_confirmation()
+    {
+        var clock = new FakeTimerTimeProvider();
+        var store = new HistoryStore(_temp.Combine("history"), clock);
+        for (int i = 0; i < 7; i++)
+        {
+            SeedSession(store, clock, $"Session {i}", "en", "vi",
+                (TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), $"Line {i}", $"Dòng {i}"));
+            clock.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        using HistoryViewModel vm = CreateViewModel(
+            new HistoryStoreRepository(store),
+            clock: clock,
+            maxListedSessions: 5);
+
+        await vm.LoadAsync();
+
+        Assert.Equal(5, vm.Sessions.Count);
+        Assert.Equal(7, vm.TotalSessionCount);
+        Assert.Contains("5", vm.SessionsCountText, StringComparison.Ordinal);
+        Assert.Contains("7", vm.SessionsCountText, StringComparison.Ordinal);
+
+        vm.RequestDeleteAllCommand.Execute(null);
+        Assert.True(vm.IsConfirmationDialogOpen);
+        Assert.Contains("7", vm.ConfirmationBody, StringComparison.Ordinal);
+
+        await vm.ConfirmDeleteCommand.ExecuteAsync(null);
+        Assert.Empty(store.ListSessions());
+        Assert.Equal(0, vm.TotalSessionCount);
+    }
+
+    [Fact]
+    public async Task Export_confirm_button_displays_exporting_state_while_export_is_running()
+    {
+        var clock = new FakeTimerTimeProvider();
+        var store = new HistoryStore(_temp.Combine("history"), clock);
+        SeedSession(store, clock, "Long talk", "en", "vi",
+            (TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3), "Hello", "Xin chào"));
+
+        var dialog = new ScriptedExportFileDialog();
+        string outPath = _temp.Combine("exports", "gated.srt");
+        dialog.EnqueueResponse(outPath);
+
+        var spy = new SpyHistoryRepository(new HistoryStoreRepository(store));
+        using HistoryViewModel vm = CreateViewModel(spy, exportDialog: dialog, clock: clock);
+        await vm.LoadAsync();
+
+        vm.OpenExportDialogCommand.Execute(null);
+        Assert.Equal(vm.Copy.ExportConfirm, vm.ExportConfirmButtonText);
+
+        var exportStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exportGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        spy.ExportStarted = exportStarted;
+        spy.ExportGate = exportGate;
+
+        Task exportTask = vm.ConfirmExportCommand.ExecuteAsync(null);
+        await exportStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.True(vm.IsExporting);
+        Assert.Equal(vm.Copy.ExportExporting, vm.ExportConfirmButtonText);
+        Assert.False(vm.ConfirmExportCommand.CanExecute(null));
+
+        exportGate.TrySetResult(true);
+        await exportTask;
+
+        Assert.False(vm.IsExporting);
+        Assert.Equal(vm.Copy.ExportConfirm, vm.ExportConfirmButtonText);
+        Assert.False(vm.IsExportDialogOpen);
+        Assert.True(File.Exists(outPath));
+    }
+
+    [Fact]
+    public async Task Switching_sessions_hides_entry_list_and_clears_previous_entries_while_loading()
+    {
+        var clock = new FakeTimerTimeProvider();
+        var store = new HistoryStore(_temp.Combine("history"), clock);
+        SeedSession(store, clock, "Session A", "en", "vi",
+            (TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), "Line A", "Dòng A"));
+        clock.Advance(TimeSpan.FromMinutes(1));
+        SeedSession(store, clock, "Session B", "en", "vi",
+            (TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), "Line B", "Dòng B"));
+
+        var spy = new SpyHistoryRepository(new HistoryStoreRepository(store));
+        using HistoryViewModel vm = CreateViewModel(spy, clock: clock);
+        await vm.LoadAsync();
+
+        Assert.True(vm.ShowEntriesList);
+        Assert.Equal("Line B", Assert.Single(vm.Entries).SourceText);
+
+        // Gate loading Session A: previous Session B lines must clear and list must hide while loading.
+        var readGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        spy.ReadGate = readGate;
+
+        vm.SelectedSession = vm.Sessions[1];
+        Assert.True(vm.IsLoadingEntries);
+        Assert.False(vm.ShowEntriesList);
+        Assert.Empty(vm.Entries);
+
+        readGate.TrySetResult(true);
+        await vm.PendingLoadTask;
+
+        Assert.False(vm.IsLoadingEntries);
+        Assert.True(vm.ShowEntriesList);
+        Assert.Equal("Line A", Assert.Single(vm.Entries).SourceText);
+    }
+
+    [Fact]
+    public async Task Search_started_during_initial_session_load_reports_filtered_of_total_count()
+    {
+        var clock = new FakeTimerTimeProvider();
+        var store = new HistoryStore(_temp.Combine("history"), clock);
+        using (HistorySessionWriter writer = store.StartSession("Busy talk", "en", "vi"))
+        {
+            for (int i = 0; i < 30; i++)
+            {
+                string source = i < 11 ? $"Target match {i}" : $"Other line {i}";
+                writer.Append(TimeSpan.FromSeconds(i), TimeSpan.FromSeconds(i + 1), source, "en", $"Dịch {i}", "vi");
+            }
+        }
+
+        var spy = new SpyHistoryRepository(new HistoryStoreRepository(store));
+        var initialGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        spy.ReadGate = initialGate;
+
+        using HistoryViewModel vm = CreateViewModel(spy, clock: clock);
+        Task initialLoad = vm.LoadAsync();
+
+        // Interrupt initial entry load with a debounced search before initial load finishes caching entries.
+        spy.ReadGate = null;
+        vm.SearchQuery = "Target match";
+        clock.Advance(HistoryViewModel.SearchDebounceDelay);
+        Task searchTask = vm.PendingLoadTask;
+
+        initialGate.TrySetResult(true);
+        await Task.WhenAll(initialLoad, searchTask);
+
+        Assert.Equal(11, vm.Entries.Count);
+        Assert.Contains("11", vm.EntriesCountText, StringComparison.Ordinal);
+        Assert.Contains("30", vm.EntriesCountText, StringComparison.Ordinal);
+    }
+
     private static HistoryViewModel CreateViewModel(
         IHistoryRepository repository,
         FakeShellController? controller = null,
         Localizer? localizer = null,
         IHistoryExportFileDialog? exportDialog = null,
-        RecordingShellNavigator? navigator = null,
+        RecordingHistoryNavigator? navigator = null,
         FakeTimerTimeProvider? clock = null,
-        int maxLoadedEntries = HistoryViewModel.DefaultMaxLoadedEntries)
+        int maxLoadedEntries = HistoryViewModel.DefaultMaxLoadedEntries,
+        int maxListedSessions = HistoryViewModel.DefaultMaxListedSessions)
     {
         return new HistoryViewModel(
             repository,
             controller ?? new FakeShellController(),
             localizer ?? new Localizer(),
             exportDialog ?? new ScriptedExportFileDialog(),
-            navigator ?? new RecordingShellNavigator(),
+            navigator ?? new RecordingHistoryNavigator(),
             new InlineUiDispatcher(),
             clock ?? new FakeTimerTimeProvider(),
-            maxLoadedEntries);
+            maxLoadedEntries,
+            maxListedSessions);
     }
 
     private static string SeedSession(

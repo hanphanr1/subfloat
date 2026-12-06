@@ -19,7 +19,7 @@ internal sealed class ScriptedExportFileDialog : IHistoryExportFileDialog
     }
 }
 
-internal sealed class RecordingShellNavigator(bool canNavigateOverview = true) : IShellNavigator
+internal sealed class RecordingHistoryNavigator(bool canNavigateOverview = true) : IShellNavigator
 {
     public List<string> NavigatedPages { get; } = [];
 
@@ -98,11 +98,22 @@ internal sealed class SpyHistoryRepository(IHistoryRepository inner) : IHistoryR
 
     public Func<(int Deleted, IReadOnlyList<string> Failed)>? DeleteAllOverride { get; set; }
 
+    public TaskCompletionSource<bool>? ListGate { get; set; }
+
     public TaskCompletionSource<bool>? ReadGate { get; set; }
+
+    public TaskCompletionSource<bool>? ExportGate { get; set; }
+
+    public TaskCompletionSource<bool>? ExportStarted { get; set; }
 
     public IReadOnlyList<HistorySession> ListSessions()
     {
         ListSessionsCalls++;
+        if (ListGate is { } gate)
+        {
+            gate.Task.GetAwaiter().GetResult();
+        }
+
         if (ListSessionsException is not null)
         {
             throw ListSessionsException;
@@ -163,6 +174,12 @@ internal sealed class SpyHistoryRepository(IHistoryRepository inner) : IHistoryR
         CancellationToken cancellationToken = default)
     {
         ExportCalls.Add((sessionId, filePath, format, content));
+        ExportStarted?.TrySetResult(true);
+        if (ExportGate is { } gate)
+        {
+            gate.Task.Wait(cancellationToken);
+        }
+
         if (ExportException is not null)
         {
             throw ExportException;

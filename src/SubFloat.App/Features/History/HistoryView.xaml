@@ -240,6 +240,68 @@
         </DockPanel>
       </Border>
 
+      <!-- Body: State 0 (Loading sessions, delayed 200 ms / min visible 400 ms per SPEC §5.3) -->
+      <Border x:Name="SessionsLoadingCard"
+              Grid.Row="3"
+              Style="{StaticResource SubFloat.Border.Card}"
+              VerticalAlignment="Center"
+              HorizontalAlignment="Center"
+              MaxWidth="480"
+              Visibility="{Binding ShowSessionsLoadingCard, Converter={StaticResource BoolToVisibility}}"
+              AutomationProperties.LiveSetting="Polite">
+        <StackPanel HorizontalAlignment="Center">
+          <Path Data="{StaticResource Geometry.State.Loading}"
+                Stroke="{DynamicResource Brush.Accent}"
+                StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                Width="{StaticResource Layout.IconSize.Lg}"
+                Height="{StaticResource Layout.IconSize.Lg}"
+                Stretch="Uniform"
+                HorizontalAlignment="Center"
+                Margin="{StaticResource Margin.Bottom.12}" />
+          <TextBlock Text="{Binding Copy.SessionsLoading}"
+                     Style="{StaticResource Text.Muted}"
+                     HorizontalAlignment="Center"
+                     TextAlignment="Center" />
+        </StackPanel>
+      </Border>
+
+      <!-- Body: State 0b (Failed to read history folder — dedicated error card with Refresh action) -->
+      <Border x:Name="SessionsLoadErrorCard"
+              Grid.Row="3"
+              Style="{StaticResource SubFloat.Border.Card}"
+              BorderBrush="{DynamicResource Brush.Destructive}"
+              VerticalAlignment="Center"
+              HorizontalAlignment="Center"
+              MaxWidth="480"
+              Visibility="{Binding IsSessionsLoadErrorState, Converter={StaticResource BoolToVisibility}}"
+              AutomationProperties.LiveSetting="Assertive">
+        <StackPanel HorizontalAlignment="Center">
+          <Path Data="{StaticResource Geometry.State.Error}"
+                Stroke="{DynamicResource Brush.Destructive}"
+                StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                Width="{StaticResource Layout.IconSize.Lg}"
+                Height="{StaticResource Layout.IconSize.Lg}"
+                Stretch="Uniform"
+                HorizontalAlignment="Center"
+                Margin="{StaticResource Margin.Bottom.12}" />
+          <TextBlock Text="{Binding Copy.SessionsLoadErrorTitle}"
+                     Style="{StaticResource Text.Subtitle}"
+                     HorizontalAlignment="Center"
+                     TextAlignment="Center"
+                     Margin="{StaticResource Margin.Bottom.8}" />
+          <TextBlock Text="{Binding Copy.ErrorLoadSessions}"
+                     Style="{StaticResource Text.Muted}"
+                     TextWrapping="Wrap"
+                     TextAlignment="Center"
+                     Margin="{StaticResource Margin.Bottom.24}" />
+          <Button x:Name="SessionsLoadErrorRefreshButton"
+                  Content="{Binding Copy.ActionRefresh}"
+                  Style="{StaticResource SubFloat.Button.Primary}"
+                  Command="{Binding RefreshSessionsCommand}"
+                  HorizontalAlignment="Center" />
+        </StackPanel>
+      </Border>
+
       <!-- Body: State 1 (History off + no sessions) -->
       <Border Grid.Row="3"
               Style="{StaticResource SubFloat.Border.Card}"
@@ -509,7 +571,7 @@
                        VirtualizingPanel.ScrollUnit="Pixel"
                        ScrollViewer.CanContentScroll="True"
                        ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                       Visibility="{Binding HasEntries, Converter={StaticResource BoolToVisibility}}"
+                       Visibility="{Binding ShowEntriesList, Converter={StaticResource BoolToVisibility}}"
                        AutomationProperties.Name="{Binding SelectedSession.Title}">
                 <ListBox.ItemTemplate>
                   <DataTemplate DataType="{x:Type local:HistoryEntryItemViewModel}">
@@ -637,7 +699,7 @@
                     Command="{Binding CancelExportDialogCommand}"
                     Margin="{StaticResource Margin.Right.8}" />
             <Button x:Name="ExportConfirmButton"
-                    Content="{Binding Copy.ExportConfirm}"
+                    Content="{Binding ExportConfirmButtonText}"
                     Style="{StaticResource SubFloat.Button.Primary}"
                     Command="{Binding ConfirmExportCommand}" />
           </StackPanel>

@@ -38,6 +38,12 @@ public sealed record HistoryPageCopy
 
     public required string SessionsHeading { get; init; }
 
+    public required string SessionsLoading { get; init; }
+
+    public required string SessionsLoadErrorTitle { get; init; }
+
+    public required string ErrorLoadSessions { get; init; }
+
     public required string SessionUntitled { get; init; }
 
     public required string EntriesEmpty { get; init; }
@@ -109,6 +115,9 @@ public sealed record HistoryPageCopy
             ActionClearSearch = T("Action_ClearSearch"),
             ActionDismiss = T("Action_Dismiss"),
             SessionsHeading = T("Sessions_Heading"),
+            SessionsLoading = T("Sessions_Loading"),
+            SessionsLoadErrorTitle = T("Sessions_LoadErrorTitle"),
+            ErrorLoadSessions = T("Error_LoadSessions"),
             SessionUntitled = T("Session_Untitled"),
             EntriesEmpty = T("Entries_Empty"),
             EntriesLoading = T("Entries_Loading"),

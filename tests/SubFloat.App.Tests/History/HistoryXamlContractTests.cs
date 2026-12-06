@@ -99,6 +99,21 @@ public sealed partial class HistoryXamlContractTests
             exportLayer.Descendants(WpfNs + "KeyBinding"),
             kb => string.Equals(kb.Attribute("Key")?.Value, "Escape", StringComparison.Ordinal)
                 && (kb.Attribute("Command")?.Value.Contains("CancelExportDialogCommand", StringComparison.Ordinal) ?? false));
+
+        // m2: export confirm button swaps copy while exporting.
+        XElement exportConfirm = FindByName(doc, "ExportConfirmButton");
+        Assert.Contains("ExportConfirmButtonText", exportConfirm.Attribute("Content")?.Value ?? string.Empty, StringComparison.Ordinal);
+
+        // M1: dedicated loading and load-error cards exist and bind their state flags.
+        XElement loadingCard = FindByName(doc, "SessionsLoadingCard");
+        Assert.Contains("ShowSessionsLoadingCard", loadingCard.Attribute("Visibility")?.Value ?? string.Empty, StringComparison.Ordinal);
+        XElement errorCard = FindByName(doc, "SessionsLoadErrorCard");
+        Assert.Contains("IsSessionsLoadErrorState", errorCard.Attribute("Visibility")?.Value ?? string.Empty, StringComparison.Ordinal);
+        Assert.NotNull(FindByName(doc, "SessionsLoadErrorRefreshButton"));
+
+        // m4: entry list hides while loading a newly selected session.
+        XElement entryList = FindByName(doc, "EntryList");
+        Assert.Contains("ShowEntriesList", entryList.Attribute("Visibility")?.Value ?? string.Empty, StringComparison.Ordinal);
     }
 
     [Fact]
