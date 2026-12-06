@@ -106,7 +106,7 @@ internal static class LongSpeechFixtureBuilder
     private const int SilencePadMs = 20;
     private const float SpeechRmsThreshold = 0.01f;
 
-    public static (string WavPath, TimeSpan Duration, IReadOnlyList<string> SourceIds) WriteLongEnglishSpeechWav(
+    public static (string WavPath, TimeSpan Duration, IReadOnlyList<string> SourceIds, string SourceText) WriteLongEnglishSpeechWav(
         string destinationPath,
         TimeSpan? minimumDuration = null)
     {
@@ -160,6 +160,7 @@ internal static class LongSpeechFixtureBuilder
         var combined = new float[totalSamples];
         int writePos = leadSamples;
         var sourceIds = new string[picks.Count];
+        var sourceTexts = new string[picks.Count];
         for (int i = 0; i < picks.Count; i++)
         {
             if (i > 0)
@@ -171,6 +172,7 @@ internal static class LongSpeechFixtureBuilder
             samples.AsSpan(start, length).CopyTo(combined.AsSpan(writePos, length));
             writePos += length;
             sourceIds[i] = entry.Id;
+            sourceTexts[i] = entry.Text;
         }
 
         using (FileStream stream = File.Create(destinationPath))
@@ -179,7 +181,7 @@ internal static class LongSpeechFixtureBuilder
         }
 
         TimeSpan actualDuration = TimeSpan.FromSeconds((double)combined.Length / sampleRate);
-        return (destinationPath, actualDuration, sourceIds);
+        return (destinationPath, actualDuration, sourceIds, string.Join(' ', sourceTexts));
     }
 
     private static (int Start, int Length) TrimSilenceRange(ReadOnlySpan<float> samples)

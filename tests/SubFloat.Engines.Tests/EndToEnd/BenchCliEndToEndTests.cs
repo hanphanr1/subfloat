@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using SubFloat.Core.Audio;
 using SubFloat.Engines.Tests.Support;
 using Xunit;
 
@@ -23,6 +24,7 @@ public sealed class BenchCliEndToEndTests(WhisperModelFixture models)
         Assert.Contains("--local-translator", stdout, StringComparison.Ordinal);
         Assert.Contains("--json", stdout, StringComparison.Ordinal);
         Assert.Contains("--markdown", stdout, StringComparison.Ordinal);
+        Assert.Contains("--fixture-timeout", stdout, StringComparison.Ordinal);
         Assert.True(string.IsNullOrWhiteSpace(stderr), $"Expected empty stderr on --help, got: {stderr}");
     }
 
@@ -119,6 +121,9 @@ public sealed class BenchCliEndToEndTests(WhisperModelFixture models)
 
         Assert.True(summary.GetProperty("streamingRtf").GetDouble() > 0);
         Assert.True(summary.GetProperty("perDecodeRtf").GetProperty("sampleCount").GetInt32() >= 1);
+        Assert.Equal(0, summary.GetProperty("totalErrorCount").GetInt32());
+        Assert.Equal(0, summary.GetProperty("totalDrainTimeouts").GetInt32());
+        Assert.True(summary.GetProperty("totalSlowStateCount").GetInt32() >= 0);
 
         JsonElement memory = root.GetProperty("memoryMb");
         Assert.True(memory.GetProperty("baselineRssMb").GetDouble() > 0);
@@ -130,12 +135,91 @@ public sealed class BenchCliEndToEndTests(WhisperModelFixture models)
         Assert.Equal(1, fixtures.GetArrayLength());
         Assert.Equal("en_pauses_segments", fixtures[0].GetProperty("id").GetString());
         Assert.Equal(3, fixtures[0].GetProperty("finalSegments").GetInt32());
+        Assert.False(fixtures[0].GetProperty("drainTimedOut").GetBoolean());
 
         Assert.Contains("en_pauses_segments", mdText, StringComparison.Ordinal);
         Assert.Contains("whisper-tiny", mdText, StringComparison.Ordinal);
         Assert.Contains("p50", mdText, StringComparison.Ordinal);
         Assert.Contains("p95", mdText, StringComparison.Ordinal);
+        Assert.Contains("slow states:", mdText, StringComparison.Ordinal);
+        Assert.Contains("errors:", mdText, StringComparison.Ordinal);
+        Assert.Contains("drain timeouts:", mdText, StringComparison.Ordinal);
         Assert.Equal(mdText.Trim(), stdout.Trim());
+    }
+
+    [Fact]
+    public async Task Unsupported_wav_sample_rate_pipeline_error_exits_non_zero_and_reports_error()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+
+        _ = await models.EnsureTinyModelAsync(timeout.Token);
+        using var tempDir = new TempDirectory("subfloat-bench-err-");
+        string unsupportedWav = tempDir.Combine("unsupported_rate.wav");
+        string jsonPath = tempDir.Combine("err.json");
+        string mdPath = tempDir.Combine("err.md");
+
+        // Valid 400 kHz PCM16 WAV passes WavReader header inspection, then FileAudioSource rejects
+        // SampleRate > MaxSampleRate (384 kHz) inside CaptionPipeline, triggering CaptionPipelineStatus.Error.
+        using (FileStream fs = File.Create(unsupportedWav))
+        {
+            WavWriter.Write(fs, new AudioFormat(400_000, 1), WavEncoding.Pcm16, new float[400]);
+        }
+
+        (int exitCode, string stdout, string stderr) = await RunBenchAsync(
+            [
+                "--model", WhisperModelFixture.TinyModelId,
+                "--model-dir", models.CacheDirectory,
+                "--wav", unsupportedWav,
+                "--threads", "2",
+                "--speed", "1.0",
+                "--json", jsonPath,
+                "--markdown", mdPath,
+            ],
+            timeout.Token);
+
+        Assert.Equal(3, exitCode);
+        Assert.Contains("error", stderr, StringComparison.OrdinalIgnoreCase);
+        Assert.True(File.Exists(jsonPath), "Expected JSON report file even on pipeline error.");
+        Assert.True(File.Exists(mdPath), "Expected Markdown report file even on pipeline error.");
+
+        using JsonDocument doc = JsonDocument.Parse(await File.ReadAllTextAsync(jsonPath, timeout.Token));
+        JsonElement root = doc.RootElement;
+        Assert.True(root.GetProperty("summary").GetProperty("totalErrorCount").GetInt32() >= 1);
+        Assert.True(root.GetProperty("fixtures")[0].GetProperty("errorCount").GetInt32() >= 1);
+
+        string mdText = await File.ReadAllTextAsync(mdPath, timeout.Token);
+        Assert.Contains("errors: 1", mdText, StringComparison.Ordinal);
+        Assert.Equal(mdText.Trim(), stdout.Trim());
+    }
+
+    [Fact]
+    public async Task Fixture_timeout_flag_rejects_invalid_value_and_bounds_exceeded_run()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+
+        (int badExit, _, string badErr) = await RunBenchAsync(["--fixture-timeout", "0"], timeout.Token);
+        Assert.Equal(2, badExit);
+        Assert.Contains("--fixture-timeout", badErr, StringComparison.Ordinal);
+
+        _ = await models.EnsureTinyModelAsync(timeout.Token);
+        var sw = Stopwatch.StartNew();
+        (int timeoutExit, _, string timeoutErr) = await RunBenchAsync(
+            [
+                "--model", WhisperModelFixture.TinyModelId,
+                "--model-dir", models.CacheDirectory,
+                "--fixtures-dir", SpeechFixtureLoader.ResolveSpeechDirectory(),
+                "--fixture", "en_pauses_segments",
+                "--speed", "1.0",
+                "--fixture-timeout", "0.2",
+            ],
+            timeout.Token);
+        sw.Stop();
+
+        Assert.NotEqual(0, timeoutExit);
+        Assert.Contains("timed out", timeoutErr, StringComparison.OrdinalIgnoreCase);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(15), $"Expected bounded timeout to fail promptly, took {sw.Elapsed.TotalSeconds:F1} s.");
     }
 
     private static async Task<(int ExitCode, string Stdout, string Stderr)> RunBenchAsync(
