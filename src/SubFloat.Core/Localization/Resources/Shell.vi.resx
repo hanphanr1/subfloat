@@ -1,0 +1,261 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="Window_Title" xml:space="preserve">
+    <value>SubFloat — Phụ đề trực tiếp</value>
+  </data>
+  <data name="Window_Minimize" xml:space="preserve">
+    <value>Thu nhỏ cửa sổ</value>
+  </data>
+  <data name="Window_Maximize" xml:space="preserve">
+    <value>Phóng to cửa sổ</value>
+  </data>
+  <data name="Window_Restore" xml:space="preserve">
+    <value>Khôi phục kích thước cửa sổ</value>
+  </data>
+  <data name="Window_Close" xml:space="preserve">
+    <value>Ẩn xuống khay hệ thống</value>
+  </data>
+  <data name="Nav_Overview" xml:space="preserve">
+    <value>Tổng quan</value>
+  </data>
+  <data name="Nav_Captions" xml:space="preserve">
+    <value>Phụ đề</value>
+  </data>
+  <data name="Nav_Label" xml:space="preserve">
+    <value>Điều hướng</value>
+  </data>
+  <data name="Theme_Label" xml:space="preserve">
+    <value>Giao diện</value>
+  </data>
+  <data name="Theme_Dark" xml:space="preserve">
+    <value>Tối</value>
+  </data>
+  <data name="Theme_Light" xml:space="preserve">
+    <value>Sáng</value>
+  </data>
+  <data name="Theme_System" xml:space="preserve">
+    <value>Theo hệ thống</value>
+  </data>
+  <data name="Language_Label" xml:space="preserve">
+    <value>Ngôn ngữ giao diện</value>
+  </data>
+  <data name="Language_Vietnamese" xml:space="preserve">
+    <value>Tiếng Việt</value>
+  </data>
+  <data name="Language_English" xml:space="preserve">
+    <value>Tiếng Anh</value>
+  </data>
+  <data name="Notice_RemoteEndpoint" xml:space="preserve">
+    <value>Văn bản được gửi ra khỏi thiết bị này</value>
+  </data>
+  <data name="Shell_EmptyPagesTitle" xml:space="preserve">
+    <value>Chưa có trang nào khả dụng</value>
+  </data>
+  <data name="Shell_EmptyPagesDetail" xml:space="preserve">
+    <value>Hãy khởi động lại SubFloat để tải lại các trang cài đặt.</value>
+  </data>
+  <data name="Shell_LoadingPage" xml:space="preserve">
+    <value>Đang mở trang…</value>
+  </data>
+  <data name="Overview_Heading" xml:space="preserve">
+    <value>Tổng quan</value>
+  </data>
+  <data name="Overview_StatusSection" xml:space="preserve">
+    <value>Trạng thái hiện tại</value>
+  </data>
+  <data name="Overview_ControlsSection" xml:space="preserve">
+    <value>Điều khiển nhanh</value>
+  </data>
+  <data name="Overview_ModeSection" xml:space="preserve">
+    <value>Chế độ phụ đề</value>
+  </data>
+  <data name="Overview_LatencySection" xml:space="preserve">
+    <value>Độ trễ xử lý</value>
+  </data>
+  <data name="Overview_LatencyEmpty" xml:space="preserve">
+    <value>Bật phụ đề và phát âm thanh để đo độ trễ trực tiếp.</value>
+  </data>
+  <data name="Overview_LatencyWaiting" xml:space="preserve">
+    <value>Đang chờ đoạn lời nói đầu tiên…</value>
+  </data>
+  <data name="Overview_LatencyStageHeader" xml:space="preserve">
+    <value>Giai đoạn</value>
+  </data>
+  <data name="Overview_LatencyP50Header" xml:space="preserve">
+    <value>Trung vị (p50)</value>
+  </data>
+  <data name="Overview_LatencyP95Header" xml:space="preserve">
+    <value>Mức 95% (p95)</value>
+  </data>
+  <data name="Overview_LatencyLastHeader" xml:space="preserve">
+    <value>Gần nhất</value>
+  </data>
+  <data name="Overview_LatencyFirstPartial" xml:space="preserve">
+    <value>Chữ đầu tiên</value>
+  </data>
+  <data name="Overview_LatencyFinal" xml:space="preserve">
+    <value>Câu hoàn chỉnh</value>
+  </data>
+  <data name="Overview_LatencyTranslation" xml:space="preserve">
+    <value>Dịch nghĩa</value>
+  </data>
+  <data name="Overview_LatencyEndToEnd" xml:space="preserve">
+    <value>Từ giọng nói đến bản dịch</value>
+  </data>
+  <data name="Overview_SampleCount" xml:space="preserve">
+    <value>Đã đo {0} đoạn</value>
+  </data>
+  <data name="Overview_ActionStart" xml:space="preserve">
+    <value>Bắt đầu phụ đề</value>
+  </data>
+  <data name="Overview_ActionResume" xml:space="preserve">
+    <value>Tiếp tục nghe</value>
+  </data>
+  <data name="Overview_ActionPause" xml:space="preserve">
+    <value>Tạm dừng nghe</value>
+  </data>
+  <data name="Overview_ActionStop" xml:space="preserve">
+    <value>Dừng phụ đề</value>
+  </data>
+  <data name="Overview_ActionShowOverlay" xml:space="preserve">
+    <value>Hiện lớp phủ</value>
+  </data>
+  <data name="Overview_ActionHideOverlay" xml:space="preserve">
+    <value>Ẩn lớp phủ</value>
+  </data>
+  <data name="Overview_ActionLockOverlay" xml:space="preserve">
+    <value>Khóa vị trí</value>
+  </data>
+  <data name="Overview_ActionUnlockOverlay" xml:space="preserve">
+    <value>Mở khóa vị trí</value>
+  </data>
+  <data name="Overview_ActionCopyDetails" xml:space="preserve">
+    <value>Sao chép chi tiết</value>
+  </data>
+  <data name="Overview_ActionCopiedDetails" xml:space="preserve">
+    <value>Đã sao chép chi tiết</value>
+  </data>
+  <data name="Overview_DownloadProgress" xml:space="preserve">
+    <value>Đang tải mô hình {0}/{1} — {2}</value>
+  </data>
+  <data name="Overview_LoadingDetail" xml:space="preserve">
+    <value>Đang nạp mô hình nhận dạng vào bộ nhớ…</value>
+  </data>
+  <data name="Mode_Dual" xml:space="preserve">
+    <value>Song ngữ (gốc + dịch)</value>
+  </data>
+  <data name="Mode_Source" xml:space="preserve">
+    <value>Chỉ phụ đề gốc</value>
+  </data>
+  <data name="Mode_Translation" xml:space="preserve">
+    <value>Chỉ bản dịch</value>
+  </data>
+  <data name="Captions_Heading" xml:space="preserve">
+    <value>Phụ đề</value>
+  </data>
+  <data name="Captions_PreviewHeading" xml:space="preserve">
+    <value>Xem trước trực tiếp</value>
+  </data>
+  <data name="Captions_PreviewSampleSource" xml:space="preserve">
+    <value>Welcome to the live session, let us review</value>
+  </data>
+  <data name="Captions_PreviewSampleSourceTail" xml:space="preserve">
+    <value>the key points now</value>
+  </data>
+  <data name="Captions_PreviewSampleTranslation" xml:space="preserve">
+    <value>Chào mừng bạn đến với buổi phát trực tiếp, hãy xem qua</value>
+  </data>
+  <data name="Captions_PreviewSampleTranslationTail" xml:space="preserve">
+    <value>những điểm chính ngay bây giờ</value>
+  </data>
+  <data name="Captions_BackdropLabel" xml:space="preserve">
+    <value>Nền xem trước</value>
+  </data>
+  <data name="Captions_BackdropDark" xml:space="preserve">
+    <value>Cảnh tối</value>
+  </data>
+  <data name="Captions_BackdropLight" xml:space="preserve">
+    <value>Cảnh sáng</value>
+  </data>
+  <data name="Captions_BackdropBusy" xml:space="preserve">
+    <value>Nền tương phản cao</value>
+  </data>
+  <data name="Captions_AppearanceSection" xml:space="preserve">
+    <value>Hiển thị phụ đề</value>
+  </data>
+  <data name="Captions_ModeLabel" xml:space="preserve">
+    <value>Chế độ hiển thị</value>
+  </data>
+  <data name="Captions_FontFamilyLabel" xml:space="preserve">
+    <value>Phông chữ phụ đề</value>
+  </data>
+  <data name="Captions_FontCoverageFull" xml:space="preserve">
+    <value>Hỗ trợ đầy đủ dấu thanh tiếng Việt</value>
+  </data>
+  <data name="Captions_FontCoverageFallback" xml:space="preserve">
+    <value>Phông hệ thống — dấu tiếng Việt tự động dự phòng nếu thiếu</value>
+  </data>
+  <data name="Captions_FontSizeLabel" xml:space="preserve">
+    <value>Cỡ chữ</value>
+  </data>
+  <data name="Captions_PlateOpacityLabel" xml:space="preserve">
+    <value>Độ mờ nền phụ đề</value>
+  </data>
+  <data name="Captions_ForcedOutlineNotice" xml:space="preserve">
+    <value>Độ mờ nền dưới 70%. Viền chữ được tự động giữ bật để bảo đảm dễ đọc trên mọi nền.</value>
+  </data>
+  <data name="Captions_OutlineLabel" xml:space="preserve">
+    <value>Viền chữ</value>
+  </data>
+  <data name="Captions_OutlineHint" xml:space="preserve">
+    <value>Thêm viền tối sắc nét giúp chữ rõ hơn trên nền video sáng hoặc nhiều chi tiết.</value>
+  </data>
+  <data name="Captions_OutlineForcedHint" xml:space="preserve">
+    <value>Viền chữ tự động bật khi độ mờ nền dưới 70%.</value>
+  </data>
+  <data name="Captions_PositionSection" xml:space="preserve">
+    <value>Vị trí lớp phủ</value>
+  </data>
+  <data name="Captions_PositionHint" xml:space="preserve">
+    <value>Chọn một vị trí có sẵn hoặc mở khóa lớp phủ để kéo đến bất kỳ đâu trên màn hình.</value>
+  </data>
+  <data name="Captions_PresetCustomNotice" xml:space="preserve">
+    <value>Đang dùng vị trí tự kéo. Chọn một vị trí có sẵn để đưa về điểm cố định.</value>
+  </data>
+  <data name="Preset_TopLeft" xml:space="preserve">
+    <value>Trên trái</value>
+  </data>
+  <data name="Preset_TopCenter" xml:space="preserve">
+    <value>Trên giữa</value>
+  </data>
+  <data name="Preset_TopRight" xml:space="preserve">
+    <value>Trên phải</value>
+  </data>
+  <data name="Preset_Center" xml:space="preserve">
+    <value>Chính giữa</value>
+  </data>
+  <data name="Preset_BottomLeft" xml:space="preserve">
+    <value>Dưới trái</value>
+  </data>
+  <data name="Preset_BottomCenter" xml:space="preserve">
+    <value>Dưới giữa</value>
+  </data>
+  <data name="Preset_BottomRight" xml:space="preserve">
+    <value>Dưới phải</value>
+  </data>
+  <data name="Captions_ActionResetDefaults" xml:space="preserve">
+    <value>Khôi phục mặc định phụ đề</value>
+  </data>
+</root>

@@ -1,0 +1,261 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="Window_Title" xml:space="preserve">
+    <value>SubFloat — Live captions</value>
+  </data>
+  <data name="Window_Minimize" xml:space="preserve">
+    <value>Minimize window</value>
+  </data>
+  <data name="Window_Maximize" xml:space="preserve">
+    <value>Maximize window</value>
+  </data>
+  <data name="Window_Restore" xml:space="preserve">
+    <value>Restore window</value>
+  </data>
+  <data name="Window_Close" xml:space="preserve">
+    <value>Hide to tray</value>
+  </data>
+  <data name="Nav_Overview" xml:space="preserve">
+    <value>Overview</value>
+  </data>
+  <data name="Nav_Captions" xml:space="preserve">
+    <value>Captions</value>
+  </data>
+  <data name="Nav_Label" xml:space="preserve">
+    <value>Navigation</value>
+  </data>
+  <data name="Theme_Label" xml:space="preserve">
+    <value>Theme</value>
+  </data>
+  <data name="Theme_Dark" xml:space="preserve">
+    <value>Dark</value>
+  </data>
+  <data name="Theme_Light" xml:space="preserve">
+    <value>Light</value>
+  </data>
+  <data name="Theme_System" xml:space="preserve">
+    <value>System</value>
+  </data>
+  <data name="Language_Label" xml:space="preserve">
+    <value>Interface language</value>
+  </data>
+  <data name="Language_Vietnamese" xml:space="preserve">
+    <value>Vietnamese</value>
+  </data>
+  <data name="Language_English" xml:space="preserve">
+    <value>English</value>
+  </data>
+  <data name="Notice_RemoteEndpoint" xml:space="preserve">
+    <value>Text leaves this device</value>
+  </data>
+  <data name="Shell_EmptyPagesTitle" xml:space="preserve">
+    <value>No pages available</value>
+  </data>
+  <data name="Shell_EmptyPagesDetail" xml:space="preserve">
+    <value>Restart SubFloat to reload the settings views.</value>
+  </data>
+  <data name="Shell_LoadingPage" xml:space="preserve">
+    <value>Loading view…</value>
+  </data>
+  <data name="Overview_Heading" xml:space="preserve">
+    <value>Overview</value>
+  </data>
+  <data name="Overview_StatusSection" xml:space="preserve">
+    <value>Live status</value>
+  </data>
+  <data name="Overview_ControlsSection" xml:space="preserve">
+    <value>Quick controls</value>
+  </data>
+  <data name="Overview_ModeSection" xml:space="preserve">
+    <value>Caption mode</value>
+  </data>
+  <data name="Overview_LatencySection" xml:space="preserve">
+    <value>Latency</value>
+  </data>
+  <data name="Overview_LatencyEmpty" xml:space="preserve">
+    <value>Start captions and play speech to measure live latency.</value>
+  </data>
+  <data name="Overview_LatencyWaiting" xml:space="preserve">
+    <value>Waiting for the first speech segment…</value>
+  </data>
+  <data name="Overview_LatencyStageHeader" xml:space="preserve">
+    <value>Stage</value>
+  </data>
+  <data name="Overview_LatencyP50Header" xml:space="preserve">
+    <value>Median (p50)</value>
+  </data>
+  <data name="Overview_LatencyP95Header" xml:space="preserve">
+    <value>Tail (p95)</value>
+  </data>
+  <data name="Overview_LatencyLastHeader" xml:space="preserve">
+    <value>Latest</value>
+  </data>
+  <data name="Overview_LatencyFirstPartial" xml:space="preserve">
+    <value>First partial</value>
+  </data>
+  <data name="Overview_LatencyFinal" xml:space="preserve">
+    <value>Final caption</value>
+  </data>
+  <data name="Overview_LatencyTranslation" xml:space="preserve">
+    <value>Translation</value>
+  </data>
+  <data name="Overview_LatencyEndToEnd" xml:space="preserve">
+    <value>Speech to translation</value>
+  </data>
+  <data name="Overview_SampleCount" xml:space="preserve">
+    <value>{0} segments measured</value>
+  </data>
+  <data name="Overview_ActionStart" xml:space="preserve">
+    <value>Start captions</value>
+  </data>
+  <data name="Overview_ActionResume" xml:space="preserve">
+    <value>Resume listening</value>
+  </data>
+  <data name="Overview_ActionPause" xml:space="preserve">
+    <value>Pause listening</value>
+  </data>
+  <data name="Overview_ActionStop" xml:space="preserve">
+    <value>Stop captions</value>
+  </data>
+  <data name="Overview_ActionShowOverlay" xml:space="preserve">
+    <value>Show overlay</value>
+  </data>
+  <data name="Overview_ActionHideOverlay" xml:space="preserve">
+    <value>Hide overlay</value>
+  </data>
+  <data name="Overview_ActionLockOverlay" xml:space="preserve">
+    <value>Lock position</value>
+  </data>
+  <data name="Overview_ActionUnlockOverlay" xml:space="preserve">
+    <value>Unlock position</value>
+  </data>
+  <data name="Overview_ActionCopyDetails" xml:space="preserve">
+    <value>Copy details</value>
+  </data>
+  <data name="Overview_ActionCopiedDetails" xml:space="preserve">
+    <value>Details copied</value>
+  </data>
+  <data name="Overview_DownloadProgress" xml:space="preserve">
+    <value>Downloading model {0}/{1} — {2}</value>
+  </data>
+  <data name="Overview_LoadingDetail" xml:space="preserve">
+    <value>Preparing the speech model in memory…</value>
+  </data>
+  <data name="Mode_Dual" xml:space="preserve">
+    <value>Dual (source + translation)</value>
+  </data>
+  <data name="Mode_Source" xml:space="preserve">
+    <value>Source only</value>
+  </data>
+  <data name="Mode_Translation" xml:space="preserve">
+    <value>Translation only</value>
+  </data>
+  <data name="Captions_Heading" xml:space="preserve">
+    <value>Captions</value>
+  </data>
+  <data name="Captions_PreviewHeading" xml:space="preserve">
+    <value>Live preview</value>
+  </data>
+  <data name="Captions_PreviewSampleSource" xml:space="preserve">
+    <value>Welcome to the live stream, let us begin</value>
+  </data>
+  <data name="Captions_PreviewSampleSourceTail" xml:space="preserve">
+    <value>with the next topic</value>
+  </data>
+  <data name="Captions_PreviewSampleTranslation" xml:space="preserve">
+    <value>Chào mừng bạn đến với buổi phát trực tiếp, hãy bắt đầu</value>
+  </data>
+  <data name="Captions_PreviewSampleTranslationTail" xml:space="preserve">
+    <value>với chủ đề tiếp theo</value>
+  </data>
+  <data name="Captions_BackdropLabel" xml:space="preserve">
+    <value>Preview backdrop</value>
+  </data>
+  <data name="Captions_BackdropDark" xml:space="preserve">
+    <value>Dark scene</value>
+  </data>
+  <data name="Captions_BackdropLight" xml:space="preserve">
+    <value>Bright scene</value>
+  </data>
+  <data name="Captions_BackdropBusy" xml:space="preserve">
+    <value>High-contrast pattern</value>
+  </data>
+  <data name="Captions_AppearanceSection" xml:space="preserve">
+    <value>Appearance</value>
+  </data>
+  <data name="Captions_ModeLabel" xml:space="preserve">
+    <value>Display mode</value>
+  </data>
+  <data name="Captions_FontFamilyLabel" xml:space="preserve">
+    <value>Caption font</value>
+  </data>
+  <data name="Captions_FontCoverageFull" xml:space="preserve">
+    <value>Full Vietnamese tone mark coverage</value>
+  </data>
+  <data name="Captions_FontCoverageFallback" xml:space="preserve">
+    <value>System font — Vietnamese diacritics fall back automatically if missing</value>
+  </data>
+  <data name="Captions_FontSizeLabel" xml:space="preserve">
+    <value>Font size</value>
+  </data>
+  <data name="Captions_PlateOpacityLabel" xml:space="preserve">
+    <value>Background plate opacity</value>
+  </data>
+  <data name="Captions_ForcedOutlineNotice" xml:space="preserve">
+    <value>Plate opacity is below 70%. Text outline is automatically kept on to preserve readability on any background.</value>
+  </data>
+  <data name="Captions_OutlineLabel" xml:space="preserve">
+    <value>Text outline</value>
+  </data>
+  <data name="Captions_OutlineHint" xml:space="preserve">
+    <value>Adds a crisp dark outline around captions over bright or busy video.</value>
+  </data>
+  <data name="Captions_OutlineForcedHint" xml:space="preserve">
+    <value>Outline is forced on while plate opacity is below 70%.</value>
+  </data>
+  <data name="Captions_PositionSection" xml:space="preserve">
+    <value>Overlay position</value>
+  </data>
+  <data name="Captions_PositionHint" xml:space="preserve">
+    <value>Pick a preset position or unlock the overlay to drag it anywhere on screen.</value>
+  </data>
+  <data name="Captions_PresetCustomNotice" xml:space="preserve">
+    <value>Currently using a custom dragged position. Select any preset to snap back.</value>
+  </data>
+  <data name="Preset_TopLeft" xml:space="preserve">
+    <value>Top left</value>
+  </data>
+  <data name="Preset_TopCenter" xml:space="preserve">
+    <value>Top center</value>
+  </data>
+  <data name="Preset_TopRight" xml:space="preserve">
+    <value>Top right</value>
+  </data>
+  <data name="Preset_Center" xml:space="preserve">
+    <value>Center</value>
+  </data>
+  <data name="Preset_BottomLeft" xml:space="preserve">
+    <value>Bottom left</value>
+  </data>
+  <data name="Preset_BottomCenter" xml:space="preserve">
+    <value>Bottom center</value>
+  </data>
+  <data name="Preset_BottomRight" xml:space="preserve">
+    <value>Bottom right</value>
+  </data>
+  <data name="Captions_ActionResetDefaults" xml:space="preserve">
+    <value>Reset caption defaults</value>
+  </data>
+</root>
