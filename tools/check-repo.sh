@@ -143,6 +143,7 @@ self_test() (
     check_text 'credential literal' "$credential_diagnostic" "$(printf 'client_secret = "%024d"' 0)"
     git rm -f --quiet -- fixture.txt
     expect_scan 'clean repository' ''
+    if [[ -f "$(dirname -- "$checker")/check-notices.sh" ]]; then bash "$(dirname -- "$checker")/check-notices.sh" --self-test; fi
 
     echo 'check-repo: self-test OK'
 )
