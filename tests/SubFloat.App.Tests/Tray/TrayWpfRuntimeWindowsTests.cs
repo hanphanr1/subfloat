@@ -195,6 +195,49 @@ public sealed class TrayWpfRuntimeWindowsTests : IDisposable
     }
 
     [Fact]
+    public void Tray_host_service_start_and_stop_from_thread_pool_marshal_cleanly_to_sta_dispatcher()
+    {
+        RunOnSta(() =>
+        {
+            EnsurePackScheme();
+            Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
+            ResourceDictionary themeRoot = CreateDesignThemeResources();
+
+            var rig = new ControllerRig();
+            var localizer = new Localizer();
+            using var localized = new LocalizedAppState(localizer, rig.Controller);
+            var nav = new TrayNavigationService();
+            var shell = new NullAppShell();
+            var themeSource = new ToggleableTaskbarThemeSource();
+            using var tray = new TrayController(
+                localizer,
+                new AppControllerTrayCommandTarget(rig.Controller),
+                shell,
+                nav,
+                new SupportedCapture(),
+                appController: rig.Controller);
+
+            using var host = new TrayHostService(tray, rig.Controller, localized, themeSource);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+            // Reproduce Host.StartAsync entering TrayHostService.StartAsync on a thread-pool thread.
+            Task startFromPool = Task.Run(() => host.StartForTestingAsync(dispatcher, themeRoot, cts.Token), cts.Token);
+            PumpUntilCompleted(dispatcher, startFromPool, TimeSpan.FromSeconds(10));
+            Assert.True(host.IsIconCreated);
+
+            tray.ApplyState(new AppState(10, AppStatus.Listening, null, null, null, CaptionMode.Dual, true, true));
+            PumpDispatcher(dispatcher);
+
+            // Reproduce AppHost.StopCoreAsync calling StopAsync on a thread-pool thread.
+            Task stopFromPool = Task.Run(() => host.StopAsync(cts.Token), cts.Token);
+            PumpUntilCompleted(dispatcher, stopFromPool, TimeSpan.FromSeconds(10));
+            Assert.False(host.IsIconCreated);
+
+            rig.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        });
+    }
+
+    [Fact]
     public async Task Tray_module_resolves_and_starts_headlessly_without_creating_ui_resources()
     {
         var context = new AppLaunchContext(CommandLineOptions.Default, AppPaths.Resolve(temp.Path, temp.Combine("data")), "0.0.0-test");

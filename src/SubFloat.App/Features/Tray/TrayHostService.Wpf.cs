@@ -17,9 +17,10 @@ namespace SubFloat.App.Features.Tray;
 /// Hosts the WPF <see cref="TaskbarIcon"/> and token-styled <see cref="ContextMenu"/> on the UI thread.
 /// Left-click opens the main window; right-click opens the live menu (SPEC §5.3). Calls
 /// <c>ForceCreate(enablesEfficiencyMode: false)</c> so the real-time caption pipeline never gets throttled to
-/// Idle priority / EcoQoS. Rebuilds WPF menu items lazily when the menu opens instead of on every speech/silence
-/// transition. Cleanly no-ops in headless hosts (<c>--self-test</c>, non-UI tests) and removes the tray icon on
-/// <see cref="Application.Exit"/> and <see cref="StopAsync"/>. Zero polling timers.
+/// Idle priority / EcoQoS. Marshals all WPF creation, updates, and teardown strictly onto the UI
+/// <see cref="Dispatcher"/> so <see cref="StartAsync"/> and <see cref="StopAsync"/> are safe when invoked from
+/// thread-pool threads by <see cref="IHost"/>. Rebuilds WPF menu items lazily when the menu opens instead of on
+/// every speech/silence transition. Cleanly no-ops in headless hosts (<c>--self-test</c>, non-UI tests). Zero polling timers.
 /// </summary>
 internal sealed class TrayHostService : IHostedService, IDisposable
 {
@@ -40,6 +41,7 @@ internal sealed class TrayHostService : IHostedService, IDisposable
     private TrayIconKind? renderedIconKind;
     private bool? renderedLightTaskbar;
     private string? renderedTooltip;
+    private int iconCreated;
     private int updateQueued;
     private int disposed;
 
@@ -57,8 +59,8 @@ internal sealed class TrayHostService : IHostedService, IDisposable
         this.logger = logger ?? NullLogger<TrayHostService>.Instance;
     }
 
-    /// <summary>True while the native taskbar icon exists and has not been disposed.</summary>
-    internal bool IsIconCreated => taskbarIcon is { IsDisposed: false };
+    /// <summary>True while the native taskbar icon exists and has not been disposed (safe to read from any thread).</summary>
+    internal bool IsIconCreated => Volatile.Read(ref iconCreated) != 0;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -69,9 +71,13 @@ internal sealed class TrayHostService : IHostedService, IDisposable
             return Task.CompletedTask;
         }
 
-        attachedApp = app;
-        app.Exit += OnApplicationExit;
-        return StartCoreAsync(app.Dispatcher, app.Resources, cancellationToken);
+        Dispatcher dispatcher = app.Dispatcher;
+        if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+        {
+            return Task.CompletedTask;
+        }
+
+        return StartCoreAsync(dispatcher, app, hostResourcesOverride: null, cancellationToken);
     }
 
     /// <summary>
@@ -81,7 +87,7 @@ internal sealed class TrayHostService : IHostedService, IDisposable
     internal Task StartForTestingAsync(Dispatcher dispatcher, ResourceDictionary? hostResources, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(dispatcher);
-        return StartCoreAsync(dispatcher, hostResources, cancellationToken);
+        return StartCoreAsync(dispatcher, app: null, hostResourcesOverride: hostResources, cancellationToken);
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
@@ -92,31 +98,52 @@ internal sealed class TrayHostService : IHostedService, IDisposable
 
     public void Dispose() => Teardown();
 
-    private async Task StartCoreAsync(Dispatcher dispatcher, ResourceDictionary? hostResources, CancellationToken cancellationToken)
+    private async Task StartCoreAsync(
+        Dispatcher dispatcher,
+        Application? app,
+        ResourceDictionary? hostResourcesOverride,
+        CancellationToken cancellationToken)
     {
         uiDispatcher = dispatcher;
 
-        if (taskbarTheme is WindowsTaskbarThemeSource windowsTheme)
+        // Every WPF object (Application.Exit, ResourceDictionary, ContextMenu, TaskbarIcon) must be touched on the UI dispatcher.
+        await RunOnDispatcherAsync(dispatcher, () =>
         {
-            windowsTheme.Start();
-        }
+            if (Volatile.Read(ref disposed) != 0)
+            {
+                return;
+            }
 
-        LoadTrayMenuStyles(hostResources);
-        CreateTaskbarIcon();
+            if (app is not null)
+            {
+                attachedApp = app;
+                app.Exit += OnApplicationExit;
+            }
 
-        trayController.Updated += ScheduleUiRefresh;
-        taskbarTheme.Changed += OnThemeChanged;
-        localizedAppState.Changed += OnLocalizedStateChanged;
+            if (taskbarTheme is WindowsTaskbarThemeSource windowsTheme)
+            {
+                windowsTheme.Start();
+            }
 
-        // Populate initial icon, tooltip, and menu items immediately; subsequent menu syncs happen lazily on open.
-        ApplyLatestOnUiThread(forceMenuSync: true);
+            ResourceDictionary? effectiveResources = hostResourcesOverride ?? app?.Resources;
+            LoadTrayMenuStyles(effectiveResources);
+            CreateTaskbarIcon();
 
-        await appController.InitializeAsync().WaitAsync(cancellationToken).ConfigureAwait(true);
-        await trayController.RefreshSettingsAsync(cancellationToken).ConfigureAwait(true);
+            trayController.Updated += ScheduleUiRefresh;
+            taskbarTheme.Changed += OnThemeChanged;
+            localizedAppState.Changed += OnLocalizedStateChanged;
 
-        if (Volatile.Read(ref disposed) == 0)
+            // Populate initial icon, tooltip, and menu items immediately; subsequent menu syncs happen lazily on open.
+            ApplyLatestOnUiThread(forceMenuSync: true);
+        }, cancellationToken).ConfigureAwait(false);
+
+        await appController.InitializeAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+        await trayController.RefreshSettingsAsync(cancellationToken).ConfigureAwait(false);
+
+        if (Volatile.Read(ref disposed) == 0 && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
         {
-            ApplyLatestOnUiThread(forceMenuSync: false);
+            await RunOnDispatcherAsync(dispatcher, () => ApplyLatestOnUiThread(forceMenuSync: false), cancellationToken)
+                .ConfigureAwait(false);
         }
     }
 
@@ -158,6 +185,7 @@ internal sealed class TrayHostService : IHostedService, IDisposable
 
         // Disable H.NotifyIcon's default Efficiency Mode so Windows does not throttle the process to Idle priority + EcoQoS.
         taskbarIcon.ForceCreate(enablesEfficiencyMode: false);
+        Volatile.Write(ref iconCreated, 1);
     }
 
     private void OnContextMenuOpened(object sender, RoutedEventArgs e)
@@ -197,18 +225,31 @@ internal sealed class TrayHostService : IHostedService, IDisposable
             return;
         }
 
-        dispatcher.BeginInvoke(DispatcherPriority.Normal, () =>
+        try
+        {
+            dispatcher.BeginInvoke(DispatcherPriority.Normal, () =>
+            {
+                Interlocked.Exchange(ref updateQueued, 0);
+                if (Volatile.Read(ref disposed) == 0)
+                {
+                    ApplyLatestOnUiThread(forceMenuSync: false);
+                }
+            });
+        }
+        catch (InvalidOperationException)
         {
             Interlocked.Exchange(ref updateQueued, 0);
-            if (Volatile.Read(ref disposed) == 0)
-            {
-                ApplyLatestOnUiThread(forceMenuSync: false);
-            }
-        });
+        }
     }
 
     private void ApplyLatestOnUiThread(bool forceMenuSync)
     {
+        if (uiDispatcher is { } dispatcher && !dispatcher.CheckAccess())
+        {
+            ScheduleUiRefresh();
+            return;
+        }
+
         if (taskbarIcon is null || contextMenu is null || Volatile.Read(ref disposed) != 0)
         {
             return;
@@ -336,31 +377,49 @@ internal sealed class TrayHostService : IHostedService, IDisposable
         taskbarTheme.Changed -= OnThemeChanged;
         localizedAppState.Changed -= OnLocalizedStateChanged;
 
+        Dispatcher? dispatcher = uiDispatcher;
+        if (dispatcher is not null)
+        {
+            if (dispatcher.CheckAccess())
+            {
+                DisposeUiResourcesOnUiThread();
+                return;
+            }
+
+            if (!dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
+            {
+                try
+                {
+                    dispatcher.Invoke(DisposeUiResourcesOnUiThread);
+                    return;
+                }
+                catch (Exception ex) when (ex is TaskCanceledException or InvalidOperationException)
+                {
+                    // Dispatcher shut down concurrently; fall through to non-WPF cleanup only.
+                }
+            }
+
+            // Dispatcher is already shutting down or gone: never touch WPF DispatcherObjects off-thread.
+            Volatile.Write(ref iconCreated, 0);
+            attachedApp = null;
+            iconRenderer.Dispose();
+            taskbarTheme.Dispose();
+            return;
+        }
+
+        Volatile.Write(ref iconCreated, 0);
+        iconRenderer.Dispose();
+        taskbarTheme.Dispose();
+    }
+
+    private void DisposeUiResourcesOnUiThread()
+    {
         if (attachedApp is { } app)
         {
             app.Exit -= OnApplicationExit;
             attachedApp = null;
         }
 
-        Dispatcher? dispatcher = uiDispatcher;
-        if (dispatcher is not null && !dispatcher.CheckAccess() && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
-        {
-            try
-            {
-                dispatcher.Invoke(DisposeUiResourcesOnUiThread);
-                return;
-            }
-            catch (TaskCanceledException)
-            {
-                // Dispatcher already shutting down; fall through.
-            }
-        }
-
-        DisposeUiResourcesOnUiThread();
-    }
-
-    private void DisposeUiResourcesOnUiThread()
-    {
         if (contextMenu is not null)
         {
             contextMenu.Opened -= OnContextMenuOpened;
@@ -368,6 +427,7 @@ internal sealed class TrayHostService : IHostedService, IDisposable
             contextMenu = null;
         }
 
+        Volatile.Write(ref iconCreated, 0);
         if (taskbarIcon is not null)
         {
             try
@@ -384,5 +444,16 @@ internal sealed class TrayHostService : IHostedService, IDisposable
 
         iconRenderer.Dispose();
         taskbarTheme.Dispose();
+    }
+
+    private static Task RunOnDispatcherAsync(Dispatcher dispatcher, Action action, CancellationToken cancellationToken)
+    {
+        if (dispatcher.CheckAccess())
+        {
+            action();
+            return Task.CompletedTask;
+        }
+
+        return dispatcher.InvokeAsync(action, DispatcherPriority.Normal, cancellationToken).Task;
     }
 }

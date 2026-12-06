@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Threading;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -9,6 +10,8 @@ namespace SubFloat.App.Features.Hotkeys;
 
 /// <summary>
 /// Activates global hotkeys when the WPF shell starts and releases every hotkey on app exit or host stop.
+/// Marshals all <see cref="Application"/> event subscriptions onto the WPF UI <see cref="Dispatcher"/> so
+/// <see cref="IHostedService.StartAsync"/> and <see cref="IHostedService.StopAsync"/> are safe from any thread.
 /// Headless hosts (<c>--self-test</c>, unit tests without <see cref="Application.Current"/>) cleanly no-op.
 /// </summary>
 internal sealed class HotkeysHostedService : IHostedService, IDisposable
@@ -18,6 +21,7 @@ internal sealed class HotkeysHostedService : IHostedService, IDisposable
     private readonly AppController controller;
     private readonly ILogger logger;
     private Application? attachedApp;
+    private Dispatcher? appDispatcher;
     private int stopped;
 
     public HotkeysHostedService(
@@ -41,16 +45,32 @@ internal sealed class HotkeysHostedService : IHostedService, IDisposable
             return;
         }
 
-        attachedApp = app;
-        app.Exit += OnApplicationExit;
-
-        await controller.InitializeAsync().WaitAsync(cancellationToken).ConfigureAwait(true);
-        AppSettings settings = await controller.GetSettingsAsync().WaitAsync(cancellationToken).ConfigureAwait(true);
-        if (cancellationToken.IsCancellationRequested || Volatile.Read(ref stopped) != 0)
+        Dispatcher ui = app.Dispatcher;
+        if (ui.HasShutdownStarted || ui.HasShutdownFinished)
         {
             return;
         }
 
+        await RunOnDispatcherAsync(ui, () =>
+        {
+            if (Volatile.Read(ref stopped) != 0)
+            {
+                return;
+            }
+
+            attachedApp = app;
+            appDispatcher = ui;
+            app.Exit += OnApplicationExit;
+        }, cancellationToken).ConfigureAwait(false);
+
+        await controller.InitializeAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+        AppSettings settings = await controller.GetSettingsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (cancellationToken.IsCancellationRequested || Volatile.Read(ref stopped) != 0 || ui.HasShutdownStarted || ui.HasShutdownFinished)
+        {
+            return;
+        }
+
+        // ApplySettings marshals onto the UI dispatcher via IHotkeyBackend.InvokeOnOwner before taking operationGate.
         HotkeyRegistrationSnapshot snapshot = hotkeys.ApplySettings(settings.Hotkeys);
         if (snapshot.HasConflicts)
         {
@@ -79,11 +99,7 @@ internal sealed class HotkeysHostedService : IHostedService, IDisposable
             return;
         }
 
-        if (attachedApp is { } app)
-        {
-            app.Exit -= OnApplicationExit;
-            attachedApp = null;
-        }
+        DetachApplicationExit();
 
         try
         {
@@ -93,5 +109,42 @@ internal sealed class HotkeysHostedService : IHostedService, IDisposable
         {
             logger.LogWarning(ex, "Failed to release global hotkeys during shutdown.");
         }
+    }
+
+    private void DetachApplicationExit()
+    {
+        Application? app = Interlocked.Exchange(ref attachedApp, null);
+        Dispatcher? ui = appDispatcher;
+        if (app is null || ui is null)
+        {
+            return;
+        }
+
+        if (ui.CheckAccess())
+        {
+            app.Exit -= OnApplicationExit;
+        }
+        else if (!ui.HasShutdownStarted && !ui.HasShutdownFinished)
+        {
+            try
+            {
+                ui.BeginInvoke(DispatcherPriority.Normal, () => app.Exit -= OnApplicationExit);
+            }
+            catch (InvalidOperationException)
+            {
+                // Dispatcher shut down concurrently.
+            }
+        }
+    }
+
+    private static Task RunOnDispatcherAsync(Dispatcher ui, Action action, CancellationToken cancellationToken)
+    {
+        if (ui.CheckAccess())
+        {
+            action();
+            return Task.CompletedTask;
+        }
+
+        return ui.InvokeAsync(action, DispatcherPriority.Normal, cancellationToken).Task;
     }
 }

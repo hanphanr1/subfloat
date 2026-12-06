@@ -61,10 +61,10 @@
                     SnapsToDevicePixels="True">
               <Grid>
                 <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="{StaticResource Space.20}" />
+                  <ColumnDefinition Width="Auto" MinWidth="{StaticResource Space.20}" />
                   <ColumnDefinition Width="*" />
                   <ColumnDefinition Width="Auto" />
-                  <ColumnDefinition Width="{StaticResource Space.16}" />
+                  <ColumnDefinition Width="Auto" MinWidth="{StaticResource Space.16}" />
                 </Grid.ColumnDefinitions>
 
                 <!-- Checkmark glyph (vector path, zero emoji) -->
