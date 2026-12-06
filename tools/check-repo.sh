@@ -164,6 +164,7 @@ for scope in --cached --no-cached; do
     scan_content "absolute home path ($scope)" "$home_path" "$scope" || status=1
     scan_content "possible credential ($scope)" "$private_key|$token|$credential_literal" "$scope" || status=1
 done
+if [[ -f tools/check-notices.sh ]]; then bash tools/check-notices.sh || status=1; fi
 
 if (( status == 0 )); then
     echo 'check-repo: OK'
