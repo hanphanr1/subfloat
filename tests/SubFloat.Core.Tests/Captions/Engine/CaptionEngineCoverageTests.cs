@@ -1,3 +1,4 @@
+using SubFloat.Core.Captions.Engine;
 using Xunit;
 
 namespace SubFloat.Core.Tests.Captions.Engine;
@@ -102,6 +103,7 @@ public sealed class CaptionEngineCoverageTests(ITestOutputHelper output)
         await run.PlayAsync();
 
         var heard = run.FinalWords();
+        Assert.DoesNotContain(heard, word => word.Contains('~'));
         int[] indices = [.. heard.Select(word => int.Parse(word.AsSpan(1)))];
         var spoken = script.Names().ToList();
         double longestLoss = 0;
@@ -123,12 +125,13 @@ public sealed class CaptionEngineCoverageTests(ITestOutputHelper output)
 
         Assert.True(indices.SequenceEqual(indices.Order()), "Finals came out of order.");
         Assert.Equal(indices.Length, indices.Distinct().Count());
-        Assert.DoesNotContain(heard, word => word.Contains('~'));
         Assert.True(run.SlowReports > 0, "Sustained overrun was not reported.");
         Assert.True(run.Engine.DroppedFinalCount > 0, "A decoder slower than real time cannot keep every word.");
         // What is shed is counted, comes in window-sized pieces and never spans a minute.
         Assert.True(longestLoss < 30, $"Lost {longestLoss:0.0} s of speech in one span.");
         Assert.True(heard.Count >= spoken.Count / 2, $"Only {heard.Count} of {spoken.Count} words survived.");
         Assert.False(run.Decoder.Overlapped);
+        // Bounded memory and lag: the backlog never holds more than its 30 s audio budget.
+        Assert.InRange(run.MaxQueuedFinalSamples, 1, new CaptionEngineOptions().MaxQueuedFinalSamples);
     }
 }

@@ -88,8 +88,12 @@ internal sealed class StreamingSimulation : IAsyncDisposable
             }
 
             await SettleAsync();
+            MaxQueuedFinalSamples = Math.Max(MaxQueuedFinalSamples, Engine.QueuedFinalSamples);
         }
     }
+
+    /// <summary>The most audio waiting in the final queue at any frame of the run.</summary>
+    public int MaxQueuedFinalSamples { get; private set; }
 
     /// <summary>Plays the rest of the script in real time, then ends the input and drains every decode.</summary>
     public async Task PlayAsync()

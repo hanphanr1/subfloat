@@ -15,7 +15,7 @@ public sealed record StabilizationResult(
 /// This class is mutable and <b>not thread-safe</b>. Callers must serialise access to each instance
 /// and should not mutate <see cref="Language"/> concurrently or mid-segment.
 /// A revision inside the committed prefix pauses agreement until two consecutive hypotheses
-/// start with that prefix again or the segment is finalised. The streaming engine's 12-second
+/// start with that prefix again or the segment is finalised. The streaming engine's 8-second
 /// soft commit bounds this pause within a segment.
 /// </remarks>
 public sealed class HypothesisStabilizer

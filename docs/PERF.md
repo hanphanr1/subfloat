@@ -28,7 +28,7 @@ FileAudioSource (1.00x real-time) -> Resampler -> SpeechSegmenter (VAD)
 
 - **First partial after script onset (AC4):** wall-clock time from `streamStart + speechOnsetMs` (from `scripts.json`) to the first non-empty source caption snapshot published by `CaptionPresenter`. Hard test bound: `<= 2500 ms`; product target: `p50 <= 1500 ms`.
 - **First partial after VAD onset:** `LatencyTracker.OnsetToFirstPartial` (VAD `SpeechStarted` to first `PartialUpdated`).
-- **Final latency (VAD end -> final):** wall-clock elapsed time from the segment's audio end timestamp (`EndOffset` in real-time coordinates) to `Finalized` persistence. For long utterances that soft-commit when committed text exceeds two visible lines, this includes the acoustic lookback cut window (up to 2 s).
+- **Final latency (VAD end -> final):** wall-clock elapsed time from the segment's audio end timestamp (`EndOffset` in real-time coordinates) to `Finalized` persistence. Long utterances commit at a word gap (the quietest 100 ms of the window's last 2 s) once the window reaches 8 s or its text fills two visible lines; each committed window is decoded once more as a final.
 - **Final latency (VAD onset -> final):** `LatencyTracker.OnsetToFinal` (includes the spoken duration of the segment plus VAD end silence and final decode).
 - **Translation latency (final -> translation):** `LatencyTracker.FinalToTranslation` (source `Finalized` to final `TranslationUpdated`).
 - **Streaming real-time factor (RTF):** `totalDecodeSeconds / totalAudioSeconds` across all partial and final decodes. Values `< 1.0` keep total decode CPU time below real-time audio duration.
@@ -107,7 +107,20 @@ Each p95 below is computed from a single-shot run over `n = 6` fixtures (`n = 3`
 - Baseline CLI RSS before model load is **45.3–45.4 MB** (managed heap **0.3 MB**).
 - Loading `whisper-tiny` raises RSS to **132.7–132.8 MB** (`+87 MB`); loading `opus-mt-en-vi` (`int8`) raises RSS to **224.3 MB** (`+92 MB`); active peak (`VmHWM`) is **383.0 MB** (`whisper-tiny` alone), **329.6 MB** (`whisper-tiny` + `opus-mt-ct2`), and **442.1 MB** (`whisper-base`).
 - Managed heap stays bounded at **3.0–6.8 MB** active and drops to **1.0–2.0 MB** after unload.
-- **Post-unload RSS note (unverified hypothesis — requires follow-up):** After `UnloadAsync` + GC, the combined ASR + Opus-MT run returned RSS to **78.6 MB** (`+33.2 MB` above baseline), whereas the ASR-only runs retained **234.4–252.7 MB** (`+189–207 MB` above baseline; `185–211 MB` on earlier runs). `OpusMtTranslator`'s native shim (`libsubfloat_ct2.so`) calls `mallopt(M_MMAP_THRESHOLD, 128 KiB)` when loaded, which may explain why the combined run returns freed native allocations to the OS while ASR-only runs do not. This explanation has not yet been experimentally verified and must be investigated for the RAM-light idle-release target (SPEC §4.9). Windows desktop idle working-set verification (target 30–60 MB with subtitles off; CI hard ceiling to be calibrated once Windows CI runs are collected) is tracked separately in `SubFloat.App.Tests`.
+- **Post-unload RSS (verified and fixed in LC-P0-3):** After `UnloadAsync` + GC, the combined ASR + Opus-MT run returned RSS to **78.6 MB**, whereas the ASR-only runs retained **234.4–252.7 MB**. The cause is glibc, not a retained reference: Whisper allocates its decode state (KV caches and compute buffers sized for 30 s) on every decode, glibc raises its mmap threshold after the first large free, and later states come from per-thread arenas that keep a freed copy resident per pool thread. `libsubfloat_ct2.so` calls `mallopt(M_MMAP_THRESHOLD, 128 KiB)` when it loads, which is why the combined run did not show it. Verified by running ASR-only with `GLIBC_TUNABLES=glibc.malloc.mmap_threshold=131072`: active peak `335.4 -> 210.5 MB`, post-unload `250.9 -> 88.8 MB`. `NativeHeap` (`SubFloat.Engines/Memory`) now pins the threshold before any model loads and trims after unload; see §3.1. Windows returns blocks of this size to the system on free; after captions stop, the app also compacts the managed heap once and trims the working set (target 30–60 MB idle, still to be measured on Windows hardware).
+
+### 3.1 LC-P0-3 results (continuous-speech coverage and RAM)
+
+Same host and fixtures as §3, measured after the LC-P0-3 changes (word-gap commits, native heap release).
+
+| Run | Stream RTF | Decode RTF p50 / p95 | First Partial (AC4) p50 / p95 | Final->Trans p50 / p95 | ASR Loaded RSS (MB) | Active Peak RSS (MB) | Active End RSS (MB) | Post-Unload RSS (MB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `whisper-tiny`, no heap fix (baseline for this item) | 0.740 | 0.139 / 0.405 | 629.6 / 755.0 ms | - | 132.8 | 335.4 | 326.7 | 250.9 |
+| `whisper-tiny` | 0.754 | 0.135 / 0.442 | 674.3 / 758.7 ms | - | 132.9 | **204.8** | **164.9** | **71.0** |
+| `whisper-tiny` + `opus-mt-ct2` | 0.772 | 0.145 / 0.430 | 649.1 / 814.3 ms | 286.9 / 659.8 ms | 132.9 (224.5 with MT) | **332.4** | 292.7 | 79.0 |
+| `whisper-base` + `opus-mt-ct2` | 0.922 | 0.283 / 0.982 | 1019.1 / 1198.1 ms | 392.5 / 777.2 ms | 200.3 (291.7 with MT) | 418.6 | 361.7 | 80.9 |
+
+Continuous speech (four minutes with no 500 ms pause, simulated in `CaptionEngineCoverageTests`): at decode RTF 0.08 every word is finalised once, in order and never cut, words reach the screen within 1.42–1.48 s (p95 1.18–1.24 s), and a final arrives at least every 8.6 s. At RTF 0.75–0.9 every word is still finalised (no drops); above 0.8 the engine reports Slow, which switches to an installed faster model. At RTF 1.2 the oldest queued windows are shed (counted, at most one window of under 20 s at a time) and Slow is reported.
 
 ---
 

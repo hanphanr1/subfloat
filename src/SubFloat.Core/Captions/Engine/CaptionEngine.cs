@@ -152,6 +152,18 @@ public sealed partial class CaptionEngine : IAsyncDisposable
         }
     }
 
+    /// <summary>Written samples across queued finals (never above <see cref="CaptionEngineOptions.MaxQueuedFinalSamples"/>).</summary>
+    internal int QueuedFinalSamples
+    {
+        get
+        {
+            lock (gate)
+            {
+                return queuedFinalSamples;
+            }
+        }
+    }
+
     /// <summary>Real-time factor over the last four completed decodes of this run, or 0 before they complete.</summary>
     public double RecentRealTimeFactor => BitConverter.Int64BitsToDouble(Interlocked.Read(ref recentRealTimeFactor));
 
