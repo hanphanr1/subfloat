@@ -423,3 +423,95 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+  ui:
+    # LC-40: real --demo FlaUI E2E, full screenshot suite, contrast/idle-motion/AC22 RAM probes, and 60 README frames.
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ui]')
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          global-json-file: global.json
+
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Packages.props', '**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: Cache whisper-tiny model
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/subfloat-models
+          key: subfloat-models-tiny-${{ hashFiles('src/SubFloat.Core/Catalog/catalog.json') }}
+
+      - name: Ensure whisper-tiny model
+        shell: pwsh
+        env:
+          SUBFLOAT_MODEL_DIR: ${{ runner.temp }}/subfloat-models
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $catalog = Get-Content -LiteralPath 'src/SubFloat.Core/Catalog/catalog.json' -Raw | ConvertFrom-Json
+          $entry = $catalog.entries | Where-Object { $_.id -eq 'whisper-tiny' } | Select-Object -First 1
+          if (-not $entry) {
+            throw 'whisper-tiny entry not found in catalog.json.'
+          }
+
+          $targetDir = Join-Path $env:SUBFLOAT_MODEL_DIR $entry.id
+          $targetPath = Join-Path $targetDir $entry.fileName
+          New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
+
+          $needsDownload = $true
+          if (Test-Path -LiteralPath $targetPath -PathType Leaf) {
+            $len = (Get-Item -LiteralPath $targetPath).Length
+            $hash = (Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($len -eq [long]$entry.bytes -and $hash -eq $entry.sha256.ToLowerInvariant()) {
+              Write-Host "Using cached $($entry.id) ($len bytes, SHA-256 verified)."
+              $needsDownload = $false
+            }
+          }
+
+          if ($needsDownload) {
+            $partPath = "$targetPath.part"
+            Write-Host "Downloading $($entry.id) from pinned catalog URL..."
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -Uri $entry.downloadUrl -OutFile $partPath -UseBasicParsing
+            $len = (Get-Item -LiteralPath $partPath).Length
+            $hash = (Get-FileHash -LiteralPath $partPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($len -ne [long]$entry.bytes -or $hash -ne $entry.sha256.ToLowerInvariant()) {
+              Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
+              throw "whisper-tiny verification failed (expected $($entry.bytes) bytes / $($entry.sha256), got $len / $hash)."
+            }
+            Move-Item -LiteralPath $partPath -Destination $targetPath -Force
+            Write-Host "Downloaded and verified $($entry.id) ($len bytes)."
+          }
+
+      - name: Build
+        shell: pwsh
+        run: ./build.ps1 -Task Build
+
+      - name: Run UI smoke, screenshots and probes
+        shell: pwsh
+        env:
+          SUBFLOAT_MODEL_DIR: ${{ runner.temp }}/subfloat-models
+        run: ./build.ps1 -Task TestUi
+
+      - name: Upload UI smoke screenshots, frames and reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: subfloat-ui-smoke
+          path: |
+            artifacts/ui-smoke/
+            tests/SubFloat.App.Tests/TestResults/*.trx
+          retention-days: 14
+          if-no-files-found: error
