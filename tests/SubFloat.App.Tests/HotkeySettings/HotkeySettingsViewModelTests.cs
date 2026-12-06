@@ -434,21 +434,44 @@ public sealed class HotkeySettingsViewModelTests
             "0.1.0");
         module.ConfigureServices(services, context);
 
-        using ServiceProvider provider = services.BuildServiceProvider();
-        INavPage page = Assert.Single(provider.GetServices<INavPage>());
+        // Disposable view models must never be registered in the root DI container (SPEC §4.9 RAM-light).
+        Assert.DoesNotContain(services, d => d.ServiceType == typeof(HotkeySettingsViewModel));
 
-        var refs = new List<WeakReference>(50);
+        using ServiceProvider provider = services.BuildServiceProvider();
+        Assert.Null(provider.GetService<HotkeySettingsViewModel>());
+        Assert.Single(provider.GetServices<INavPage>());
+
+        var vmRefs = new List<WeakReference>(50);
         for (int i = 0; i < 50; i++)
         {
-            refs.Add(CreateAndDisposePage(page));
+            vmRefs.Add(CreateAndDisposeViewModel(provider));
+        }
+
+        // Also exercise INavPage.CreateContent() with a headless factory so the test never creates a WPF UserControl
+        // or attaches a stray Dispatcher on an MTA xUnit thread-pool thread on Windows.
+        var pageServices = new ServiceCollection();
+        pageServices.AddSingleton<IShellController>(new FakeShellController());
+        pageServices.AddSingleton<IGlobalHotkeyService>(hotkeyService);
+        pageServices.AddSingleton(new Localizer());
+        pageServices.AddSingleton<IUiDispatcher>(new InlineUiDispatcher());
+        pageServices.AddSingleton<IHotkeySettingsViewFactory>(sp => new HeadlessFactory(sp));
+        module.ConfigureServices(pageServices, context);
+
+        using ServiceProvider pageProvider = pageServices.BuildServiceProvider();
+        INavPage page = Assert.Single(pageProvider.GetServices<INavPage>());
+
+        var pageRefs = new List<WeakReference>(50);
+        for (int i = 0; i < 50; i++)
+        {
+            pageRefs.Add(CreateAndDisposePage(page));
         }
 
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
 
-        int alive = refs.Count(r => r.IsAlive);
-        Assert.Equal(0, alive);
+        Assert.Equal(0, vmRefs.Count(r => r.IsAlive));
+        Assert.Equal(0, pageRefs.Count(r => r.IsAlive));
     }
 
     [Fact]
@@ -597,11 +620,25 @@ public sealed class HotkeySettingsViewModelTests
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference CreateAndDisposeViewModel(IServiceProvider provider)
+    {
+        HotkeySettingsViewModel vm = HotkeySettingsModule.CreateViewModel(provider);
+        var weak = new WeakReference(vm);
+        vm.Dispose();
+        return weak;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference CreateAndDisposePage(INavPage page)
     {
         object content = page.CreateContent();
         var weak = new WeakReference(content);
         ((IDisposable)content).Dispose();
         return weak;
+    }
+
+    private sealed class HeadlessFactory(IServiceProvider services) : IHotkeySettingsViewFactory
+    {
+        public object CreateView() => HotkeySettingsModule.CreateViewModel(services);
     }
 }
