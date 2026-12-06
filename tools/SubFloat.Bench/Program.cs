@@ -26,17 +26,22 @@ Console.CancelKeyPress += cancelHandler;
 try
 {
     BenchReport report = await BenchRunner.RunAsync(options, cts.Token).ConfigureAwait(false);
-    string markdown = BenchReportFormatter.ToMarkdown(report);
-    string json = BenchReportFormatter.ToJson(report);
+    bool needsMarkdown = options.Format is OutputFormat.Markdown or OutputFormat.Both
+        || !string.IsNullOrWhiteSpace(options.MarkdownOutputPath);
+    bool needsJson = options.Format is OutputFormat.Json or OutputFormat.Both
+        || !string.IsNullOrWhiteSpace(options.JsonOutputPath);
+
+    string? markdown = needsMarkdown ? BenchReportFormatter.ToMarkdown(report) : null;
+    string? json = needsJson ? BenchReportFormatter.ToJson(report) : null;
 
     if (!string.IsNullOrWhiteSpace(options.JsonOutputPath))
     {
-        WriteUtf8File(options.JsonOutputPath, json);
+        WriteUtf8File(options.JsonOutputPath, json!);
     }
 
     if (!string.IsNullOrWhiteSpace(options.MarkdownOutputPath))
     {
-        WriteUtf8File(options.MarkdownOutputPath, markdown);
+        WriteUtf8File(options.MarkdownOutputPath, markdown!);
     }
 
     switch (options.Format)

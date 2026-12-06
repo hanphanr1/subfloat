@@ -106,6 +106,8 @@ public sealed class BenchCliEndToEndTests(WhisperModelFixture models)
         JsonElement config = root.GetProperty("configuration");
         Assert.Equal("whisper-tiny", config.GetProperty("asrModelId").GetString());
         Assert.Equal("none", config.GetProperty("translatorId").GetString());
+        Assert.Equal(JsonValueKind.Number, config.GetProperty("playbackSpeed").ValueKind);
+        Assert.Equal(1.0, config.GetProperty("playbackSpeed").GetDouble());
 
         JsonElement summary = root.GetProperty("summary");
         JsonElement firstPartial = summary.GetProperty("firstPartialAfterScriptOnsetMs");
@@ -220,6 +222,61 @@ public sealed class BenchCliEndToEndTests(WhisperModelFixture models)
         Assert.NotEqual(0, timeoutExit);
         Assert.Contains("timed out", timeoutErr, StringComparison.OrdinalIgnoreCase);
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(15), $"Expected bounded timeout to fail promptly, took {sw.Elapsed.TotalSeconds:F1} s.");
+    }
+
+    [Fact]
+    public async Task Infinite_speed_run_succeeds_for_json_and_markdown_formats()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(45));
+
+        _ = await models.EnsureTinyModelAsync(timeout.Token);
+
+        (int jsonExit, string jsonStdout, string jsonStderr) = await RunBenchAsync(
+            [
+                "--model", WhisperModelFixture.TinyModelId,
+                "--model-dir", models.CacheDirectory,
+                "--fixtures-dir", SpeechFixtureLoader.ResolveSpeechDirectory(),
+                "--fixture", "en_pauses_segments",
+                "--threads", "2",
+                "--speed", "inf",
+                "--format", "json",
+            ],
+            timeout.Token);
+
+        Assert.True(
+            jsonExit == 0,
+            $"SubFloat.Bench --speed inf --format json failed with exit {jsonExit}.\nSTDOUT:\n{jsonStdout}\nSTDERR:\n{jsonStderr}");
+        Assert.True(string.IsNullOrWhiteSpace(jsonStderr), $"Expected empty stderr on --speed inf --format json, got: {jsonStderr}");
+
+        using JsonDocument doc = JsonDocument.Parse(jsonStdout);
+        JsonElement root = doc.RootElement;
+        JsonElement speedProp = root.GetProperty("configuration").GetProperty("playbackSpeed");
+        Assert.Equal(JsonValueKind.String, speedProp.ValueKind);
+        Assert.Equal("inf", speedProp.GetString());
+        Assert.Equal(0, root.GetProperty("summary").GetProperty("totalErrorCount").GetInt32());
+        Assert.Equal(0, root.GetProperty("summary").GetProperty("totalDrainTimeouts").GetInt32());
+        Assert.Equal("en_pauses_segments", root.GetProperty("fixtures")[0].GetProperty("id").GetString());
+        Assert.True(root.GetProperty("fixtures")[0].GetProperty("finalSegments").GetInt32() >= 1);
+
+        (int mdExit, string mdStdout, string mdStderr) = await RunBenchAsync(
+            [
+                "--model", WhisperModelFixture.TinyModelId,
+                "--model-dir", models.CacheDirectory,
+                "--fixtures-dir", SpeechFixtureLoader.ResolveSpeechDirectory(),
+                "--fixture", "en_pauses_segments",
+                "--threads", "2",
+                "--speed", "inf",
+                "--format", "markdown",
+            ],
+            timeout.Token);
+
+        Assert.True(
+            mdExit == 0,
+            $"SubFloat.Bench --speed inf --format markdown failed with exit {mdExit}.\nSTDOUT:\n{mdStdout}\nSTDERR:\n{mdStderr}");
+        Assert.True(string.IsNullOrWhiteSpace(mdStderr), $"Expected empty stderr on --speed inf --format markdown, got: {mdStderr}");
+        Assert.Contains("unpaced (inf)", mdStdout, StringComparison.Ordinal);
+        Assert.Contains("en_pauses_segments", mdStdout, StringComparison.Ordinal);
     }
 
     private static async Task<(int ExitCode, string Stdout, string Stderr)> RunBenchAsync(

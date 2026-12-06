@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace SubFloat.Bench;
 
@@ -26,11 +28,69 @@ internal sealed record BenchConfiguration(
     string TranslatorId,
     int AsrThreads,
     int? TranslatorThreads,
-    double PlaybackSpeed,
+    [property: JsonConverter(typeof(PlaybackSpeedJsonConverter))] double PlaybackSpeed,
     bool AutoScaleAudioContext,
     int MinAudioContextSize,
     int VadEndSilenceMs,
     string TargetLanguage);
+
+/// <summary>
+/// Serializes finite playback speeds as JSON numbers and non-finite speeds as valid RFC 8259
+/// JSON strings (<c>"inf"</c> / <c>"-inf"</c>) or <see langword="null"/> for <c>NaN</c>.
+/// </summary>
+internal sealed class PlaybackSpeedJsonConverter : JsonConverter<double>
+{
+    public override double Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Number)
+        {
+            return reader.GetDouble();
+        }
+
+        if (reader.TokenType == JsonTokenType.Null)
+        {
+            return double.NaN;
+        }
+
+        if (reader.TokenType == JsonTokenType.String)
+        {
+            string? text = reader.GetString();
+            if (string.Equals(text, "inf", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(text, "infinity", StringComparison.OrdinalIgnoreCase))
+            {
+                return double.PositiveInfinity;
+            }
+
+            if (string.Equals(text, "-inf", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(text, "-infinity", StringComparison.OrdinalIgnoreCase))
+            {
+                return double.NegativeInfinity;
+            }
+        }
+
+        throw new JsonException($"Invalid playbackSpeed JSON token '{reader.TokenType}'.");
+    }
+
+    public override void Write(Utf8JsonWriter writer, double value, JsonSerializerOptions options)
+    {
+        if (double.IsPositiveInfinity(value))
+        {
+            writer.WriteStringValue("inf");
+        }
+        else if (double.IsNegativeInfinity(value))
+        {
+            writer.WriteStringValue("-inf");
+        }
+        else if (double.IsNaN(value))
+        {
+            writer.WriteNullValue();
+        }
+        else
+        {
+            writer.WriteNumberValue(value);
+        }
+    }
+}
 
 internal sealed record BenchMemoryReport(
     double BaselineRssMb,
