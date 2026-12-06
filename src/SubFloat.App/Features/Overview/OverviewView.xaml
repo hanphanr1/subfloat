@@ -163,7 +163,7 @@
                          Style="{StaticResource Text.Muted}"
                          TextWrapping="Wrap"
                          Margin="{StaticResource Margin.Bottom.12}" />
-              <TextBlock Text="{Binding FixUnavailableHint}"
+              <TextBlock Text="{Binding PrimaryFixUnavailableHint}"
                          Style="{StaticResource Text.CaptionMuted}"
                          TextWrapping="Wrap"
                          Margin="{StaticResource Margin.Bottom.8}"
@@ -211,7 +211,7 @@
                 <TextBlock Text="{Binding TranslationBadgeDetail}"
                            Style="{StaticResource Text.Muted}"
                            TextWrapping="Wrap" />
-                <TextBlock Text="{Binding FixUnavailableHint}"
+                <TextBlock Text="{Binding TranslationFixUnavailableHint}"
                            Style="{StaticResource Text.CaptionMuted}"
                            TextWrapping="Wrap"
                            Margin="{StaticResource Margin.Top.12}"

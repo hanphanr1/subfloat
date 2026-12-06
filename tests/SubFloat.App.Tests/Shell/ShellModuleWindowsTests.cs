@@ -32,6 +32,11 @@ public sealed class ShellModuleWindowsTests : IDisposable
 
         NavPageCatalog catalog = host.Services.GetRequiredService<NavPageCatalog>();
         IMainWindowService mainWindow = host.Services.GetRequiredService<IMainWindowService>();
+        IShellNavigator navigator = host.Services.GetRequiredService<IShellNavigator>();
+
+        Assert.True(navigator.CanNavigate("overview"));
+        Assert.True(navigator.CanNavigate("captions"));
+        Assert.False(navigator.CanNavigate("nonexistent-page"));
 
         List<string> pageIds = [.. catalog.Pages.Select(p => p.Id)];
         int overviewIndex = pageIds.IndexOf("overview");

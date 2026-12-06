@@ -92,6 +92,156 @@ internal sealed class QueuedUiDispatcher : IUiDispatcher
     }
 }
 
+/// <summary>
+/// Deterministic fake <see cref="TimeProvider"/> supporting one-shot and periodic <see cref="ITimer"/>s
+/// with manual <see cref="Advance"/> so coalescer and debounce tests never depend on wall-clock timers.
+/// </summary>
+internal sealed class FakeTimerTimeProvider : TimeProvider
+{
+    private readonly Lock _gate = new();
+    private readonly List<FakeTimer> _timers = [];
+    private DateTimeOffset _utcNow = new(2026, 12, 6, 0, 0, 0, TimeSpan.Zero);
+
+    public int ActiveTimerCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _timers.Count(t => !t.Disposed && t.NextFireUtc.HasValue);
+            }
+        }
+    }
+
+    public override DateTimeOffset GetUtcNow()
+    {
+        lock (_gate)
+        {
+            return _utcNow;
+        }
+    }
+
+    public override long GetTimestamp() => GetUtcNow().UtcTicks;
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        var timer = new FakeTimer(this, callback, state);
+        lock (_gate)
+        {
+            _timers.Add(timer);
+            timer.SetScheduleLocked(dueTime, period, _utcNow);
+        }
+
+        return timer;
+    }
+
+    public int Advance(TimeSpan delta)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(delta, TimeSpan.Zero);
+        DateTimeOffset target;
+        lock (_gate)
+        {
+            target = _utcNow + delta;
+        }
+
+        int fired = 0;
+        while (true)
+        {
+            FakeTimer? due = null;
+            DateTimeOffset dueAt = default;
+            lock (_gate)
+            {
+                foreach (FakeTimer timer in _timers)
+                {
+                    if (timer.Disposed || timer.NextFireUtc is not { } next || next > target)
+                    {
+                        continue;
+                    }
+
+                    if (due is null || next < dueAt)
+                    {
+                        due = timer;
+                        dueAt = next;
+                    }
+                }
+
+                if (due is null)
+                {
+                    _utcNow = target;
+                    break;
+                }
+
+                _utcNow = dueAt;
+                due.AdvanceScheduleAfterFireLocked(_utcNow);
+            }
+
+            due.InvokeCallback();
+            fired++;
+        }
+
+        return fired;
+    }
+
+    private sealed class FakeTimer(FakeTimerTimeProvider owner, TimerCallback callback, object? state) : ITimer
+    {
+        private TimeSpan _period = Timeout.InfiniteTimeSpan;
+
+        public bool Disposed { get; private set; }
+
+        public DateTimeOffset? NextFireUtc { get; private set; }
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            lock (owner._gate)
+            {
+                if (Disposed)
+                {
+                    return false;
+                }
+
+                SetScheduleLocked(dueTime, period, owner._utcNow);
+                return true;
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (owner._gate)
+            {
+                Disposed = true;
+                NextFireUtc = null;
+                owner._timers.Remove(this);
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
+
+        public void SetScheduleLocked(TimeSpan dueTime, TimeSpan period, DateTimeOffset now)
+        {
+            _period = period;
+            NextFireUtc = dueTime == Timeout.InfiniteTimeSpan || dueTime < TimeSpan.Zero
+                ? null
+                : now + dueTime;
+        }
+
+        public void AdvanceScheduleAfterFireLocked(DateTimeOffset now)
+        {
+            NextFireUtc = _period == Timeout.InfiniteTimeSpan || _period <= TimeSpan.Zero
+                ? null
+                : now + _period;
+        }
+
+        public void InvokeCallback() => callback(state);
+    }
+}
+
 internal sealed class FakeAppShutdownHook : IAppShutdownHook
 {
     public event EventHandler? Exiting;
@@ -301,6 +451,9 @@ internal sealed class FakeShellController : IShellController
     }
 
     public Task<AppSettings> GetSettingsAsync() => Task.FromResult(Clone(_settings));
+
+    public Task<SettingsSnapshot> GetSettingsSnapshotAsync() =>
+        Task.FromResult(new SettingsSnapshot(_settingsVersion, Clone(_settings)));
 
     public Task InitializeAsync()
     {

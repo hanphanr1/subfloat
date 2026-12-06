@@ -238,6 +238,8 @@
                   FocusVisualStyle="{StaticResource FocusVisual.Accent}"
                   Thumb.DragStarted="OnSliderDragStarted"
                   Thumb.DragCompleted="OnSliderDragCompleted"
+                  KeyUp="OnSliderCommitRequested"
+                  LostKeyboardFocus="OnSliderCommitRequested"
                   AutomationProperties.Name="{Binding FontSizeLabel}" />
 
           <!-- Plate Opacity Slider (0–100%) + Fixed-Width Tabular Readout -->
@@ -263,6 +265,8 @@
                   FocusVisualStyle="{StaticResource FocusVisual.Accent}"
                   Thumb.DragStarted="OnSliderDragStarted"
                   Thumb.DragCompleted="OnSliderDragCompleted"
+                  KeyUp="OnSliderCommitRequested"
+                  LostKeyboardFocus="OnSliderCommitRequested"
                   AutomationProperties.Name="{Binding PlateOpacityLabel}" />
 
           <!-- Forced-Outline Safety Notice (visible whenever PlateOpacity < 0.70, SPEC §5.2) -->

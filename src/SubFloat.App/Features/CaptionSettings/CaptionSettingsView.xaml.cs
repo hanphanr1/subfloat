@@ -39,4 +39,12 @@ public partial class CaptionSettingsView : UserControl
             vm.EndSliderDrag();
         }
     }
+
+    private void OnSliderCommitRequested(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is CaptionSettingsViewModel vm)
+        {
+            vm.CommitPendingSliderEdit();
+        }
+    }
 }

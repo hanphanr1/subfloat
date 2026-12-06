@@ -71,6 +71,11 @@ public sealed class OverviewViewModelTests
 
     private sealed class PoolResumingFixController(FakeShellController inner) : IShellController
     {
+        private readonly TaskCompletionSource<bool> _fixResult = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void CompleteFixOnPoolThread(bool handled) =>
+            ThreadPool.QueueUserWorkItem(_ => _fixResult.TrySetResult(handled));
+
         public event Action<AppState>? StateChanged
         {
             add => inner.StateChanged += value;
@@ -99,6 +104,8 @@ public sealed class OverviewViewModelTests
 
         public Task<AppSettings> GetSettingsAsync() => inner.GetSettingsAsync();
 
+        public Task<SettingsSnapshot> GetSettingsSnapshotAsync() => inner.GetSettingsSnapshotAsync();
+
         public Task InitializeAsync() => inner.InitializeAsync();
 
         public Task StartAsync() => inner.StartAsync();
@@ -119,7 +126,7 @@ public sealed class OverviewViewModelTests
 
         public Task UpdateSettingsAsync(Action<AppSettings> edit) => inner.UpdateSettingsAsync(edit);
 
-        public Task<bool> ExecuteFixAsync(AppFixAction fix) => Task.Run(() => false);
+        public Task<bool> ExecuteFixAsync(AppFixAction fix) => _fixResult.Task;
     }
 
     [Theory]
@@ -261,6 +268,7 @@ public sealed class OverviewViewModelTests
 
                 Assert.True(vm.CanExecutePrimaryFix);
                 Task fixTask = vm.ExecutePrimaryFixAsync();
+                controller.CompleteFixOnPoolThread(false);
                 Assert.True(fixTask.Wait(Bound));
 
                 // Pump the UI thread dispatcher: navigation must happen here, never on the thread pool.
@@ -328,12 +336,59 @@ public sealed class OverviewViewModelTests
         Assert.False(vm.CanExecutePrimaryFix);
         Assert.False(vm.PrimaryFixCommand.CanExecute(null));
         Assert.True(vm.ShowPrimaryFixUnavailableHint);
-        Assert.False(string.IsNullOrWhiteSpace(vm.FixUnavailableHint));
+        Assert.False(string.IsNullOrWhiteSpace(vm.PrimaryFixUnavailableHint));
 
         Assert.True(vm.HasTranslationBadge);
         Assert.False(vm.CanExecuteTranslationFix);
         Assert.False(vm.TranslationFixCommand.CanExecute(null));
         Assert.True(vm.ShowTranslationFixUnavailableHint);
+        Assert.False(string.IsNullOrWhiteSpace(vm.TranslationFixUnavailableHint));
+        Assert.NotEqual(vm.PrimaryFixUnavailableHint, vm.TranslationFixUnavailableHint);
+    }
+
+    [Fact]
+    public void Unavailable_fix_hints_are_specific_to_each_target_area()
+    {
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+        var controller = new FakeShellController();
+        using var localizedState = new LocalizedAppState(localizer);
+        var router = new ShellNavigationRouter();
+        var dispatcher = new InlineUiDispatcher();
+
+        using var shell = new ShellViewModel(
+            new NavPageCatalog([new FakeNavPage("overview", 10)]),
+            localizer,
+            controller,
+            new FakeThemeApplier(),
+            dispatcher,
+            router: router);
+
+        using var vm = new OverviewViewModel(
+            controller,
+            localizedState,
+            localizer,
+            new FakeLatencySource(),
+            router,
+            new FakeClipboardService(),
+            dispatcher);
+
+        string HintFor(long version, AppStatus status, AppIssueCode code)
+        {
+            var next = new AppState(version, status, AppIssue.For(code), null, null, CaptionMode.Dual, true, true);
+            localizedState.Apply(next);
+            controller.PublishState(next);
+            return vm.PrimaryFixUnavailableHint;
+        }
+
+        string audioHint = HintFor(1, AppStatus.Error, AppIssueCode.AudioDeviceLost);
+        string modelsHint = HintFor(2, AppStatus.SetupRequired, AppIssueCode.ModelMissing);
+        string historyHint = HintFor(3, AppStatus.Error, AppIssueCode.HistoryUnavailable);
+
+        Assert.Contains("Windows Sound", audioHint, StringComparison.Ordinal);
+        Assert.DoesNotContain("Windows", modelsHint, StringComparison.Ordinal);
+        Assert.NotEqual(audioHint, modelsHint);
+        Assert.NotEqual(modelsHint, historyHint);
     }
 
     [Fact]

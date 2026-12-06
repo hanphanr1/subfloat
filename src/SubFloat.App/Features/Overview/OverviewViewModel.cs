@@ -189,7 +189,7 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
     private bool _showPrimaryFixUnavailableHint;
 
     [ObservableProperty]
-    private string _fixUnavailableHint = string.Empty;
+    private string _primaryFixUnavailableHint = string.Empty;
 
     [ObservableProperty]
     private bool _hasTranslationBadge;
@@ -208,6 +208,9 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     private bool _showTranslationFixUnavailableHint;
+
+    [ObservableProperty]
+    private string _translationFixUnavailableHint = string.Empty;
 
     [ObservableProperty]
     private bool _isDownloading;
@@ -594,9 +597,15 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
 
         CanExecutePrimaryFix = state.Issue is { } issue && IsFixActionable(issue.Fix);
         ShowPrimaryFixUnavailableHint = state.Issue is not null && !CanExecutePrimaryFix;
+        PrimaryFixUnavailableHint = ShowPrimaryFixUnavailableHint && state.Issue is { } primaryIssue
+            ? ResolveUnavailableFixHint(primaryIssue.Fix)
+            : string.Empty;
 
         CanExecuteTranslationFix = state.TranslationIssue is { } badge && IsFixActionable(badge.Fix);
         ShowTranslationFixUnavailableHint = state.TranslationIssue is not null && !CanExecuteTranslationFix;
+        TranslationFixUnavailableHint = ShowTranslationFixUnavailableHint && state.TranslationIssue is { } transIssue
+            ? ResolveUnavailableFixHint(transIssue.Fix)
+            : string.Empty;
 
         PrimaryFixCommand.NotifyCanExecuteChanged();
         TranslationFixCommand.NotifyCanExecuteChanged();
@@ -667,7 +676,6 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
         LatencyP95Header = _localizer[ShellArea, "Overview_LatencyP95Header"];
         LatencyLastHeader = _localizer[ShellArea, "Overview_LatencyLastHeader"];
         LoadingDetailText = _localizer[ShellArea, "Overview_LoadingDetail"];
-        FixUnavailableHint = _localizer[ShellArea, "Overview_FixUnavailableHint"];
         PauseLabel = _localizer[ShellArea, "Overview_ActionPause"];
         StopLabel = _localizer[ShellArea, "Overview_ActionStop"];
 
@@ -704,7 +712,28 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
         LatencyEmptyMessage = Status is AppStatus.Listening or AppStatus.Silence or AppStatus.Slow
             ? _localizer[ShellArea, "Overview_LatencyWaiting"]
             : _localizer[ShellArea, "Overview_LatencyEmpty"];
+
+        PrimaryFixUnavailableHint = ShowPrimaryFixUnavailableHint && _latestState.Issue is { } primaryIssue
+            ? ResolveUnavailableFixHint(primaryIssue.Fix)
+            : string.Empty;
+
+        TranslationFixUnavailableHint = ShowTranslationFixUnavailableHint && _latestState.TranslationIssue is { } transIssue
+            ? ResolveUnavailableFixHint(transIssue.Fix)
+            : string.Empty;
     }
+
+    private string ResolveUnavailableFixHint(AppFixAction fix) => fix switch
+    {
+        AppFixAction.ChooseAudioSource or AppFixAction.OpenPrivacySettings =>
+            _localizer[ShellArea, "Overview_FixUnavailable_Audio"],
+        AppFixAction.OpenTranslationSettings or AppFixAction.TestConnection =>
+            _localizer[ShellArea, "Overview_FixUnavailable_Translation"],
+        AppFixAction.OpenSetup or AppFixAction.DownloadModel or AppFixAction.RedownloadModel or AppFixAction.RetryDownload or AppFixAction.FreeDiskSpace or AppFixAction.UseSmallerModel =>
+            _localizer[ShellArea, "Overview_FixUnavailable_Models"],
+        AppFixAction.OpenHistorySettings =>
+            _localizer[ShellArea, "Overview_FixUnavailable_History"],
+        _ => _localizer[ShellArea, "Overview_FixUnavailable_Default"],
+    };
 
     private string FormatDownload(DownloadStatus download)
     {

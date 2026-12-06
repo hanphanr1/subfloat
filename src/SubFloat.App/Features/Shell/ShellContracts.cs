@@ -172,6 +172,8 @@ public interface IShellController
 
     Task<AppSettings> GetSettingsAsync();
 
+    Task<SettingsSnapshot> GetSettingsSnapshotAsync();
+
     Task InitializeAsync();
 
     Task StartAsync();

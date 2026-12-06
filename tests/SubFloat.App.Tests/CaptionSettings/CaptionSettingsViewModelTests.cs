@@ -6,6 +6,7 @@ using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.Shell;
 using SubFloat.App.Tests.Design;
 using SubFloat.App.Tests.Shell;
+using SubFloat.Core.Captions.Presentation;
 using SubFloat.Core.Catalog;
 using SubFloat.Core.Localization;
 using SubFloat.Core.Settings;
@@ -34,14 +35,136 @@ public sealed class CaptionSettingsViewModelTests
             Fonts.Any(f => string.Equals(f.FamilyName, familyName, StringComparison.OrdinalIgnoreCase) && f.HasVerifiedVietnameseCoverage);
     }
 
+    /// <summary>Holds a single <see cref="UpdateSettingsAsync"/> call open on a gate for race and disposal tests.</summary>
+    private sealed class GatedShellController(FakeShellController inner) : IShellController
+    {
+        private readonly Lock _gateLock = new();
+        private readonly TaskCompletionSource _writeEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private TaskCompletionSource? _gate;
+        private int _completedWrites;
+        private int _targetWriteCount;
+        private TaskCompletionSource? _writesReachedTarget;
+
+        public Task WriteEntered => _writeEntered.Task;
+
+        public TaskCompletionSource? Gate
+        {
+            get => _gate;
+            set => _gate = value;
+        }
+
+        public int CompletedWrites
+        {
+            get
+            {
+                lock (_gateLock)
+                {
+                    return _completedWrites;
+                }
+            }
+        }
+
+        public event Action<AppState>? StateChanged
+        {
+            add => inner.StateChanged += value;
+            remove => inner.StateChanged -= value;
+        }
+
+        public event Action<SettingsSnapshot>? SettingsChanged
+        {
+            add => inner.SettingsChanged += value;
+            remove => inner.SettingsChanged -= value;
+        }
+
+        public event Action<CaptionPresenter?>? PresenterChanged
+        {
+            add => inner.PresenterChanged += value;
+            remove => inner.PresenterChanged -= value;
+        }
+
+        public AppState State => inner.State;
+
+        public AppSettings CurrentSettings => inner.CurrentSettings;
+
+        public long SettingsVersion => inner.SettingsVersion;
+
+        public CaptionPresenter? Presenter => inner.Presenter;
+
+        public Task<AppSettings> GetSettingsAsync() => inner.GetSettingsAsync();
+
+        public Task<SettingsSnapshot> GetSettingsSnapshotAsync() => inner.GetSettingsSnapshotAsync();
+
+        public Task InitializeAsync() => inner.InitializeAsync();
+
+        public Task StartAsync() => inner.StartAsync();
+
+        public Task StopAsync() => inner.StopAsync();
+
+        public Task PauseAsync() => inner.PauseAsync();
+
+        public Task ResumeAsync() => inner.ResumeAsync();
+
+        public Task TogglePauseAsync() => inner.TogglePauseAsync();
+
+        public Task SetModeAsync(CaptionMode mode) => inner.SetModeAsync(mode);
+
+        public Task SetLockedAsync(bool locked) => inner.SetLockedAsync(locked);
+
+        public Task SetOverlayVisibleAsync(bool visible) => inner.SetOverlayVisibleAsync(visible);
+
+        public Task<bool> ExecuteFixAsync(AppFixAction fix) => inner.ExecuteFixAsync(fix);
+
+        public Task WaitForWriteCountAsync(int targetCount, CancellationToken ct)
+        {
+            TaskCompletionSource tcs;
+            lock (_gateLock)
+            {
+                if (_completedWrites >= targetCount)
+                {
+                    return Task.CompletedTask;
+                }
+
+                _targetWriteCount = targetCount;
+                _writesReachedTarget = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                tcs = _writesReachedTarget;
+            }
+
+            return tcs.Task.WaitAsync(Bound, ct);
+        }
+
+        public async Task UpdateSettingsAsync(Action<AppSettings> edit)
+        {
+            _writeEntered.TrySetResult();
+            if (_gate is { } gate)
+            {
+                await gate.Task.ConfigureAwait(false);
+            }
+
+            await inner.UpdateSettingsAsync(edit).ConfigureAwait(false);
+            TaskCompletionSource? notify = null;
+            lock (_gateLock)
+            {
+                _completedWrites++;
+                if (_writesReachedTarget is not null && _completedWrites >= _targetWriteCount)
+                {
+                    notify = _writesReachedTarget;
+                    _writesReachedTarget = null;
+                }
+            }
+
+            notify?.TrySetResult();
+        }
+    }
+
     [Fact]
     public async Task Settings_changes_persist_and_update_controller_and_preview_immediately()
     {
         var localizer = new Localizer();
         var controller = new FakeShellController();
         var fonts = new FakeFontCatalogProvider();
+        var fakeTime = new FakeTimerTimeProvider();
 
-        using var vm = new CaptionSettingsViewModel(controller, localizer, fonts, new InlineUiDispatcher(), TimeProvider.System);
+        using var vm = new CaptionSettingsViewModel(controller, localizer, fonts, new InlineUiDispatcher(), fakeTime);
         await vm.LoadAsync();
 
         Assert.Equal(CaptionMode.Dual, vm.Mode);
@@ -94,8 +217,9 @@ public sealed class CaptionSettingsViewModelTests
         var localizer = new Localizer();
         var controller = new FakeShellController();
         var fonts = new FakeFontCatalogProvider();
+        var fakeTime = new FakeTimerTimeProvider();
 
-        using var vm = new CaptionSettingsViewModel(controller, localizer, fonts, new InlineUiDispatcher(), TimeProvider.System);
+        using var vm = new CaptionSettingsViewModel(controller, localizer, fonts, new InlineUiDispatcher(), fakeTime);
         await vm.LoadAsync();
 
         await vm.SetOutlineAsync(outlineSetting);
@@ -118,8 +242,9 @@ public sealed class CaptionSettingsViewModelTests
         var localizer = new Localizer();
         var controller = new FakeShellController();
         var fonts = new FakeFontCatalogProvider();
+        var fakeTime = new FakeTimerTimeProvider();
 
-        using var vm = new CaptionSettingsViewModel(controller, localizer, fonts, new InlineUiDispatcher(), TimeProvider.System);
+        using var vm = new CaptionSettingsViewModel(controller, localizer, fonts, new InlineUiDispatcher(), fakeTime);
         await vm.LoadAsync();
 
         // Dual mode reserves 2 source + 2 translation = 4 slots.
@@ -150,8 +275,11 @@ public sealed class CaptionSettingsViewModelTests
         Assert.Contains(doc.Descendants(), e => e.Name.LocalName == "CaptionPreviewRenderer");
     }
 
-    [Fact]
-    public async Task Rapid_slider_drag_coalesces_writes_and_never_jumps_thumb_back()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(16)]
+    [InlineData(33)]
+    public async Task Slider_burst_coalesces_deterministically_to_one_write_with_zero_jump_backs(int tickMs)
     {
         var savedSnapshots = new List<AppSettings>();
         var settingsStore = new RecordingSettingsStore(savedSnapshots);
@@ -168,10 +296,11 @@ public sealed class CaptionSettingsViewModelTests
         await adapter.InitializeAsync().WaitAsync(Bound, TestContext.Current.CancellationToken);
         int savesBefore = savedSnapshots.Count;
 
-        var localizer = new Localizer();
+        var fakeTime = new FakeTimerTimeProvider();
         var dispatcher = new QueuedUiDispatcher();
-        using var vm = new CaptionSettingsViewModel(adapter, localizer, new FakeFontCatalogProvider(), dispatcher, TimeProvider.System);
+        using var vm = new CaptionSettingsViewModel(adapter, new Localizer(), new FakeFontCatalogProvider(), dispatcher, fakeTime);
         dispatcher.Pump();
+        Assert.Equal(0, fakeTime.ActiveTimerCount);
 
         var regressions = new List<(double User, double Shown)>();
         double lastUserValue = 0;
@@ -179,7 +308,8 @@ public sealed class CaptionSettingsViewModelTests
         {
             vm.FontSize = v;
             lastUserValue = v;
-            await Task.Delay(1, TestContext.Current.CancellationToken);
+            Assert.Equal(v, vm.PreviewStyle.TranslationFontSize);
+            fakeTime.Advance(TimeSpan.FromMilliseconds(tickMs));
             dispatcher.Pump(() =>
             {
                 if (vm.FontSize < lastUserValue)
@@ -189,9 +319,13 @@ public sealed class CaptionSettingsViewModelTests
             });
         }
 
-        // Wait past the 25 ms one-shot coalescing window so the final value flushes.
-        await Task.Delay(80, TestContext.Current.CancellationToken);
-        await adapter.GetSettingsAsync().WaitAsync(Bound, TestContext.Current.CancellationToken);
+        // During the 18-tick burst (at 1 ms, 16 ms, or 33 ms Windows key/track repeat), 0 writes have fired yet.
+        Assert.Equal(savesBefore, savedSnapshots.Count);
+        Assert.Equal(1, fakeTime.ActiveTimerCount);
+
+        // Advance fake time past the trailing debounce window: exactly 1 write fires.
+        Assert.Equal(1, fakeTime.Advance(CaptionSettingsViewModel.DebounceWindow));
+        SettingsSnapshot settled = await adapter.GetSettingsSnapshotAsync().WaitAsync(Bound, TestContext.Current.CancellationToken);
         dispatcher.Pump(() =>
         {
             if (vm.FontSize < lastUserValue)
@@ -201,20 +335,26 @@ public sealed class CaptionSettingsViewModelTests
         });
 
         int saves = savedSnapshots.Count - savesBefore;
-        Assert.Equal(64.0, (await adapter.GetSettingsAsync()).Captions.FontSize);
+        Assert.Equal(1, saves);
+        Assert.Equal(64.0, settled.Settings.Captions.FontSize);
         Assert.Equal(64.0, vm.FontSize);
         Assert.Empty(regressions);
-        Assert.True(saves <= 2, $"Expected coalesced drag writes (<= 2), got {saves}.");
+
+        // Idle check (P10): timer is disarmed and advancing further time triggers 0 extra writes.
+        Assert.Equal(0, fakeTime.ActiveTimerCount);
+        Assert.Equal(0, fakeTime.Advance(TimeSpan.FromSeconds(5)));
+        Assert.Equal(1, savedSnapshots.Count - savesBefore);
     }
 
     [Fact]
-    public void Slider_drag_session_updates_preview_live_and_persists_once_on_release()
+    public void Slider_drag_session_and_key_up_commit_write_immediately_without_debounce_delay()
     {
         var localizer = new Localizer();
         var controller = new FakeShellController();
-        var fonts = new FakeFontCatalogProvider();
-        using var vm = new CaptionSettingsViewModel(controller, localizer, fonts, new InlineUiDispatcher(), TimeProvider.System);
+        var fakeTime = new FakeTimerTimeProvider();
+        using var vm = new CaptionSettingsViewModel(controller, localizer, new FakeFontCatalogProvider(), new InlineUiDispatcher(), fakeTime);
 
+        // Thumb drag: 0 writes during drag, 1 write on release.
         vm.BeginSliderDrag();
         for (double v = 30; v <= 64; v += 2)
         {
@@ -223,10 +363,22 @@ public sealed class CaptionSettingsViewModelTests
         }
 
         Assert.Equal(0, controller.UpdateSettingsCount);
+        Assert.Equal(0, fakeTime.ActiveTimerCount);
 
         vm.EndSliderDrag();
         Assert.Equal(1, controller.UpdateSettingsCount);
         Assert.Equal(64.0, controller.CurrentSettings.Captions.FontSize);
+        Assert.Equal(0, fakeTime.ActiveTimerCount);
+
+        // Keyboard commit (KeyUp / LostKeyboardFocus): flushes debounced edit immediately.
+        vm.FontSize = 42;
+        Assert.Equal(1, controller.UpdateSettingsCount);
+        Assert.Equal(1, fakeTime.ActiveTimerCount);
+
+        vm.CommitPendingSliderEdit();
+        Assert.Equal(2, controller.UpdateSettingsCount);
+        Assert.Equal(42.0, controller.CurrentSettings.Captions.FontSize);
+        Assert.Equal(0, fakeTime.ActiveTimerCount);
     }
 
     [Fact]
@@ -234,20 +386,120 @@ public sealed class CaptionSettingsViewModelTests
     {
         var localizer = new Localizer();
         var controller = new FakeShellController();
-        using var vm = new CaptionSettingsViewModel(controller, localizer, new FakeFontCatalogProvider(), new InlineUiDispatcher(), TimeProvider.System);
+        var fakeTime = new FakeTimerTimeProvider();
+        using var vm = new CaptionSettingsViewModel(controller, localizer, new FakeFontCatalogProvider(), new InlineUiDispatcher(), fakeTime);
 
         AppSettings stale = controller.CurrentSettings;
         stale.Captions.FontSize = 30;
         long staleVersion = controller.SettingsVersion;
 
         vm.FontSize = 40;
-        Assert.Equal(40.0, controller.CurrentSettings.Captions.FontSize);
+        // Stale snapshot while debouncing is ignored.
+        controller.PublishSettingsSnapshot(staleVersion, stale);
+        Assert.Equal(40.0, vm.FontSize);
 
-        // Simulate a late/stale snapshot with an older version arriving after the user's write.
+        // Flush debounce and verify stale snapshot after flush is also ignored.
+        fakeTime.Advance(CaptionSettingsViewModel.DebounceWindow);
+        Assert.Equal(40.0, controller.CurrentSettings.Captions.FontSize);
         controller.PublishSettingsSnapshot(staleVersion, stale);
 
         Assert.Equal(40.0, controller.CurrentSettings.Captions.FontSize);
         Assert.Equal(40.0, vm.FontSize);
+    }
+
+    [Fact]
+    public async Task External_change_during_in_flight_write_is_preserved_and_reconciled_when_idle()
+    {
+        var inner = new FakeShellController();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var controller = new GatedShellController(inner) { Gate = gate };
+        var fakeTime = new FakeTimerTimeProvider();
+        using var vm = new CaptionSettingsViewModel(controller, new Localizer(), new FakeFontCatalogProvider(), new InlineUiDispatcher(), fakeTime);
+        Assert.Equal(CaptionMode.Dual, vm.Mode);
+
+        // Trigger write #1 (FontSize = 40) and hold it in flight.
+        vm.FontSize = 40;
+        fakeTime.Advance(CaptionSettingsViewModel.DebounceWindow);
+        await controller.WriteEntered.WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        // Meanwhile another surface (tray / hotkey / Overview) changes Mode to Translation.
+        await inner.SetModeAsync(CaptionMode.Translation);
+        Assert.Equal(CaptionMode.Translation, inner.CurrentSettings.Captions.Mode);
+
+        // Release write #1: dirty-field bitmask writes ONLY FontSize, preserving Mode = Translation,
+        // and idle reconciliation updates vm.Mode to Translation before FlushPendingAsync completes.
+        gate.SetResult();
+        await vm.FlushPendingAsync().WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.Equal(40.0, inner.CurrentSettings.Captions.FontSize);
+        Assert.Equal(CaptionMode.Translation, inner.CurrentSettings.Captions.Mode);
+        Assert.Equal(CaptionMode.Translation, vm.Mode);
+    }
+
+    [Fact]
+    public async Task Dispose_with_pending_or_in_flight_edit_persists_last_value()
+    {
+        // Case A: write #1 (40) is held in flight while newer edit (44) is pending, then Dispose runs.
+        var innerA = new FakeShellController();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var controllerA = new GatedShellController(innerA) { Gate = gate };
+        var fakeTimeA = new FakeTimerTimeProvider();
+        var vmA = new CaptionSettingsViewModel(controllerA, new Localizer(), new FakeFontCatalogProvider(), new InlineUiDispatcher(), fakeTimeA);
+
+        vmA.FontSize = 40;
+        fakeTimeA.Advance(CaptionSettingsViewModel.DebounceWindow);
+        await controllerA.WriteEntered.WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        vmA.FontSize = 44; // pending while write #1 is in flight
+        vmA.Dispose();
+
+        Task twoWritesDone = controllerA.WaitForWriteCountAsync(2, TestContext.Current.CancellationToken);
+        gate.SetResult();
+        await twoWritesDone;
+
+        Assert.Equal(44.0, innerA.CurrentSettings.Captions.FontSize);
+
+        // Case B: debounced edit (52) has not flushed yet when Dispose runs (user closes/hides immediately).
+        var innerB = new FakeShellController();
+        var fakeTimeB = new FakeTimerTimeProvider();
+        var vmB = new CaptionSettingsViewModel(innerB, new Localizer(), new FakeFontCatalogProvider(), new InlineUiDispatcher(), fakeTimeB);
+
+        vmB.FontSize = 52;
+        Assert.Equal(0, innerB.UpdateSettingsCount);
+        vmB.Dispose();
+
+        Assert.Equal(1, innerB.UpdateSettingsCount);
+        Assert.Equal(52.0, innerB.CurrentSettings.Captions.FontSize);
+    }
+
+    [Fact]
+    public async Task Adapter_GetSettingsAsync_does_not_regress_monotonic_version_and_snapshot_pairs_version()
+    {
+        var savedSnapshots = new List<AppSettings>();
+        var settingsStore = new RecordingSettingsStore(savedSnapshots);
+        var catalog = ModelCatalog.LoadDefault();
+        await using var appController = new AppController(
+            settingsStore,
+            new StubModelInventory(),
+            catalog,
+            new UnusedTranscriberFactory(),
+            new UnusedTranslatorFactory(),
+            new UnusedAudioSourceFactory(),
+            new UnusedPipelineFactory());
+        using var adapter = new AppControllerAdapter(appController);
+        await adapter.InitializeAsync().WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        long vAfterInit = adapter.SettingsVersion;
+        _ = await adapter.GetSettingsAsync().WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Equal(vAfterInit, adapter.SettingsVersion);
+
+        await adapter.UpdateSettingsAsync(s => s.Captions.FontSize = 34).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        long vAfterUpdate = adapter.SettingsVersion;
+        Assert.True(vAfterUpdate > vAfterInit);
+
+        SettingsSnapshot snap = await adapter.GetSettingsSnapshotAsync().WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Equal(34.0, snap.Settings.Captions.FontSize);
+        Assert.True(snap.Version > vAfterUpdate);
     }
 
     [Fact]
@@ -256,8 +508,9 @@ public sealed class CaptionSettingsViewModelTests
         var localizer = new Localizer();
         var controller = new FakeShellController();
         var fonts = new FakeFontCatalogProvider();
+        var fakeTime = new FakeTimerTimeProvider();
 
-        using var vm = new CaptionSettingsViewModel(controller, localizer, fonts, new InlineUiDispatcher(), TimeProvider.System);
+        using var vm = new CaptionSettingsViewModel(controller, localizer, fonts, new InlineUiDispatcher(), fakeTime);
         await vm.LoadAsync();
 
         await vm.SetModeAsync(CaptionMode.Source);
@@ -285,8 +538,9 @@ public sealed class CaptionSettingsViewModelTests
         var localizer = new Localizer();
         var controller = new FakeShellController(initial);
         var fonts = new FakeFontCatalogProvider();
+        var fakeTime = new FakeTimerTimeProvider();
 
-        using var vm = new CaptionSettingsViewModel(controller, localizer, fonts, new InlineUiDispatcher(), TimeProvider.System);
+        using var vm = new CaptionSettingsViewModel(controller, localizer, fonts, new InlineUiDispatcher(), fakeTime);
         await vm.LoadAsync();
 
         Assert.True(vm.IsCustomPresetActive);
@@ -335,8 +589,9 @@ public sealed class CaptionSettingsViewModelTests
         var localizer = new Localizer();
         var controller = new FakeShellController();
         var fonts = new FakeFontCatalogProvider();
+        var fakeTime = new FakeTimerTimeProvider();
 
-        var vm = new CaptionSettingsViewModel(controller, localizer, fonts, new InlineUiDispatcher(), TimeProvider.System);
+        var vm = new CaptionSettingsViewModel(controller, localizer, fonts, new InlineUiDispatcher(), fakeTime);
         await vm.LoadAsync();
 
         localizer.SetCulture("en"); // version 1
@@ -372,7 +627,7 @@ public sealed class CaptionSettingsViewModelTests
 
         var localizer = new Localizer();
         var fonts = new FakeFontCatalogProvider();
-        using var vm = new CaptionSettingsViewModel(adapter, localizer, fonts, new InlineUiDispatcher(), TimeProvider.System);
+        using var vm = new CaptionSettingsViewModel(adapter, localizer, fonts, new InlineUiDispatcher(), new FakeTimerTimeProvider());
         await vm.LoadAsync();
 
         await vm.SetModeAsync(CaptionMode.Source);

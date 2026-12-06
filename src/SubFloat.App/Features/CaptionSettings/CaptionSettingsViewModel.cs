@@ -39,12 +39,14 @@ public sealed partial class PreviewBackdropOptionViewModel(CaptionPreviewBackdro
 /// View model for the Captions settings page: mode, font family, font size, plate opacity (with live
 /// forced-outline warning below 0.70), outline toggle, non-drag position presets, and a live preview
 /// driven by <see cref="CaptionPresenter"/> and <see cref="CaptionRenderStyle"/>.
-/// Uses a single-flight coalesced writer (one-shot <see cref="TimeProvider"/> timer, disarmed when idle)
-/// and monotonic snapshot version guards so rapid slider drags never jitter or hammer the settings file.
+/// Uses a true trailing one-shot <see cref="TimeProvider"/> debounce (disarmed when idle, 0% idle CPU),
+/// a single-flight serialized writer with a dirty-field bitmask (never clobbering concurrent external edits),
+/// idle reconciliation of deferred external snapshots, and a final flush on <see cref="Dispose"/>.
 /// </summary>
 public sealed partial class CaptionSettingsViewModel : ObservableObject, IDisposable
 {
-    public static readonly TimeSpan CoalesceWindow = TimeSpan.FromMilliseconds(25);
+    /// <summary>Trailing debounce covering thumb drags, Windows key auto-repeat (~33 ms), and slider track repeat.</summary>
+    public static readonly TimeSpan DebounceWindow = TimeSpan.FromMilliseconds(250);
 
     private const string ShellArea = ShellViewModel.ResourceArea;
 
@@ -59,24 +61,48 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
         OverlayPreset.BottomRight,
     ];
 
+    [Flags]
+    private enum DirtyFields
+    {
+        None = 0,
+        Mode = 1 << 0,
+        FontFamily = 1 << 1,
+        FontSize = 1 << 2,
+        PlateOpacity = 1 << 3,
+        Outline = 1 << 4,
+        Preset = 1 << 5,
+        MaxLines = 1 << 6,
+        All = Mode | FontFamily | FontSize | PlateOpacity | Outline | Preset | MaxLines,
+    }
+
+    private readonly record struct WriteBatch(
+        DirtyFields Fields,
+        CaptionMode Mode,
+        string FontFamily,
+        double FontSize,
+        double PlateOpacity,
+        bool Outline,
+        OverlayPreset Preset,
+        int MaxLines);
+
     private readonly IShellController _controller;
     private readonly Localizer _localizer;
     private readonly IFontCatalogProvider _fontCatalog;
     private readonly IUiDispatcher _dispatcher;
-    private readonly TimeProvider _timeProvider;
     private readonly CaptionPreviewPresenter _previewPresenter;
-    private readonly ITimer _coalesceTimer;
+    private readonly ITimer _debounceTimer;
     private readonly Lock _syncGate = new();
 
     private long _appliedCultureVersion;
     private long _appliedSettingsVersion;
     private long _localEditGeneration;
-    private long _lastWriteCompletedTimestamp;
-    private bool _hasLastWriteTimestamp;
-    private bool _hasPendingWrite;
-    private bool _writeInFlight;
-    private bool _coalescePending;
+    private DirtyFields _dirtyFields;
+    private bool _writeLoopActive;
+    private TaskCompletionSource? _writeLoopDone;
+    private bool _flushRequestedWhileInFlight;
+    private bool _debounceArmed;
     private bool _isSliderDragging;
+    private SettingsSnapshot? _deferredExternalSnapshot;
     private bool _suppressWrites;
     private bool _disposed;
 
@@ -86,6 +112,7 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
     private double _desiredPlateOpacity = 0.72;
     private bool _desiredOutline = true;
     private OverlayPreset _desiredPreset = OverlayPreset.BottomCenter;
+    private int _desiredMaxLines = 2;
 
     public CaptionSettingsViewModel(
         IShellController controller,
@@ -98,11 +125,11 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
         _localizer = localizer ?? throw new ArgumentNullException(nameof(localizer));
         _fontCatalog = fontCatalog ?? throw new ArgumentNullException(nameof(fontCatalog));
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
-        _timeProvider = timeProvider ?? TimeProvider.System;
 
+        TimeProvider clock = timeProvider ?? TimeProvider.System;
         _previewPresenter = new CaptionPreviewPresenter(CaptionMode.Dual);
-        _coalesceTimer = _timeProvider.CreateTimer(
-            static state => ((CaptionSettingsViewModel)state!).OnCoalesceTimerElapsed(),
+        _debounceTimer = clock.CreateTimer(
+            static state => ((CaptionSettingsViewModel)state!).OnDebounceTimerElapsed(),
             this,
             Timeout.InfiniteTimeSpan,
             Timeout.InfiniteTimeSpan);
@@ -269,27 +296,24 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
             expectedGen = _localEditGeneration;
         }
 
-        AppSettings latest = await _controller.GetSettingsAsync().ConfigureAwait(false);
-        long latestVersion = _controller.SettingsVersion;
+        SettingsSnapshot snapshot = await _controller.GetSettingsSnapshotAsync().ConfigureAwait(false);
 
         _dispatcher.InvokeAsync(() =>
         {
             lock (_syncGate)
             {
                 if (_disposed
+                    || snapshot.Version < _appliedSettingsVersion
                     || _localEditGeneration != expectedGen
-                    || _hasPendingWrite
-                    || _writeInFlight
-                    || _isSliderDragging
-                    || _coalescePending)
+                    || IsLocalEditBusyLocked())
                 {
                     return;
                 }
 
-                _appliedSettingsVersion = Math.Max(_appliedSettingsVersion, latestVersion);
+                _appliedSettingsVersion = Math.Max(_appliedSettingsVersion, snapshot.Version);
             }
 
-            ApplySettingsSnapshot(latest);
+            ApplySettingsSnapshot(snapshot.Settings);
         });
     }
 
@@ -304,15 +328,15 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
             }
 
             _isSliderDragging = true;
-            _coalescePending = false;
-            _coalesceTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            _debounceArmed = false;
+            _debounceTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         }
     }
 
     /// <summary>Commits the final dragged slider value in a single write when the thumb is released.</summary>
     public void EndSliderDrag()
     {
-        bool startWrite;
+        bool shouldFlush;
         lock (_syncGate)
         {
             if (_disposed)
@@ -321,20 +345,37 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
             }
 
             _isSliderDragging = false;
-            startWrite = _hasPendingWrite && !_writeInFlight;
-            if (startWrite)
-            {
-                _coalescePending = false;
-                _coalesceTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-                _writeInFlight = true;
-            }
+            shouldFlush = _dirtyFields != DirtyFields.None;
         }
 
-        if (startWrite)
+        if (shouldFlush)
         {
-            _ = PersistSingleFlightSafeAsync();
+            _ = StartOrJoinFlush();
         }
     }
+
+    /// <summary>Commits any debounced slider value immediately (e.g. on keyboard key-up or focus loss).</summary>
+    public void CommitPendingSliderEdit()
+    {
+        bool shouldFlush;
+        lock (_syncGate)
+        {
+            if (_disposed || _isSliderDragging || _dirtyFields == DirtyFields.None)
+            {
+                return;
+            }
+
+            shouldFlush = true;
+        }
+
+        if (shouldFlush)
+        {
+            _ = StartOrJoinFlush();
+        }
+    }
+
+    /// <summary>Flushes any pending local edit and awaits completion of the active single-flight write loop.</summary>
+    public Task FlushPendingAsync() => StartOrJoinFlush();
 
     public Task SetModeAsync(CaptionMode mode)
     {
@@ -355,7 +396,7 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
             _suppressWrites = false;
         }
 
-        return FlushDesiredStateNowAsync();
+        return MarkDirtyAndFlushNowAsync(DirtyFields.Mode);
     }
 
     public Task SetFontFamilyAsync(string fontFamily)
@@ -379,7 +420,7 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
             _suppressWrites = false;
         }
 
-        return FlushDesiredStateNowAsync();
+        return MarkDirtyAndFlushNowAsync(DirtyFields.FontFamily);
     }
 
     public Task SetFontSizeAsync(double fontSize)
@@ -402,7 +443,7 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
             _suppressWrites = false;
         }
 
-        return FlushDesiredStateNowAsync();
+        return MarkDirtyAndFlushNowAsync(DirtyFields.FontSize);
     }
 
     public Task SetPlateOpacityAsync(double plateOpacity)
@@ -425,7 +466,7 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
             _suppressWrites = false;
         }
 
-        return FlushDesiredStateNowAsync();
+        return MarkDirtyAndFlushNowAsync(DirtyFields.PlateOpacity);
     }
 
     public Task SetOutlineAsync(bool outline)
@@ -447,7 +488,7 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
             _suppressWrites = false;
         }
 
-        return FlushDesiredStateNowAsync();
+        return MarkDirtyAndFlushNowAsync(DirtyFields.Outline);
     }
 
     public Task SetPositionPresetAsync(OverlayPreset preset)
@@ -468,7 +509,7 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
             _suppressWrites = false;
         }
 
-        return FlushDesiredStateNowAsync();
+        return MarkDirtyAndFlushNowAsync(DirtyFields.Preset);
     }
 
     public void SelectBackdrop(CaptionPreviewBackdrop backdrop)
@@ -503,7 +544,7 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
             _suppressWrites = false;
         }
 
-        return FlushDesiredStateNowAsync();
+        return MarkDirtyAndFlushNowAsync(DirtyFields.All);
     }
 
     public void ApplyCultureChanged(CultureChangedEventArgs e)
@@ -546,6 +587,7 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
 
     public void Dispose()
     {
+        bool flushOnDispose = false;
         lock (_syncGate)
         {
             if (_disposed)
@@ -554,11 +596,21 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
             }
 
             _disposed = true;
-            _coalescePending = false;
-            _hasPendingWrite = false;
+            _isSliderDragging = false;
+            _debounceArmed = false;
+            _debounceTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            _deferredExternalSnapshot = null;
+
+            // Never drop a pending debounced or in-flight edit when hiding the window or switching pages.
+            flushOnDispose = _dirtyFields != DirtyFields.None;
         }
 
-        _coalesceTimer.Dispose();
+        if (flushOnDispose)
+        {
+            _ = StartOrJoinFlush();
+        }
+
+        _debounceTimer.Dispose();
         _localizer.CultureChanged -= OnLocalizerCultureChanged;
         _controller.SettingsChanged -= OnControllerSettingsChanged;
         _previewPresenter.Dispose();
@@ -585,7 +637,7 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
             _suppressWrites = false;
         }
 
-        ScheduleCoalescedWrite();
+        _ = MarkDirtyAndFlushNowAsync(DirtyFields.FontFamily);
     }
 
     partial void OnFontSizeChanged(double value)
@@ -608,7 +660,7 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
             _suppressWrites = false;
         }
 
-        ScheduleCoalescedWrite();
+        MarkDirtyAndDebounce(DirtyFields.FontSize);
     }
 
     partial void OnPlateOpacityChanged(double value)
@@ -631,7 +683,7 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
             _suppressWrites = false;
         }
 
-        ScheduleCoalescedWrite();
+        MarkDirtyAndDebounce(DirtyFields.PlateOpacity);
     }
 
     partial void OnOutlineChanged(bool value)
@@ -643,24 +695,58 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
 
         UpdateDerivedAppearance();
         RefreshPreview();
-        ScheduleCoalescedWrite();
+        _ = MarkDirtyAndFlushNowAsync(DirtyFields.Outline);
     }
 
-    private void CaptureDesiredLocked()
+    private bool IsLocalEditBusyLocked() =>
+        _dirtyFields != DirtyFields.None
+        || _writeLoopActive
+        || _debounceArmed
+        || _isSliderDragging;
+
+    private void RecordDesiredFieldLocked(DirtyFields fields)
     {
-        _desiredMode = Mode;
-        _desiredFontFamily = FontFamily;
-        _desiredFontSize = FontSize;
-        _desiredPlateOpacity = PlateOpacity;
-        _desiredOutline = Outline;
-        _desiredPreset = PositionPreset;
+        if (fields.HasFlag(DirtyFields.Mode))
+        {
+            _desiredMode = Mode;
+        }
+
+        if (fields.HasFlag(DirtyFields.FontFamily))
+        {
+            _desiredFontFamily = FontFamily;
+        }
+
+        if (fields.HasFlag(DirtyFields.FontSize))
+        {
+            _desiredFontSize = FontSize;
+        }
+
+        if (fields.HasFlag(DirtyFields.PlateOpacity))
+        {
+            _desiredPlateOpacity = PlateOpacity;
+        }
+
+        if (fields.HasFlag(DirtyFields.Outline))
+        {
+            _desiredOutline = Outline;
+        }
+
+        if (fields.HasFlag(DirtyFields.Preset))
+        {
+            _desiredPreset = PositionPreset;
+        }
+
+        if (fields.HasFlag(DirtyFields.MaxLines))
+        {
+            _desiredMaxLines = 2;
+        }
+
+        _dirtyFields |= fields;
         _localEditGeneration++;
-        _hasPendingWrite = true;
     }
 
-    private void ScheduleCoalescedWrite()
+    private void MarkDirtyAndDebounce(DirtyFields field)
     {
-        bool startImmediately = false;
         lock (_syncGate)
         {
             if (_disposed)
@@ -668,142 +754,256 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
                 return;
             }
 
-            CaptureDesiredLocked();
-
-            if (_isSliderDragging || _writeInFlight)
+            RecordDesiredFieldLocked(field);
+            if (_isSliderDragging)
             {
                 return;
             }
 
-            bool withinCooldown = _hasLastWriteTimestamp
-                && _timeProvider.GetElapsedTime(_lastWriteCompletedTimestamp) < CoalesceWindow;
-
-            if (_coalescePending || withinCooldown)
-            {
-                _coalescePending = true;
-                _coalesceTimer.Change(CoalesceWindow, Timeout.InfiniteTimeSpan);
-                return;
-            }
-
-            _writeInFlight = true;
-            startImmediately = true;
-        }
-
-        if (startImmediately)
-        {
-            _ = PersistSingleFlightSafeAsync();
+            _debounceArmed = true;
+            _debounceTimer.Change(DebounceWindow, Timeout.InfiniteTimeSpan);
         }
     }
 
-    private async Task FlushDesiredStateNowAsync()
+    private Task MarkDirtyAndFlushNowAsync(DirtyFields fields)
     {
-        (CaptionMode mode, string fontFamily, double fontSize, double plateOpacity, bool outline, OverlayPreset preset) payload;
         lock (_syncGate)
         {
             if (_disposed)
             {
-                return;
+                return Task.CompletedTask;
             }
 
-            CaptureDesiredLocked();
-            _coalescePending = false;
-            _coalesceTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-            _hasPendingWrite = false;
-            _writeInFlight = true;
-            payload = (_desiredMode, _desiredFontFamily, _desiredFontSize, _desiredPlateOpacity, _desiredOutline, _desiredPreset);
+            RecordDesiredFieldLocked(fields);
         }
 
-        try
-        {
-            await ApplyDesiredPayloadAsync(payload).ConfigureAwait(false);
-        }
-        catch (ObjectDisposedException)
-        {
-            // Host is shutting down.
-        }
-        finally
-        {
-            CompleteWriteAndCheckPending();
-        }
+        return StartOrJoinFlush();
     }
 
-    private void OnCoalesceTimerElapsed()
+    private Task StartOrJoinFlush()
     {
-        bool shouldStart = false;
+        TaskCompletionSource? waitTcs;
+        bool startLoop = false;
         lock (_syncGate)
         {
-            _coalescePending = false;
-            if (_disposed || _isSliderDragging || _writeInFlight || !_hasPendingWrite)
+            _debounceArmed = false;
+            if (!_disposed)
             {
-                return;
+                _debounceTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             }
 
-            _writeInFlight = true;
-            shouldStart = true;
+            if (_dirtyFields == DirtyFields.None)
+            {
+                return _writeLoopDone?.Task ?? Task.CompletedTask;
+            }
+
+            _flushRequestedWhileInFlight = true;
+            if (!_writeLoopActive)
+            {
+                _writeLoopActive = true;
+                _writeLoopDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                startLoop = true;
+            }
+
+            waitTcs = _writeLoopDone;
         }
 
-        if (shouldStart)
+        if (startLoop)
         {
-            _ = PersistSingleFlightSafeAsync();
+            _ = DrainWritesLoopAsync(waitTcs!);
+        }
+
+        return waitTcs!.Task;
+    }
+
+    private void OnDebounceTimerElapsed()
+    {
+        bool shouldFlush;
+        lock (_syncGate)
+        {
+            _debounceArmed = false;
+            shouldFlush = !_disposed && !_isSliderDragging && _dirtyFields != DirtyFields.None;
+        }
+
+        if (shouldFlush)
+        {
+            _ = StartOrJoinFlush();
         }
     }
 
-    private async Task PersistSingleFlightSafeAsync()
+    private async Task DrainWritesLoopAsync(TaskCompletionSource loopDone)
     {
+        SettingsSnapshot? reconcileSnapshot = null;
+        long reconcileGen = 0;
         try
         {
-            (CaptionMode mode, string fontFamily, double fontSize, double plateOpacity, bool outline, OverlayPreset preset) payload;
-            lock (_syncGate)
+            while (true)
             {
-                if (_disposed)
+                WriteBatch batch;
+                lock (_syncGate)
                 {
-                    _writeInFlight = false;
-                    return;
+                    if (_dirtyFields == DirtyFields.None)
+                    {
+                        _writeLoopActive = false;
+                        _writeLoopDone = null;
+                        _flushRequestedWhileInFlight = false;
+                        (reconcileSnapshot, reconcileGen) = TakeDeferredReconcileLocked();
+                        break;
+                    }
+
+                    if (!_disposed && (_isSliderDragging || (_debounceArmed && !_flushRequestedWhileInFlight)))
+                    {
+                        _writeLoopActive = false;
+                        _writeLoopDone = null;
+                        break;
+                    }
+
+                    batch = new WriteBatch(
+                        _dirtyFields,
+                        _desiredMode,
+                        _desiredFontFamily,
+                        _desiredFontSize,
+                        _desiredPlateOpacity,
+                        _desiredOutline,
+                        _desiredPreset,
+                        _desiredMaxLines);
+                    _dirtyFields = DirtyFields.None;
+                    _flushRequestedWhileInFlight = false;
                 }
 
-                _hasPendingWrite = false;
-                payload = (_desiredMode, _desiredFontFamily, _desiredFontSize, _desiredPlateOpacity, _desiredOutline, _desiredPreset);
-            }
+                try
+                {
+                    await ApplyBatchAsync(batch).ConfigureAwait(false);
+                }
+                catch (ObjectDisposedException)
+                {
+                    lock (_syncGate)
+                    {
+                        _writeLoopActive = false;
+                        _writeLoopDone = null;
+                        _dirtyFields = DirtyFields.None;
+                        _flushRequestedWhileInFlight = false;
+                        _deferredExternalSnapshot = null;
+                    }
 
-            await ApplyDesiredPayloadAsync(payload).ConfigureAwait(false);
-        }
-        catch (ObjectDisposedException)
-        {
-            // Host is shutting down.
+                    break;
+                }
+
+                lock (_syncGate)
+                {
+                    _appliedSettingsVersion = Math.Max(_appliedSettingsVersion, _controller.SettingsVersion);
+
+                    if (_disposed)
+                    {
+                        if (_dirtyFields == DirtyFields.None)
+                        {
+                            _writeLoopActive = false;
+                            _writeLoopDone = null;
+                            break;
+                        }
+
+                        _flushRequestedWhileInFlight = true;
+                        continue;
+                    }
+
+                    if (_dirtyFields != DirtyFields.None)
+                    {
+                        if (_isSliderDragging || (_debounceArmed && !_flushRequestedWhileInFlight))
+                        {
+                            _writeLoopActive = false;
+                            _writeLoopDone = null;
+                            break;
+                        }
+
+                        continue;
+                    }
+
+                    _writeLoopActive = false;
+                    _writeLoopDone = null;
+                    (reconcileSnapshot, reconcileGen) = TakeDeferredReconcileLocked();
+                    break;
+                }
+            }
         }
         finally
         {
-            CompleteWriteAndCheckPending();
+            if (reconcileSnapshot is not null)
+            {
+                DispatchReconcile(reconcileSnapshot, reconcileGen);
+            }
+
+            loopDone.TrySetResult();
         }
     }
 
-    private Task ApplyDesiredPayloadAsync(
-        (CaptionMode Mode, string FontFamily, double FontSize, double PlateOpacity, bool Outline, OverlayPreset Preset) payload) =>
+    private Task ApplyBatchAsync(WriteBatch batch) =>
         _controller.UpdateSettingsAsync(s =>
         {
-            s.Captions.Mode = payload.Mode;
-            s.Captions.FontFamily = payload.FontFamily;
-            s.Captions.FontSize = payload.FontSize;
-            s.Captions.PlateOpacity = payload.PlateOpacity;
-            s.Captions.Outline = payload.Outline;
-            s.Overlay.Preset = payload.Preset;
+            if (batch.Fields.HasFlag(DirtyFields.Mode))
+            {
+                s.Captions.Mode = batch.Mode;
+            }
+
+            if (batch.Fields.HasFlag(DirtyFields.FontFamily))
+            {
+                s.Captions.FontFamily = batch.FontFamily;
+            }
+
+            if (batch.Fields.HasFlag(DirtyFields.FontSize))
+            {
+                s.Captions.FontSize = batch.FontSize;
+            }
+
+            if (batch.Fields.HasFlag(DirtyFields.PlateOpacity))
+            {
+                s.Captions.PlateOpacity = batch.PlateOpacity;
+            }
+
+            if (batch.Fields.HasFlag(DirtyFields.Outline))
+            {
+                s.Captions.Outline = batch.Outline;
+            }
+
+            if (batch.Fields.HasFlag(DirtyFields.Preset))
+            {
+                s.Overlay.Preset = batch.Preset;
+            }
+
+            if (batch.Fields.HasFlag(DirtyFields.MaxLines))
+            {
+                s.Captions.MaxLines = batch.MaxLines;
+            }
         });
 
-    private void CompleteWriteAndCheckPending()
+    private (SettingsSnapshot? Snapshot, long ExpectedGen) TakeDeferredReconcileLocked()
     {
-        lock (_syncGate)
+        if (_disposed || _deferredExternalSnapshot is not { } pending)
         {
-            _writeInFlight = false;
-            _lastWriteCompletedTimestamp = _timeProvider.GetTimestamp();
-            _hasLastWriteTimestamp = true;
-            _appliedSettingsVersion = Math.Max(_appliedSettingsVersion, _controller.SettingsVersion);
-
-            if (!_disposed && _hasPendingWrite && !_isSliderDragging)
-            {
-                _coalescePending = true;
-                _coalesceTimer.Change(CoalesceWindow, Timeout.InfiniteTimeSpan);
-            }
+            return (null, 0);
         }
+
+        _deferredExternalSnapshot = null;
+        _appliedSettingsVersion = Math.Max(_appliedSettingsVersion, pending.Version);
+        return (pending, _localEditGeneration);
+    }
+
+    private void DispatchReconcile(SettingsSnapshot pending, long expectedGen)
+    {
+        _dispatcher.InvokeAsync(() =>
+        {
+            lock (_syncGate)
+            {
+                if (_disposed
+                    || pending.Version < _appliedSettingsVersion
+                    || _localEditGeneration != expectedGen
+                    || IsLocalEditBusyLocked())
+                {
+                    return;
+                }
+            }
+
+            ApplySettingsSnapshot(pending.Settings);
+        });
     }
 
     private void OnLocalizerCultureChanged(object? sender, CultureChangedEventArgs e) =>
@@ -819,12 +1019,18 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
                 return;
             }
 
-            _appliedSettingsVersion = snapshot.Version;
-            if (_hasPendingWrite || _writeInFlight || _isSliderDragging || _coalescePending)
+            if (IsLocalEditBusyLocked())
             {
+                // Keep the newest external snapshot so we reconcile cleanly once local writes settle.
+                if (_deferredExternalSnapshot is null || snapshot.Version > _deferredExternalSnapshot.Version)
+                {
+                    _deferredExternalSnapshot = snapshot;
+                }
+
                 return;
             }
 
+            _appliedSettingsVersion = snapshot.Version;
             expectedGen = _localEditGeneration;
         }
 
@@ -835,10 +1041,7 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
                 if (_disposed
                     || snapshot.Version < _appliedSettingsVersion
                     || _localEditGeneration != expectedGen
-                    || _hasPendingWrite
-                    || _writeInFlight
-                    || _isSliderDragging
-                    || _coalescePending)
+                    || IsLocalEditBusyLocked())
                 {
                     return;
                 }
@@ -871,6 +1074,7 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
                 _desiredPlateOpacity = PlateOpacity;
                 _desiredOutline = Outline;
                 _desiredPreset = PositionPreset;
+                _desiredMaxLines = Math.Clamp(settings.Captions.MaxLines, SettingsLimits.MinMaxLines, SettingsLimits.MaxMaxLines);
             }
 
             UpdateModeSelection(Mode);

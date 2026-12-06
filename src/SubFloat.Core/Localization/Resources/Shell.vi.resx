@@ -153,8 +153,20 @@
   <data name="Overview_LoadingDetail" xml:space="preserve">
     <value>Đang nạp mô hình nhận dạng vào bộ nhớ…</value>
   </data>
-  <data name="Overview_FixUnavailableHint" xml:space="preserve">
-    <value>Hãy xử lý trong Windows hoặc kiểm tra lại cài đặt khi trang cấu hình khả dụng.</value>
+  <data name="Overview_FixUnavailable_Audio" xml:space="preserve">
+    <value>Hãy kiểm tra thiết bị phát âm thanh hoặc quyền micrô trong phần Âm thanh và Quyền riêng tư của Windows.</value>
+  </data>
+  <data name="Overview_FixUnavailable_Translation" xml:space="preserve">
+    <value>Trang cài đặt dịch chưa có trong bản dựng này; phụ đề vẫn tiếp tục hoạt động với ngôn ngữ gốc.</value>
+  </data>
+  <data name="Overview_FixUnavailable_Models" xml:space="preserve">
+    <value>Trang cài đặt và tải mô hình chưa có trong bản dựng này.</value>
+  </data>
+  <data name="Overview_FixUnavailable_History" xml:space="preserve">
+    <value>Trang cài đặt lịch sử chưa có trong bản dựng này; phụ đề vẫn tiếp tục hoạt động bình thường.</value>
+  </data>
+  <data name="Overview_FixUnavailable_Default" xml:space="preserve">
+    <value>Trang cài đặt này chưa có trong bản dựng này.</value>
   </data>
   <data name="Mode_Dual" xml:space="preserve">
     <value>Song ngữ (gốc + dịch)</value>

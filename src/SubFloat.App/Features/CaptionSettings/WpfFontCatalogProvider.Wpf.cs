@@ -13,6 +13,7 @@ namespace SubFloat.App.Features.CaptionSettings;
 public sealed class WpfFontCatalogProvider : IFontCatalogProvider
 {
     private static readonly Lazy<bool> BundledFontVerified = new(VerifyBundledFontCoverage);
+    // Process-lifetime cache: fonts newly installed while SubFloat is running appear after restart.
     private static readonly Lazy<IReadOnlyList<CaptionFontEntry>> CachedFonts = new(BuildFontList);
     private static readonly ConcurrentDictionary<string, bool> CoverageCache = new(StringComparer.OrdinalIgnoreCase);
 
