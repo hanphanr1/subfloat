@@ -38,7 +38,8 @@ public sealed class WhisperTranscriberFactory(ModelStore store, ModelCatalog cat
 
         GpuProbeRecord? probe = reconciled.Selection.UpdatedProbeRecord ?? selection.UpdatedProbeRecord;
         WhisperTranscriber owned = transcriber;
-        return new LoadedTranscriber(owned, () => owned.DisposeAsync(), probe);
+        ComputeSelection used = reconciled.Selection;
+        return new LoadedTranscriber(owned, () => owned.DisposeAsync(), probe, $"{used.EffectiveBackend} ({used.Reason})");
     }
 
     private static async Task<WhisperTranscriber> LoadOrThrowAsync(WhisperTranscriberOptions options, CancellationToken cancellationToken)

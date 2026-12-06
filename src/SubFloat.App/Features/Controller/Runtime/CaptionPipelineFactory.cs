@@ -56,6 +56,8 @@ public sealed class CaptionPipelineFactory(TimeProvider time, string historyDire
 
         public Task WhenProviderCallsDrained() => pipeline.WhenProviderCallsDrained();
 
+        public CaptionPipelineMetrics? GetMetrics() => pipeline.GetMetrics();
+
         public ValueTask DisposeAsync() => pipeline.DisposeAsync();
     }
 }

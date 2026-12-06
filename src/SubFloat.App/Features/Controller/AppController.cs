@@ -30,8 +30,9 @@ namespace SubFloat.App.Features.Controller;
 /// <para>
 /// Resources (SPEC §4.9): nothing is loaded until captions start; stopping releases the speech model, the translator,
 /// the audio source and the pipeline. A provider call that ignores cancellation delays only the release of its model,
-/// on a background task, never a command. Pausing keeps the model (resume is instant). The controller owns no timer and
-/// no loop: idle cost is zero. Bounds: one session, one download batch (at most one speech model plus two packs), and
+/// on a background task, never a command. Pausing keeps the model (resume is instant). The controller owns no loop and,
+/// while captions are off or paused, no timer: idle cost is zero (the session health log arms one 30 s timer only while
+/// captions run, see <see cref="CaptionSessionLog"/>). Bounds: one session, one download batch (at most one speech model plus two packs), and
 /// a fixed set of issue codes; states carry ids and numbers only, never transcript text, paths or exception messages.
 /// </para>
 /// </remarks>
@@ -50,6 +51,7 @@ public sealed class AppController : IAsyncDisposable
     private readonly IAudioSourceFactory sources;
     private readonly ICaptionPipelineFactory pipelines;
     private readonly ILogger logger;
+    private readonly TimeProvider time;
 
     // Command queue: commands run one after another in arrival order. A stop or dispose bumps `stopEpoch` when it is
     // queued; a command queued before that bump finds its operation cancelled and skips any load or download.
@@ -89,7 +91,8 @@ public sealed class AppController : IAsyncDisposable
         ITranslatorFactory translators,
         IAudioSourceFactory sources,
         ICaptionPipelineFactory pipelines,
-        ILogger<AppController>? logger = null)
+        ILogger<AppController>? logger = null,
+        TimeProvider? time = null)
     {
         settingsStore = settings ?? throw new ArgumentNullException(nameof(settings));
         this.models = models ?? throw new ArgumentNullException(nameof(models));
@@ -99,6 +102,7 @@ public sealed class AppController : IAsyncDisposable
         this.sources = sources ?? throw new ArgumentNullException(nameof(sources));
         this.pipelines = pipelines ?? throw new ArgumentNullException(nameof(pipelines));
         this.logger = logger ?? NullLogger<AppController>.Instance;
+        this.time = time ?? TimeProvider.System;
     }
 
     /// <summary>Raised with every new snapshot. See the class remarks for threading.</summary>
@@ -529,9 +533,12 @@ public sealed class AppController : IAsyncDisposable
         Publish(s => s with { Status = AppStatus.Loading, Issue = null, TranslationIssue = null });
         CancellationToken token = operationToken;
         LoadedTranscriber asr;
+        long loadStarted = time.GetTimestamp();
         try
         {
             asr = await transcribers.LoadAsync(asrId, Clone(settings).Compute, token).ConfigureAwait(false);
+            logger.LogInformation("Speech model loaded: {ModelId} on {Backend} in {ElapsedMs} ms.",
+                asrId, asr.Backend, ElapsedMs(loadStarted));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -607,6 +614,7 @@ public sealed class AppController : IAsyncDisposable
             if (missing is not null)
             {
                 s.TranslationIssue = AppIssue.For(AppIssueCode.TranslationModelMissing, missing);
+                logger.LogWarning("Translation pack {ModelId} is not installed; showing source captions.", missing);
                 kind = null;
             }
         }
@@ -615,7 +623,14 @@ public sealed class AppController : IAsyncDisposable
         {
             try
             {
+                long translatorStarted = time.GetTimestamp();
                 LoadedTranslator loaded = await translators.LoadAsync(translatorKind, Clone(settings), options.SourceLanguage, token).ConfigureAwait(false);
+                logger.LogInformation("Translator loaded: {TranslatorKind} {ModelId} ({SourceLanguage} to {TargetLanguage}) in {ElapsedMs} ms.",
+                    translatorKind,
+                    translatorKind == TranslatorKind.Local ? settings.Translation.ModelId : "endpoint",
+                    options.SourceLanguage ?? LanguageSettings.AutoDetect,
+                    options.TargetLanguage,
+                    ElapsedMs(translatorStarted));
                 if (translatorKind == TranslatorKind.Local)
                 {
                     s.Local = loaded;
@@ -671,15 +686,29 @@ public sealed class AppController : IAsyncDisposable
         s.Source = source;
         pipeline.StateChanged += pipelineState => OnPipelineState(s, current, pipelineState);
         Publish(st => st with { TranslationIssue = s.TranslationIssue });
+        s.Log?.Dispose();
+        s.Log = new CaptionSessionLog(logger, time, pipeline.GetMetrics, options.Translator?.ToString() ?? "none");
+        logger.LogInformation(
+            "Captions starting: source {SourceKind}, mode {Mode}, {SourceLanguage} to {TargetLanguage}, translator {Translator}, {CellsPerLine} cells per line.",
+            settings.Audio.Source,
+            options.Mode,
+            options.SourceLanguage ?? LanguageSettings.AutoDetect,
+            options.TargetLanguage,
+            options.Translator?.ToString() ?? "none",
+            options.CellsPerLine);
         RaisePresenterChanged(pipeline.Presenter);
         await pipeline.StartAsync(source, title: null).ConfigureAwait(false);
+        s.Log.Resume();
     }
 
     private ObservedAudioSource OpenSource()
     {
         try
         {
-            return new ObservedAudioSource(sources.Create(Clone(settings).Audio));
+            AudioSourceKind kind = settings.Audio.Source;
+            return new ObservedAudioSource(sources.Create(Clone(settings).Audio), format =>
+                logger.LogInformation("Capture started: {SourceKind}, {SampleRate} Hz, {Channels} channel(s).",
+                    kind, format.SampleRate, format.Channels));
         }
         catch (Exception ex)
         {
@@ -704,6 +733,8 @@ public sealed class AppController : IAsyncDisposable
 
         await pipeline.PauseAsync().ConfigureAwait(false);
         s.Paused = true;
+        s.Log?.Pause();
+        logger.LogInformation("Captions paused.");
         Publish(st => st with { Status = AppStatus.Paused, Issue = null });
     }
 
@@ -730,6 +761,8 @@ public sealed class AppController : IAsyncDisposable
         if (s.Pipeline is { } pipeline)
         {
             await pipeline.ResumeAsync().ConfigureAwait(false);
+            s.Log?.Resume();
+            logger.LogInformation("Captions resumed.");
         }
     }
 
@@ -779,9 +812,14 @@ public sealed class AppController : IAsyncDisposable
 
         string sourceBefore = SourceKey(settings);
         HistorySettings historyBefore = settings.History;
+        CaptionMode modeBefore = settings.Captions.Mode;
         settings = next;
         Save();
         Publish(s => s with { Mode = next.Captions.Mode, OverlayLocked = next.Overlay.Locked });
+        if (modeBefore != next.Captions.Mode)
+        {
+            logger.LogInformation("Caption mode changed to {Mode}.", next.Captions.Mode);
+        }
 
         if (session is not { } s)
         {
@@ -1147,6 +1185,11 @@ public sealed class AppController : IAsyncDisposable
             _ => (AppStatus.Error, AppIssue.For(MapPipelineError(s, pipelineState.Error))),
         };
 
+        if (status == AppStatus.Slow)
+        {
+            s.Log?.ReportSlow();
+        }
+
         if (issue is { Code: not AppIssueCode.SlowDecoding and not AppIssueCode.SourceEnded } error)
         {
             logger.LogInformation("Captions report {Code}.", error.Code);
@@ -1194,6 +1237,7 @@ public sealed class AppController : IAsyncDisposable
 
         session = null;
         Task drained = await TearDownPipelineAsync(s).ConfigureAwait(false);
+        logger.LogInformation("Captions stopped; speech model and translator released.");
         await ReleaseAfterAsync(drained, s.Local, s.Remote, s.Asr).ConfigureAwait(false);
     }
 
@@ -1220,6 +1264,8 @@ public sealed class AppController : IAsyncDisposable
         }
 
         RaisePresenterChanged(null);
+        s.Log?.Dispose();
+        s.Log = null;
         Task drained = Task.CompletedTask;
         try
         {
@@ -1422,6 +1468,8 @@ public sealed class AppController : IAsyncDisposable
         }
     }
 
+    private long ElapsedMs(long started) => (long)time.GetElapsedTime(started).TotalMilliseconds;
+
     private ModelReadiness Readiness(string modelId)
     {
         try
@@ -1499,6 +1547,9 @@ public sealed class AppController : IAsyncDisposable
         public bool PendingReload { get; set; }
 
         public bool PendingRebuild { get; set; }
+
+        /// <summary>The running pipeline's health log; replaced with the pipeline, disposed when it is torn down.</summary>
+        public CaptionSessionLog? Log { get; set; }
     }
 
     /// <summary>The cancellable operation of the work holding the gate. <see cref="Users"/> is guarded by <c>queueGate</c>.</summary>

@@ -1,9 +1,12 @@
 using System.IO;
 using System.Runtime.CompilerServices;
+using Microsoft.Extensions.Logging;
 using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.Controller.Runtime;
 using SubFloat.App.Features.Overlay.Captions;
+using SubFloat.App.Infrastructure.Logging;
 using SubFloat.App.Tests.Controller;
+using SubFloat.App.Tests.Infrastructure;
 using SubFloat.Core.Audio;
 using SubFloat.Core.Captions.Presentation;
 using SubFloat.Core.Localization;
@@ -98,7 +101,56 @@ public sealed class TranslationModeOverlayIntegrationTests : IDisposable
         await session.WaitForAsync(vm => vm.Mode == CaptionMode.Dual && TranslationText(vm) == Vietnamese && SourceText(vm) == English);
     }
 
-    private async Task<Session> StartAsync(CaptionMode mode)
+    /// <summary>
+    /// LC-P0-1 (Bug #5): a whole session through the app's log provider at its default level writes the lifecycle at
+    /// Information and never the spoken English or its Vietnamese translation (<c>LogTranscripts</c> is off).
+    /// </summary>
+    [Fact]
+    public async Task A_session_logs_its_lifecycle_at_information_and_never_the_transcript()
+    {
+        var sink = new ListLogSink();
+        using var provider = new RedactingLoggerProvider(
+            sink, new LogPrivacy(), new LogRedactor(), RedactingLoggerProvider.AppMinimumLevel, TimeProvider.System);
+        using var factory = new LoggerFactory([provider]);
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await using (Session session = await StartAsync(CaptionMode.Translation, factory.CreateLogger<AppController>()))
+        {
+            await session.WaitForAsync(vm => TranslationText(vm) == Vietnamese);
+            await session.Controller.SetModeAsync(CaptionMode.Dual).WaitAsync(ControllerRig.Bound, token);
+            await session.WaitForAsync(vm => vm.Mode == CaptionMode.Dual && SourceText(vm) == English);
+            await session.Controller.PauseAsync().WaitAsync(ControllerRig.Bound, token);
+            await session.Controller.ResumeAsync().WaitAsync(ControllerRig.Bound, token);
+            await session.Controller.StopAsync().WaitAsync(ControllerRig.Bound, token);
+        }
+
+        IReadOnlyList<string> lines = sink.Lines;
+        string[] lifecycle =
+        [
+            "Speech model loaded: whisper-small-q5_1",
+            "Translator loaded: Local ",
+            "Captions starting: source System, mode Translation, en to vi, translator Local",
+            "Capture started: System, 16000 Hz, 1 channel(s).",
+            "Caption mode changed to Dual.",
+            "Captions health (",
+            "Captions paused.",
+            "Captions resumed.",
+            "Captions stopped; speech model and translator released.",
+        ];
+        foreach (string expected in lifecycle)
+        {
+            string[] matching = [.. lines.Where(l => l.Contains(expected, StringComparison.Ordinal))];
+            Assert.True(matching.Length > 0, $"logged: {expected}");
+            Assert.All(matching, line => Assert.Contains(" INF SubFloat.App.Features.Controller.AppController: ", line, StringComparison.Ordinal));
+        }
+
+        foreach (string spoken in new[] { English, Vietnamese, "Getting started", "khởi đầu", "đơn giản" })
+        {
+            Assert.DoesNotContain(lines, line => line.Contains(spoken, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    private async Task<Session> StartAsync(CaptionMode mode, ILogger<AppController>? logger = null)
     {
         var settings = new AppSettings();
         settings.Captions.Mode = mode;
@@ -110,7 +162,8 @@ public sealed class TranslationModeOverlayIntegrationTests : IDisposable
         var controller = new AppController(
             rig.Settings, rig.Models, rig.Catalog,
             new OneLineTranscriberFactory(), new OneLineTranslatorFactory(translated), new SpeechOnceSourceFactory(),
-            new CaptionPipelineFactory(new FrozenClock(), Path.Combine(root, "history")));
+            new CaptionPipelineFactory(new FrozenClock(), Path.Combine(root, "history")),
+            logger);
         var session = new Session(rig, controller, translated);
         await controller.StartAsync().WaitAsync(ControllerRig.Bound, TestContext.Current.CancellationToken);
         return session;

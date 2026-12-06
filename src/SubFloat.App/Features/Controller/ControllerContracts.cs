@@ -49,12 +49,16 @@ public interface IModelInventory
 }
 
 /// <summary>A loaded model the controller owns until it releases it (subtitles off, model switch, shutdown).</summary>
-public sealed class LoadedTranscriber(ITranscriber transcriber, Func<ValueTask> release, GpuProbeRecord? updatedProbe = null)
+public sealed class LoadedTranscriber(
+    ITranscriber transcriber, Func<ValueTask> release, GpuProbeRecord? updatedProbe = null, string? backend = null)
     : IAsyncDisposable
 {
     private int released;
 
     public ITranscriber Transcriber { get; } = transcriber ?? throw new ArgumentNullException(nameof(transcriber));
+
+    /// <summary>The compute backend the model runs on and why, for the log (for example <c>Cpu (ProbeFailed)</c>).</summary>
+    public string Backend { get; } = string.IsNullOrWhiteSpace(backend) ? "unknown" : backend;
 
     /// <summary>A new GPU probe result to persist in the compute settings, when the load ran or reconciled one.</summary>
     public GpuProbeRecord? UpdatedProbe { get; } = updatedProbe;
@@ -130,6 +134,9 @@ public interface ICaptionPipeline : IAsyncDisposable
 
     /// <summary>Completes once every provider call has returned; await before releasing a model.</summary>
     Task WhenProviderCallsDrained();
+
+    /// <summary>Cumulative counters for the health log; <see langword="null"/> when the pipeline keeps none (test doubles).</summary>
+    CaptionPipelineMetrics? GetMetrics() => null;
 }
 
 /// <summary>Builds a pipeline around loaded engines.</summary>

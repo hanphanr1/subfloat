@@ -1,0 +1,224 @@
+using Microsoft.Extensions.Logging;
+using SubFloat.Core.Captions.Engine;
+using SubFloat.Core.Metrics;
+using SubFloat.Core.Pipeline;
+
+namespace SubFloat.App.Features.Controller;
+
+/// <summary>
+/// The running captions session in <c>subfloat.log</c>: every <see cref="Interval"/> while captions run, one Information
+/// summary (decodes and real-time factor, audio frames, drops, translation count, latency and failures) and, when
+/// anything was dropped, one Warning; a slow-decoding Warning at most once per <see cref="Interval"/>.
+/// </summary>
+/// <remarks>
+/// Numbers only, never transcript text, device names or paths. One <see cref="ITimer"/> from the injected
+/// <see cref="TimeProvider"/>, created on <see cref="Resume"/> and disposed on <see cref="Pause"/> and
+/// <see cref="Dispose"/>: no timer exists while captions are off or paused, so idle cost is zero. A tick with no
+/// decode, translation or drop since the last one (silence) writes nothing. Ticks never throw.
+/// </remarks>
+internal sealed class CaptionSessionLog : IDisposable
+{
+    public static readonly TimeSpan Interval = TimeSpan.FromSeconds(30);
+
+    private readonly ILogger logger;
+    private readonly TimeProvider time;
+    private readonly Func<CaptionPipelineMetrics?> metrics;
+    private readonly string translator;
+    private readonly Lock gate = new();
+    private ITimer? timer;
+    private bool disposed;
+    private Counters last;
+    private long lastTick;
+    private long lastSlowWarning;
+    private bool slowWarned;
+
+    public CaptionSessionLog(ILogger logger, TimeProvider time, Func<CaptionPipelineMetrics?> metrics, string translator)
+    {
+        this.logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        this.time = time ?? throw new ArgumentNullException(nameof(time));
+        this.metrics = metrics ?? throw new ArgumentNullException(nameof(metrics));
+        this.translator = translator ?? "none";
+    }
+
+    /// <summary>Whether the periodic timer exists (captions running).</summary>
+    internal bool IsTimerArmed
+    {
+        get
+        {
+            lock (gate)
+            {
+                return timer is not null;
+            }
+        }
+    }
+
+    /// <summary>Captions run: arm the periodic summary.</summary>
+    public void Resume()
+    {
+        lock (gate)
+        {
+            if (disposed || timer is not null)
+            {
+                return;
+            }
+
+            lastTick = time.GetTimestamp();
+            timer = time.CreateTimer(static state => ((CaptionSessionLog)state!).Tick(), this, Interval, Interval);
+        }
+    }
+
+    /// <summary>Captions paused: write what the current interval saw, then drop the timer.</summary>
+    public void Pause()
+    {
+        ITimer? stopped;
+        lock (gate)
+        {
+            stopped = timer;
+            timer = null;
+        }
+
+        stopped?.Dispose();
+        if (stopped is not null)
+        {
+            Tick();
+        }
+    }
+
+    public void Dispose()
+    {
+        Pause();
+        lock (gate)
+        {
+            disposed = true;
+        }
+    }
+
+    /// <summary>The pipeline reported Slow: warn, at most once per <see cref="Interval"/>.</summary>
+    public void ReportSlow()
+    {
+        long now = time.GetTimestamp();
+        lock (gate)
+        {
+            if (slowWarned && time.GetElapsedTime(lastSlowWarning, now) < Interval)
+            {
+                return;
+            }
+
+            slowWarned = true;
+            lastSlowWarning = now;
+        }
+
+        double rtf = SafeMetrics()?.Decodes.LastRealTimeFactor ?? 0;
+        logger.LogWarning("Speech decoding is slower than real time (last RTF {LastRtf:0.00}); captions lag behind the audio.", rtf);
+    }
+
+    /// <summary>Writes the summary of the interval that just ended. Also called by the timer.</summary>
+    internal void Tick()
+    {
+        try
+        {
+            if (SafeMetrics() is not { } current)
+            {
+                return;
+            }
+
+            Counters now = Counters.From(current);
+            Counters delta;
+            double seconds;
+            lock (gate)
+            {
+                delta = now - last;
+                last = now;
+                long tick = time.GetTimestamp();
+                seconds = Math.Round(time.GetElapsedTime(lastTick, tick).TotalSeconds);
+                lastTick = tick;
+            }
+
+            if (delta.IsQuiet)
+            {
+                return;
+            }
+
+            LatencyStageSnapshot translation = current.Latency.FinalToTranslation;
+            logger.LogInformation(
+                "Captions health ({Seconds} s): {Decodes} decodes, RTF avg {AverageRtf:0.00} last {LastRtf:0.00}; " +
+                "{AudioFrames} audio frames; translations {Translations} via {Translator}, final-to-translation p50 {TranslationP50Ms} ms " +
+                "last {TranslationLastMs} ms, failures {TranslationFailures}.",
+                seconds,
+                delta.Decodes.Decodes,
+                delta.Decodes.AverageRealTimeFactor,
+                current.Decodes.LastRealTimeFactor,
+                delta.ProcessedFrames,
+                delta.Translations,
+                translator,
+                Milliseconds(translation.P50),
+                Milliseconds(translation.Last),
+                delta.TranslationFailures);
+
+            if (delta.DroppedFrames > 0 || delta.DroppedFinals > 0 || delta.DroppedNotices > 0)
+            {
+                logger.LogWarning(
+                    "Backpressure ({Seconds} s): dropped {DroppedFrames} audio frames, {DroppedFinals} finals, {DroppedNotices} caption updates.",
+                    seconds,
+                    delta.DroppedFrames,
+                    delta.DroppedFinals,
+                    delta.DroppedNotices);
+            }
+        }
+        catch (Exception)
+        {
+            // Diagnostics never break captions.
+        }
+    }
+
+    private CaptionPipelineMetrics? SafeMetrics()
+    {
+        try
+        {
+            return metrics();
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static long Milliseconds(TimeSpan? value) => value is { } span ? (long)span.TotalMilliseconds : -1;
+
+    private readonly record struct Counters(
+        CaptionDecodeStats Decodes,
+        long ProcessedFrames,
+        long DroppedFrames,
+        long DroppedFinals,
+        long DroppedNotices,
+        long Translations,
+        long TranslationFailures)
+    {
+        public bool IsQuiet => Decodes.Decodes == 0 && Translations == 0 && TranslationFailures == 0
+            && DroppedFrames == 0 && DroppedFinals == 0 && DroppedNotices == 0;
+
+        public static Counters From(CaptionPipelineMetrics metrics) => new(
+            metrics.Decodes,
+            metrics.ProcessedAudioFrames,
+            metrics.DroppedAudioFrames,
+            metrics.DroppedFinalSegments,
+            metrics.DroppedNotices,
+            metrics.Latency.FinalToTranslation.TotalSampleCount,
+            metrics.TranslationFailures);
+
+        public static Counters operator -(Counters now, Counters before) => new(
+            new CaptionDecodeStats(
+                now.Decodes.Decodes - before.Decodes.Decodes,
+                now.Decodes.DecodeTime - before.Decodes.DecodeTime,
+                now.Decodes.Audio - before.Decodes.Audio,
+                now.Decodes.LastDecodeTime,
+                now.Decodes.LastAudio),
+            now.ProcessedFrames - before.ProcessedFrames,
+            now.DroppedFrames - before.DroppedFrames,
+            now.DroppedFinals - before.DroppedFinals,
+            now.DroppedNotices - before.DroppedNotices,
+            // Latency statistics restart with each pipeline run (pause/resume, source swap): never report a negative count.
+            now.Translations >= before.Translations ? now.Translations - before.Translations : now.Translations,
+            now.TranslationFailures - before.TranslationFailures);
+    }
+}

@@ -44,7 +44,8 @@ internal sealed class ControllerModule : IFeatureModule
             sp.GetRequiredService<ITranslatorFactory>(),
             sp.GetRequiredService<IAudioSourceFactory>(),
             sp.GetRequiredService<ICaptionPipelineFactory>(),
-            sp.GetService<ILogger<AppController>>()));
+            sp.GetService<ILogger<AppController>>(),
+            sp.GetRequiredService<TimeProvider>()));
         services.AddSingleton(sp => new LocalizedAppState(
             sp.GetRequiredService<Core.Localization.Localizer>(), sp.GetRequiredService<AppController>()));
     }
