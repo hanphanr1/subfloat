@@ -12,6 +12,7 @@ using FlaUI.UIA3;
 using SubFloat.App.Features.Demo;
 using SubFloat.App.Features.Overlay.Captions;
 using SubFloat.App.Features.Overlay.Windowing;
+using SubFloat.App.Features.Shell;
 using SubFloat.App.Infrastructure.Logging;
 using SubFloat.App.Infrastructure.Motion;
 using SubFloat.App.Tests.Infrastructure;
@@ -354,6 +355,24 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
         Assert.Equal(0, layoutUpdates);
         Assert.Equal(0, geometryDelta);
         Assert.Equal(0, compositionListeners);
+    }
+
+    [Fact]
+    public async Task Wpf_app_shutdown_hook_dispose_from_thread_pool_detaches_cleanly_without_throwing()
+    {
+        WpfAppShutdownHook hook = wpf.Invoke(() => new WpfAppShutdownHook());
+        Assert.True(hook.IsAttached);
+
+        // Reproduce AppHost.StopCoreAsync running service disposal on a thread-pool thread.
+        await Task.Run(() => hook.Dispose(), TestContext.Current.CancellationToken)
+            .WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.False(hook.IsAttached);
+        wpf.Pump();
+
+        // Second Dispose from another thread-pool thread must stay an idempotent no-op.
+        await Task.Run(() => hook.Dispose(), TestContext.Current.CancellationToken)
+            .WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
     }
 
     private static string? FindMatchingKeyword(string captionText, IReadOnlyList<string> keywords)

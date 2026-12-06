@@ -64,4 +64,15 @@ public sealed class ShellModuleWindowsTests : IDisposable
 
         Assert.True(await host.StopAsync(Bound));
     }
+
+    [Fact]
+    public async Task Wpf_app_shutdown_hook_dispose_is_safe_from_thread_pool_and_idempotent()
+    {
+        var hook = new WpfAppShutdownHook();
+        await Task.Run(() => hook.Dispose(), TestContext.Current.CancellationToken)
+            .WaitAsync(Bound, TestContext.Current.CancellationToken);
+        await Task.Run(() => hook.Dispose(), TestContext.Current.CancellationToken)
+            .WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.False(hook.IsAttached);
+    }
 }

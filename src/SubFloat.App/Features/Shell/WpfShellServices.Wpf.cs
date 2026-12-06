@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using SubFloat.App.Design;
 using SubFloat.Core.Settings;
@@ -44,7 +45,6 @@ public sealed class WpfUiDispatcher : IUiDispatcher
 public sealed class WpfAppShutdownHook : IAppShutdownHook, IDisposable
 {
     private Application? _attachedApp;
-    private bool _disposed;
 
     public WpfAppShutdownHook()
     {
@@ -58,23 +58,59 @@ public sealed class WpfAppShutdownHook : IAppShutdownHook, IDisposable
 
     public event EventHandler? Exiting;
 
+    internal bool IsAttached => Volatile.Read(ref _attachedApp) is not null;
+
     public void Dispose()
     {
-        if (_disposed)
+        Application? app = Interlocked.Exchange(ref _attachedApp, null);
+        if (app is null)
         {
             return;
         }
 
-        _disposed = true;
-        if (_attachedApp is not null)
-        {
-            _attachedApp.Exit -= OnApplicationExit;
-            _attachedApp = null;
-        }
+        DetachFrom(app);
     }
 
-    private void OnApplicationExit(object? sender, ExitEventArgs e) =>
+    private void OnApplicationExit(object? sender, ExitEventArgs e)
+    {
+        Application? app = Interlocked.Exchange(ref _attachedApp, null);
+        if (app is null)
+        {
+            return;
+        }
+
+        app.Exit -= OnApplicationExit;
         Exiting?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void DetachFrom(Application app)
+    {
+        Dispatcher dispatcher = app.Dispatcher;
+        if (dispatcher.CheckAccess())
+        {
+            app.Exit -= OnApplicationExit;
+            return;
+        }
+
+        if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+
+        try
+        {
+            // Non-blocking detach so thread-pool AppHost.StopCoreAsync never deadlocks a UI thread waiting on Stop().
+            _ = dispatcher.BeginInvoke(() => app.Exit -= OnApplicationExit);
+        }
+        catch (OperationCanceledException)
+        {
+            // Dispatcher shut down while queuing detach.
+        }
+        catch (InvalidOperationException)
+        {
+            // Application or dispatcher is no longer accessible during teardown.
+        }
+    }
 }
 
 /// <summary>
