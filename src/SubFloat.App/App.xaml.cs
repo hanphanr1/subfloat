@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Extensions.Logging;
@@ -52,6 +53,10 @@ public partial class App : Application, IAppShell
             // Hosted services start on the UI thread, so a feature may create its UI objects here.
             await _host!.StartAsync(_startCancel.Token);
             _log.LogInformation("SubFloat {Version} started ({Launch}).", _host.Context.Version, _host.Context);
+            string managedHeapMb = string.Create(
+                CultureInfo.InvariantCulture,
+                $"{GC.GetTotalMemory(forceFullCollection: false) / (1024.0 * 1024.0):F2}");
+            _log.LogInformation("Startup memory: managedHeap={ManagedHeapMb} MB.", managedHeapMb);
         }
         catch (OperationCanceledException) when (_startCancel.IsCancellationRequested)
         {

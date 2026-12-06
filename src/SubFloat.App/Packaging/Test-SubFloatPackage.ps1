@@ -335,6 +335,155 @@ function Invoke-App([string]$exe, [string[]]$arguments, [string]$logDir, [string
     }
 }
 
+function Invoke-ReleaseIdleRamSmoke([string]$exe, [string]$root, [string]$ver) {
+    $idleDataDir = Join-Path $root 'idle-smoke-data'
+    $idleModelsDir = Join-Path $idleDataDir 'models'
+    $modelId = 'whisper-tiny'
+    $fileName = 'ggml-tiny.bin'
+    [long]$expectedBytes = 77691713
+
+    $catalogPath = Join-Path $PSScriptRoot '../../SubFloat.Core/Catalog/catalog.json'
+    if (Test-Path -LiteralPath $catalogPath -PathType Leaf) {
+        $catalog = Get-Content -LiteralPath $catalogPath -Raw | ConvertFrom-Json
+        $entry = @($catalog.entries | Where-Object { $_.id -eq $modelId }) | Select-Object -First 1
+        if ($entry) {
+            $fileName = [string]$entry.fileName
+            $expectedBytes = [long]$entry.bytes
+        }
+    }
+
+    # Provision a size-matched placeholder file so AppController.Initialize() sees an installed model
+    # (file-length check only; subtitles stay OFF and zero model bytes are read) and enters true tray-only
+    # AppStatus.Off without opening the first-run SetupWindow.
+    $modelDir = Join-Path $idleModelsDir $modelId
+    New-Item -ItemType Directory -Path $modelDir -Force | Out-Null
+    $modelPath = Join-Path $modelDir $fileName
+    $fs = [System.IO.File]::Open($modelPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    $fs.Dispose()
+    try {
+        & fsutil.exe sparse setflag $modelPath 2>$null | Out-Null
+        $global:LASTEXITCODE = 0
+    }
+    catch {
+        $global:LASTEXITCODE = 0
+    }
+    $fs = [System.IO.File]::Open($modelPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    try {
+        $fs.SetLength($expectedBytes)
+    }
+    finally {
+        $fs.Dispose()
+    }
+
+    $settingsPath = Join-Path $idleDataDir 'settings.json'
+    [System.IO.File]::WriteAllText($settingsPath, ('{"schemaVersion":1,"asr":{"modelId":"' + $modelId + '"}}'), [System.Text.UTF8Encoding]::new($false))
+
+    $logFile = Join-Path (Join-Path $idleDataDir 'logs') 'subfloat.log'
+    $psi = [System.Diagnostics.ProcessStartInfo]::new($exe)
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.ArgumentList.Add('--data-dir')
+    $psi.ArgumentList.Add($idleDataDir)
+    $psi.Environment['SUBFLOAT_MODEL_DIR'] = $idleModelsDir
+
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    if (-not $proc) {
+        throw 'smoke: failed to start Release SubFloat.exe for idle RAM measurement.'
+    }
+
+    try {
+        $deadline = [System.Diagnostics.Stopwatch]::StartNew()
+        $started = $false
+        while ($deadline.Elapsed.TotalSeconds -lt 30 -and -not $proc.HasExited) {
+            if (Test-Path -LiteralPath $logFile -PathType Leaf) {
+                try {
+                    $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+                    $stream = [System.IO.FileStream]::new($logFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+                    try {
+                        $reader = [System.IO.StreamReader]::new($stream)
+                        $text = $reader.ReadToEnd()
+                        if ($text.Contains(' started (')) {
+                            $started = $true
+                            break
+                        }
+                    }
+                    finally {
+                        $stream.Dispose()
+                    }
+                }
+                catch [System.IO.IOException] {
+                    $null = $_
+                }
+            }
+            Start-Sleep -Milliseconds 100
+        }
+
+        if (-not $started) {
+            throw "smoke: Release SubFloat.exe did not report startup within 30 s (hasExited=$($proc.HasExited))."
+        }
+
+        # Settle 3 s in tray-only idle (subtitles OFF, no window open, no model loaded).
+        Start-Sleep -Seconds 3
+        $proc.Refresh()
+        if ($proc.HasExited) {
+            throw "smoke: Release SubFloat.exe exited unexpectedly during 3 s idle settle (exit $($proc.ExitCode))."
+        }
+
+        $wsMb = [Math]::Round($proc.WorkingSet64 / 1MB, 2)
+        $privMb = [Math]::Round($proc.PrivateMemorySize64 / 1MB, 2)
+        $pagedMb = [Math]::Round($proc.PagedMemorySize64 / 1MB, 2)
+
+        $modules = @($proc.Modules)
+        $wpfUi = @($modules | Where-Object { $_.ModuleName -like 'Wpf.Ui*' } | ForEach-Object { $_.ModuleName })
+        $nativeHeavy = @($modules | Where-Object {
+                $n = $_.ModuleName
+                $n -like '*whisper*' -or $n -like '*ggml*' -or $n -like '*subfloat_ct2*' -or
+                $n -like '*ctranslate2*' -or $n -like '*llama*' -or $n -like 'NAudio*'
+            } | ForEach-Object { $_.ModuleName })
+
+        Write-Output ("smoke: Release idle RAM (3 s settle, tray-only, subtitles OFF): WorkingSet={0:F2} MB, Private={1:F2} MB, Paged={2:F2} MB, Modules={3}, WpfUiLoaded={4}, NativeAsrCt2Audio={5}" -f $wsMb, $privMb, $pagedMb, $modules.Count, ($wpfUi.Count -gt 0), $nativeHeavy.Count)
+
+        if ($env:GITHUB_STEP_SUMMARY) {
+            @(
+                "### SubFloat $ver Release idle RAM (tray-only, subtitles OFF, 3 s settle)",
+                '',
+                '| Metric | Measured |',
+                '|---|---:|',
+                ('| WorkingSet | {0:F2} MB |' -f $wsMb),
+                ('| PrivateMemory | {0:F2} MB |' -f $privMb),
+                ('| PagedMemory | {0:F2} MB |' -f $pagedMb),
+                ('| Loaded Modules | {0} |' -f $modules.Count),
+                ('| Wpf.Ui Loaded | {0} |' -f ($wpfUi.Count -gt 0)),
+                ('| ASR/CT2/LLama/NAudio Loaded | {0} |' -f $nativeHeavy.Count),
+                ''
+            ) | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+        }
+
+        if ($wpfUi.Count -gt 0) {
+            throw ("smoke: Release idle process unexpectedly loaded Wpf.Ui modules: " + ($wpfUi -join ', '))
+        }
+        if ($nativeHeavy.Count -gt 0) {
+            throw ("smoke: Release idle process unexpectedly loaded ASR/CT2/LLama/NAudio modules: " + ($nativeHeavy -join ', '))
+        }
+    }
+    finally {
+        if ($proc) {
+            try {
+                if (-not $proc.HasExited) {
+                    $proc.Kill($true)
+                    $null = $proc.WaitForExit(5000)
+                }
+            }
+            catch {
+                $null = $_
+            }
+            finally {
+                $proc.Dispose()
+            }
+        }
+    }
+}
+
 function Invoke-Smoke([string]$dir, [string]$ver) {
     if (-not $IsWindows) {
         throw 'smoke: runs only on Windows.'
@@ -376,6 +525,8 @@ function Invoke-Smoke([string]$dir, [string]$ver) {
         if ($failed) {
             throw 'smoke: failed'
         }
+
+        Invoke-ReleaseIdleRamSmoke $exe $root $ver
         Write-Output 'smoke: passed'
     }
     finally {

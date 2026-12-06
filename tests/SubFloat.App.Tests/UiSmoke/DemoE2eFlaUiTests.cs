@@ -218,6 +218,19 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
         string dataDir = _temp.Combine("idle-ram");
         string logFile = Path.Combine(dataDir, "logs", RollingFileLogSink.FileName);
 
+        // Configure an installed ASR model when available (in CI, whisper-tiny is cached in SUBFLOAT_MODEL_DIR) so
+        // AppController.Initialize() enters true tray-only AppStatus.Off (zero model bytes loaded, zero SetupWindow
+        // opened) rather than popping up the first-run SetupWindow during the idle-RAM measurement.
+        string? configuredAsrModelId = FindInstalledRealAsrModel(dataDir);
+        if (configuredAsrModelId is not null)
+        {
+            Directory.CreateDirectory(dataDir);
+            var settingsStore = new SettingsStore(Path.Combine(dataDir, "settings.json"));
+            var idleSettings = new AppSettings();
+            idleSettings.Asr.ModelId = configuredAsrModelId;
+            settingsStore.Save(idleSettings);
+        }
+
         var psi = new ProcessStartInfo(appExe)
         {
             UseShellExecute = false,
@@ -254,6 +267,13 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
             double workingSetMb = Math.Round(process.WorkingSet64 / (1024.0 * 1024.0), 2);
             double privateMb = Math.Round(process.PrivateMemorySize64 / (1024.0 * 1024.0), 2);
             double pagedMb = Math.Round(process.PagedMemorySize64 / (1024.0 * 1024.0), 2);
+            int visibleWindowCount = CountVisibleTopLevelWindows(process.Id);
+            IReadOnlyList<IdleModuleEntry> loadedModules = SnapshotProcessModules(process);
+            IdleModuleBreakdown moduleBreakdown = IdleModuleClassifier.Analyze(loadedModules);
+            string idleLogText = ReadShared(logFile);
+            double? startupManagedHeapMb = IdleModuleClassifier.TryParseStartupManagedHeapMb(idleLogText, out double heapMb)
+                ? heapMb
+                : null;
 
             var metrics = new
             {
@@ -265,20 +285,35 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
 #else
                 buildConfiguration = "Release",
 #endif
+                configuredAsrModelId,
+                visibleWindowCount,
                 settleSeconds = 3,
                 observationSeconds = Math.Round(cpuWall.Elapsed.TotalSeconds, 2),
                 idleWorkingSetMb = workingSetMb,
                 idlePrivateMemoryMb = privateMb,
                 idlePagedMemoryMb = pagedMb,
+                startupManagedHeapMb,
                 idleCpuPercent,
                 ciHardCeilingMb = CiIdleWorkingSetCeilingMb,
                 ciIdleCpuCeilingPercent = CiIdleCpuCeilingPercent,
                 productTargetRangeMb = "30-60",
+                wpfUiLoaded = moduleBreakdown.WpfUiLoaded,
+                wpfUiModules = moduleBreakdown.WpfUiModules,
+                nativeAsrCt2AudioModules = moduleBreakdown.NativeAsrCt2AudioModules,
+                loadedModuleCount = moduleBreakdown.TotalModules,
+                loadedModuleImageMb = moduleBreakdown.TotalImageMb,
+                moduleBreakdown = moduleBreakdown.Categories,
             };
 
             File.WriteAllText(UiSmokePaths.RamMetricsFile, JsonSerializer.Serialize(metrics, JsonOptions));
             TestContext.Current.TestOutputHelper?.WriteLine(
-                $"AC22 Idle RAM & CPU (5 s window): workingSet={workingSetMb:F2} MB, private={privateMb:F2} MB, idleCpu={idleCpuPercent:F2}% (ceilings <= {CiIdleWorkingSetCeilingMb:F0} MB, <= {CiIdleCpuCeilingPercent:F1}% CPU)");
+                $"AC22 Idle RAM & CPU (5 s window, model={configuredAsrModelId ?? "<none>"}, visibleWindows={visibleWindowCount}): workingSet={workingSetMb:F2} MB, private={privateMb:F2} MB, paged={pagedMb:F2} MB, startupManagedHeap={startupManagedHeapMb?.ToString("F2", CultureInfo.InvariantCulture) ?? "n/a"} MB, idleCpu={idleCpuPercent:F2}%, modules={moduleBreakdown.TotalModules} ({moduleBreakdown.TotalImageMb:F2} MB images), wpfUiLoaded={moduleBreakdown.WpfUiLoaded}, nativeAsrCt2Audio={moduleBreakdown.NativeAsrCt2AudioModules.Count} (ceilings <= {CiIdleWorkingSetCeilingMb:F0} MB, <= {CiIdleCpuCeilingPercent:F1}% CPU)");
+
+            foreach ((string category, IdleModuleCategorySummary summary) in moduleBreakdown.Categories)
+            {
+                TestContext.Current.TestOutputHelper?.WriteLine(
+                    $"  Modules[{category}]: count={summary.Count}, image={summary.TotalImageMb:F2} MB, top=[{string.Join(", ", summary.TopModules)}]");
+            }
 
             Assert.True(
                 workingSetMb <= CiIdleWorkingSetCeilingMb,
@@ -286,6 +321,15 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
             Assert.True(
                 idleCpuPercent <= CiIdleCpuCeilingPercent,
                 $"Idle CPU {idleCpuPercent:F2}% over {cpuWall.Elapsed.TotalSeconds:F1} s exceeded idle budget (<= {CiIdleCpuCeilingPercent:F1}% single-core ceiling).");
+            Assert.Empty(moduleBreakdown.NativeAsrCt2AudioModules);
+
+            if (configuredAsrModelId is not null)
+            {
+                Assert.Equal(0, visibleWindowCount);
+                Assert.False(
+                    moduleBreakdown.WpfUiLoaded,
+                    $"Wpf.Ui assemblies must not load during tray-only idle (loaded: {string.Join(", ", moduleBreakdown.WpfUiModules)}).");
+            }
         }
         finally
         {
@@ -432,21 +476,81 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
         return 0;
     }
 
-    private static bool HasInstalledRealAsrModel(string dataDir)
+    private static bool HasInstalledRealAsrModel(string dataDir) =>
+        FindInstalledRealAsrModel(dataDir) is not null;
+
+    private static string? FindInstalledRealAsrModel(string dataDir)
     {
         ModelCatalog catalog = ModelCatalog.LoadDefault();
         AppPaths paths = AppPaths.Resolve(AppContext.BaseDirectory, dataDir);
         ModelStore store = ModelStore.FromPaths(paths);
+        string? firstInstalled = null;
         foreach (ModelCatalogEntry entry in catalog.GetByRole(ModelRole.Asr))
         {
             if (store.GetInstallInfo(entry).IsInstalled)
             {
-                return true;
+                if (entry.IsDefault)
+                {
+                    return entry.Id;
+                }
+
+                firstInstalled ??= entry.Id;
             }
         }
 
-        return false;
+        return firstInstalled;
     }
+
+    private static IReadOnlyList<IdleModuleEntry> SnapshotProcessModules(Process process)
+    {
+        List<IdleModuleEntry> entries = [];
+        try
+        {
+            process.Refresh();
+            foreach (ProcessModule module in process.Modules)
+            {
+                entries.Add(new IdleModuleEntry(module.ModuleName ?? string.Empty, module.ModuleMemorySize));
+            }
+        }
+        catch (Exception)
+        {
+            // Process may be terminating or module list changed mid-snapshot.
+        }
+
+        return entries;
+    }
+
+    private static int CountVisibleTopLevelWindows(int processId)
+    {
+        int visible = 0;
+        EnumWindows(
+            (hwnd, _) =>
+            {
+                GetWindowThreadProcessId(hwnd, out uint pid);
+                if (pid == (uint)processId && IsWindowVisible(hwnd))
+                {
+                    visible++;
+                }
+
+                return true;
+            },
+            0);
+        return visible;
+    }
+
+    private delegate bool EnumWindowsProc(nint hwnd, nint lParam);
+
+    [DllImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, nint lParam);
+
+    [DllImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern uint GetWindowThreadProcessId(nint hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern bool IsWindowVisible(nint hWnd);
 
     private static void TryKillProcessTree(Process process)
     {
