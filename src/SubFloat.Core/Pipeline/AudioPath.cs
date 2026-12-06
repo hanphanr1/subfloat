@@ -93,7 +93,7 @@ internal sealed class AudioPath
     private float[] scratch = [];
     private float[]? pending;
     private int pendingCount;
-    private bool endSegment;
+    private bool lengthLimitReached;
     private long dropped;
     private long processed;
 
@@ -110,8 +110,9 @@ internal sealed class AudioPath
             },
             OnDropped);
 
-        // The segmenter only signals its length limit; the caption engine needs the segment to end there.
-        segmenter.MaxLengthReached += _ => endSegment = true;
+        // Ending the segment at the length limit would cut wherever the limit falls, often inside a word. The caption
+        // engine commits long speech at word gaps itself, so the segment stays open and only its buffer is recycled.
+        segmenter.MaxLengthReached += _ => lengthLimitReached = true;
     }
 
     public long Dropped => Interlocked.Read(ref dropped);
@@ -193,10 +194,10 @@ internal sealed class AudioPath
         }
 
         Interlocked.Increment(ref processed);
-        if (endSegment)
+        if (lengthLimitReached)
         {
-            endSegment = false;
-            segmenter.Flush();
+            lengthLimitReached = false;
+            segmenter.ContinuePastLengthLimit();
         }
 
         return true;

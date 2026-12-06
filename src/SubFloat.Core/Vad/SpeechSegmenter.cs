@@ -62,7 +62,7 @@ public sealed class SpeechSegmenter
     /// Raised for each audio chunk in an active segment.
     /// <see cref="SpeechChunkEvent.Samples"/> is backed by an internal reusable buffer and remains valid
     /// only for the lifetime of the current segment (until <see cref="SpeechEnded"/>, <see cref="Flush"/>,
-    /// or <see cref="Reset"/>); callers retaining samples across segments must copy them.
+    /// <see cref="Reset"/> or <see cref="ContinuePastLengthLimit"/>); callers retaining samples must copy them.
     /// </summary>
     public event Action<SpeechChunkEvent>? SpeechChunk;
 
@@ -184,6 +184,25 @@ public sealed class SpeechSegmenter
         onsetFrames = 0;
         silenceFrames = 0;
         maxLengthSignaled = false;
+    }
+
+    /// <summary>
+    /// Keeps the current speech segment open past its length limit: the limit restarts from now and the segment buffer
+    /// is reused, so its memory stays bounded by one limit's worth of audio. The segment keeps its id and start, and its
+    /// chunks stay contiguous. Chunk memory emitted before this call becomes invalid, so use it only when every
+    /// <see cref="SpeechChunk"/> handler copies what it keeps (the caption engine does, and commits long speech at its
+    /// own word gaps). Does nothing outside speech.
+    /// </summary>
+    public void ContinuePastLengthLimit()
+    {
+        if (state != State.InSpeech)
+        {
+            return;
+        }
+
+        speechSamplesSinceOnset = 0;
+        maxLengthSignaled = false;
+        segmentBufferCount = 0;
     }
 
     private void StartSegment()

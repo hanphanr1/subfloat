@@ -34,6 +34,9 @@ internal sealed class EngineTimeProvider : TimeProvider
     public async Task AssertTimerAsync(long milliseconds) =>
         Assert.Equal(TimeSpan.FromMilliseconds(milliseconds), await ReadAsync(armedTimers.Reader));
 
+    /// <summary>Waits for the next timer to be armed, then advances the clock until it fires.</summary>
+    public async Task AdvanceToNextTimerAsync() => clock.Advance(await ReadAsync(armedTimers.Reader));
+
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
         if (Interlocked.Exchange(ref timerFailure, null) is { } failure)

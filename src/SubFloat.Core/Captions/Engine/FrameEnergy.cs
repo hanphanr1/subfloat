@@ -9,6 +9,10 @@ namespace SubFloat.Core.Captions.Engine;
 internal sealed class FrameEnergy(int frameSize)
 {
     private const int LookbackSamples = 2 * AudioFormat.CaptionSampleRate;
+
+    /// <summary>Frames in the sliding window that locates a pause (100 ms at 20 ms frames).</summary>
+    private const int PauseFrames = 5;
+
     private readonly double[] frames = new double[(LookbackSamples + frameSize - 1) / frameSize];
     private double totalPower;
     private double framePower;
@@ -54,23 +58,40 @@ internal sealed class FrameEnergy(int frameSize)
         }
     }
 
-    public int FindCut(int priorSnapshotSamples)
+    /// <summary>
+    /// Returns the frame boundary in the middle of the quietest 100 ms window that ends at or before
+    /// <paramref name="endSamples"/>, within the retained two seconds. A word gap is the quietest stretch
+    /// of continuous speech, so the cut lands between words rather than inside one. Equally quiet windows
+    /// prefer the one closest to <paramref name="endSamples"/>. Without a complete window in range, the
+    /// result is <paramref name="endSamples"/>. Allocation-free.
+    /// </summary>
+    public int FindPause(int endSamples)
     {
         int first = Math.Max(0, completedFrames - frames.Length);
-        int last = Math.Min(completedFrames, priorSnapshotSamples / frameSize);
-        int cut = priorSnapshotSamples;
-        double minimum = double.PositiveInfinity;
-        // Search backwards so equally quiet frames prefer the end closest to agreement.
-        for (int frame = last - 1; frame >= first; frame--)
+        int last = Math.Min(completedFrames, endSamples / frameSize);
+        if (last - first < PauseFrames)
         {
-            double power = frames[frame % frames.Length];
-            if (power < minimum)
+            return endSamples;
+        }
+
+        double window = 0;
+        for (int frame = last - PauseFrames; frame < last; frame++)
+        {
+            window += frames[frame % frames.Length];
+        }
+
+        double quietest = window;
+        int quietestEnd = last;
+        for (int end = last - 1; end - PauseFrames >= first; end--)
+        {
+            window += frames[(end - PauseFrames) % frames.Length] - frames[end % frames.Length];
+            if (window < quietest * 0.999_999)
             {
-                minimum = power;
-                cut = (frame + 1) * frameSize;
+                quietest = window;
+                quietestEnd = end;
             }
         }
 
-        return cut;
+        return (quietestEnd - (PauseFrames / 2)) * frameSize;
     }
 }

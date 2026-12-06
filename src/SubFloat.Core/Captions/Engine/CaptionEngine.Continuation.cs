@@ -9,9 +9,19 @@ namespace SubFloat.Core.Captions.Engine;
 
 public sealed partial class CaptionEngine
 {
-    private const int SoftCommitSamples = 12 * AudioFormat.CaptionSampleRate;
-    private const int BacklogSamples = 6 * AudioFormat.CaptionSampleRate;
+    /// <summary>Window length at which continuous speech is committed at a word gap.</summary>
+    private const int SoftCommitSamples = 8 * AudioFormat.CaptionSampleRate;
+
+    /// <summary>How close to the commit length a window must be to commit one step early instead of decoding again.</summary>
+    private const int CommitLookaheadSamples = 3 * AudioFormat.CaptionSampleRate;
+
+    /// <summary>Window length at which input commits even while a slow partial decode is still running.</summary>
+    private const int MaxWindowSamples = 20 * AudioFormat.CaptionSampleRate;
+
     private const int MaxHypothesisCharacters = 4_096;
+    private const int RecentDecodes = 4;
+    private const double SlowRealTimeFactor = 0.8;
+    private const double RecoveredRealTimeFactor = 0.7;
     private static readonly TimeSpan SlowThreshold = TimeSpan.FromSeconds(5);
 
     private CaptionEngineState ReadyState => slow ? CaptionEngineState.Slow : CaptionEngineState.Listening;
@@ -144,126 +154,148 @@ public sealed partial class CaptionEngine
 
         return false;
     }
-
-    private void ObserveDecodeLocked(long startedAt, TimeSpan elapsed, int sampleCount)
+    private void ObserveDecodeLocked(TimeSpan elapsed, int sampleCount)
     {
-        var audioDuration = SampleDuration(sampleCount);
-        if (elapsed <= audioDuration)
+        var audio = SampleDuration(sampleCount);
+        if (elapsed > audio && elapsed >= SlowThreshold)
         {
-            firstSlowDecode = null;
-            if (slow)
-            {
-                slow = false;
-                ChangeStateLocked(new(CaptionEngineState.Listening));
-            }
+            // One decode this long already leaves the captions seconds behind.
+            MarkSlowLocked();
+        }
 
+        if (!warmedUp)
+        {
+            // The first decode of a run pays one-off costs (caches, thread start-up) and is not representative.
+            warmedUp = true;
             return;
         }
 
-        ObserveSlowDecodeLocked(startedAt, elapsed);
+        recentDecodeTicks[recentNext] = Math.Max(0, elapsed.Ticks);
+        recentAudioTicks[recentNext] = audio.Ticks;
+        recentNext = (recentNext + 1) % RecentDecodes;
+        recentCount = Math.Min(recentCount + 1, RecentDecodes);
+        if (recentCount < RecentDecodes)
+        {
+            return;
+        }
+
+        long decodeTotal = 0;
+        long audioTotal = 0;
+        for (int index = 0; index < RecentDecodes; index++)
+        {
+            decodeTotal += recentDecodeTicks[index];
+            audioTotal += recentAudioTicks[index];
+        }
+
+        double factor = audioTotal > 0 ? (double)decodeTotal / audioTotal : double.MaxValue;
+        Interlocked.Exchange(ref recentRealTimeFactor, BitConverter.DoubleToInt64Bits(factor));
+        if (factor > SlowRealTimeFactor)
+        {
+            MarkSlowLocked();
+        }
+        else if (factor < RecoveredRealTimeFactor && slow)
+        {
+            slow = false;
+            ChangeStateLocked(new(CaptionEngineState.Listening));
+        }
     }
 
-    private void ObserveSlowDecodeLocked(long startedAt, TimeSpan elapsed)
+    private void MarkSlowLocked()
     {
-        firstSlowDecode ??= startedAt;
-        if (!slow && (elapsed >= SlowThreshold ||
-            timeProvider.GetElapsedTime(firstSlowDecode.Value, startedAt) >= SlowThreshold - elapsed))
+        if (!slow)
         {
             slow = true;
             ChangeStateLocked(new(CaptionEngineState.Slow));
         }
     }
 
-    private FinalizedEvent? SoftCommitLocked(
-        Segment segment, Decode decode, PartialUpdatedEvent? partial, (int Samples, int TextLength) wordCut)
+    private void ResetRecentLocked()
     {
-        string? text = partial?.Committed;
-        string? language = partial?.Language;
-        int cut = decode.SampleCount;
-        if (partial is null && segment.LastPartial is { } last)
-        {
-            text = PartialText(last);
-            language = last.Language;
-            cut = segment.LastPartialSamples;
-        }
-        else if (wordCut.Samples > 0)
-        {
-            cut = wordCut.Samples;
-            text = text![..wordCut.TextLength];
-        }
-        else if (!string.IsNullOrEmpty(text))
-        {
-            cut = decode.FallbackCut;
-        }
-        else
-        {
-            // With no agreement by the time limit, settle the decoded snapshot as a whole.
-            text = partial?.Tail;
-        }
+        recentCount = 0;
+        recentNext = 0;
+        warmedUp = false;
+        Interlocked.Exchange(ref recentRealTimeFactor, 0);
+    }
 
-        var end = segment.Start.StartTime + SampleDuration(cut);
-        FinalizedEvent? final = string.IsNullOrEmpty(text)
-            ? null
-            : new(segment.Start.SegmentId, text, segment.Start.StartTime, end, language);
-        ContinueLocked(segment, cut, text, pinsBuffer: false);
+    /// <summary>Commits the words that end at a decoder timestamp and continues in place after them.</summary>
+    private FinalizedEvent? CommitWordsLocked(
+        Segment segment, PartialUpdatedEvent partial, (int Samples, int TextLength) wordCut)
+    {
+        string text = partial.Committed[..wordCut.TextLength];
+        var end = segment.Start.StartTime + SampleDuration(wordCut.Samples);
+        var final = new FinalizedEvent(segment.Start.SegmentId, text, segment.Start.StartTime, end, partial.Language);
+        ContinueLocked(segment, wordCut.Samples, text);
         segment.Stabilizer.Reset();
         return final;
     }
 
-    private void JumpToLiveLocked(Segment segment)
+    /// <summary>
+    /// Ends the active window at the quietest 100 ms of its last two seconds and queues the audio before
+    /// the cut as a final, so it is decoded once in full. The rest continues as a new active window whose
+    /// prompt is the final's text once that is known. No audio is discarded.
+    /// </summary>
+    private void SplitLocked(Segment segment)
     {
-        bool decodingSegment = ReferenceEquals(inFlight?.Segment, segment);
-        if (decodingSegment)
-        {
-            inFlight!.Discard = DecodeDiscard.Backlog;
-            inFlight.Cancel();
-        }
-
-        if (segment.LastPartial is { } last)
-        {
-            string text = PartialText(last);
-            var end = segment.Start.StartTime + SampleDuration(segment.LastPartialSamples);
-            EnqueueFinalLocked(new Segment(segment.Start, null, segment.NoiseFloor, options)
-            {
-                End = new(segment.Start.SegmentId, segment.Start.StartSample,
-                    segment.Start.StartSample + segment.LastPartialSamples, segment.Start.StartTime, end, false),
-                ReadyFinal = new(segment.Start.SegmentId, text, segment.Start.StartTime, end, last.Language),
-            });
-        }
-
+        CancelPartialLocked();
         DisarmTimerLocked();
-        // Keep the newest first-partial window and leave any pinned snapshot untouched.
-        int cut = segment.SampleCount - FirstPartialSamples;
-        ContinueLocked(segment, cut, prompt: null, pinsBuffer: ReferenceEquals(inFlight?.Buffer, segment.Buffer));
-        if (decodingSegment)
+        int cut = energy.FindPause(segment.SampleCount);
+        if (cut <= 0)
         {
-            // The old decoder may still be updating its private stabilizer.
-            segment.Stabilizer = new HypothesisStabilizer();
+            cut = segment.SampleCount;
         }
-        else
+
+        int remaining = segment.SampleCount - cut;
+        float[] buffer = segment.Buffer!;
+        var next = new Segment(segment.Source, ArrayPool<float>.Shared.Rent(Math.Max(initialSegmentSamples, remaining)),
+            segment.NoiseFloor, options)
         {
-            segment.Stabilizer.Reset();
-        }
+            Start = new(nextContinuationId++, segment.Start.StartSample + cut, segment.Start.StartTime + SampleDuration(cut)),
+            SampleCount = remaining,
+            Predecessor = segment,
+        };
+        buffer.AsSpan(cut, remaining).CopyTo(next.Buffer);
+        energy.Reset();
+        energy.Append(next.Buffer.AsSpan(0, remaining));
+
+        segment.SampleCount = cut;
+        segment.Rms = Rms(buffer.AsSpan(0, cut));
+        segment.End = new(segment.Start.SegmentId, segment.Start.StartSample, segment.Start.StartSample + cut,
+            segment.Start.StartTime, segment.Start.StartTime + SampleDuration(cut), MaxLengthReached: true);
+        active = next;
+        EnqueueFinalLocked(segment);
     }
 
-    private void ContinueLocked(Segment segment, int cut, string? prompt, bool pinsBuffer)
+    /// <summary>Gives a decoded split final's text (or its own prompt when it had none) to the window after it.</summary>
+    private void HandOverPromptLocked(Segment final, string? text)
+    {
+        Segment? successor = pendingFinals.TryPeek(out var queued) && ReferenceEquals(queued.Predecessor, final) ? queued
+            : active is { } current && ReferenceEquals(current.Predecessor, final) ? current
+            : null;
+        if (successor is null)
+        {
+            return;
+        }
+
+        successor.Predecessor = null;
+        SetPromptLocked(successor, string.IsNullOrEmpty(text) ? final.PreviousFinal : text);
+    }
+
+    private void ContinueLocked(Segment segment, int cut, string? prompt)
     {
         float[] buffer = segment.Buffer!;
         int remaining = segment.SampleCount - cut;
-        if (pinsBuffer)
-        {
-            segment.Buffer = ArrayPool<float>.Shared.Rent(Math.Max(initialSegmentSamples, remaining));
-        }
-
-        buffer.AsSpan(cut, remaining).CopyTo(segment.Buffer);
+        buffer.AsSpan(cut, remaining).CopyTo(buffer);
         energy.Reset();
-        energy.Append(segment.Buffer.AsSpan(0, remaining));
+        energy.Append(buffer.AsSpan(0, remaining));
         segment.Start = new(nextContinuationId++, segment.Start.StartSample + cut,
             segment.Start.StartTime + SampleDuration(cut));
         segment.SampleCount = remaining;
         segment.DecodedSamples = 0;
-        segment.LastPartial = null;
-        segment.LastPartialSamples = 0;
+        SetPromptLocked(segment, prompt);
+    }
+
+    private void SetPromptLocked(Segment segment, string? prompt)
+    {
         if (prompt is { Length: > MaxHypothesisCharacters })
         {
             int start = prompt.Length - MaxHypothesisCharacters;
@@ -274,19 +306,18 @@ public sealed partial class CaptionEngine
         segment.Options = prompt is null || prompt == options.Prompt ? options : options with { Prompt = prompt };
     }
 
-    private static string PartialText(PartialUpdatedEvent partial)
+    private static float Rms(ReadOnlySpan<float> samples)
     {
-        if (partial.Committed.Length == 0)
+        double power = 0;
+        foreach (float sample in samples)
         {
-            return partial.Tail;
+            if (float.IsFinite(sample))
+            {
+                power += (double)sample * sample;
+            }
         }
 
-        if (partial.Tail.Length == 0)
-        {
-            return partial.Committed;
-        }
-
-        return partial.Committed + (TextUnits.IsCharacterLanguage(partial.Language) ? "" : " ") + partial.Tail;
+        return samples.IsEmpty ? 0 : (float)Math.Sqrt(power / samples.Length);
     }
 
     private static TimeSpan SampleDuration(int samples) =>

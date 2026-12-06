@@ -391,8 +391,8 @@ public sealed class CaptionEngineTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(48_000, 8)]
-    [InlineData(240_000, 4)]
+    [InlineData(24_000, 16)]
+    [InlineData(240_000, 2)]
     public async Task Stalled_decoder_retains_only_the_newest_finals_within_both_limits(
         int samplesPerSegment, int survivors)
     {

@@ -8,11 +8,14 @@ public sealed record CaptionEngineOptions
     /// <summary>Width in display cells of each of the two visible lines. Defaults to 42.</summary>
     public int VisibleCellsPerLine { get; init; } = 42;
 
-    /// <summary>Maximum queued finals, excluding the in-flight decode. Defaults to eight.</summary>
-    public int MaxQueuedFinalSegments { get; init; } = 8;
+    /// <summary>Maximum queued finals, excluding the in-flight decode. Defaults to sixteen.</summary>
+    public int MaxQueuedFinalSegments { get; init; } = 16;
 
-    /// <summary>Maximum written samples across queued finals. Defaults to 60 seconds at 16 kHz.</summary>
-    public int MaxQueuedFinalSamples { get; init; } = 60 * AudioFormat.CaptionSampleRate;
+    /// <summary>
+    /// Maximum written samples across queued finals (1.9 MiB at the default). Defaults to 30 seconds at 16 kHz,
+    /// which also bounds how far finals can lag behind live audio.
+    /// </summary>
+    public int MaxQueuedFinalSamples { get; init; } = 30 * AudioFormat.CaptionSampleRate;
 
     /// <summary>Enables a window-scaled decoder context hint. Disabled by default pending adapter measurement.</summary>
     public bool UseAudioContextHint { get; init; }
