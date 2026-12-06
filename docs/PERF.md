@@ -72,7 +72,7 @@ On Windows (extra arguments are forwarded only for `-Task Bench`; use `--help` r
 | Environment | CPU model | Cores | OS / Arch | Runtime | Notes |
 |---|---|---:|---|---|---|
 | Linux VPS (KVM) | Intel Xeon Processor (Skylake, IBRS) | 4 logical (2 physical) | Ubuntu 26.04.1 LTS (X64) | .NET 10.0.15 | CPU-only; calm-host runs measured at 1-min load 1.85–4.18, 3.2–4.0 GB RAM available |
-| GitHub Actions `windows-latest` | *Not yet measured* | - | - | - | To be populated from Windows CI runs |
+| GitHub Actions `windows-latest` | Hosted Azure VM (4 vCPU) | 4 logical | Microsoft Windows Server 2025 (`10.0.26100.0`, X64) | .NET 10 | Debug idle RAM/CPU & render-loop probe measured in run `47687617105` (see §5); Release `SubFloat.Bench` not yet measured |
 | Desktop Windows PC (CPU + Vulkan GPU) | *Not yet measured* | - | - | - | To be populated from manual hardware testing |
 
 ---
@@ -355,3 +355,18 @@ Command: `make bench BENCH_ARGS="--model whisper-tiny --auto-audio-ctx=false --f
 | `en_kitchen_recipe` | en | 10.00 | 1/1 | 2459 | 2494 | 4292 | - | 5 | 1.237 | 0.378 | 0 | 0 | 0 |
 | `en_pauses_segments` | en | 9.05 | 3/3 | 6043 | - | 3645 | - | 4 | 1.337 | 1.179 | 0 | 0 | 0 |
 ```
+
+---
+
+## 5. Automated CI Windows Idle RAM, CPU & Render-Loop Measurement (Debug Build)
+
+Measured automatically on GitHub Actions `windows-latest` (`CI Windows` run `47687617105`, commit `5b43f78360568e0a6ace240291cb87bd517898aa`, `ui` job, `2026-12-06T18:51:41Z`) against `SubFloat.exe` compiled in **Debug** configuration (`Microsoft Windows NT 10.0.26100.0`, 4 logical processors). Subtitles were switched off with no speech or translation model loaded; the process settled for 3 s and was observed over a 5 s window (`ram-metrics.json`):
+
+| Metric | Measured Value | CI Gate / Ceiling | Notes |
+|---|---:|---:|---|
+| Idle Working Set (`idleWorkingSetMb`) | **139.55 MB** | `<= 160 MB` | Debug build (untrimmed, unoptimized JIT); Release physical-hardware target is ~30–60 MB |
+| Idle Private Memory (`idlePrivateMemoryMb`) | **61.39 MB** | - | `idlePagedMemoryMb = 61.39 MB` |
+| Idle CPU (`idleCpuPercent`, 5 s window) | **0.00%** | `<= 2.0%` | Zero polling timers while idle |
+| Idle overlay render-loop probe (2.0 s) | `layoutUpdates = 0`, `geometryBuildDelta = 0`, `compositionRenderingSubscribers = 0` | `0` / `0` / `0` | Static bilingual caption snapshot over 2.0 s (`DemoE2eFlaUiTests`) |
+
+> **Scope note:** These CI Windows values verify idle CPU discipline, zero continuous WPF render loops, and bounded Debug-build working set on the hosted runner. Release-build idle/active RAM on a physical Windows desktop and Vulkan GPU decode latency have **not yet been measured** on physical hardware (tracked in [`docs/MANUAL-TEST.md`](MANUAL-TEST.md)).

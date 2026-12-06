@@ -1,76 +1,89 @@
 # Contributing to SubFloat
 
-Thanks for helping improve SubFloat. This guide covers building, testing and the rules every change must follow.
-By participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report security issues privately as
-described in [SECURITY.md](SECURITY.md), not in public issues.
+Thanks for helping improve SubFloat. This guide covers building, testing, synthetic fixtures, repository checks, and
+public-wording standards every change must follow. By participating, you agree to abide by the
+[Code of Conduct](CODE_OF_CONDUCT.md). Please report security issues privately via [SECURITY.md](SECURITY.md) rather
+than in public issues.
 
-## Build and test
+## Build, test, lint, and benchmark
 
-Install the .NET 10 SDK (the exact version is pinned in [`global.json`](global.json)).
+Install the .NET 10 SDK (exact version pinned in [`global.json`](global.json)).
 
 ### Windows
 
-`build.ps1` builds the full solution ([`SubFloat.slnx`](SubFloat.slnx)), including the WPF app:
+`build.ps1` builds and tests the full solution ([`SubFloat.slnx`](SubFloat.slnx)), including the WPF desktop app:
 
 ```powershell
-./build.ps1 -Task Build     # build everything
-./build.ps1 -Task Test      # run the test suite
-./build.ps1 -Task Bench     # run SubFloat.Bench (extra arguments are forwarded; use --help, not -h)
-./build.ps1 -Task Publish   # self-contained win-x64 folder (PowerShell 7)
-./build.ps1 -Task Pack      # Setup.exe, Portable.zip and SHA256SUMS.txt (PowerShell 7)
+./build.ps1 -Task Build     # compile all projects
+./build.ps1 -Task Test      # run unit and app test suites
+./build.ps1 -Task Bench     # run SubFloat.Bench (extra args forwarded; use --help, not -h)
+./build.ps1 -Task Publish   # self-contained win-x64 publish folder (PowerShell 7)
+./build.ps1 -Task Pack      # Setup.exe, Portable.zip, and SHA256SUMS.txt (PowerShell 7)
 ```
 
-`Publish` and `Pack` need the win-x64 `subfloat_ct2.dll` local translator library: build it with
-`native/subfloat-ct2/build.sh` (CMake and a C++ toolchain) or pass `-Ct2Native <path>` to a CI-built binary.
+`Publish` and `Pack` require the `win-x64` `subfloat_ct2.dll` native translator library. Build it from source with
+[`native/subfloat-ct2/build.sh`](native/subfloat-ct2/build.sh) (CMake + C++ toolchain) or pass `-Ct2Native <path>` to a
+CI-built binary.
 
 ### Linux
 
-The [`Makefile`](Makefile) targets the cross-platform projects in [`SubFloat.Linux.slnf`](SubFloat.Linux.slnf)
-(core, engines, their tests and the benchmark):
+The [`Makefile`](Makefile) targets the cross-platform projects in [`SubFloat.Linux.slnf`](SubFloat.Linux.slnf) (core,
+engines, tests, and benchmark CLI):
 
 ```bash
-make setup      # restore local tools and packages
-make build
-make test       # fast test suite (excludes device, GPU and large-model categories)
-make test-all   # everything that can run on Linux
-make lint       # formatting + repository checks
-make bench      # SubFloat.Bench; pass options with BENCH_ARGS="..."
+make setup      # restore local dotnet tools and NuGet packages
+make build      # compile cross-platform projects
+make build-win  # compile-check Windows projects via EnableWindowsTargeting
+make test       # fast test suite (excludes device, GPU, and large-model categories)
+make test-all   # all tests runnable on Linux
+make lint       # dotnet format verification + repository & notices checks
+make bench      # run SubFloat.Bench (pass extra flags via BENCH_ARGS="...")
 ```
 
-Benchmark usage and recorded results are documented in [docs/PERF.md](docs/PERF.md).
+Benchmark methodology and recorded results live in [docs/PERF.md](docs/PERF.md).
 
-## Code style and checks
+## Synthetic test fixtures policy
 
-- Formatting follows [`.editorconfig`](.editorconfig). Run `dotnet format SubFloat.slnx` to fix and
-  `dotnet format SubFloat.slnx --verify-no-changes` to check (`make lint` runs it).
-- `tools/check-repo.sh` rejects tracked files over 1 MB, model weight files, `.env` files, absolute home paths and
-  credential-like strings. It also runs `tools/check-notices.sh`.
-- `tools/check-notices.sh` verifies that [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists every resolved NuGet
-  package, every catalog model, the bundled font and the test dataset attributions.
+- **Synthetic or openly licensed audio only:** never commit copyrighted recordings, real-world third-party media,
+  personal voice recordings, or private transcripts.
+- **Provenance and attribution:** every committed speech fixture under `tests/fixtures/speech/` must use original test
+  sentences synthesized with pinned voices and document its voice model, revision hash, license, and required
+  attribution in [`tests/fixtures/speech/PROVENANCE.md`](tests/fixtures/speech/PROVENANCE.md) and
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **Procedural UI captures:** screenshots and animations must use procedural backdrops with no third-party brands,
+  logos, or copyrighted media.
 
-Run `make lint` (or both scripts directly) before opening a pull request; CI runs the same checks.
+## Repository checks and public-wording rules
 
-## Repository rules
+Run `make lint` before opening a pull request (CI enforces the same checks):
 
-- Never commit model weights (`.bin`, `.gguf`, `.onnx`, `.safetensors` and similar). Models are downloaded at runtime
-  from the pinned entries in `src/SubFloat.Core/Catalog/catalog.json`.
-- Never commit secrets, API keys, tokens, `.env` files or local machine paths.
-- Keep every tracked file at or below 1 MB.
-- Update `THIRD_PARTY_NOTICES.md` whenever you add, remove or upgrade a NuGet package or change a catalog entry.
-- Use only synthetic or openly licensed audio for test fixtures, and record its provenance and license
-  (see `tests/fixtures/speech/PROVENANCE.md`). Never commit private recordings or transcripts.
+- **Formatting:** code style follows [`.editorconfig`](.editorconfig). Run `dotnet format SubFloat.slnx` to format and
+  `dotnet format SubFloat.slnx --verify-no-changes` to verify.
+- **Repository check (`tools/check-repo.sh`):** rejects tracked files exceeding 1 MB, model weight extensions (`.bin`,
+  `.ggml`, `.gguf`, `.onnx`, `.safetensors`, `.pt`, `.pth`, `.ckpt`, `.tflite`, `.weights`), `.env*` files, absolute
+  home/user paths, and credential-like strings. It also invokes `tools/check-notices.sh`.
+- **Third-party notices check (`tools/check-notices.sh`):** verifies that [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+  covers every resolved NuGet package, every model entry in [`src/SubFloat.Core/Catalog/catalog.json`](src/SubFloat.Core/Catalog/catalog.json),
+  bundled fonts, and synthetic test voice dataset attributions.
+- **Permissive licensing:** SubFloat is MIT-licensed. New dependencies and catalog models must use permissive
+  MIT/Apache-2.0/BSD/OFL/CC-BY-class licenses — never non-commercial or territory-restricted licenses. Never commit
+  model weights; models are downloaded at runtime with pinned URLs and SHA-256 hashes.
+- **Public documentation and claims:** keep documentation, commit messages, and pull requests accurate and grounded in
+  verified measurements (`SubFloat.Bench`, CI runs, or completed manual test passes). Avoid unverified performance
+  claims, machine-specific paths, or unrelated third-party branding; refer to external compatible endpoints neutrally
+  as `"OpenAI-compatible"` and keep upstream attributions accurate in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Pull requests
 
-- Keep each pull request focused on one change, with tests added or updated for any behavior change.
-- Use [Conventional Commits](https://www.conventionalcommits.org/) for commit messages, for example
-  `fix(overlay): keep captions inside the work area` or `docs(readme): clarify portable mode`.
-- Fill in the pull request template, including the verification commands you ran.
+- Keep each pull request focused on a single change, with automated tests covering any new behavior or bug fix.
+- Write clear [Conventional Commits](https://www.conventionalcommits.org/) messages (for example
+  `fix(overlay): keep captions inside work area` or `docs(readme): update measured latency table`).
+- Complete the pull request template and include the exact verification commands you ran.
 
-Checklist:
+Pre-PR checklist:
 
 - [ ] `dotnet format SubFloat.slnx --verify-no-changes` passes
 - [ ] `tools/check-repo.sh` and `tools/check-notices.sh` pass
 - [ ] Tests pass (`./build.ps1 -Task Test` or `make test`)
-- [ ] No model weights, secrets or files over 1 MB are committed
-- [ ] `THIRD_PARTY_NOTICES.md` is updated if dependencies or catalog entries changed
+- [ ] No model weights, secrets, absolute home paths, or files over 1 MB are committed
+- [ ] [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) is updated if packages, models, fonts, or fixtures changed
