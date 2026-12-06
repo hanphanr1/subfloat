@@ -184,10 +184,14 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
             TestContext.Current.TestOutputHelper?.WriteLine($"Demo E2E exitCode={process.ExitCode}");
 
             Assert.Equal(0, process.ExitCode);
-            Assert.Contains("Shutdown finished: clean.", logText, StringComparison.Ordinal);
+            Assert.True(
+                logText.Contains("Shutdown finished: clean.", StringComparison.Ordinal),
+                $"Expected 'Shutdown finished: clean.' in subfloat.log.\nLog:\n{logText}");
             if (hasRealAsr)
             {
-                Assert.Contains("Demo mode starting with real ASR model", logText, StringComparison.Ordinal);
+                Assert.True(
+                    logText.Contains("Demo mode starting with real ASR model", StringComparison.Ordinal),
+                    $"Expected 'Demo mode starting with real ASR model' in subfloat.log.\nLog:\n{logText}");
             }
 
             string logsDir = Path.Combine(dataDir, "logs");

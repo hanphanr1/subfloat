@@ -326,6 +326,45 @@ public sealed class DemoFeatureTests : IDisposable
         Assert.True(await host.StopAsync(TimeSpan.FromSeconds(5)));
     }
 
+    [Fact]
+    public async Task Demo_auto_exit_stops_controller_before_requesting_app_exit()
+    {
+        string wavPath = WriteTinySpeechWav(_temp.Combine("auto-exit.wav"));
+        var options = new CommandLineOptions(
+            ShellCommand.Run,
+            _temp.Combine("data"),
+            Demo: true,
+            DemoSource: wavPath,
+            Unrecognized: [DemoOptions.AutoExitFlag, DemoOptions.ScriptedAsrFlag]);
+        var context = new AppLaunchContext(options, AppPaths.Resolve(_temp.Path, _temp.Combine("data")), "0.1.0-test");
+        var shell = new RecordingAppShell();
+
+        IReadOnlyList<IFeatureModule> modules = FeatureModuleDiscovery.Discover(typeof(AppHost).Assembly);
+        await using AppHost host = AppHost.Build(context, modules, services =>
+        {
+            services.AddHeadlessShellServices(context.Version);
+            services.AddSingleton<IAppShell>(shell);
+            services.AddSingleton<TimeProvider>(new FastAutoExitTimeProvider());
+            services.AddSingleton<IModelInventory>(sp => new DemoModelInventory(
+                new StubModelInventory(_ => ModelReadiness.Missing),
+                sp.GetRequiredService<ModelCatalog>(),
+                allowScriptedFallback: true));
+        });
+
+        AppController controller = host.Services.GetRequiredService<AppController>();
+        shell.OnExitRequested = () => controller.State.Status;
+
+        await host.StartAsync(TestContext.Current.CancellationToken);
+
+        (int exitCode, AppStatus? statusAtExit) = await shell.ExitRequested.Task.WaitAsync(
+            TimeSpan.FromSeconds(15),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(ShellExitCodes.Ok, exitCode);
+        Assert.Equal(AppStatus.Off, statusAtExit);
+        Assert.True(await host.StopAsync(TimeSpan.FromSeconds(5)));
+    }
+
     private static byte[] CreateSolidBgra(int width, int height, byte r, byte g, byte b)
     {
         byte[] pixels = new byte[width * height * 4];
@@ -414,5 +453,36 @@ public sealed class DemoFeatureTests : IDisposable
         }
 
         public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    private sealed class RecordingAppShell : IAppShell
+    {
+        public event EventHandler? ActivationRequested
+        {
+            add { }
+            remove { }
+        }
+
+        public Func<AppStatus>? OnExitRequested { get; set; }
+
+        public TaskCompletionSource<(int ExitCode, AppStatus? StatusAtExit)> ExitRequested { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void RequestExit(int exitCode = ShellExitCodes.Ok)
+        {
+            AppStatus? status = OnExitRequested?.Invoke();
+            ExitRequested.TrySetResult((exitCode, status));
+        }
+    }
+
+    private sealed class FastAutoExitTimeProvider : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            TimeSpan effectiveDue = period == Timeout.InfiniteTimeSpan && dueTime == TimeSpan.FromMilliseconds(1_500)
+                ? TimeSpan.FromMilliseconds(20)
+                : dueTime;
+            return System.CreateTimer(callback, state, effectiveDue, period);
+        }
     }
 }

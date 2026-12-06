@@ -31,6 +31,7 @@ public sealed class DemoHostedService : IHostedService, IDisposable
 
     private CancellationTokenRegistration _startedRegistration;
     private Task? _launchTask;
+    private Task? _exitTask;
     private ITimer? _exitTimer;
     private bool _started;
     private bool _stopped;
@@ -79,27 +80,35 @@ public sealed class DemoHostedService : IHostedService, IDisposable
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        Task? pending = BeginCleanup();
-        if (pending is not null)
-        {
-            try
-            {
-                await pending.WaitAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Demo startup task ended with an error during shutdown.");
-            }
-        }
+        (Task? launch, Task? exit) = BeginCleanup();
+        await AwaitPendingTaskAsync(launch, "Demo startup task", cancellationToken).ConfigureAwait(false);
+        await AwaitPendingTaskAsync(exit, "Demo auto-exit task", cancellationToken).ConfigureAwait(false);
     }
 
     public void Dispose()
     {
         _ = BeginCleanup();
         _stopCts.Dispose();
+    }
+
+    private async Task AwaitPendingTaskAsync(Task? pending, string taskLabel, CancellationToken cancellationToken)
+    {
+        if (pending is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await pending.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "{TaskLabel} ended with an error during shutdown.", taskLabel);
+        }
     }
 
     private void OnApplicationStarted()
@@ -197,6 +206,39 @@ public sealed class DemoHostedService : IHostedService, IDisposable
     {
         lock (_gate)
         {
+            if (_stopped || _exitTask is not null)
+            {
+                return;
+            }
+
+            _exitTask = Task.Run(() => StopControllerAndExitAsync(_stopCts.Token));
+        }
+    }
+
+    private async Task StopControllerAndExitAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            _logger.LogInformation("Demo clip finished; stopping caption controller before requesting clean exit.");
+            await _controller.StopAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Host shutdown took over externally.
+            return;
+        }
+        catch (ObjectDisposedException)
+        {
+            // Controller was already disposed during shutdown.
+            return;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Demo auto-exit failed to stop caption controller cleanly.");
+        }
+
+        lock (_gate)
+        {
             if (_stopped)
             {
                 return;
@@ -207,16 +249,17 @@ public sealed class DemoHostedService : IHostedService, IDisposable
         _appShell.RequestExit(ShellExitCodes.Ok);
     }
 
-    private Task? BeginCleanup()
+    private (Task? Launch, Task? Exit) BeginCleanup()
     {
         ITimer? timer;
         CancellationTokenRegistration reg;
-        Task? pending;
+        Task? launch;
+        Task? exit;
         lock (_gate)
         {
             if (_stopped)
             {
-                return _launchTask;
+                return (_launchTask, _exitTask);
             }
 
             _stopped = true;
@@ -224,7 +267,8 @@ public sealed class DemoHostedService : IHostedService, IDisposable
             _exitTimer = null;
             reg = _startedRegistration;
             _startedRegistration = default;
-            pending = _launchTask;
+            launch = _launchTask;
+            exit = _exitTask;
         }
 
         _controller.StateChanged -= OnControllerStateChanged;
@@ -238,6 +282,6 @@ public sealed class DemoHostedService : IHostedService, IDisposable
         {
         }
 
-        return pending;
+        return (launch, exit);
     }
 }
