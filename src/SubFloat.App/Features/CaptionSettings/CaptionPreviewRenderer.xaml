@@ -1,0 +1,24 @@
+<UserControl x:Class="SubFloat.App.Features.CaptionSettings.CaptionPreviewRenderer"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:captions="clr-namespace:SubFloat.App.Features.CaptionSettings"
+             SnapsToDevicePixels="True"
+             UseLayoutRounding="True">
+  <Grid HorizontalAlignment="Center" VerticalAlignment="Center">
+    <!-- Caption Plate Background (opacity controlled independently so text stays 100% opaque) -->
+    <Border x:Name="PlateBackground"
+            Background="{DynamicResource Brush.Overlay.Plate}"
+            CornerRadius="{StaticResource Radius.Card}"
+            SnapsToDevicePixels="True" />
+
+    <!-- Reserved Caption Line Slots (source above, translation below per SPEC §5.2) -->
+    <StackPanel x:Name="CaptionLinesPanel"
+                Margin="{StaticResource Padding.OverlayPlate}"
+                HorizontalAlignment="Center">
+      <StackPanel x:Name="SourceSlotHost" HorizontalAlignment="Center" />
+      <StackPanel x:Name="TranslationSlotHost"
+                  HorizontalAlignment="Center"
+                  Margin="{StaticResource Margin.Top.12}" />
+    </StackPanel>
+  </Grid>
+</UserControl>

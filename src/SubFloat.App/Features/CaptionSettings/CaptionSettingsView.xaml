@@ -1,0 +1,285 @@
+<UserControl x:Class="SubFloat.App.Features.CaptionSettings.CaptionSettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:captions="clr-namespace:SubFloat.App.Features.CaptionSettings"
+             xmlns:overview="clr-namespace:SubFloat.App.Features.Overview"
+             xmlns:shell="clr-namespace:SubFloat.App.Features.Shell"
+             SnapsToDevicePixels="True"
+             UseLayoutRounding="True">
+  <UserControl.Resources>
+    <shell:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+
+    <Style x:Key="Captions.OptionButton" TargetType="Button" BasedOn="{StaticResource SubFloat.Button.Secondary}">
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsSelected}" Value="True">
+          <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+          <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+
+    <Style x:Key="Captions.PreviewStage" TargetType="Border">
+      <Setter Property="Background" Value="{DynamicResource Brush.Overlay.Plate}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+      <Setter Property="BorderThickness" Value="{StaticResource Border.Thickness.Hairline}" />
+      <Setter Property="CornerRadius" Value="{StaticResource Radius.Card}" />
+      <Setter Property="MinHeight" Value="180" />
+      <Setter Property="SnapsToDevicePixels" Value="True" />
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding PreviewBackdrop}" Value="Light">
+          <Setter Property="Background" Value="{DynamicResource Brush.Overlay.Translation}" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding PreviewBackdrop}" Value="Busy">
+          <Setter Property="Background" Value="{DynamicResource Brush.MutedForeground}" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+
+    <Style x:Key="Captions.BusyStripes" TargetType="Grid">
+      <Setter Property="Visibility" Value="Collapsed" />
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding PreviewBackdrop}" Value="Busy">
+          <Setter Property="Visibility" Value="Visible" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+  </UserControl.Resources>
+
+  <ScrollViewer VerticalScrollBarVisibility="Auto"
+                HorizontalScrollBarVisibility="Disabled"
+                Focusable="False">
+    <StackPanel Margin="{StaticResource Padding.24}">
+      <TextBlock Text="{Binding PageHeading}"
+                 Style="{StaticResource Text.Title}"
+                 Margin="{StaticResource Margin.Bottom.24}" />
+
+      <!-- Live Caption Preview Card (reuses the overlay renderer contract) -->
+      <Border Style="{StaticResource SubFloat.Border.Card}"
+              Margin="{StaticResource Margin.Bottom.24}">
+        <StackPanel>
+          <DockPanel Margin="{StaticResource Margin.Bottom.12}">
+            <ItemsControl DockPanel.Dock="Right"
+                          ItemsSource="{Binding BackdropChoices}"
+                          Focusable="False">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Orientation="Horizontal" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate DataType="{x:Type captions:PreviewBackdropOptionViewModel}">
+                  <Button Content="{Binding Label}"
+                          Style="{StaticResource Captions.OptionButton}"
+                          Command="{Binding DataContext.SelectBackdropCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                          CommandParameter="{Binding Backdrop}"
+                          Margin="{StaticResource Margin.Right.4}" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="{Binding PreviewHeading}"
+                       Style="{StaticResource Text.CaptionMuted}"
+                       VerticalAlignment="Center" />
+          </DockPanel>
+
+          <Border Style="{StaticResource Captions.PreviewStage}"
+                  ClipToBounds="True">
+            <Grid>
+              <!-- High-contrast split bands for Busy backdrop verification (zero raw colors) -->
+              <Grid Style="{StaticResource Captions.BusyStripes}" IsHitTestVisible="False">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" Background="{DynamicResource Brush.Overlay.Plate}" />
+                <Border Grid.Column="1" Background="{DynamicResource Brush.Overlay.Translation}" />
+                <Border Grid.Column="2" Background="{DynamicResource Brush.Overlay.Plate}" />
+                <Border Grid.Column="3" Background="{DynamicResource Brush.Overlay.Translation}" />
+              </Grid>
+
+              <captions:CaptionPreviewRenderer x:Name="LiveCaptionPreview"
+                                               Snapshot="{Binding PreviewSnapshot}"
+                                               RenderStyle="{Binding PreviewStyle}"
+                                               Margin="{StaticResource Padding.16}" />
+            </Grid>
+          </Border>
+        </StackPanel>
+      </Border>
+
+      <!-- Appearance Settings Card -->
+      <Border Style="{StaticResource SubFloat.Border.Card}"
+              Margin="{StaticResource Margin.Bottom.24}">
+        <StackPanel>
+          <TextBlock Text="{Binding AppearanceSectionHeading}"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     Margin="{StaticResource Margin.Bottom.16}" />
+
+          <!-- Display Mode -->
+          <TextBlock Text="{Binding ModeLabel}"
+                     Style="{StaticResource Text.BodyStrong}"
+                     Margin="{StaticResource Margin.Bottom.8}" />
+          <ItemsControl ItemsSource="{Binding ModeChoices}"
+                        Margin="{StaticResource Margin.Bottom.16}"
+                        Focusable="False">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <WrapPanel Orientation="Horizontal" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="{x:Type overview:ModeChoiceViewModel}">
+                <Button Content="{Binding Label}"
+                        Style="{StaticResource Captions.OptionButton}"
+                        Command="{Binding DataContext.SelectModeCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                        CommandParameter="{Binding Mode}"
+                        Margin="{StaticResource Margin.Right.8}" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+
+          <!-- Caption Font Family -->
+          <TextBlock Text="{Binding FontFamilyLabel}"
+                     Style="{StaticResource Text.BodyStrong}"
+                     Margin="{StaticResource Margin.Bottom.8}" />
+          <ComboBox x:Name="FontFamilyPicker"
+                    ItemsSource="{Binding AvailableFonts}"
+                    SelectedValuePath="FamilyName"
+                    SelectedValue="{Binding FontFamily, Mode=TwoWay}"
+                    DisplayMemberPath="FamilyName"
+                    MinHeight="{StaticResource Space.32}"
+                    Margin="{StaticResource Margin.Bottom.4}"
+                    FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                    AutomationProperties.Name="{Binding FontFamilyLabel}" />
+          <TextBlock Text="{Binding SelectedFontCoverageNote}"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     Margin="{StaticResource Margin.Bottom.16}" />
+
+          <!-- Font Size Slider (16–64 px) + Fixed-Width Tabular Readout -->
+          <DockPanel Margin="{StaticResource Margin.Bottom.8}">
+            <TextBlock DockPanel.Dock="Right"
+                       Text="{Binding FontSizeDisplay}"
+                       Style="{StaticResource Text.Tabular}"
+                       Width="64"
+                       TextAlignment="Right" />
+            <TextBlock Text="{Binding FontSizeLabel}"
+                       Style="{StaticResource Text.BodyStrong}" />
+          </DockPanel>
+          <Slider x:Name="FontSizeSlider"
+                  Minimum="{Binding MinFontSize}"
+                  Maximum="{Binding MaxFontSize}"
+                  Value="{Binding FontSize, Mode=TwoWay}"
+                  TickFrequency="2"
+                  IsSnapToTickEnabled="True"
+                  MinHeight="{StaticResource Layout.MinHitTarget}"
+                  Margin="{StaticResource Margin.Bottom.16}"
+                  FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                  AutomationProperties.Name="{Binding FontSizeLabel}" />
+
+          <!-- Plate Opacity Slider (0–100%) + Fixed-Width Tabular Readout -->
+          <DockPanel Margin="{StaticResource Margin.Bottom.8}">
+            <TextBlock DockPanel.Dock="Right"
+                       Text="{Binding PlateOpacityDisplay}"
+                       Style="{StaticResource Text.Tabular}"
+                       Width="64"
+                       TextAlignment="Right" />
+            <TextBlock Text="{Binding PlateOpacityLabel}"
+                       Style="{StaticResource Text.BodyStrong}" />
+          </DockPanel>
+          <Slider x:Name="PlateOpacitySlider"
+                  Minimum="0"
+                  Maximum="1"
+                  Value="{Binding PlateOpacity, Mode=TwoWay}"
+                  SmallChange="0.01"
+                  LargeChange="0.05"
+                  TickFrequency="0.01"
+                  IsSnapToTickEnabled="True"
+                  MinHeight="{StaticResource Layout.MinHitTarget}"
+                  Margin="{StaticResource Margin.Bottom.12}"
+                  FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                  AutomationProperties.Name="{Binding PlateOpacityLabel}" />
+
+          <!-- Forced-Outline Safety Notice (visible whenever PlateOpacity < 0.70, SPEC §5.2) -->
+          <Border x:Name="ForcedOutlineNoticeBanner"
+                  Style="{StaticResource SubFloat.Border.Elevated}"
+                  BorderBrush="{DynamicResource Brush.Warning}"
+                  Margin="{StaticResource Margin.Bottom.16}"
+                  Visibility="{Binding IsForcedOutlineNoticeVisible, Converter={StaticResource BoolToVisibility}}">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Path Data="{StaticResource Geometry.State.Warning}"
+                    Stroke="{DynamicResource Brush.Warning}"
+                    StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                    Width="{StaticResource Layout.IconSize.Sm}"
+                    Height="{StaticResource Layout.IconSize.Sm}"
+                    Stretch="Uniform"
+                    Margin="{StaticResource Margin.Right.8}" />
+              <TextBlock Text="{Binding ForcedOutlineNoticeText}"
+                         Style="{StaticResource Text.Caption}"
+                         Foreground="{DynamicResource Brush.Warning}"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+
+          <!-- Text Outline Toggle -->
+          <CheckBox x:Name="OutlineToggle"
+                    IsChecked="{Binding Outline, Mode=TwoWay}"
+                    MinHeight="{StaticResource Layout.MinHitTarget}"
+                    FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                    AutomationProperties.Name="{Binding OutlineLabel}">
+            <StackPanel>
+              <TextBlock Text="{Binding OutlineLabel}"
+                         Style="{StaticResource Text.BodyStrong}" />
+              <TextBlock Text="{Binding OutlineDescription}"
+                         Style="{StaticResource Text.CaptionMuted}"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </CheckBox>
+        </StackPanel>
+      </Border>
+
+      <!-- Position Presets Card (Non-Drag Alternative per SPEC §5.4 gate item 9) -->
+      <Border Style="{StaticResource SubFloat.Border.Card}"
+              Margin="{StaticResource Margin.Bottom.24}">
+        <StackPanel>
+          <TextBlock Text="{Binding PositionSectionHeading}"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     Margin="{StaticResource Margin.Bottom.8}" />
+          <TextBlock Text="{Binding PositionHint}"
+                     Style="{StaticResource Text.Muted}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.12}" />
+
+          <TextBlock Text="{Binding CustomPresetNotice}"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.12}"
+                     Visibility="{Binding IsCustomPresetActive, Converter={StaticResource BoolToVisibility}}" />
+
+          <ItemsControl ItemsSource="{Binding PositionPresets}" Focusable="False">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <WrapPanel Orientation="Horizontal" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="{x:Type captions:PositionPresetOptionViewModel}">
+                <Button Content="{Binding Label}"
+                        Style="{StaticResource Captions.OptionButton}"
+                        Command="{Binding DataContext.SelectPresetCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                        CommandParameter="{Binding Preset}"
+                        Margin="{StaticResource Padding.4}" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+
+      <!-- Quiet Reset Action -->
+      <Button x:Name="ResetDefaultsButton"
+              Content="{Binding ResetDefaultsLabel}"
+              Style="{StaticResource SubFloat.Button.Secondary}"
+              Command="{Binding ResetDefaultsCommand}"
+              HorizontalAlignment="Left" />
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>
