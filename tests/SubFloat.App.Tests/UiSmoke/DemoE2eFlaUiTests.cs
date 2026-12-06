@@ -113,7 +113,8 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
         try
         {
             using var automation = new UIA3Automation();
-            using FlaUiApplication flaApp = FlaUiApplication.Attach(process);
+            // Attach by PID so FlaUI owns its own Process wrapper and never disposes the test's Process handle.
+            using FlaUiApplication flaApp = FlaUiApplication.Attach(process.Id);
 
             List<string> observedCaptions = [];
             string? matchedKeyword = null;
@@ -198,17 +199,7 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
         }
         finally
         {
-            if (!process.HasExited)
-            {
-                try
-                {
-                    process.Kill(entireProcessTree: true);
-                    process.WaitForExit(5_000);
-                }
-                catch (Exception)
-                {
-                }
-            }
+            TryKillProcessTree(process);
         }
     }
 
@@ -293,17 +284,7 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
         }
         finally
         {
-            if (!process.HasExited)
-            {
-                try
-                {
-                    process.Kill(entireProcessTree: true);
-                    process.WaitForExit(5_000);
-                }
-                catch (Exception)
-                {
-                }
-            }
+            TryKillProcessTree(process);
         }
     }
 
@@ -444,6 +425,25 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
         return false;
     }
 
+    private static void TryKillProcessTree(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                process.WaitForExit(5_000);
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // Process already exited or its handle was already closed.
+        }
+        catch (Exception)
+        {
+        }
+    }
+
     private static string SafeRead(Func<string?> getter)
     {
         try
@@ -547,9 +547,21 @@ public sealed class DemoE2eFlaUiTests(UiSmokeWpfHost wpf) : IDisposable
 
         public void Assign(Process process)
         {
-            if (_handle != 0 && !process.HasExited)
+            if (_handle == 0)
             {
-                _ = AssignProcessToJobObject(_handle, process.Handle);
+                return;
+            }
+
+            try
+            {
+                if (!process.HasExited)
+                {
+                    _ = AssignProcessToJobObject(_handle, process.Handle);
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                // Process already exited before job assignment.
             }
         }
 
