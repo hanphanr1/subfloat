@@ -78,8 +78,8 @@
       </Style.Triggers>
     </Style>
 
-    <!-- Application row button for keyboard-accessible selection without visual-tree teardown on refresh. -->
-    <Style x:Key="Audio.ProcessRowButton" TargetType="Button">
+    <!-- Accessible RadioButton row: native UIA SelectionItemPattern + check glyph (never colour alone). -->
+    <Style x:Key="Audio.ProcessRowRadio" TargetType="RadioButton">
       <Setter Property="Background" Value="{DynamicResource Brush.Transparent}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
       <Setter Property="BorderThickness" Value="{StaticResource Border.Thickness.Hairline}" />
@@ -91,7 +91,7 @@
       <Setter Property="FocusVisualStyle" Value="{StaticResource FocusVisual.Accent.Inset}" />
       <Setter Property="Template">
         <Setter.Value>
-          <ControlTemplate TargetType="Button">
+          <ControlTemplate TargetType="RadioButton">
             <Border x:Name="RowBorder"
                     Background="{TemplateBinding Background}"
                     BorderBrush="{TemplateBinding BorderBrush}"
@@ -99,18 +99,40 @@
                     CornerRadius="{StaticResource Radius.Control}"
                     Padding="{TemplateBinding Padding}"
                     SnapsToDevicePixels="True">
-              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Path x:Name="CheckGlyph"
+                      Grid.Column="0"
+                      Data="M3,8.5 L6.5,12 L13,4.5"
+                      Stroke="{DynamicResource Brush.Accent}"
+                      StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                      StrokeStartLineCap="Round"
+                      StrokeEndLineCap="Round"
+                      StrokeLineJoin="Round"
+                      Width="{StaticResource Layout.IconSize.Sm}"
+                      Height="{StaticResource Layout.IconSize.Sm}"
+                      Stretch="Uniform"
+                      VerticalAlignment="Center"
+                      Margin="{StaticResource Margin.Right.8}"
+                      Visibility="Collapsed" />
+                <ContentPresenter Grid.Column="1"
+                                  HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                  VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+              </Grid>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource Brush.Elevated}" />
                 <Setter TargetName="RowBorder" Property="BorderBrush" Value="{DynamicResource Brush.Input}" />
               </Trigger>
-              <DataTrigger Binding="{Binding IsSelected}" Value="True">
+              <Trigger Property="IsChecked" Value="True">
                 <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource Brush.Elevated}" />
                 <Setter TargetName="RowBorder" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-              </DataTrigger>
+                <Setter TargetName="CheckGlyph" Property="Visibility" Value="Visible" />
+              </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -357,11 +379,13 @@
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
               <DataTemplate DataType="{x:Type audio:AudioProcessItemViewModel}">
-                <Button Style="{StaticResource Audio.ProcessRowButton}"
-                        Command="{Binding DataContext.SelectProcessCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                        CommandParameter="{Binding}"
-                        Margin="{StaticResource Margin.Bottom.8}"
-                        AutomationProperties.Name="{Binding DisplayName}">
+                <RadioButton GroupName="AudioProcessGroup"
+                             Style="{StaticResource Audio.ProcessRowRadio}"
+                             IsChecked="{Binding IsSelected, Mode=OneWay}"
+                             Command="{Binding DataContext.SelectProcessCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                             CommandParameter="{Binding}"
+                             Margin="{StaticResource Margin.Bottom.8}"
+                             AutomationProperties.Name="{Binding DisplayName}">
                   <Grid>
                     <Grid.ColumnDefinitions>
                       <ColumnDefinition Width="*" />
@@ -393,7 +417,7 @@
                       </Border>
                     </StackPanel>
                   </Grid>
-                </Button>
+                </RadioButton>
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
@@ -456,7 +480,7 @@
           <Grid Margin="{StaticResource Margin.Bottom.8}">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="*" />
-              <ColumnDefinition Width="56" />
+              <ColumnDefinition Width="64" />
             </Grid.ColumnDefinitions>
 
             <Border Grid.Column="0"

@@ -119,8 +119,6 @@ public sealed class AudioLevelMonitor : IAudioLevelMonitor
         {
             _lifecycleGate.Release();
         }
-
-        _lifecycleGate.Dispose();
     }
 
     private async Task StopLockedAsync()
@@ -208,6 +206,12 @@ public sealed class AudioLevelMonitor : IAudioLevelMonitor
                     windowMaxPeak = 0f;
                     RaiseSample(emit);
                 }
+            }
+
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                Volatile.Write(ref _isRunning, false);
+                RaiseFailure(AudioLevelMonitorFailure.SourceEnded);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

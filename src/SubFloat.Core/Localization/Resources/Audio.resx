@@ -180,6 +180,9 @@
   <data name="Meter_ErrorUnsupported" xml:space="preserve">
     <value>Single-application capture is not supported on this Windows version.</value>
   </data>
+  <data name="Meter_ErrorSourceEnded" xml:space="preserve">
+    <value>The audio source stopped or the selected app closed.</value>
+  </data>
   <data name="Meter_ErrorGeneric" xml:space="preserve">
     <value>Could not open the selected audio source.</value>
   </data>

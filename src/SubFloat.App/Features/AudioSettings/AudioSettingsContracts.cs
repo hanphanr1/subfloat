@@ -29,6 +29,7 @@ public enum AudioLevelMonitorFailure
     NoProcessSelected,
     ElevatedProcess,
     Unsupported,
+    SourceEnded,
     Generic,
 }
 

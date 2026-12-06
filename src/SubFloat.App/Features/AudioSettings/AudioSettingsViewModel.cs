@@ -128,6 +128,9 @@ public sealed partial class AudioSettingsViewModel : ObservableObject, IDisposab
 {
     public const string ResourceArea = "Audio";
 
+    /// <summary>Bounded auto-stop duration for the live input level test (SPEC §4.9 CPU budget).</summary>
+    public static readonly TimeSpan MaxLevelTestDuration = TimeSpan.FromSeconds(60);
+
     private readonly IShellController _controller;
     private readonly Localizer _localizer;
     private readonly IWindowsAudioDeviceEnumerator _deviceEnumerator;
@@ -136,6 +139,7 @@ public sealed partial class AudioSettingsViewModel : ObservableObject, IDisposab
     private readonly IAudioLevelMonitor _levelMonitor;
     private readonly ISystemSettingsLauncher _settingsLauncher;
     private readonly IUiDispatcher _dispatcher;
+    private readonly ITimer _levelTestTimeoutTimer;
     private readonly ProcessLoopbackCapability _processCapability;
     private readonly Lock _syncGate = new();
 
@@ -144,6 +148,7 @@ public sealed partial class AudioSettingsViewModel : ObservableObject, IDisposab
     private long _appliedStateVersion;
     private Task _pendingWriteChain = Task.CompletedTask;
     private int _inFlightWriteCount;
+    private SettingsSnapshot? _deferredExternalSnapshot;
     private bool _suppressWrites;
     private bool _disposed;
 
@@ -176,11 +181,18 @@ public sealed partial class AudioSettingsViewModel : ObservableObject, IDisposab
         _settingsLauncher = settingsLauncher ?? throw new ArgumentNullException(nameof(settingsLauncher));
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
 
+        TimeProvider clock = timeProvider ?? TimeProvider.System;
+        _levelTestTimeoutTimer = clock.CreateTimer(
+            static state => ((AudioSettingsViewModel)state!).OnLevelTestTimeoutElapsed(),
+            this,
+            Timeout.InfiniteTimeSpan,
+            Timeout.InfiniteTimeSpan);
+
         _processCapability = _capabilityProvider.GetProcessLoopbackCapability();
         IsApplicationCaptureSupported = _processCapability.IsSupported;
         ShowApplicationUnsupportedNotice = !_processCapability.IsSupported;
 
-        LevelMeter = new AudioLevelMeterViewModel(_localizer, _dispatcher, timeProvider);
+        LevelMeter = new AudioLevelMeterViewModel(_localizer, _dispatcher, clock);
 
         SourceChoices =
         [
@@ -196,12 +208,12 @@ public sealed partial class AudioSettingsViewModel : ObservableObject, IDisposab
         MicrophoneDevices = [];
         ApplicationSessions = [];
 
-        SelectSourceCommand = new AsyncRelayCommand<AudioSourceKind>(SelectSourceAsync);
-        SwitchToSystemAudioCommand = new AsyncRelayCommand(() => SelectSourceAsync(AudioSourceKind.System));
+        SelectSourceCommand = new AsyncRelayCommand<AudioSourceKind>(SelectSourceAsync, AsyncRelayCommandOptions.AllowConcurrentExecutions);
+        SwitchToSystemAudioCommand = new AsyncRelayCommand(() => SelectSourceAsync(AudioSourceKind.System), AsyncRelayCommandOptions.AllowConcurrentExecutions);
         RefreshDevicesCommand = new RelayCommand(RefreshDevices);
         OpenDeviceFixCommand = new RelayCommand(OpenDeviceFix);
         RefreshProcessesCommand = new RelayCommand(RefreshProcesses);
-        SelectProcessCommand = new AsyncRelayCommand<AudioProcessItemViewModel>(SelectProcessAsync);
+        SelectProcessCommand = new AsyncRelayCommand<AudioProcessItemViewModel>(SelectProcessAsync, AsyncRelayCommandOptions.AllowConcurrentExecutions);
         ToggleLevelTestCommand = new AsyncRelayCommand(ToggleLevelTestAsync);
 
         _appliedSettingsVersion = _controller.SettingsVersion;
@@ -626,12 +638,35 @@ public sealed partial class AudioSettingsViewModel : ObservableObject, IDisposab
 
         if (LevelMeter.IsActive || _levelMonitor.IsRunning)
         {
-            await _levelMonitor.StopAsync().ConfigureAwait(false);
-            LevelMeter.SetActive(false);
+            await StopLevelTestAsync().ConfigureAwait(false);
             return;
         }
 
         await StartMonitorForCurrentSelectionAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Stops the active input level test (called by button, 60 s auto-stop timer, or window deactivate/minimise).</summary>
+    public async Task StopLevelTestAsync()
+    {
+        DisarmLevelTestTimeout();
+        if (!LevelMeter.IsActive && !_levelMonitor.IsRunning)
+        {
+            return;
+        }
+
+        try
+        {
+            await _levelMonitor.StopAsync().ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Never propagate stop errors to UI event handlers or timers.
+        }
+
+        if (!_disposed)
+        {
+            LevelMeter.SetActive(false);
+        }
     }
 
     public void ApplyCultureChanged(CultureChangedEventArgs e)
@@ -673,8 +708,11 @@ public sealed partial class AudioSettingsViewModel : ObservableObject, IDisposab
             }
 
             _disposed = true;
+            _deferredExternalSnapshot = null;
+            _levelTestTimeoutTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         }
 
+        _levelTestTimeoutTimer.Dispose();
         _levelMonitor.SampleReceived -= OnMonitorSampleReceived;
         _levelMonitor.MonitorFailed -= OnMonitorFailed;
         _localizer.CultureChanged -= OnLocalizerCultureChanged;
@@ -742,6 +780,7 @@ public sealed partial class AudioSettingsViewModel : ObservableObject, IDisposab
         {
             _monitorReportsAccessDenied = false;
             _monitorReportsNoDevice = false;
+            ArmLevelTestTimeout();
             LevelMeter.SetActive(true);
             _dispatcher.InvokeAsync(() =>
             {
@@ -753,6 +792,7 @@ public sealed partial class AudioSettingsViewModel : ObservableObject, IDisposab
             return;
         }
 
+        DisarmLevelTestTimeout();
         ApplyMonitorFailure(failure);
     }
 
@@ -797,6 +837,7 @@ public sealed partial class AudioSettingsViewModel : ObservableObject, IDisposab
 
     private async Task ExecuteSettingsWriteAsync(Action<AppSettings> edit)
     {
+        bool shouldResync = false;
         try
         {
             await _controller.UpdateSettingsAsync(edit).ConfigureAwait(false);
@@ -805,12 +846,132 @@ public sealed partial class AudioSettingsViewModel : ObservableObject, IDisposab
                 _appliedSettingsVersion = Math.Max(_appliedSettingsVersion, _controller.SettingsVersion);
             }
         }
+        catch (Exception ex) when (ex is ObjectDisposedException or OperationCanceledException)
+        {
+            // Expected during shutdown or superseded controller stop; do not fault UI commands.
+            if (!_disposed)
+            {
+                shouldResync = true;
+            }
+        }
+        catch (Exception)
+        {
+            if (!_disposed)
+            {
+                shouldResync = true;
+            }
+        }
         finally
         {
+            SettingsSnapshot? deferred = null;
             lock (_syncGate)
             {
                 _inFlightWriteCount = Math.Max(0, _inFlightWriteCount - 1);
+                if (_inFlightWriteCount == 0 && !_disposed && _deferredExternalSnapshot is not null)
+                {
+                    deferred = _deferredExternalSnapshot;
+                    _deferredExternalSnapshot = null;
+                }
             }
+
+            if (deferred is not null)
+            {
+                ReconcileDeferredSnapshot(deferred);
+            }
+        }
+
+        if (shouldResync)
+        {
+            await ResyncFromControllerSafeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private void ReconcileDeferredSnapshot(SettingsSnapshot deferred)
+    {
+        // Read the controller's latest authoritative settings so both our completed write and any concurrent
+        // external edits (such as another field changed while our write was in flight) are preserved together.
+        long latestVersion = Math.Max(deferred.Version, _controller.SettingsVersion);
+        AppSettings latestSettings = _controller.SettingsVersion >= deferred.Version
+            ? _controller.CurrentSettings
+            : deferred.Settings;
+
+        lock (_syncGate)
+        {
+            if (_disposed || _inFlightWriteCount > 0)
+            {
+                return;
+            }
+
+            _appliedSettingsVersion = Math.Max(_appliedSettingsVersion, latestVersion);
+        }
+
+        _dispatcher.InvokeAsync(() =>
+        {
+            lock (_syncGate)
+            {
+                if (_disposed || _inFlightWriteCount > 0 || latestVersion < _appliedSettingsVersion)
+                {
+                    return;
+                }
+            }
+
+            ApplySettingsSnapshot(latestSettings.Audio);
+        });
+    }
+
+    private async Task ResyncFromControllerSafeAsync()
+    {
+        try
+        {
+            SettingsSnapshot snapshot = await _controller.GetSettingsSnapshotAsync().ConfigureAwait(false);
+            _dispatcher.InvokeAsync(() =>
+            {
+                lock (_syncGate)
+                {
+                    if (_disposed || _inFlightWriteCount > 0 || snapshot.Version < _appliedSettingsVersion)
+                    {
+                        return;
+                    }
+
+                    _appliedSettingsVersion = Math.Max(_appliedSettingsVersion, snapshot.Version);
+                }
+
+                ApplySettingsSnapshot(snapshot.Settings.Audio);
+            });
+        }
+        catch (Exception)
+        {
+            // Controller disposed or unavailable during teardown.
+        }
+    }
+
+    private void ArmLevelTestTimeout()
+    {
+        lock (_syncGate)
+        {
+            if (!_disposed)
+            {
+                _levelTestTimeoutTimer.Change(MaxLevelTestDuration, Timeout.InfiniteTimeSpan);
+            }
+        }
+    }
+
+    private void DisarmLevelTestTimeout()
+    {
+        lock (_syncGate)
+        {
+            if (!_disposed)
+            {
+                _levelTestTimeoutTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            }
+        }
+    }
+
+    private void OnLevelTestTimeoutElapsed()
+    {
+        if (!_disposed)
+        {
+            _ = StopLevelTestAsync();
         }
     }
 
@@ -1113,6 +1274,7 @@ public sealed partial class AudioSettingsViewModel : ObservableObject, IDisposab
 
     private void ApplyMonitorFailure(AudioLevelMonitorFailure failure)
     {
+        DisarmLevelTestTimeout();
         LevelMeter.SetError(failure);
         _dispatcher.InvokeAsync(() =>
         {
@@ -1150,8 +1312,18 @@ public sealed partial class AudioSettingsViewModel : ObservableObject, IDisposab
     {
         lock (_syncGate)
         {
-            if (_disposed || snapshot.Version <= _appliedSettingsVersion || _inFlightWriteCount > 0)
+            if (_disposed || snapshot.Version <= _appliedSettingsVersion)
             {
+                return;
+            }
+
+            if (_inFlightWriteCount > 0)
+            {
+                if (_deferredExternalSnapshot is null || snapshot.Version > _deferredExternalSnapshot.Version)
+                {
+                    _deferredExternalSnapshot = snapshot;
+                }
+
                 return;
             }
 

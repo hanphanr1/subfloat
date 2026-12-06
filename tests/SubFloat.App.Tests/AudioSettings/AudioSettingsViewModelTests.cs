@@ -1,6 +1,7 @@
 using System.Collections.Specialized;
 using System.Globalization;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -413,6 +414,146 @@ public sealed class AudioSettingsViewModelTests
                 && (e.Attribute("ScaleX")?.Value.Contains("LevelMeter.ScaleX", StringComparison.Ordinal) ?? false));
         Assert.True(hasScaleTransformBinding, "LevelMeterFill must use ScaleTransform.ScaleX (zero layout animation).");
         Assert.Null(meterFill.Attribute("Width"));
+
+        // MINOR-7: Application rows must use RadioButton (native UIA SelectionItemPattern) + check glyph (never colour alone).
+        XElement? processStyle = doc.Descendants().FirstOrDefault(e =>
+            e.Name.LocalName == "Style"
+            && e.Attributes().Any(a => a.Name.LocalName == "Key" && a.Value == "Audio.ProcessRowRadio"));
+        Assert.NotNull(processStyle);
+        Assert.Equal("RadioButton", processStyle!.Attribute("TargetType")?.Value);
+        Assert.Contains(processStyle.Descendants(), e => e.Attributes().Any(a => a.Name.LocalName == "Name" && a.Value == "CheckGlyph"));
+    }
+
+    [Fact]
+    public void Module_nav_page_does_not_retain_disposed_view_models_in_root_provider()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<IShellController>(new FakeShellController());
+        services.AddSingleton(new Localizer());
+        services.AddSingleton<IUiDispatcher>(new InlineUiDispatcher());
+        services.AddSingleton<TimeProvider>(new FakeTimerTimeProvider());
+        services.AddSingleton<IAudioSourceFactory>(new FakeFactory());
+        services.AddSingleton<IWindowsAudioDeviceEnumerator>(new FakeAudioDeviceEnumerator());
+        services.AddSingleton<IAudioSessionEnumerator>(new FakeAudioSessionEnumerator());
+        services.AddSingleton<IAudioCapabilityProvider>(FakeAudioCapabilityProvider.Supported());
+        services.AddSingleton<ISystemSettingsLauncher>(new FakeSystemSettingsLauncher());
+
+        var module = new AudioSettingsModule();
+        var context = new AppLaunchContext(
+            CommandLineOptions.Default,
+            AppPaths.Resolve(AppContext.BaseDirectory, Path.Combine(Path.GetTempPath(), "subfloat-audio-gc-test")),
+            "0.1.0");
+        module.ConfigureServices(services, context);
+
+        using ServiceProvider provider = services.BuildServiceProvider();
+        INavPage page = Assert.Single(provider.GetServices<INavPage>());
+
+        var refs = new List<WeakReference>(50);
+        for (int i = 0; i < 50; i++)
+        {
+            refs.Add(CreateAndDisposePage(page));
+        }
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        int alive = refs.Count(r => r.IsAlive);
+        Assert.Equal(0, alive);
+    }
+
+    [Fact]
+    public async Task External_settings_change_during_in_flight_write_is_reconciled()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var inner = new FakeShellController(new AppSettings());
+        var gated = new GatedTestShellController(inner)
+        {
+            WriteGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+        };
+        var loc = new Localizer();
+        loc.SetCulture("en");
+
+        using var vm = new AudioSettingsViewModel(
+            gated,
+            loc,
+            new FakeAudioDeviceEnumerator(),
+            new FakeAudioSessionEnumerator(),
+            FakeAudioCapabilityProvider.Supported(),
+            new FakeAudioLevelMonitor(),
+            new FakeSystemSettingsLauncher(),
+            new InlineUiDispatcher(),
+            new FakeTimerTimeProvider());
+
+        Task write = vm.SelectSourceAsync(AudioSourceKind.Microphone);
+        // NIT-1: source chips remain enabled while write is in flight (no dimming flash).
+        Assert.True(vm.SelectSourceCommand.CanExecute(AudioSourceKind.System));
+
+        await inner.UpdateSettingsAsync(s => s.Audio.IncludeChildren = false).WaitAsync(Bound, ct);
+        gated.WriteGate.TrySetResult();
+        await write.WaitAsync(Bound, ct);
+        await vm.FlushPendingWritesAsync().WaitAsync(Bound, ct);
+
+        Assert.Equal(AudioSourceKind.Microphone, vm.SelectedSource);
+        Assert.False(inner.CurrentSettings.Audio.IncludeChildren);
+        Assert.False(vm.IncludeChildren);
+    }
+
+    [Fact]
+    public async Task UpdateSettingsAsync_fault_is_contained_and_resyncs_cleanly()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var inner = new FakeShellController(new AppSettings());
+        var gated = new GatedTestShellController(inner)
+        {
+            NextWriteException = new InvalidOperationException("Simulated store failure"),
+        };
+        var loc = new Localizer();
+        loc.SetCulture("en");
+
+        using var vm = new AudioSettingsViewModel(
+            gated,
+            loc,
+            new FakeAudioDeviceEnumerator(),
+            new FakeAudioSessionEnumerator(),
+            FakeAudioCapabilityProvider.Supported(),
+            new FakeAudioLevelMonitor(),
+            new FakeSystemSettingsLauncher(),
+            new InlineUiDispatcher(),
+            new FakeTimerTimeProvider());
+
+        Exception? ex = await Record.ExceptionAsync(() => vm.SelectSourceAsync(AudioSourceKind.Microphone).WaitAsync(Bound, ct));
+        Assert.Null(ex);
+        Assert.Equal(AudioSourceKind.System, vm.SelectedSource);
+    }
+
+    [Fact]
+    public async Task LevelTest_auto_stops_after_MaxLevelTestDuration_and_disarms_timer()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var (vm, _, _, _, _, monitor, _, _, clock) = CreateFixture();
+        using (vm)
+        {
+            await vm.ToggleLevelTestCommand.ExecuteAsync(null).WaitAsync(Bound, ct);
+            Assert.True(vm.LevelMeter.IsActive);
+            Assert.True(monitor.IsRunning);
+            Assert.Equal(1, clock.ActiveTimerCount);
+
+            clock.Advance(AudioSettingsViewModel.MaxLevelTestDuration);
+
+            Assert.False(vm.LevelMeter.IsActive);
+            Assert.False(monitor.IsRunning);
+            Assert.Equal(0, clock.ActiveTimerCount);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference CreateAndDisposePage(INavPage page)
+    {
+        object content = page.CreateContent();
+        var weak = new WeakReference(content);
+        ((IDisposable)content).Dispose();
+        return weak;
     }
 
     private sealed class FakeFactory : IAudioSourceFactory

@@ -135,6 +135,7 @@ public sealed class AudioLevelMeterViewModelTests
     [InlineData(AudioLevelMonitorFailure.NoProcessSelected, "Meter_ErrorNoProcessSelected")]
     [InlineData(AudioLevelMonitorFailure.ElevatedProcess, "Meter_ErrorElevatedProcess")]
     [InlineData(AudioLevelMonitorFailure.Unsupported, "Meter_ErrorUnsupported")]
+    [InlineData(AudioLevelMonitorFailure.SourceEnded, "Meter_ErrorSourceEnded")]
     [InlineData(AudioLevelMonitorFailure.Generic, "Meter_ErrorGeneric")]
     public void SetError_resets_meter_and_localizes_every_failure(AudioLevelMonitorFailure failure, string expectedReasonKey)
     {
@@ -230,6 +231,124 @@ public sealed class AudioLevelMeterViewModelTests
 
         Assert.Equal(AudioLevelMonitorFailure.AccessDenied, result);
         Assert.False(monitor.IsRunning);
+    }
+
+    [Fact]
+    public async Task AudioLevelMonitor_reports_SourceEnded_when_source_finishes_cleanly()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var failed = new TaskCompletionSource<AudioLevelMonitorFailure>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async IAsyncEnumerable<AudioFrame> FiniteFrames([EnumeratorCancellation] CancellationToken token)
+        {
+            float[] buf = new float[160];
+            Array.Fill(buf, 0.4f);
+            for (int i = 0; i < 3; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                yield return new AudioFrame(new AudioFormat(16_000, 1), buf, i * 160L);
+                await Task.Yield();
+            }
+        }
+
+        var factory = new ScriptedAudioSourceFactory(_ => new ScriptedAudioSource(FiniteFrames));
+        await using var monitor = new AudioLevelMonitor(factory, new FakeTimerTimeProvider());
+        monitor.MonitorFailed += f => failed.TrySetResult(f);
+
+        AudioLevelMonitorFailure start = await monitor.StartAsync(new AudioSettingsModel(), ct).WaitAsync(Bound, ct);
+        Assert.Equal(AudioLevelMonitorFailure.None, start);
+
+        AudioLevelMonitorFailure reason = await failed.Task.WaitAsync(Bound, ct);
+        Assert.Equal(AudioLevelMonitorFailure.SourceEnded, reason);
+        Assert.False(monitor.IsRunning);
+    }
+
+    [Fact]
+    public async Task AudioLevelMonitor_DisposeAsync_racing_StartAsync_does_not_throw()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var disposeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var disposeRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var source = new GatedDisposeAudioSource(disposeEntered, disposeRelease);
+        int created = 0;
+        var factory = new ScriptedAudioSourceFactory(_ => Interlocked.Increment(ref created) == 1
+            ? source
+            : new ScriptedAudioSource(EmptyFrames));
+
+        var monitor = new AudioLevelMonitor(factory, new FakeTimerTimeProvider());
+        AudioLevelMonitorFailure start = await monitor.StartAsync(new AudioSettingsModel(), ct).WaitAsync(Bound, ct);
+        Assert.Equal(AudioLevelMonitorFailure.None, start);
+
+        ValueTask disposing = monitor.DisposeAsync();
+        await disposeEntered.Task.WaitAsync(Bound, ct);
+
+        Task<AudioLevelMonitorFailure> lateStart = monitor.StartAsync(new AudioSettingsModel(), ct);
+        disposeRelease.SetResult();
+        await disposing.AsTask().WaitAsync(Bound, ct);
+
+        Exception? ex = await Record.ExceptionAsync(() => lateStart.WaitAsync(Bound, ct));
+        Assert.Null(ex);
+        Assert.Equal(AudioLevelMonitorFailure.Generic, await lateStart.WaitAsync(Bound, ct));
+    }
+
+    [Fact]
+    public void PushSample_coalesces_ui_dispatches_and_avoids_per_sample_allocations()
+    {
+        Localizer loc = CreateLocalizer("en");
+        var queued = new QueuedUiDispatcher();
+        var clock = new FakeTimerTimeProvider();
+        using var meter = new AudioLevelMeterViewModel(loc, queued, clock);
+        queued.Pump();
+
+        meter.SetActive(true);
+        for (int i = 0; i < 300; i++)
+        {
+            meter.PushSample(new AudioLevelSample(0.3f, 0.5f));
+        }
+
+        int dispatched = queued.Pump();
+        Assert.True(dispatched <= 2, $"Expected <= 2 coalesced dispatcher ops for 300 samples, got {dispatched}.");
+
+        // Allocation budget check on inline dispatcher (cached delegate + precomputed labels + cached strings).
+        using var inlineMeter = new AudioLevelMeterViewModel(loc, new InlineUiDispatcher(), clock);
+        inlineMeter.SetActive(true);
+        for (int i = 0; i < 100; i++)
+        {
+            inlineMeter.PushSample(new AudioLevelSample(0.1f + ((i % 7) * 0.05f), 0.5f));
+        }
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++)
+        {
+            inlineMeter.PushSample(new AudioLevelSample(0.1f + ((i % 7) * 0.05f), 0.5f));
+        }
+
+        long bytesPerSample = (GC.GetAllocatedBytesForCurrentThread() - before) / 1000;
+        Assert.True(bytesPerSample < 64, $"Expected < 64 B/sample, got {bytesPerSample} B/sample.");
+    }
+
+    private static async IAsyncEnumerable<AudioFrame> EmptyFrames([EnumeratorCancellation] CancellationToken ct)
+    {
+        await Task.CompletedTask;
+        yield break;
+    }
+
+    private sealed class GatedDisposeAudioSource(TaskCompletionSource entered, TaskCompletionSource release) : IAudioSource
+    {
+        public async IAsyncEnumerable<AudioFrame> ReadFramesAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using CancellationTokenRegistration reg = cancellationToken.Register(() => hold.TrySetResult());
+            await hold.Task.ConfigureAwait(false);
+            yield break;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            entered.TrySetResult();
+            await release.Task.ConfigureAwait(false);
+        }
     }
 
     private static Localizer CreateLocalizer(string culture)

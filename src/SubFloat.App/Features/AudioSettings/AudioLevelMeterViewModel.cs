@@ -8,7 +8,8 @@ namespace SubFloat.App.Features.AudioPreferences;
 /// <summary>
 /// View model for the compositor-only audio level meter (<c>ScaleTransform.ScaleX</c>, zero layout animation).
 /// Uses a <see cref="TimeProvider"/> decay timer that arms ONLY while the bar or peak indicator is above zero and
-/// immediately disarms at zero so idle CPU is 0 %.
+/// immediately disarms at zero so idle CPU is 0 %. UI publishes are coalesced via a single-pending-post flag with a
+/// cached delegate and precomputed percent labels so steady-state <see cref="PushSample"/> performs zero allocations.
 /// </summary>
 public sealed partial class AudioLevelMeterViewModel : ObservableObject, IDisposable
 {
@@ -16,6 +17,7 @@ public sealed partial class AudioLevelMeterViewModel : ObservableObject, IDispos
     private static readonly TimeSpan DecayTickInterval = TimeSpan.FromMilliseconds(33);
     private static readonly TimeSpan PeakHoldDuration = TimeSpan.FromMilliseconds(450);
     private static readonly TimeSpan SignalSilentThreshold = TimeSpan.FromMilliseconds(1200);
+    private static readonly string[] PercentLabels = BuildPercentLabels();
     private const double LevelDecayPerSecond = 1.8;
     private const double PeakDecayPerSecond = 1.0;
     private const double ZeroEpsilon = 0.002;
@@ -24,6 +26,7 @@ public sealed partial class AudioLevelMeterViewModel : ObservableObject, IDispos
     private readonly IUiDispatcher _dispatcher;
     private readonly TimeProvider _timeProvider;
     private readonly ITimer _decayTimer;
+    private readonly Action _publishAction;
     private readonly Lock _gate = new();
 
     private long _appliedCultureVersion;
@@ -33,11 +36,23 @@ public sealed partial class AudioLevelMeterViewModel : ObservableObject, IDispos
     private double _currentLevel;
     private double _currentPeak;
     private double _currentDb = AudioMeterMath.DefaultFloorDb;
+    private int _publishScheduled;
+    private int _lastDisplayedPercent = -1;
     private bool _timerArmed;
     private bool _isClippingState;
     private bool _isActiveState;
     private AudioLevelMonitorFailure _errorState = AudioLevelMonitorFailure.None;
     private bool _disposed;
+
+    // Cached localized copy updated only on construction / CultureChanged (zero per-sample lookup or allocation).
+    private string _cachedStartAction = string.Empty;
+    private string _cachedStopAction = string.Empty;
+    private string _cachedIdleStatus = string.Empty;
+    private string _cachedMeasuringStatus = string.Empty;
+    private string _cachedSilentStatus = string.Empty;
+    private string _cachedClippingStatus = string.Empty;
+    private AudioLevelMonitorFailure _cachedErrorKey = AudioLevelMonitorFailure.None;
+    private string _cachedErrorStatus = string.Empty;
 
     public AudioLevelMeterViewModel(
         Localizer localizer,
@@ -47,6 +62,7 @@ public sealed partial class AudioLevelMeterViewModel : ObservableObject, IDispos
         _localizer = localizer ?? throw new ArgumentNullException(nameof(localizer));
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _publishAction = ApplySnapshotOnUiThread;
 
         _decayTimer = _timeProvider.CreateTimer(
             static state => ((AudioLevelMeterViewModel)state!).OnDecayTick(),
@@ -70,7 +86,7 @@ public sealed partial class AudioLevelMeterViewModel : ObservableObject, IDispos
     private double _levelDb = AudioMeterMath.DefaultFloorDb;
 
     [ObservableProperty]
-    private string _levelDisplayText = "0 %";
+    private string _levelDisplayText = PercentLabels[0];
 
     [ObservableProperty]
     private bool _isActive;
@@ -228,6 +244,15 @@ public sealed partial class AudioLevelMeterViewModel : ObservableObject, IDispos
 
     public void RefreshLocalizedText()
     {
+        _cachedStartAction = _localizer[Area, "Meter_StartAction"];
+        _cachedStopAction = _localizer[Area, "Meter_StopAction"];
+        _cachedIdleStatus = _localizer[Area, "Meter_StatusIdle"];
+        _cachedMeasuringStatus = _localizer[Area, "Meter_StatusMeasuring"];
+        _cachedSilentStatus = _localizer[Area, "Meter_StatusSilent"];
+        _cachedClippingStatus = _localizer[Area, "Meter_StatusClipping"];
+        _cachedErrorKey = AudioLevelMonitorFailure.None;
+        _cachedErrorStatus = string.Empty;
+
         bool active;
         bool clipping;
         AudioLevelMonitorFailure error;
@@ -242,8 +267,8 @@ public sealed partial class AudioLevelMeterViewModel : ObservableObject, IDispos
                 || (_lastSignalTimestamp != 0 && _timeProvider.GetElapsedTime(_lastSignalTimestamp) < SignalSilentThreshold);
         }
 
-        ToggleActionLabel = _localizer[Area, active ? "Meter_StopAction" : "Meter_StartAction"];
-        StatusText = FormatStatusText(active, clipping, hasRecentSignal, error);
+        ToggleActionLabel = active ? _cachedStopAction : _cachedStartAction;
+        StatusText = ResolveStatusText(active, clipping, hasRecentSignal, error);
     }
 
     public void Dispose()
@@ -344,76 +369,111 @@ public sealed partial class AudioLevelMeterViewModel : ObservableObject, IDispos
 
     private void PublishSnapshotToUi()
     {
-        _dispatcher.InvokeAsync(() =>
+        // Single-pending-post coalescing: at most one UI dispatch is queued regardless of producer rate.
+        if (Interlocked.CompareExchange(ref _publishScheduled, 1, 0) != 0)
         {
-            double level;
-            double peak;
-            double db;
-            bool active;
-            bool clipping;
-            AudioLevelMonitorFailure error;
-            bool hasRecentSignal;
+            return;
+        }
 
-            lock (_gate)
-            {
-                if (_disposed)
-                {
-                    return;
-                }
-
-                level = _currentLevel;
-                peak = _currentPeak;
-                db = _currentDb;
-                active = _isActiveState;
-                clipping = _isClippingState;
-                error = _errorState;
-                hasRecentSignal = level > ZeroEpsilon
-                    || (_lastSignalTimestamp != 0 && _timeProvider.GetElapsedTime(_lastSignalTimestamp) < SignalSilentThreshold);
-            }
-
-            ScaleX = level;
-            PeakScaleX = peak;
-            LevelDb = db;
-            int percent = (int)Math.Round(level * 100.0, MidpointRounding.AwayFromZero);
-            LevelDisplayText = string.Format(CultureInfo.InvariantCulture, "{0} %", percent);
-            IsActive = active;
-            IsClipping = clipping;
-            HasError = error != AudioLevelMonitorFailure.None;
-            ToggleActionLabel = _localizer[Area, active ? "Meter_StopAction" : "Meter_StartAction"];
-            StatusText = FormatStatusText(active, clipping, hasRecentSignal, error);
-        });
+        _dispatcher.InvokeAsync(_publishAction);
     }
 
-    private string FormatStatusText(bool active, bool clipping, bool hasRecentSignal, AudioLevelMonitorFailure error)
+    private void ApplySnapshotOnUiThread()
+    {
+        // Clear pending flag BEFORE sampling state so concurrent updates after this point schedule a follow-up post.
+        Interlocked.Exchange(ref _publishScheduled, 0);
+
+        double level;
+        double peak;
+        double db;
+        bool active;
+        bool clipping;
+        AudioLevelMonitorFailure error;
+        bool hasRecentSignal;
+
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            level = _currentLevel;
+            peak = _currentPeak;
+            db = _currentDb;
+            active = _isActiveState;
+            clipping = _isClippingState;
+            error = _errorState;
+            hasRecentSignal = level > ZeroEpsilon
+                || (_lastSignalTimestamp != 0 && _timeProvider.GetElapsedTime(_lastSignalTimestamp) < SignalSilentThreshold);
+        }
+
+        ScaleX = level;
+        PeakScaleX = peak;
+        LevelDb = db;
+
+        int percent = Math.Clamp((int)Math.Round(level * 100.0, MidpointRounding.AwayFromZero), 0, 100);
+        if (percent != _lastDisplayedPercent)
+        {
+            _lastDisplayedPercent = percent;
+            LevelDisplayText = PercentLabels[percent];
+        }
+
+        IsActive = active;
+        IsClipping = clipping;
+        HasError = error != AudioLevelMonitorFailure.None;
+        ToggleActionLabel = active ? _cachedStopAction : _cachedStartAction;
+        StatusText = ResolveStatusText(active, clipping, hasRecentSignal, error);
+    }
+
+    private string ResolveStatusText(bool active, bool clipping, bool hasRecentSignal, AudioLevelMonitorFailure error)
     {
         if (error != AudioLevelMonitorFailure.None)
         {
-            string reasonKey = error switch
+            if (error != _cachedErrorKey || _cachedErrorStatus.Length == 0)
             {
-                AudioLevelMonitorFailure.NoDevice => "Meter_ErrorNoDevice",
-                AudioLevelMonitorFailure.AccessDenied => "Meter_ErrorAccessDenied",
-                AudioLevelMonitorFailure.NoProcessSelected => "Meter_ErrorNoProcessSelected",
-                AudioLevelMonitorFailure.ElevatedProcess => "Meter_ErrorElevatedProcess",
-                AudioLevelMonitorFailure.Unsupported => "Meter_ErrorUnsupported",
-                _ => "Meter_ErrorGeneric",
-            };
+                string reasonKey = error switch
+                {
+                    AudioLevelMonitorFailure.NoDevice => "Meter_ErrorNoDevice",
+                    AudioLevelMonitorFailure.AccessDenied => "Meter_ErrorAccessDenied",
+                    AudioLevelMonitorFailure.NoProcessSelected => "Meter_ErrorNoProcessSelected",
+                    AudioLevelMonitorFailure.ElevatedProcess => "Meter_ErrorElevatedProcess",
+                    AudioLevelMonitorFailure.Unsupported => "Meter_ErrorUnsupported",
+                    AudioLevelMonitorFailure.SourceEnded => "Meter_ErrorSourceEnded",
+                    _ => "Meter_ErrorGeneric",
+                };
 
-            return _localizer.Format(Area, "Meter_StatusError", _localizer[Area, reasonKey]);
+                _cachedErrorKey = error;
+                _cachedErrorStatus = _localizer.Format(Area, "Meter_StatusError", _localizer[Area, reasonKey]);
+            }
+
+            return _cachedErrorStatus;
         }
 
         if (!active)
         {
-            return _localizer[Area, "Meter_StatusIdle"];
+            return _cachedIdleStatus;
         }
 
         if (clipping)
         {
-            return _localizer[Area, "Meter_StatusClipping"];
+            return _cachedClippingStatus;
         }
 
-        return _localizer[Area, hasRecentSignal ? "Meter_StatusMeasuring" : "Meter_StatusSilent"];
+        return hasRecentSignal ? _cachedMeasuringStatus : _cachedSilentStatus;
     }
 
     private void OnLocalizerCultureChanged(object? sender, CultureChangedEventArgs e) =>
         ApplyCultureChanged(e);
+
+    private static string[] BuildPercentLabels()
+    {
+        string[] labels = new string[101];
+        for (int i = 0; i < labels.Length; i++)
+        {
+            labels[i] = string.Format(CultureInfo.InvariantCulture, "{0} %", i);
+        }
+
+        return labels;
+    }
 }

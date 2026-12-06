@@ -154,7 +154,7 @@
     <value>Sẵn sàng kiểm tra</value>
   </data>
   <data name="Meter_StatusMeasuring" xml:space="preserve">
-    <value>Đang đo tín hiệu</value>
+    <value>Đang nhận âm thanh</value>
   </data>
   <data name="Meter_StatusSilent" xml:space="preserve">
     <value>Đang đo — chưa thấy tín hiệu</value>
@@ -179,6 +179,9 @@
   </data>
   <data name="Meter_ErrorUnsupported" xml:space="preserve">
     <value>Thu riêng một ứng dụng chưa được hỗ trợ trên phiên bản Windows này.</value>
+  </data>
+  <data name="Meter_ErrorSourceEnded" xml:space="preserve">
+    <value>Nguồn âm thanh đã dừng hoặc ứng dụng đã chọn vừa đóng.</value>
   </data>
   <data name="Meter_ErrorGeneric" xml:space="preserve">
     <value>Không thể mở nguồn âm thanh đã chọn.</value>

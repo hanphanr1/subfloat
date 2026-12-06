@@ -185,3 +185,77 @@ internal sealed class RecordingMainWindowService : IMainWindowService
 
     public void Hide() => IsOpen = false;
 }
+
+/// <summary>Wraps a <see cref="FakeShellController"/> to hold or fault <see cref="UpdateSettingsAsync"/> deterministically.</summary>
+internal sealed class GatedTestShellController(SubFloat.App.Tests.Shell.FakeShellController inner) : IShellController
+{
+    public TaskCompletionSource? WriteGate { get; set; }
+
+    public Exception? NextWriteException { get; set; }
+
+    public event Action<AppState>? StateChanged
+    {
+        add => inner.StateChanged += value;
+        remove => inner.StateChanged -= value;
+    }
+
+    public event Action<SettingsSnapshot>? SettingsChanged
+    {
+        add => inner.SettingsChanged += value;
+        remove => inner.SettingsChanged -= value;
+    }
+
+    public event Action<SubFloat.Core.Captions.Presentation.CaptionPresenter?>? PresenterChanged
+    {
+        add => inner.PresenterChanged += value;
+        remove => inner.PresenterChanged -= value;
+    }
+
+    public AppState State => inner.State;
+
+    public SubFloat.Core.Settings.AppSettings CurrentSettings => inner.CurrentSettings;
+
+    public long SettingsVersion => inner.SettingsVersion;
+
+    public SubFloat.Core.Captions.Presentation.CaptionPresenter? Presenter => inner.Presenter;
+
+    public Task<SubFloat.Core.Settings.AppSettings> GetSettingsAsync() => inner.GetSettingsAsync();
+
+    public Task<SettingsSnapshot> GetSettingsSnapshotAsync() => inner.GetSettingsSnapshotAsync();
+
+    public Task InitializeAsync() => inner.InitializeAsync();
+
+    public Task StartAsync() => inner.StartAsync();
+
+    public Task StopAsync() => inner.StopAsync();
+
+    public Task PauseAsync() => inner.PauseAsync();
+
+    public Task ResumeAsync() => inner.ResumeAsync();
+
+    public Task TogglePauseAsync() => inner.TogglePauseAsync();
+
+    public Task SetModeAsync(SubFloat.Core.Settings.CaptionMode mode) => inner.SetModeAsync(mode);
+
+    public Task SetLockedAsync(bool locked) => inner.SetLockedAsync(locked);
+
+    public Task SetOverlayVisibleAsync(bool visible) => inner.SetOverlayVisibleAsync(visible);
+
+    public async Task UpdateSettingsAsync(Action<SubFloat.Core.Settings.AppSettings> edit)
+    {
+        if (WriteGate is { } gate)
+        {
+            await gate.Task.ConfigureAwait(false);
+        }
+
+        if (NextWriteException is { } ex)
+        {
+            NextWriteException = null;
+            throw ex;
+        }
+
+        await inner.UpdateSettingsAsync(edit).ConfigureAwait(false);
+    }
+
+    public Task<bool> ExecuteFixAsync(AppFixAction fix) => inner.ExecuteFixAsync(fix);
+}

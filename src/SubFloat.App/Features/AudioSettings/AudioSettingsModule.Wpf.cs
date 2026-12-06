@@ -18,6 +18,6 @@ internal sealed partial class AudioSettingsModule
 
     private sealed class WpfAudioSettingsViewFactory(IServiceProvider services) : IAudioSettingsViewFactory
     {
-        public object CreateView() => new AudioSettingsView(services.GetRequiredService<AudioSettingsViewModel>());
+        public object CreateView() => new AudioSettingsView(CreateViewModel(services));
     }
 }
