@@ -26,11 +26,10 @@ public sealed class WindowsAudioSourceFactory(TimeProvider time, string? demoFil
             return new FileAudioSource(demoFile, time);
         }
 
-        string? device = string.IsNullOrWhiteSpace(audio.DeviceId) ? null : audio.DeviceId;
         switch (audio.Source)
         {
             case AudioSourceKind.Microphone:
-                return new MicrophoneAudioSource(device, time);
+                return new MicrophoneAudioSource(AudioRouting.DeviceIdFor(audio), time);
             case AudioSourceKind.Application when audio.ProcessId is > 0 and int processId:
                 ProcessAudioSourceCreationResult created = ProcessAudioSource.TryCreate(processId, audio.ProcessName, time);
                 return created.Source ?? throw new ControllerIssueException(
@@ -38,7 +37,8 @@ public sealed class WindowsAudioSourceFactory(TimeProvider time, string? demoFil
             case AudioSourceKind.Application:
                 throw new ControllerIssueException(AppIssueCode.SourceEnded, "No app is selected for capture.");
             default:
-                return new LoopbackAudioSource(device, time);
+                // System audio follows the default output device; the stored device id belongs to the microphone.
+                return new LoopbackAudioSource(deviceId: null, time);
         }
     }
 
