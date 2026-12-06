@@ -196,6 +196,17 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
     [NotifyCanExecuteChangedFor(nameof(CancelTestCommand))]
     private bool _isTesting;
 
+    /// <summary>
+    /// Only the saved (and, for a non-loopback host, consented) endpoint is ever probed, so the stored key is never
+    /// sent to an address the user typed but has not agreed to.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(TestConnectionCommand))]
+    private bool _canTestConnection;
+
+    [ObservableProperty]
+    private string _testBlockedHint = string.Empty;
+
     [ObservableProperty]
     private bool _isConnectionOk;
 
@@ -526,9 +537,22 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         RefreshUnsaved();
     }
 
-    private void RefreshUnsaved() =>
+    private void RefreshUnsaved()
+    {
         HasUnsavedEndpointChanges = !string.Equals(EndpointUrl.Trim(), _persisted.Endpoint.BaseUrl, StringComparison.Ordinal)
             || !string.Equals(EndpointModel.Trim(), _persisted.Endpoint.Model, StringComparison.Ordinal);
+        RefreshCanTest();
+    }
+
+    private void RefreshCanTest()
+    {
+        string url = _persisted.Endpoint.BaseUrl;
+        bool saved = TranslationInputRules.ValidateEndpoint(url, _persisted.Endpoint.Model) == EndpointProblem.None;
+        CanTestConnection = !HasUnsavedEndpointChanges
+            && saved
+            && (!TranslationInputRules.RequiresConsent(url) || _persisted.ConsentGiven);
+        TestBlockedHint = CanTestConnection ? string.Empty : _localizer[Area, "Test_SaveFirst"];
+    }
 
     // ------------------------------------------------------------------ API key
 
@@ -602,16 +626,16 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
 
     // ------------------------------------------------------------------ test connection
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanTestConnection))]
     private async Task TestConnectionAsync()
     {
-        string url = EndpointUrl.Trim();
-        string model = EndpointModel.Trim();
-        if (TranslationInputRules.ValidateEndpoint(url, model) != EndpointProblem.None)
+        if (!CanTestConnection)
         {
-            SetConnectionState(ConnectionTestState.InvalidEndpoint);
             return;
         }
+
+        string url = _persisted.Endpoint.BaseUrl;
+        string model = _persisted.Endpoint.Model;
 
         CancellationTokenSource run;
         CancellationTokenSource? previous;
@@ -629,7 +653,15 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             generation = ++_testGeneration;
         }
 
-        previous?.Cancel();
+        try
+        {
+            previous?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The previous probe already finished and released its token source.
+        }
+
         SetConnectionState(ConnectionTestState.Testing);
 
         ConnectionTestState result;
@@ -1030,6 +1062,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
 
     private void RefreshDerivedText()
     {
+        RefreshCanTest();
         IsRemoteIndicatorVisible = RemoteEndpointPolicy.IsNonLoopbackRemoteActive(_persisted);
         RemoteIndicatorText = IsRemoteIndicatorVisible
             ? _localizer.Format(Area, "Remote_Indicator", TranslationInputRules.HostOf(_persisted.Endpoint.BaseUrl))

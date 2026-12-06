@@ -416,13 +416,12 @@ public sealed class TranslationSettingsViewModelTests
     }
 
     [Fact]
-    public async Task Test_connection_uses_the_form_values_and_never_passes_the_key()
+    public async Task Test_connection_probes_the_saved_endpoint_and_never_passes_the_key()
     {
         var secrets = new InMemorySecretStore();
         secrets.Set(SecretNames.TranslationApiKey, new Secret(SampleKey));
-        using Harness h = await new Harness(secrets: secrets).LoadedAsync();
-        h.ViewModel.EndpointUrl = "  " + RemoteUrl + " ";
-        h.ViewModel.EndpointModel = " fictional-model ";
+        using Harness h = await new Harness(RemoteSettings(RemoteUrl, consent: true), secrets).LoadedAsync();
+        Assert.True(h.ViewModel.CanTestConnection);
 
         await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
 
@@ -434,16 +433,61 @@ public sealed class TranslationSettingsViewModelTests
     }
 
     [Fact]
-    public async Task Test_connection_with_invalid_form_does_not_call_the_tester()
+    public async Task Unsaved_address_cannot_be_tested_so_the_key_never_reaches_an_unconsented_host()
     {
-        using Harness h = await new Harness().LoadedAsync();
-        h.ViewModel.EndpointUrl = "https://user:pw@api.example.test/v1";
-        h.ViewModel.EndpointModel = "m";
+        var secrets = new InMemorySecretStore();
+        secrets.Set(SecretNames.TranslationApiKey, new Secret(SampleKey));
+        using Harness h = await new Harness(RemoteSettings(RemoteUrl, consent: true), secrets).LoadedAsync();
 
+        h.ViewModel.EndpointUrl = "https://unconsented.example.test/v1";
+
+        Assert.False(h.ViewModel.CanTestConnection);
+        Assert.False(h.ViewModel.TestConnectionCommand.CanExecute(null));
+        Assert.Equal(h.Localizer["Translation", "Test_SaveFirst"], h.ViewModel.TestBlockedHint);
+        await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Empty(h.Tester.Requests);
+
+        h.ViewModel.EndpointUrl = RemoteUrl;
+        Assert.True(h.ViewModel.TestConnectionCommand.CanExecute(null));
+        Assert.Equal(string.Empty, h.ViewModel.TestBlockedHint);
+    }
+
+    [Fact]
+    public async Task Saved_remote_endpoint_without_consent_cannot_be_tested()
+    {
+        using Harness h = await new Harness(RemoteSettings(RemoteUrl, consent: false, TranslationProvider.Local)).LoadedAsync();
+
+        Assert.False(h.ViewModel.CanTestConnection);
         await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
 
         Assert.Empty(h.Tester.Requests);
-        Assert.Equal(ConnectionTestState.InvalidEndpoint, h.ViewModel.ConnectionState);
+    }
+
+    [Fact]
+    public async Task Nothing_saved_means_nothing_to_test()
+    {
+        using Harness h = await new Harness().LoadedAsync();
+
+        Assert.False(h.ViewModel.CanTestConnection);
+        await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.Empty(h.Tester.Requests);
+        Assert.Equal(ConnectionTestState.Idle, h.ViewModel.ConnectionState);
+    }
+
+    [Fact]
+    public async Task Loopback_endpoint_can_be_tested_right_after_saving()
+    {
+        using Harness h = await new Harness().LoadedAsync();
+        h.ViewModel.EndpointUrl = "http://localhost:11434/v1";
+        h.ViewModel.EndpointModel = "local-model";
+        Assert.False(h.ViewModel.CanTestConnection);
+
+        await h.ViewModel.SaveEndpointCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.True(h.ViewModel.CanTestConnection);
+        await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Single(h.Tester.Requests);
     }
 
     [Fact]

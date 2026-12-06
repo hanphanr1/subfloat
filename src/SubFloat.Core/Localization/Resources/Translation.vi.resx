@@ -129,6 +129,9 @@
   <data name="Test_Cancel" xml:space="preserve">
     <value>Dừng kiểm tra</value>
   </data>
+  <data name="Test_SaveFirst" xml:space="preserve">
+    <value>Hãy lưu địa chỉ trước rồi mới kiểm tra.</value>
+  </data>
   <data name="Test_Testing" xml:space="preserve">
     <value>Đang kiểm tra kết nối…</value>
   </data>

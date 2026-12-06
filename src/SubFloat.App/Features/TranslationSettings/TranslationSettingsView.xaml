@@ -309,6 +309,7 @@
                         Command="{Binding CancelTestCommand}"
                         Visibility="{Binding IsTesting, Converter={StaticResource BoolToVisibility}}" />
               </StackPanel>
+              <TextBlock Text="{Binding TestBlockedHint}" Style="{StaticResource Translation.NoteText}" />
               <DockPanel Margin="{StaticResource Margin.Top.12}"
                          AutomationProperties.LiveSetting="Polite"
                          AutomationProperties.Name="{Binding ConnectionStatusText}">

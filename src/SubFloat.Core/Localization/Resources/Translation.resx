@@ -129,6 +129,9 @@
   <data name="Test_Cancel" xml:space="preserve">
     <value>Stop test</value>
   </data>
+  <data name="Test_SaveFirst" xml:space="preserve">
+    <value>Save the address first, then test it.</value>
+  </data>
   <data name="Test_Testing" xml:space="preserve">
     <value>Testing the connection…</value>
   </data>
