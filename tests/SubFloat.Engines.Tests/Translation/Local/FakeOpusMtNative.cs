@@ -44,6 +44,10 @@ internal sealed class FakeOpusMtNative : IOpusMtNative
 
     public OpusMtNativeTranslateOptions? LastTranslateOptions { get; private set; }
 
+    public ConcurrentQueue<OpusMtNativeTranslateOptions> TranslateOptionsHistory { get; } = new();
+
+    public Func<string, string, OpusMtNativeTranslateOptions, string>? TransformWithOptions { get; set; }
+
     public int LiveModels => _models.Count;
 
     public int MaxConcurrentTranslations => Volatile.Read(ref _maxActive);
@@ -115,6 +119,7 @@ internal sealed class FakeOpusMtNative : IOpusMtNative
         {
             TranslateEntered?.Release();
             LastTranslateOptions = options;
+            TranslateOptionsHistory.Enqueue(options);
             if (!_models.TryGetValue(model, out string? pack))
             {
                 WriteError(error, errorCapacity, "invalid translate arguments");
@@ -155,7 +160,12 @@ internal sealed class FakeOpusMtNative : IOpusMtNative
             var packed = new List<byte>();
             foreach (string line in lines)
             {
-                packed.AddRange(Encoding.UTF8.GetBytes(line.Length == 0 ? string.Empty : Transform(pack, line)));
+                string translated = line.Length == 0
+                    ? string.Empty
+                    : TransformWithOptions is not null
+                        ? TransformWithOptions(pack, line, options)
+                        : Transform(pack, line);
+                packed.AddRange(Encoding.UTF8.GetBytes(translated));
                 packed.Add(0);
             }
 

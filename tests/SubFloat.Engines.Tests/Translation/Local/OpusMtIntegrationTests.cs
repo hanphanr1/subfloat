@@ -173,6 +173,31 @@ public sealed class OpusMtIntegrationTests
         }
     }
 
+    [Theory]
+    [InlineData("multi-agent orchestration, and")]
+    [InlineData("This is T3 code")]
+    [InlineData("...T3 code")]
+    [InlineData("working with T3 code")]
+    public async Task Technical_fragments_do_not_produce_degenerated_output(string text)
+    {
+        await using OpusMtTranslator translator = CreateOrSkip();
+
+        var stopwatch = Stopwatch.StartNew();
+        TranslationResult result = await TranslateAsync(translator, text, "en", "vi");
+        stopwatch.Stop();
+
+        Write(string.Create(
+            CultureInfo.InvariantCulture,
+            $"fragment {stopwatch.Elapsed.TotalMilliseconds:F0} ms | src='{text}' -> status={result.Status} out='{result.Text}'"));
+
+        Assert.InRange(stopwatch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(10));
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal(OpusMtDegenerationReason.None, OpusMtDegenerationGuard.Detect(text, result.Text));
+        Assert.DoesNotContain("Đa đa chiều", result.Text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("T3-3", result.Text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("3 3 3", result.Text, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public async Task Cancellation_mid_translation_stops_quickly_and_the_translator_recovers()
     {

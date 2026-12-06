@@ -113,9 +113,39 @@ internal static class OpusMtText
     /// <summary>Joins translated segments: no separator for ja/zh targets, a single space otherwise.</summary>
     public static string Join(IEnumerable<string> segments, string targetLanguage)
     {
+        if (segments is IReadOnlyList<string> list)
+        {
+            if (list.Count == 0)
+            {
+                return string.Empty;
+            }
+
+            if (list.Count == 1)
+            {
+                return list[0].Trim();
+            }
+        }
+
         string language = OpusMtRoute.NormalizeLanguage(targetLanguage);
-        string separator = language is "ja" or "zh" ? string.Empty : " ";
-        return string.Join(separator, segments.Select(s => s.Trim()).Where(s => s.Length > 0));
+        bool addSpace = language is not ("ja" or "zh");
+        var sb = new StringBuilder();
+        foreach (string segment in segments)
+        {
+            ReadOnlySpan<char> trimmed = segment.AsSpan().Trim();
+            if (trimmed.IsEmpty)
+            {
+                continue;
+            }
+
+            if (addSpace && sb.Length > 0)
+            {
+                sb.Append(' ');
+            }
+
+            sb.Append(trimmed);
+        }
+
+        return sb.ToString();
     }
 
     /// <summary>Packs lines as NUL-terminated UTF-8 into a buffer rented from <see cref="ArrayPool{T}.Shared"/>.</summary>
