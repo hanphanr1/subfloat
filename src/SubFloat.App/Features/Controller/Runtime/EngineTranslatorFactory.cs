@@ -22,14 +22,31 @@ public sealed class EngineTranslatorFactory(ModelStore store, ISecretStore? secr
         if (kind == TranslatorKind.Remote)
         {
             TranslationEndpoint endpoint = settings.Translation.Endpoint;
+            bool hasLocalFallback = TranslationPacks.HasAnyInstalledPack(store.RootDirectory);
             OpenAiCompatibleTranslator remote;
             try
             {
-                remote = new OpenAiCompatibleTranslator(new OpenAiCompatibleTranslatorOptions(endpoint.BaseUrl, endpoint.Model), secrets, time);
+                OpenAiCompatibleTranslatorOptions options = OpenAiCompatibleTranslatorOptions.FromEndpoint(
+                    endpoint,
+                    maxRetries: hasLocalFallback ? 0 : OpenAiCompatibleTranslatorOptions.DefaultMaxRetries);
+                remote = new OpenAiCompatibleTranslator(options, secrets, time);
             }
-            catch (ArgumentException ex)
+            catch (Exception ex) when (ex is ArgumentException or RemoteTranslationException)
             {
                 throw new ControllerIssueException(AppIssueCode.EndpointUnreachable, "The endpoint settings are not usable.", ex);
+            }
+
+            if (hasLocalFallback)
+            {
+                // Lazy fallback: OpusMtTranslator loads zero weights until a remote failure or >2.5 s timeout triggers fallback.
+                var localFallback = new OpusMtTranslator(new OpusMtTranslatorOptions(store.RootDirectory));
+                var wrapped = new FallbackTranslator(
+                    remote,
+                    localFallback,
+                    primaryTimeout: FallbackTranslator.DefaultPrimaryTimeout,
+                    timeProvider: time,
+                    ownsTranslators: true);
+                return new LoadedTranslator(wrapped, () => wrapped.DisposeAsync());
             }
 
             return new LoadedTranslator(remote, () =>

@@ -1,3 +1,4 @@
+using System.IO;
 using SubFloat.Core.Catalog;
 using SubFloat.Core.Settings;
 using SubFloat.Engines.Translation.Local;
@@ -36,6 +37,39 @@ public static class TranslationPacks
 
         string? source = IsAuto(sourceLanguage) ? PivotLanguage : sourceLanguage!.Trim();
         return OpusMtRoute.TryCreate(source, targetLanguage, out OpusMtRoute? route) ? route.PackIds : [];
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when at least one local Opus-MT pack is present under
+    /// <paramref name="rootDirectory"/>, so a remote translator can attach a lazy offline fallback.
+    /// </summary>
+    public static bool HasAnyInstalledPack(string? rootDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(rootDirectory) || !Directory.Exists(rootDirectory))
+        {
+            return false;
+        }
+
+        try
+        {
+            foreach (string dir in Directory.EnumerateDirectories(rootDirectory, "opus-mt-*"))
+            {
+                if (File.Exists(Path.Combine(dir, "model.bin")))
+                {
+                    return true;
+                }
+            }
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+
+        return false;
     }
 
     private static bool IsFamily(string id) =>
