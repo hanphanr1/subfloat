@@ -74,6 +74,9 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private Work? _partial;
     private long _liveSegment = (long)int.MinValue - 1;
     private long _latestFinalSegment = (long)int.MinValue - 1;
+    private long _highestPublishedSegment = (long)int.MinValue - 1;
+    private bool _hasActiveStreamingSegment;
+    private int _activeStreamingSegment;
     private long _partialChangedAt;
     private int _pendingWords;
     private int _startedWords;
@@ -342,6 +345,8 @@ public sealed class TranslationScheduler : IAsyncDisposable
             CancellationToken token = default;
             long startedAt = 0;
             Notice notice;
+            bool retractPrior = false;
+            int retractPriorSegment = 0;
             lock (_gate)
             {
                 TimeSpan? waitDue = null;
@@ -392,6 +397,11 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
                     return;
                 }
+
+                if (launch is null)
+                {
+                    retractPrior = PreparePublishLocked(ref notice, out retractPriorSegment);
+                }
             }
 
             if (launch is not null)
@@ -400,7 +410,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             }
             else
             {
-                Publish(notice);
+                Publish(retractPrior, retractPriorSegment, notice);
             }
         }
     }
@@ -726,7 +736,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
             Work work = flight.Work;
             bool wasSuppressed = flight.Suppressed;
-            bool hadStreaming = flight.PublishedStreamingText;
+            bool hadStreaming = flight.PublishedStreamingText || (_hasActiveStreamingSegment && _activeStreamingSegment == work.SegmentId);
             AbandonLocked(index);
 
             bool live = work.IsFinal || (work.SegmentId == _liveSegment && work.SegmentId > _latestFinalSegment);
@@ -768,7 +778,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
         {
             lock (_gate)
             {
-                if (_stop is not null || flight.Suppressed || flight.Abandoned || flight.Ready || flight.ProviderDone)
+                if (_stop is not null || flight.Suppressed || flight.Abandoned || flight.Ready || flight.ProviderDone || flight.StreamingSuperseded)
                 {
                     return;
                 }
@@ -793,7 +803,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
         lock (_gate)
         {
-            if (_stop is not null || flight.Suppressed || flight.Abandoned || flight.Ready || flight.ProviderDone)
+            if (_stop is not null || flight.Suppressed || flight.Abandoned || flight.Ready || flight.ProviderDone || flight.StreamingSuperseded)
             {
                 return;
             }
@@ -827,12 +837,17 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
             flight.PendingStreamingRetraction = false;
             flight.PendingStreamingText = null;
-            if (flight.Suppressed || flight.Abandoned || flight.Ready)
+            if (flight.Suppressed || flight.Abandoned || flight.Ready || flight.StreamingSuperseded)
             {
                 continue;
             }
 
             Work work = flight.Work;
+            if (work.SegmentId < _highestPublishedSegment)
+            {
+                continue;
+            }
+
             bool live = work.IsFinal
                 ? work.SegmentId >= _latestFinalSegment
                 : (work.SegmentId == _liveSegment && work.SegmentId > _latestFinalSegment);
@@ -849,7 +864,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             }
 
             flight.PublishedStreamingText = true;
-            notice = new Notice(work.SegmentId, IsFinal: false, Text: text);
+            notice = new Notice(work.SegmentId, IsFinal: false, Text: text, FromStreamingPreview: true);
             return true;
         }
 
@@ -896,7 +911,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             return new Notice(work.SegmentId, work.IsFinal, result.Text);
         }
 
-        bool retractStreaming = flight.PublishedStreamingText;
+        bool retractStreaming = flight.PublishedStreamingText || (_hasActiveStreamingSegment && _activeStreamingSegment == work.SegmentId);
         switch (result?.Status)
         {
             case TranslationStatus.SkippedSameLanguage:
@@ -1011,9 +1026,86 @@ public sealed class TranslationScheduler : IAsyncDisposable
         }
     }
 
-    private void Publish(Notice notice)
+    private bool PreparePublishLocked(ref Notice notice, out int retractPriorSegment)
     {
+        retractPriorSegment = 0;
+
         if (!notice.RetractStreaming && notice.Text is null && !notice.Reason.HasValue)
+        {
+            return false;
+        }
+
+        // Explicit streaming retraction emitted by TryTakeStreamingDeltaLocked (Text == "", IsFinal == false).
+        if (!notice.IsFinal && notice.Text is { Length: 0 })
+        {
+            if (_hasActiveStreamingSegment && _activeStreamingSegment == notice.SegmentId)
+            {
+                _hasActiveStreamingSegment = false;
+            }
+
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(notice.Text))
+        {
+            bool shouldRetractPrior = false;
+            if (_hasActiveStreamingSegment && _activeStreamingSegment < notice.SegmentId)
+            {
+                retractPriorSegment = _activeStreamingSegment;
+                _hasActiveStreamingSegment = false;
+                shouldRetractPrior = true;
+            }
+
+            foreach (Flight flight in _flights)
+            {
+                if (flight.Cancellation is not null && flight.Work.SegmentId < notice.SegmentId)
+                {
+                    flight.PublishedStreamingText = false;
+                    flight.PendingStreamingText = null;
+                    flight.PendingStreamingRetraction = false;
+                    flight.StreamingSuperseded = true;
+                }
+            }
+
+            if (notice.FromStreamingPreview)
+            {
+                if (notice.SegmentId >= _highestPublishedSegment)
+                {
+                    _hasActiveStreamingSegment = true;
+                    _activeStreamingSegment = notice.SegmentId;
+                }
+            }
+            else if (notice.IsFinal && _hasActiveStreamingSegment && _activeStreamingSegment == notice.SegmentId)
+            {
+                _hasActiveStreamingSegment = false;
+            }
+
+            if (notice.SegmentId > _highestPublishedSegment)
+            {
+                _highestPublishedSegment = notice.SegmentId;
+            }
+
+            return shouldRetractPrior;
+        }
+
+        if (notice.RetractStreaming)
+        {
+            if (notice.SegmentId < _highestPublishedSegment)
+            {
+                notice = notice with { RetractStreaming = false };
+            }
+            else if (_hasActiveStreamingSegment && _activeStreamingSegment == notice.SegmentId)
+            {
+                _hasActiveStreamingSegment = false;
+            }
+        }
+
+        return false;
+    }
+
+    private void Publish(bool retractPrior, int retractPriorSegment, Notice notice)
+    {
+        if (!retractPrior && !notice.RetractStreaming && notice.Text is null && !notice.Reason.HasValue)
         {
             return;
         }
@@ -1022,6 +1114,11 @@ public sealed class TranslationScheduler : IAsyncDisposable
         s_publishing = this;
         try
         {
+            if (retractPrior)
+            {
+                Notify(TranslationUpdated, new TranslationUpdatedEvent(retractPriorSegment, string.Empty, IsFinal: false));
+            }
+
             if (notice.RetractStreaming)
             {
                 Notify(TranslationUpdated, new TranslationUpdatedEvent(notice.SegmentId, string.Empty, IsFinal: false));
@@ -1088,7 +1185,8 @@ public sealed class TranslationScheduler : IAsyncDisposable
         bool IsFinal,
         string? Text = null,
         TranslationUnavailableReason? Reason = null,
-        bool RetractStreaming = false);
+        bool RetractStreaming = false,
+        bool FromStreamingPreview = false);
     private readonly record struct Sample(int Tokens, double Seconds);
 
     private sealed class Flight
@@ -1105,6 +1203,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
         public bool Ready;
         public bool PublishedStreamingText;
         public bool PendingStreamingRetraction;
+        public bool StreamingSuperseded;
         public string? PendingStreamingText;
         public TranslationResult? Result;
         public TimeSpan Elapsed;
@@ -1117,7 +1216,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             Work = default;
             Key = default;
             StartedAt = 0;
-            Suppressed = Abandoned = ProviderDone = Ready = PublishedStreamingText = PendingStreamingRetraction = false;
+            Suppressed = Abandoned = ProviderDone = Ready = PublishedStreamingText = PendingStreamingRetraction = StreamingSuperseded = false;
             PendingStreamingText = null;
             Result = null;
         }

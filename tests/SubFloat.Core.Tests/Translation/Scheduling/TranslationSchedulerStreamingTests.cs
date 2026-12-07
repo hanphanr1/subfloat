@@ -238,13 +238,225 @@ public sealed class TranslationSchedulerStreamingTests
     }
 
     [Theory]
+    [InlineData(CaptionMode.Dual, false)]
+    [InlineData(CaptionMode.Dual, true)]
+    [InlineData(CaptionMode.Translation, false)]
+    [InlineData(CaptionMode.Translation, true)]
+    public async Task Two_concurrent_flights_retract_older_streamed_preview_before_newer_segment_publishes(
+        CaptionMode mode,
+        bool firstSucceeds)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var clock = new PipelineClock();
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstPreviewShown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondPreviewShown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstSettled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondFinalShown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retractionCountBySegment = new Dictionary<int, int>();
+
+        const string source1 = "First technical sentence streaming slowly.";
+        const string source2 = "Second technical sentence streaming faster.";
+
+        var translator = new ScriptedStreamingTranslator(
+            async (request, onDelta, token) =>
+            {
+                if (request.SourceText == source1)
+                {
+                    onDelta?.Invoke(new TranslationStreamChunk("Câu thứ nhất đang được dịch", "Câu thứ nhất đang được dịch", IsCompleted: false));
+                    await releaseFirst.Task.WaitAsync(token).ConfigureAwait(false);
+                    return firstSucceeds
+                        ? TranslationResult.Succeeded("Câu thứ nhất hoàn chỉnh.")
+                        : TranslationResult.FailedValidation("Remote response truncated (finish_reason: length).");
+                }
+
+                onDelta?.Invoke(new TranslationStreamChunk("Câu thứ hai đang được dịch", "Câu thứ hai đang được dịch", IsCompleted: false));
+                await releaseSecond.Task.WaitAsync(token).ConfigureAwait(false);
+                return TranslationResult.Succeeded("Câu thứ hai hoàn chỉnh.");
+            },
+            canAffordPartials: false,
+            maxConcurrency: 2);
+
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = mode, CellsPerLine = 80, TargetLanguage = "vi" },
+            clock);
+        presenter.SetStatus(CaptionOverlayStatus.Listening);
+
+        presenter.SnapshotChanged += (_, snapshot) =>
+        {
+            string shown = PipelineProbe.TranslationText(snapshot);
+            if (shown.Contains("Câu thứ nhất đang được dịch", StringComparison.Ordinal))
+            {
+                firstPreviewShown.TrySetResult();
+            }
+
+            if (shown.Contains("Câu thứ hai đang được dịch", StringComparison.Ordinal))
+            {
+                secondPreviewShown.TrySetResult();
+            }
+
+            if (shown.Contains("Câu thứ hai hoàn chỉnh.", StringComparison.Ordinal))
+            {
+                secondFinalShown.TrySetResult();
+            }
+        };
+
+        await using var scheduler = new TranslationScheduler(translator, "vi", timeProvider: clock);
+        scheduler.TranslationUpdated += e =>
+        {
+            if (!e.IsFinal && e.Text.Length == 0)
+            {
+                lock (retractionCountBySegment)
+                {
+                    retractionCountBySegment[e.SegmentId] = retractionCountBySegment.GetValueOrDefault(e.SegmentId) + 1;
+                }
+            }
+
+            presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal));
+            if (e.SegmentId == 1 && e.IsFinal)
+            {
+                firstSettled.TrySetResult();
+            }
+        };
+        scheduler.TranslationUnavailable += e =>
+        {
+            if (e.SegmentId == 1 && e.IsFinal)
+            {
+                firstSettled.TrySetResult();
+            }
+        };
+
+        // 1. Segment 1 streams a provisional preview onto the overlay.
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, source1, TimeSpan.Zero, TimeSpan.FromSeconds(1), "en"));
+        scheduler.OnFinal(1, source1, TimeSpan.Zero, TimeSpan.FromSeconds(1), "en");
+        await firstPreviewShown.Task.WaitAsync(Bound, ct);
+
+        // 2. Segment 2 arrives while segment 1 is still running and publishes its own streamed preview.
+        //    Scheduler must retract segment 1 BEFORE publishing segment 2 so segment 1 never freezes.
+        presenter.ApplyFinal(new CaptionFinalUpdate(2, source2, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), "en"));
+        scheduler.OnFinal(2, source2, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), "en");
+        await secondPreviewShown.Task.WaitAsync(Bound, ct);
+
+        string afterSecondPreview = PipelineProbe.TranslationText(presenter.CurrentSnapshot);
+        Assert.Equal("Câu thứ hai đang được dịch", afterSecondPreview);
+        Assert.DoesNotContain("Câu thứ nhất", afterSecondPreview, StringComparison.Ordinal);
+
+        // 3. Segment 1 settles (failed OR succeeded): must not duplicate retraction or corrupt segment 2 on screen.
+        releaseFirst.SetResult();
+        await firstSettled.Task.WaitAsync(Bound, ct);
+        Assert.Equal("Câu thứ hai đang được dịch", PipelineProbe.TranslationText(presenter.CurrentSnapshot));
+        lock (retractionCountBySegment)
+        {
+            Assert.Equal(1, retractionCountBySegment.GetValueOrDefault(1));
+        }
+
+        // 4. Segment 2 completes final: screen shows ONLY segment 2's final translation.
+        releaseSecond.SetResult();
+        await secondFinalShown.Task.WaitAsync(Bound, ct);
+
+        CaptionPresentationSnapshot finalSnapshot = presenter.CurrentSnapshot;
+        Assert.Equal("Câu thứ hai hoàn chỉnh.", PipelineProbe.TranslationText(finalSnapshot));
+        Assert.All(finalSnapshot.TranslationLines, line => Assert.DoesNotContain("Câu thứ nhất", line.Text, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Two_concurrent_flights_retract_older_streamed_preview_when_newer_segment_completes_final_directly()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var clock = new PipelineClock();
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstPreviewShown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondFinalShown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstFailed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int seg1Retractions = 0;
+
+        const string source1 = "First sentence still streaming.";
+        const string source2 = "Second sentence finishes directly.";
+
+        var translator = new ScriptedStreamingTranslator(
+            async (request, onDelta, token) =>
+            {
+                if (request.SourceText == source1)
+                {
+                    onDelta?.Invoke(new TranslationStreamChunk("Câu thứ nhất bị cắt nửa chừng", "Câu thứ nhất bị cắt nửa chừng", IsCompleted: false));
+                    await releaseFirst.Task.WaitAsync(token).ConfigureAwait(false);
+                    return TranslationResult.FailedValidation("Remote response truncated (finish_reason: length).");
+                }
+
+                // Segment 2 returns its final result directly without streaming any preview delta first.
+                return TranslationResult.Succeeded("Câu thứ hai hoàn chỉnh ngay lập tức.");
+            },
+            canAffordPartials: false,
+            maxConcurrency: 2);
+
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Dual, CellsPerLine = 80, TargetLanguage = "vi" },
+            clock);
+        presenter.SetStatus(CaptionOverlayStatus.Listening);
+
+        presenter.SnapshotChanged += (_, snapshot) =>
+        {
+            string shown = PipelineProbe.TranslationText(snapshot);
+            if (shown.Contains("Câu thứ nhất bị cắt nửa chừng", StringComparison.Ordinal))
+            {
+                firstPreviewShown.TrySetResult();
+            }
+
+            if (shown.Contains("Câu thứ hai hoàn chỉnh ngay lập tức.", StringComparison.Ordinal))
+            {
+                secondFinalShown.TrySetResult();
+            }
+        };
+
+        await using var scheduler = new TranslationScheduler(translator, "vi", timeProvider: clock);
+        scheduler.TranslationUpdated += e =>
+        {
+            if (e.SegmentId == 1 && !e.IsFinal && e.Text.Length == 0)
+            {
+                Interlocked.Increment(ref seg1Retractions);
+            }
+
+            presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal));
+        };
+        scheduler.TranslationUnavailable += e =>
+        {
+            if (e.SegmentId == 1 && e.IsFinal)
+            {
+                firstFailed.TrySetResult();
+            }
+        };
+
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, source1, TimeSpan.Zero, TimeSpan.FromSeconds(1), "en"));
+        scheduler.OnFinal(1, source1, TimeSpan.Zero, TimeSpan.FromSeconds(1), "en");
+        await firstPreviewShown.Task.WaitAsync(Bound, ct);
+
+        presenter.ApplyFinal(new CaptionFinalUpdate(2, source2, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), "en"));
+        scheduler.OnFinal(2, source2, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), "en");
+        await secondFinalShown.Task.WaitAsync(Bound, ct);
+
+        Assert.Equal("Câu thứ hai hoàn chỉnh ngay lập tức.", PipelineProbe.TranslationText(presenter.CurrentSnapshot));
+        Assert.Equal(1, Volatile.Read(ref seg1Retractions));
+
+        // Late failure of segment 1 must not emit a duplicate retraction or disturb segment 2.
+        releaseFirst.SetResult();
+        await firstFailed.Task.WaitAsync(Bound, ct);
+
+        Assert.Equal(1, Volatile.Read(ref seg1Retractions));
+        Assert.Equal("Câu thứ hai hoàn chỉnh ngay lập tức.", PipelineProbe.TranslationText(presenter.CurrentSnapshot));
+    }
+
+    [Theory]
     [InlineData(CaptionMode.Dual)]
     [InlineData(CaptionMode.Translation)]
     public async Task Pipeline_leaves_no_stranded_translation_when_remote_final_fails_without_fallback(CaptionMode mode)
     {
         var clock = new PipelineClock();
-        var translator = new ScriptedStreamingTranslator((_, _, _) =>
-            ValueTask.FromResult(TranslationResult.FailedValidation("Remote response truncated (finish_reason: length).")));
+        var translator = new ScriptedStreamingTranslator((_, onDelta, _) =>
+        {
+            onDelta?.Invoke(new TranslationStreamChunk("Đây là câu dịch bị cắt", "Đây là câu dịch bị cắt", IsCompleted: false));
+            return ValueTask.FromResult(TranslationResult.FailedValidation("Remote response truncated (finish_reason: length)."));
+        });
 
         var source = new FakeAudioSource();
         await using var pipeline = new CaptionPipeline(
@@ -260,6 +472,7 @@ public sealed class TranslationSchedulerStreamingTests
         await probe.SnapshotAsync(snapshot => snapshot.Pill.Kind == CaptionPillKind.TranslationUnavailable);
 
         CaptionPresentationSnapshot finalSnapshot = pipeline.Presenter.CurrentSnapshot;
+        Assert.All(finalSnapshot.TranslationLines, line => Assert.DoesNotContain("Đây là câu dịch bị cắt", line.Text, StringComparison.Ordinal));
         if (mode == CaptionMode.Dual)
         {
             Assert.All(finalSnapshot.TranslationLines, line => Assert.True(line.IsEmpty));
@@ -277,9 +490,11 @@ public sealed class TranslationSchedulerStreamingTests
     }
 
     private sealed class ScriptedStreamingTranslator(
-        Func<TranslationRequest, Action<TranslationStreamChunk>?, CancellationToken, ValueTask<TranslationResult>> handler) : IStreamingTranslator
+        Func<TranslationRequest, Action<TranslationStreamChunk>?, CancellationToken, ValueTask<TranslationResult>> handler,
+        bool canAffordPartials = true,
+        int maxConcurrency = 1) : IStreamingTranslator
     {
-        public TranslatorCapabilities Capabilities { get; } = new(TranslatorKind.Remote, canAffordPartials: true, maxConcurrency: 1);
+        public TranslatorCapabilities Capabilities { get; } = new(TranslatorKind.Remote, canAffordPartials, maxConcurrency);
 
         public ValueTask<TranslationResult> TranslateAsync(TranslationRequest request, CancellationToken cancellationToken = default) =>
             TranslateStreamingAsync(request, null, cancellationToken);
