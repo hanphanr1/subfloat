@@ -79,6 +79,9 @@ internal sealed class SetupModule : IFeatureModule
     {
         try
         {
+            // Setup closed before the translation pack finished: captions start on the speech model now, and the
+            // controller adds translation once the pack is installed.
+            await controller.StartAsync().ConfigureAwait(false);
             await controller.DownloadModelsAsync().ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is ObjectDisposedException or OperationCanceledException)

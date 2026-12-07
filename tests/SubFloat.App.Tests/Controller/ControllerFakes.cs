@@ -23,9 +23,13 @@ internal sealed class ControllerRig : IAsyncDisposable
         bool modelsReady = true,
         ILogger<AppController>? logger = null,
         Action<bool>? releaseMemory = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        bool sourceChosen = true)
     {
         settings ??= new AppSettings();
+
+        // The source counts as chosen, so the one-time move of an unchosen auto-detect to English stays out of the way.
+        settings.Languages.SourceExplicit |= sourceChosen;
         Catalog = ModelCatalog.LoadDefault();
         foreach (ModelCatalogEntry entry in Catalog.Entries)
         {
@@ -279,6 +283,36 @@ internal sealed class SilentTranscriber : ITranscriber
         Task.FromResult(new TranscriptionResult(string.Empty));
 }
 
+/// <summary>A loaded streaming model: the pipeline picks the streaming engine for it.</summary>
+internal sealed class SilentStreamingTranscriber : ITranscriber, IStreamingRecognizer
+{
+    public string Language => "en";
+
+    public Task<TranscriptionResult> TranscribeAsync(ReadOnlyMemory<float> samples, TranscriptionOptions options, CancellationToken cancellationToken) =>
+        Task.FromResult(new TranscriptionResult(string.Empty));
+
+    public IStreamingRecognizerSession CreateSession() => new Session();
+
+    private sealed class Session : IStreamingRecognizerSession
+    {
+        public bool Accept(ReadOnlySpan<float> samples) => false;
+
+        public void Flush()
+        {
+        }
+
+        public string ReadText() => string.Empty;
+
+        public void Reset()
+        {
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+}
+
 internal sealed class FakeTranscriberFactory : ITranscriberFactory
 {
     private int releases;
@@ -344,7 +378,7 @@ internal sealed class FakeTranscriberFactory : ITranscriberFactory
             throw new ControllerIssueException(AppIssueCode.ModelLoadFailed, "The speech model could not be loaded.");
         }
 
-        var transcriber = new SilentTranscriber();
+        ITranscriber transcriber = AsrModelAdvisor.IsStreaming(modelId) ? new SilentStreamingTranscriber() : new SilentTranscriber();
         lock (loads)
         {
             instances.Add(new WeakReference(transcriber));

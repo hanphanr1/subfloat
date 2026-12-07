@@ -97,7 +97,9 @@ public sealed class SetupViewModelTests
         Assert.Equal(SetupStep.Language, vm.CurrentStep);
         Assert.True(vm.IsVietnameseUi);
         Assert.False(vm.IsEnglishUi);
-        Assert.Equal("auto", vm.SelectedSourceLanguage);
+        // A first run starts on the realtime path: English, with auto-detect one click away.
+        Assert.Equal("en", vm.SelectedSourceLanguage);
+        Assert.Contains(vm.SourceLanguages, language => language.Code == LanguageSettings.AutoDetect);
         Assert.Equal("vi", vm.SelectedTargetLanguage);
         Assert.Equal("whisper-small-q5_1", vm.SelectedSpeechModelId);
         Assert.Empty(transfer.DownloadCalls);
@@ -168,7 +170,7 @@ public sealed class SetupViewModelTests
     }
 
     [Fact]
-    public async Task Captions_start_when_speech_model_is_ready_while_translation_keeps_downloading_ac17()
+    public async Task First_captions_wait_for_the_translation_pack_so_they_start_translated()
     {
         ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
         var controller = new FakeShellController();
@@ -208,31 +210,63 @@ public sealed class SetupViewModelTests
         Task downloadFlow = vm.ConfirmAndStartDownloadAsync();
         await translationStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
-        // Speech model finished -> controller already started captions while translation is still downloading!
+        // The speech model is ready, but the first captions wait for the pack the chosen languages need.
         Assert.True(vm.IsSpeechReady);
-        Assert.True(vm.CaptionsStarted);
-        Assert.Equal(1, controller.StartCallCount);
+        Assert.False(vm.CaptionsStarted);
+        Assert.Equal(0, controller.StartCallCount);
         Assert.Equal(SetupDownloadState.SpeechReadyTranslationDownloading, vm.DownloadState);
         Assert.True(vm.IsBackgroundTranslationDownloading);
-        Assert.True(vm.CanContinueToListeningTest);
+        Assert.False(vm.CanContinueToListeningTest);
 
-        // Verify ordering: speech download -> controller start -> translation download.
-        int speechIdx = controller.EventLog.IndexOf("download:whisper-small-q5_1");
-        int startIdx = controller.EventLog.IndexOf("controller:start");
-        int transIdx = controller.EventLog.IndexOf("download:opus-mt-en-vi");
-        Assert.True(speechIdx < startIdx && startIdx < transIdx, "Speech model must start captions before translation finishes.");
-
-        // User can move to Listening Test while translation continues in background.
-        vm.ContinueToListeningTest();
-        Assert.Equal(SetupStep.ListeningTest, vm.CurrentStep);
-        Assert.True(vm.IsBackgroundTranslationDownloading);
-
-        // Complete translation download.
         releaseTranslation.TrySetResult();
         await downloadFlow.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
         Assert.Equal(SetupDownloadState.Completed, vm.DownloadState);
         Assert.False(vm.IsBackgroundTranslationDownloading);
+        Assert.True(vm.CaptionsStarted);
+        Assert.True(vm.CanContinueToListeningTest);
+        Assert.Equal(1, controller.StartCallCount);
+
+        // Order: speech download, translation download, then the one start.
+        int speechIdx = controller.EventLog.IndexOf("download:whisper-small-q5_1");
+        int transIdx = controller.EventLog.IndexOf("download:opus-mt-en-vi");
+        int startIdx = controller.EventLog.IndexOf("controller:start");
+        Assert.True(speechIdx < transIdx && transIdx < startIdx, "Captions start once every model of the default path is installed.");
+
+        // The persisted choice is explicit, so it is never migrated later.
+        Assert.True(controller.CurrentSettings.Languages.SourceExplicit);
+        Assert.Equal("en", controller.CurrentSettings.Languages.Source);
+    }
+
+    [Fact]
+    public async Task A_translation_pack_that_fails_to_download_starts_source_captions()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        transfer.OnDownload("opus-mt-en-vi", (entry, _, _) =>
+            throw new ModelDownloadException(ModelDownloadErrorKind.NetworkError, entry.Id, "offline"));
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+
+        using var vm = new SetupViewModel(
+            catalog,
+            transfer,
+            controller,
+            localizer,
+            new FakeModelLinkOpener(),
+            new InlineUiDispatcher(),
+            new ManualTimeProvider());
+
+        vm.ContinueFromLanguage();
+        vm.LicencesAccepted = true;
+        await vm.ConfirmAndStartDownloadAsync();
+
+        Assert.Equal(SetupDownloadState.Failed, vm.DownloadState);
+        Assert.True(vm.IsSpeechReady);
+        Assert.True(vm.CaptionsStarted);
+        Assert.True(vm.CanContinueToListeningTest);
+        Assert.Equal(1, controller.StartCallCount);
     }
 
     [Fact]

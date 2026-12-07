@@ -98,9 +98,8 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
             TargetLanguages.Add(new SetupLanguageOptionViewModel(lang.Code, ResolveLanguageDisplay(lang)));
         }
 
-        _selectedSourceLanguage = string.IsNullOrWhiteSpace(initial.Languages.Source)
-            ? LanguageSettings.AutoDetect
-            : initial.Languages.Source;
+        // A first run starts on the realtime path (English on the streaming model); auto-detect stays one click away.
+        _selectedSourceLanguage = FirstRunDefaults.SetupSource(initial.Languages);
         _selectedTargetLanguage = string.IsNullOrWhiteSpace(initial.Languages.Target)
             ? LanguageCatalog.DefaultTargetCode
             : initial.Languages.Target;
@@ -697,6 +696,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
             {
                 s.Ui.Language = uiLanguage;
                 s.Languages.Source = sourceLanguage;
+                s.Languages.SourceExplicit = true;
                 s.Languages.Target = targetLanguage;
                 s.Asr.ModelId = speechEntry.Id;
                 s.Translation.Provider = TranslationProvider.Local;
@@ -732,11 +732,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (speechAlreadyInstalled)
-        {
-            await StartCaptionsOnceAsync().ConfigureAwait(false);
-        }
-
+        // Captions start once the queue (the translation packs, here) is installed; see RunDownloadQueueAsync.
         DispatchToUi(() => SetStep(SetupStep.Download));
         await RunDownloadQueueAsync(toDownload).ConfigureAwait(false);
     }
@@ -1061,17 +1057,17 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
 
                 if (isSpeech)
                 {
+                    bool more = nextIdx < queue.Count;
                     DispatchToUi(() =>
                     {
                         IsSpeechReady = true;
-                        CanContinueToListeningTest = true;
+                        CanContinueToListeningTest = !more;
                     });
 
-                    // Start live captions immediately once speech model is ready while translation continues downloading.
-                    await StartCaptionsOnceAsync().ConfigureAwait(false);
-
-                    if (nextIdx < queue.Count)
+                    if (more)
                     {
+                        // The translation pack the chosen languages need follows: the first captions wait for it, so the
+                        // first run never starts untranslated. A pack that fails or is paused starts source captions.
                         DispatchToUi(() =>
                         {
                             DownloadState = SetupDownloadState.SpeechReadyTranslationDownloading;
@@ -1079,10 +1075,15 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
                             UpdateDownloadCopyAndActions();
                         });
                     }
+                    else
+                    {
+                        await StartCaptionsOnceAsync().ConfigureAwait(false);
+                    }
                 }
             }
 
-            // All queued models completed and verified.
+            // All queued models completed and verified: captions start with everything the default path needs.
+            await StartCaptionsOnceAsync().ConfigureAwait(false);
             if (CaptionsStarted && _controller.State.TranslationIssue?.Code == AppIssueCode.TranslationModelMissing)
             {
                 try
@@ -1121,6 +1122,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
             }
 
             ReleaseDownloadCts(cts);
+            await StartSourceCaptionsIfSpeechReadyAsync().ConfigureAwait(false);
             DispatchToUi(() =>
             {
                 if (savedPartial.HasValue)
@@ -1145,6 +1147,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
             }
 
             ReleaseDownloadCts(cts);
+            await StartSourceCaptionsIfSpeechReadyAsync().ConfigureAwait(false);
             DispatchToUi(() =>
             {
                 if (partialBytes.HasValue)
@@ -1166,6 +1169,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
             string modelId = idx < queue.Count ? queue[idx].Id : SelectedSpeechModelId;
             var wrapped = new ModelDownloadException(ModelDownloadErrorKind.NetworkError, modelId, ex.Message, innerException: ex);
             ReleaseDownloadCts(cts);
+            await StartSourceCaptionsIfSpeechReadyAsync().ConfigureAwait(false);
             DispatchToUi(() =>
             {
                 _lastDownloadError = wrapped;
@@ -1180,6 +1184,21 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         {
             ReleaseDownloadCts(cts);
         }
+    }
+
+    /// <summary>
+    /// A translation pack that could not finish (paused, failed) must not hold captions back once the speech model is
+    /// on disk: source captions start, and the controller translates as soon as the pack is installed.
+    /// </summary>
+    private async Task StartSourceCaptionsIfSpeechReadyAsync()
+    {
+        if (_disposed || !IsSpeechReady)
+        {
+            return;
+        }
+
+        await StartCaptionsOnceAsync().ConfigureAwait(false);
+        DispatchToUi(() => CanContinueToListeningTest = true);
     }
 
     private async Task StartCaptionsOnceAsync()

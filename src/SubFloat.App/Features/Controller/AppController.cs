@@ -92,6 +92,10 @@ public sealed class AppController : IAsyncDisposable
     // The streaming English model failed to load in this run: English captions use Whisper until it is downloaded again.
     private bool streamingFailed;
 
+    // The spoken language an auto-detect session identified in this run (once): English locks captions to the
+    // streaming model while the source stays auto-detect. Cleared when the languages change.
+    private string? detectedSource;
+
     // The operation of the command holding `gate`: cancelled by a later stop or dispose, and when the controller ends.
     private CancellationToken operationToken;
     private long operationTicket;
@@ -499,6 +503,13 @@ public sealed class AppController : IAsyncDisposable
             settings = new AppSettings();
         }
 
+        if (FirstRunDefaults.PreferStreaming(settings, IsReady(AsrModelAdvisor.StreamingEnglish)))
+        {
+            // Older versions preselected auto-detect, which never reaches the realtime model.
+            logger.LogInformation("Source language set to English (was auto-detect, never chosen): the streaming English model is installed.");
+            Save();
+        }
+
         Publish(s => s with { Mode = settings.Captions.Mode, OverlayLocked = settings.Overlay.Locked });
         PublishIdle();
     }
@@ -635,7 +646,7 @@ public sealed class AppController : IAsyncDisposable
     /// <summary>Loads the translator the settings ask for, opens the source and starts a pipeline.</summary>
     private async Task BuildPipelineAsync(Session s, CancellationToken token)
     {
-        CaptionPipelineOptions options = CaptionPipelineOptions.FromSettings(settings) with { CellsPerLine = cellsPerLine };
+        CaptionPipelineOptions options = OptionsFor(settings) with { CellsPerLine = cellsPerLine };
         TranslatorKind? kind = options.Translator;
         if (kind is { } wanted && (wanted == TranslatorKind.Local ? s.Local : s.Remote) is not null)
         {
@@ -732,6 +743,19 @@ public sealed class AppController : IAsyncDisposable
         lock (stateGate)
         {
             current = ++epoch;
+        }
+
+        bool streamingEngine = CaptionPipeline.UsesStreaming(s.Asr.Transcriber, options.SourceLanguage);
+        logger.LogInformation("ASR engine active: {Engine} ({ModelId}); source {SourceLanguage}.",
+            streamingEngine ? "StreamingZipformer" : "WindowedWhisper", s.AsrModelId,
+            options.SourceLanguage ?? LanguageSettings.AutoDetect);
+        s.CanLockToStreaming = !streamingEngine && options.SourceLanguage is null && !streamingFailed &&
+            IsReady(AsrModelAdvisor.StreamingEnglish);
+        if (!streamingEngine && options.SourceLanguage is null)
+        {
+            logger.LogInformation(s.CanLockToStreaming
+                ? "Auto-detect identifies the spoken language once; English switches to the streaming English model."
+                : "Auto-detect runs on the windowed Whisper model; choose English (or install the streaming English model) for realtime captions.");
         }
 
         s.Pipeline = pipeline;
@@ -859,9 +883,21 @@ public sealed class AppController : IAsyncDisposable
 
     private async Task ApplySettingsCoreAsync(AppSettings next)
     {
+        if (!string.Equals(next.Languages.Source, settings.Languages.Source, StringComparison.OrdinalIgnoreCase))
+        {
+            // Every source change comes from the user (Setup, Settings, tray): it is never migrated again.
+            next.Languages.SourceExplicit = true;
+        }
+
         if (string.Equals(SettingsJson.Serialize(next), SettingsJson.Serialize(settings), StringComparison.Ordinal))
         {
             return;
+        }
+
+        if (!string.Equals(next.Languages.Source, settings.Languages.Source, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(next.Languages.Target, settings.Languages.Target, StringComparison.OrdinalIgnoreCase))
+        {
+            detectedSource = null;
         }
 
         string sourceBefore = SourceKey(settings);
@@ -975,7 +1011,7 @@ public sealed class AppController : IAsyncDisposable
             }
         }
 
-        CaptionPipelineOptions options = CaptionPipelineOptions.FromSettings(next) with
+        CaptionPipelineOptions options = OptionsFor(next) with
         {
             CellsPerLine = cellsPerLine,
             Translator = s.Options.Translator,
@@ -1005,7 +1041,7 @@ public sealed class AppController : IAsyncDisposable
         List<string> batch = speechMissing ? [asrId] : [];
         if (settings.Translation.Provider == TranslationProvider.Local)
         {
-            string? spoken = CaptionPipelineOptions.FromSettings(settings).SourceLanguage;
+            string? spoken = OptionsFor(settings).SourceLanguage;
             foreach (string pack in TranslationPacks.Required(settings.Translation.ModelId, spoken, settings.Languages.Target, catalog))
             {
                 if (Readiness(pack) is not (ModelReadiness.Ready or ModelReadiness.Unavailable) && LicenceAccepted(pack))
@@ -1290,6 +1326,35 @@ public sealed class AppController : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Auto-detect heard English: the session restarts on the streaming English model (same audio source, languages
+    /// still auto-detect in the settings), once per run. While paused, the switch happens on resume.
+    /// </summary>
+    private async Task LockToStreamingCoreAsync(Session s, string language)
+    {
+        if (!ReferenceEquals(session, s) || operationToken.IsCancellationRequested ||
+            !FirstRunDefaults.IsAutoDetect(settings.Languages.Source))
+        {
+            return;
+        }
+
+        detectedSource = language;
+        if (!LockedToStreaming(settings))
+        {
+            detectedSource = null;
+            return;
+        }
+
+        logger.LogInformation("Spoken language detected as {Language}; switching captions to the streaming English model.", language);
+        if (s.Paused)
+        {
+            s.PendingReload = true;
+            return;
+        }
+
+        await RestartCoreAsync().ConfigureAwait(false);
+    }
+
     /// <summary>Runs on the timer thread when a deferred switch's cooldown ends; never blocks.</summary>
     private void RecheckAutoDowngrade(Session s)
     {
@@ -1322,6 +1387,12 @@ public sealed class AppController : IAsyncDisposable
         if (pipelineState.Status == CaptionPipelineStatus.Stopped)
         {
             return;
+        }
+
+        if (pipelineState.DetectedLanguage is { } detected && s.CanLockToStreaming &&
+            AsrModelAdvisor.IsEnglishSource(detected) && s.TryQueueStreamingLock())
+        {
+            Track(RunAsync(() => LockToStreamingCoreAsync(s, detected.Trim()), rejectWhenDisposed: false));
         }
 
         AppIssue? translation = pipelineState.TranslationIssue is { } reason
@@ -1675,9 +1746,9 @@ public sealed class AppController : IAsyncDisposable
     private bool IsReady(string modelId) => Readiness(modelId) == ModelReadiness.Ready;
 
     /// <summary>The settings ask for the on-device translator (and the spoken language differs from the target).</summary>
-    private static bool WantsLocalTranslation(AppSettings s)
+    private bool WantsLocalTranslation(AppSettings s)
     {
-        CaptionPipelineOptions options = CaptionPipelineOptions.FromSettings(s);
+        CaptionPipelineOptions options = OptionsFor(s);
         return options.Translator == TranslatorKind.Local &&
             !(options.SourceLanguage is { } spoken && string.Equals(spoken, options.TargetLanguage, StringComparison.OrdinalIgnoreCase));
     }
@@ -1693,7 +1764,24 @@ public sealed class AppController : IAsyncDisposable
     /// (see <see cref="AsrModelAdvisor.ForSource"/>). Reads file sizes only.
     /// </summary>
     private string SpeechModel(AppSettings s) =>
-        AsrModelAdvisor.ForSource(catalog, s.Asr.ModelId, s.Languages.Source, IsReady, streamingUsable: !streamingFailed);
+        LockedToStreaming(s)
+            ? AsrModelAdvisor.StreamingEnglish
+            : AsrModelAdvisor.ForSource(catalog, s.Asr.ModelId, s.Languages.Source, IsReady, streamingUsable: !streamingFailed);
+
+    /// <summary>
+    /// Auto-detect identified English in this run and the streaming English model is installed and loads: captions
+    /// run on it whatever Whisper model is configured, because auto-detect only chose Whisper to identify the language.
+    /// </summary>
+    private bool LockedToStreaming(AppSettings s) =>
+        detectedSource is not null && !streamingFailed && FirstRunDefaults.IsAutoDetect(s.Languages.Source) &&
+        AsrModelAdvisor.IsEnglishSource(detectedSource) && IsReady(AsrModelAdvisor.StreamingEnglish);
+
+    /// <summary>Pipeline options for <paramref name="s"/>, with the language auto-detect identified in this run.</summary>
+    private CaptionPipelineOptions OptionsFor(AppSettings s)
+    {
+        CaptionPipelineOptions options = CaptionPipelineOptions.FromSettings(s);
+        return options.SourceLanguage is null && LockedToStreaming(s) ? options with { SourceLanguage = detectedSource } : options;
+    }
 
     /// <summary>The model of the running session, or the one the next start would load.</summary>
     private string CurrentSpeechModel() => session?.AsrModelId ?? SpeechModel(settings);
@@ -1721,6 +1809,7 @@ public sealed class AppController : IAsyncDisposable
     {
         private int autoDowngradeQueued;
         private int downloadOfferNoted;
+        private int streamingLockQueued;
         private ITimer? cooldown;
 
         public LoadedTranscriber Asr { get; } = asr;
@@ -1745,6 +1834,12 @@ public sealed class AppController : IAsyncDisposable
 
         /// <summary>True for the first call only: the download offer is logged once per session.</summary>
         public bool TryNoteDownloadOffer() => Interlocked.Exchange(ref downloadOfferNoted, 1) == 0;
+
+        /// <summary>An auto-detect session on Whisper whose English could run on the installed streaming model.</summary>
+        public bool CanLockToStreaming { get; set; }
+
+        /// <summary>True for the first call only: at most one switch to the streaming model is queued per session.</summary>
+        public bool TryQueueStreamingLock() => Interlocked.Exchange(ref streamingLockQueued, 1) == 0;
 
         /// <summary>Keeps one pending cooldown re-check; a newer one replaces (and disposes) an older one.</summary>
         public void ArmCooldown(ITimer timer) => Interlocked.Exchange(ref cooldown, timer)?.Dispose();

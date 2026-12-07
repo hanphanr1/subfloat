@@ -23,7 +23,7 @@ public sealed class SetupModelRecommendationTests
     [InlineData(32, GpuProbeResult.Passed, "whisper-small-q5_1")]
     public void First_run_selects_and_badges_the_model_the_machine_can_run(long memoryGiB, GpuProbeResult gpu, string expected)
     {
-        using var vm = Create(new HardwareProfile(memoryGiB * GiB - 200L * 1024 * 1024, gpu));
+        using var vm = Create(new HardwareProfile(memoryGiB * GiB - 200L * 1024 * 1024, gpu), AutoDetect());
 
         Assert.Equal(expected, vm.SelectedSpeechModelId);
         Assert.Equal(expected, Assert.Single(vm.SpeechOptions, option => option.IsRecommended).Id);
@@ -36,7 +36,7 @@ public sealed class SetupModelRecommendationTests
     {
         var transfer = new FakeModelTransferService();
         transfer.SetState("whisper-small-q5_1", ModelInstallState.Verified);
-        using var installed = Create(new HardwareProfile(8 * GiB, GpuProbeResult.Failed), transfer: transfer);
+        using var installed = Create(new HardwareProfile(8 * GiB, GpuProbeResult.Failed), AutoDetect(), transfer);
         Assert.Equal("whisper-small-q5_1", installed.SelectedSpeechModelId);
         Assert.Equal("whisper-tiny", Assert.Single(installed.SpeechOptions, option => option.IsRecommended).Id);
 
@@ -71,7 +71,7 @@ public sealed class SetupModelRecommendationTests
     [Fact]
     public void Changing_the_source_language_follows_the_recommendation_until_the_user_picks_a_model()
     {
-        using var vm = Create(new HardwareProfile(16 * GiB, GpuProbeResult.Unknown));
+        using var vm = Create(new HardwareProfile(16 * GiB, GpuProbeResult.Unknown), AutoDetect());
         Assert.Equal("whisper-base", vm.SelectedSpeechModelId);
 
         vm.SelectedSourceLanguage = "en";
@@ -98,6 +98,43 @@ public sealed class SetupModelRecommendationTests
         vm.SelectedSourceLanguage = "en";
 
         Assert.Equal("whisper-small-q5_1", vm.SelectedSpeechModelId);
+    }
+
+    [Theory]
+    [InlineData(8, GpuProbeResult.Unknown)]
+    [InlineData(16, GpuProbeResult.Unknown)]
+    [InlineData(16, GpuProbeResult.Failed)]
+    [InlineData(64, GpuProbeResult.Unknown)]
+    public void A_fresh_install_preselects_english_and_the_streaming_model_on_a_cpu(long memoryGiB, GpuProbeResult gpu)
+    {
+        // Settings Missing: the defaults, auto-detect never chosen by anyone.
+        using var vm = Create(new HardwareProfile(memoryGiB * GiB - 200L * 1024 * 1024, gpu));
+
+        Assert.Equal("en", vm.SelectedSourceLanguage);
+        Assert.Equal(AsrModelAdvisor.StreamingEnglish, vm.SelectedSpeechModelId);
+        Assert.Equal(AsrModelAdvisor.StreamingEnglish, Assert.Single(vm.SpeechOptions, option => option.IsRecommended).Id);
+
+        // The translation pack the default path needs is part of the same plan.
+        vm.ContinueFromLanguage();
+        Assert.Contains(vm.RequiredTranslationPacks, pack => pack.Id == "opus-mt-en-vi");
+        Assert.Contains(vm.LicenceEntries, entry => entry.ModelId == AsrModelAdvisor.StreamingEnglish);
+        Assert.Contains(vm.LicenceEntries, entry => entry.ModelId == "opus-mt-en-vi");
+    }
+
+    [Fact]
+    public void A_chosen_auto_detect_is_kept()
+    {
+        using var vm = Create(new HardwareProfile(16 * GiB, GpuProbeResult.Unknown), AutoDetect());
+
+        Assert.Equal(LanguageSettings.AutoDetect, vm.SelectedSourceLanguage);
+        Assert.Equal("whisper-base", vm.SelectedSpeechModelId);
+    }
+
+    private static AppSettings AutoDetect()
+    {
+        var settings = new AppSettings();
+        settings.Languages.SourceExplicit = true;
+        return settings;
     }
 
     private static SetupViewModel Create(HardwareProfile hardware, AppSettings? settings = null, FakeModelTransferService? transfer = null)
