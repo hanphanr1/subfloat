@@ -257,6 +257,41 @@ public sealed class PromptBuilderTests
         Assert.DoesNotContain("Confidential", rendered, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Build_SubtitleHighQuality_IncludesThreeRollingContextsAndProperNounGuidance()
+    {
+        Glossary glossary = Glossary.Create(
+        [
+            new GlossaryTerm("SubFloat", "SubFloat"),
+            new GlossaryTerm("T3 Code", "T3 Code"),
+        ]);
+
+        var request = new TranslationRequest(
+            sourceText: "Let's open Docker and check the Redis logs.",
+            sourceLanguage: "en",
+            targetLanguage: "vi",
+            contextFinals:
+            [
+                "Dropped oldest segment.",
+                "First kept segment.",
+                "Second kept segment.",
+                "Third kept segment.",
+            ],
+            glossary: glossary);
+
+        TranslationPrompt prompt = PromptBuilder.SubtitleHighQuality.Build(request);
+
+        Assert.Equal(3, prompt.IncludedContextCount);
+        Assert.Equal(2, prompt.IncludedGlossaryCount);
+        Assert.DoesNotContain("Dropped oldest segment.", prompt.UserMessage, StringComparison.Ordinal);
+        Assert.Contains("First kept segment.", prompt.UserMessage, StringComparison.Ordinal);
+        Assert.Contains("Third kept segment.", prompt.UserMessage, StringComparison.Ordinal);
+        Assert.Contains("proper nouns, product names", prompt.SystemMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("natural spoken Vietnamese", prompt.SystemMessage, StringComparison.Ordinal);
+        Assert.Contains("SubFloat => SubFloat", prompt.SystemMessage, StringComparison.Ordinal);
+        Assert.InRange(prompt.EstimatedTokens, 1, PromptBuilder.SubtitleHighQuality.Options.MaxPromptTokens);
+    }
+
     private static int CountOccurrences(string text, string value)
     {
         int count = 0;

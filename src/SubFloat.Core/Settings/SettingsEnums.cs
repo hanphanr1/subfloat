@@ -59,6 +59,14 @@ public enum TranslationProvider
     OpenAiCompatible,
 }
 
+/// <summary>Built-in preset for the remote OpenAI-compatible translation endpoint.</summary>
+[JsonConverter(typeof(TolerantEnumConverter<RemoteTranslationPreset>))]
+public enum RemoteTranslationPreset
+{
+    Custom,
+    MiniMax,
+}
+
 [JsonConverter(typeof(TolerantEnumConverter<ComputeMode>))]
 public enum ComputeMode
 {

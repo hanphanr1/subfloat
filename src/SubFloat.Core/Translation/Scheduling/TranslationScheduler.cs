@@ -46,6 +46,8 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private const int QueueCapacity = 128;
     private const int MinimumNewWords = 3;
     private const int ThroughputWindow = 8;
+    private const int DefaultMaxContextFinals = 2;
+    private const int MaxSupportedContextFinals = 3;
     private const double PartialTokensPerSecond = 20;
     private static readonly TimeSpan Debounce = TimeSpan.FromMilliseconds(700);
 
@@ -59,6 +61,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private readonly Glossary? _glossary;
     private readonly TimeProvider _time;
     private readonly TimeSpan _requestDeadline;
+    private readonly int _maxContextFinals;
     private readonly Flight[] _flights;
 
     private Work[]? _finals;
@@ -66,6 +69,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private int _finalCount;
     private string? _previousFinal;
     private string? _earlierFinal;
+    private string? _earliestFinal;
 
     private Work? _partial;
     private long _liveSegment = (long)int.MinValue - 1;
@@ -91,10 +95,12 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private TaskCompletionSource? _stop;
 
     public TranslationScheduler(ITranslator translator, string targetLanguage, Glossary? glossary = null,
-        TimeProvider? timeProvider = null, TimeSpan? requestDeadline = null)
+        TimeProvider? timeProvider = null, TimeSpan? requestDeadline = null, int maxContextFinals = DefaultMaxContextFinals)
     {
         ArgumentNullException.ThrowIfNull(translator);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetLanguage);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxContextFinals);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxContextFinals, MaxSupportedContextFinals);
 
         string target = targetLanguage.Trim();
         if (string.Equals(target, "auto", StringComparison.OrdinalIgnoreCase))
@@ -115,6 +121,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
         _glossary = glossary;
         _time = timeProvider ?? TimeProvider.System;
         _requestDeadline = deadline;
+        _maxContextFinals = maxContextFinals;
         _flights = _capabilities.Kind == TranslatorKind.Remote && _capabilities.MaxConcurrency >= 2
             ? [new Flight(), new Flight()]
             : [new Flight()];
@@ -245,7 +252,8 @@ public sealed class TranslationScheduler : IAsyncDisposable
             }
 
             _finals[FinalIndex(_finalCount++)] = new Work(segmentId, text, sourceLanguage, IsFinal: true,
-                _earlierFinal, _previousFinal);
+                _earliestFinal, _earlierFinal, _previousFinal);
+            _earliestFinal = _earlierFinal;
             _earlierFinal = _previousFinal;
             _previousFinal = text;
             WakeLocked();
@@ -273,7 +281,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 _finals = null;
                 _finalCount = 0;
                 _partial = null;
-                _earlierFinal = _previousFinal = null;
+                _earliestFinal = _earlierFinal = _previousFinal = null;
                 _cache = null;
                 _samples = null;
 
@@ -345,6 +353,10 @@ public sealed class TranslationScheduler : IAsyncDisposable
                     }
                 }
                 else if (_stop is null && TryExpireFlightsLocked(out notice))
+                {
+                    RearmTimerLocked();
+                }
+                else if (_stop is null && TryTakeStreamingDeltaLocked(out notice))
                 {
                     RearmTimerLocked();
                 }
@@ -452,7 +464,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
         if (!translatingFinal && _partial is { } pending && CanTranslatePartialLocked())
         {
-            Work work = pending with { Earlier = _earlierFinal, Previous = _previousFinal };
+            Work work = pending with { Earliest = _earliestFinal, Earlier = _earlierFinal, Previous = _previousFinal };
             waitDue = RemainingWaitLocked(_partialChangedAt, Debounce);
             if (waitDue.HasValue)
             {
@@ -576,11 +588,23 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
     private TranslationRequest CreateRequest(Work work)
     {
-        string[] context = (work.Earlier, work.Previous) switch
+        string[] context = _maxContextFinals switch
         {
-            ({ } earlier, { } previous) => [earlier, previous],
-            (_, { } previous) => [previous],
-            _ => [],
+            0 => [],
+            1 => work.Previous is { } p1 ? [p1] : [],
+            2 => (work.Earlier, work.Previous) switch
+            {
+                ({ } earlier, { } previous) => [earlier, previous],
+                (_, { } previous) => [previous],
+                _ => [],
+            },
+            _ => (work.Earliest, work.Earlier, work.Previous) switch
+            {
+                ({ } earliest, { } earlier, { } previous) => [earliest, earlier, previous],
+                (_, { } earlier, { } previous) => [earlier, previous],
+                (_, _, { } previous) => [previous],
+                _ => [],
+            },
         };
         return new TranslationRequest(work.Text, work.SourceLanguage, _target, context, _glossary,
             isPartial: !work.IsFinal);
@@ -592,7 +616,17 @@ public sealed class TranslationScheduler : IAsyncDisposable
         try
         {
             token.ThrowIfCancellationRequested();
-            result = await _translator.TranslateAsync(request, token).ConfigureAwait(false);
+            if (_translator is IStreamingTranslator streamingTranslator)
+            {
+                result = await streamingTranslator.TranslateStreamingAsync(
+                    request,
+                    chunk => OnStreamingChunk(flight, chunk),
+                    token).ConfigureAwait(false);
+            }
+            else
+            {
+                result = await _translator.TranslateAsync(request, token).ConfigureAwait(false);
+            }
         }
         catch (Exception)
         {
@@ -720,6 +754,57 @@ public sealed class TranslationScheduler : IAsyncDisposable
         flight.Key = default;
         _flights[index] = new Flight();
         _abandonedFlights++;
+    }
+
+    private void OnStreamingChunk(Flight flight, TranslationStreamChunk chunk)
+    {
+        if (chunk.IsCompleted || string.IsNullOrWhiteSpace(chunk.AccumulatedText))
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_stop is not null || flight.Suppressed || flight.Abandoned || flight.Ready || flight.ProviderDone)
+            {
+                return;
+            }
+
+            flight.PendingStreamingText = chunk.AccumulatedText;
+            WakeLocked();
+        }
+    }
+
+    private bool TryTakeStreamingDeltaLocked(out Notice notice)
+    {
+        notice = default;
+        foreach (Flight flight in _flights)
+        {
+            if (flight.PendingStreamingText is not { } text)
+            {
+                continue;
+            }
+
+            flight.PendingStreamingText = null;
+            if (flight.Suppressed || flight.Abandoned || flight.Ready)
+            {
+                continue;
+            }
+
+            Work work = flight.Work;
+            bool live = work.IsFinal
+                ? work.SegmentId >= _latestFinalSegment
+                : (work.SegmentId == _liveSegment && work.SegmentId > _latestFinalSegment);
+            if (!live)
+            {
+                continue;
+            }
+
+            notice = new Notice(work.SegmentId, IsFinal: false, Text: text);
+            return true;
+        }
+
+        return false;
     }
 
     private bool TryTakeResultLocked(out Notice notice)
@@ -939,7 +1024,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
     }
 
     private readonly record struct Work(int SegmentId, string Text, string SourceLanguage, bool IsFinal,
-        string? Earlier = null, string? Previous = null);
+        string? Earliest = null, string? Earlier = null, string? Previous = null);
 
     private readonly record struct Notice(int SegmentId, bool IsFinal, string? Text = null, TranslationUnavailableReason? Reason = null);
     private readonly record struct Sample(int Tokens, double Seconds);
@@ -956,6 +1041,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
         public bool Abandoned;
         public bool ProviderDone;
         public bool Ready;
+        public string? PendingStreamingText;
         public TranslationResult? Result;
         public TimeSpan Elapsed;
 
@@ -968,6 +1054,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             Key = default;
             StartedAt = 0;
             Suppressed = Abandoned = ProviderDone = Ready = false;
+            PendingStreamingText = null;
             Result = null;
         }
     }

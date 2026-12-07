@@ -168,6 +168,9 @@ public sealed class TranslationSettings
 
 public sealed class TranslationEndpoint
 {
+    /// <summary>Built-in remote endpoint preset (Custom or MiniMax).</summary>
+    public RemoteTranslationPreset Preset { get; set; } = RemoteTranslationPreset.Custom;
+
     /// <summary>Plain <c>http</c>/<c>https</c> URL without user-info, query or fragment (see <see cref="SettingsUrl"/>); empty = unset.</summary>
     public string BaseUrl { get; set; } = "";
 

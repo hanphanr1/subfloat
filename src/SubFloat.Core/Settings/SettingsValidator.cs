@@ -121,6 +121,7 @@ public static partial class SettingsValidator
         translation.Provider = Defined(translation.Provider, defaults.Provider, "translation.provider", corrections);
         translation.ModelId = Required(translation.ModelId, defaults.ModelId, "translation.modelId", corrections);
         translation.Endpoint = Section(translation.Endpoint, "translation.endpoint", corrections);
+        translation.Endpoint.Preset = Defined(translation.Endpoint.Preset, defaults.Endpoint.Preset, "translation.endpoint.preset", corrections);
         translation.Endpoint.BaseUrl = Url(translation.Endpoint.BaseUrl, "translation.endpoint.baseUrl", corrections);
         translation.Endpoint.Model = Text(translation.Endpoint.Model, (translation.Endpoint.Model ?? "").Trim(), "translation.endpoint.model", corrections);
         translation.Glossary = Section(translation.Glossary, "translation.glossary", corrections);
