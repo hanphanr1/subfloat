@@ -409,33 +409,36 @@ For streaming-capable remote translators (`IStreamingTranslator` with `SupportsS
   1. **Clause/sentence punctuation boundary** (`.`, `?`, `!`, `,`, `;`, `:`, `—`, or CJK equivalents; ignoring mid-token separators like `v2.5`, `Node.js`, `1,000`, `10:30`) once at least `3` new words (or `>= 12` new non-whitespace characters) precede the mark -> dispatches with **0 ms** extra debounce.
   2. **Word-count cadence:** every `>= 6` new stable words (`>= 8` character units for `ja`/`zh`), excluding any trailing partial word still being edited when a preceding word boundary exists -> dispatches with **0 ms** extra debounce.
   3. **Pause/dwell boundary:** `500 ms` unchanged dwell via the scheduler's single one-shot `TimeProvider` timer (zero polling timers, `0%` idle CPU) when `>= 3` new words have accumulated.
-- **Cancellation & clean replacement:** Advancing to a newer stable prefix, receiving `OnFinal`, or starting a newer segment immediately cancels any stale in-flight prefix request. Streamed tokens publish incrementally as provisional updates (`IsFinal: false`), and `OnFinal` cleanly replaces the provisional line in both `Dual` and `Translation` modes (or retracts it off screen if `OnFinal` fails without fallback). Non-streaming local translators (such as Opus-MT) remain on the existing `700 ms` / 3-word partial policy with zero behaviour change.
-- **Lag status (simulated vs live):** Product target is translated lag `<= 2.0 s` behind speech. Deterministic fake-clock integration tests (`TranslationSchedulerStreamingTests`) verify `0 ms` commit delay on punctuation/cadence and `500 ms` on pause/dwell (delivering the first provisional target token at `350 ms` under simulated `350 ms` remote TTFT, well within `<= 2.0 s`). Live remote LLM API TTFT and end-to-end network lag depend on the user's configured provider/API key and have **not yet been measured** on live remote endpoints.
+- **Cancellation, anti-rewind & clean replacement:** Advancing to a newer stable prefix, receiving `OnFinal`, or starting a newer segment immediately cancels any stale in-flight prefix request. When a superseding prefix or `OnFinal` restarts streaming for the same segment, shorter initial deltas are held back until accumulated sanitized text overtakes the currently displayed preview length (preventing visible shrink/rewind jitter), while completed/final results cleanly replace the provisional line in both `Dual` and `Translation` modes (or retract it off screen if `OnFinal` fails without fallback). Non-streaming local translators (such as Opus-MT) remain on the existing `700 ms` / 3-word partial policy with zero behaviour change.
+- **Lag status (simulated vs live):** Product target is translated lag `<= 2.0 s` behind speech. Deterministic fake-clock integration tests (`TranslationSchedulerStreamingTests`) verify `0 ms` debounce on punctuation and cadence commits and `500 ms` on pause/dwell, with zero active scheduler timers at idle. Live remote LLM API TTFT and end-to-end network lag depend on the user's configured provider and API key and have **not yet been measured** on live remote endpoints.
 
 ### 6.2 Offline Local Small Q4 LLM Feasibility Benchmark (`llama.cpp` CPU)
 
 Evaluated one permissive-license (`Apache-2.0`) small Q4 local LLM (`Qwen2.5-1.5B-Instruct-Q4_K_M.gguf`, `1.78B` parameters, `1065.6 MiB` / `1.04 GiB` on disk) via `llama.cpp` `b13043` on the Linux VPS CPU (Intel Xeon Skylake, 4 logical / 2 physical cores, AVX-512 / AVX2, Ubuntu 26.04.1 LTS x64; `4` CPU threads, `ctx=1024`, `temperature=0.1`, `max_tokens=64`, streaming SSE on `127.0.0.1`) across the first **12 segments** (after 1 warmup call) of `tests/fixtures/eval/en-vi-tech-youtube-eval.json`:
 
 - **Raw `llama-bench` (`t=4`, 3 runs):** prompt eval `pp64 = 74.18 ± 7.05 tok/s`, generation `tg32 = 13.56 ± 0.61 tok/s`.
+- **Percentile method:** nearest-rank (`p50 = 2.370 s`; interpolated median across the 12 samples is `2.447 s` — both exceed the `1.500 s` gate).
 
 | Metric | Measured Value (Linux VPS CPU) | Ship Gate | Result |
 |---|---:|---:|---|
 | Segments evaluated (warm) | 12 (`en-vi-tech-youtube-eval.json` #1–#12) | `>= 10` | Met |
-| TTFT `p50` / `p95` | `0.504 s` / `0.742 s` | - | - |
-| Segment latency `p50` / `p95` (min / max) | **`2.370 s` / `2.888 s`** (`0.773 s` / `2.888 s`) | `p50 <= 1.500 s` | **FAILED** |
+| TTFT `p50` / `p95` (nearest-rank) | `0.504 s` / `0.742 s` | - | - |
+| Segment latency `p50` / `p95` (min / max; nearest-rank) | **`2.370 s` / `2.888 s`** (`0.773 s` / `2.888 s`; interpolated median `2.447 s`) | `p50 <= 1.500 s` | **FAILED** |
 | Loaded process RSS (`VmRSS` before requests) | `1765.0 MiB` (`RssAnon 684.9` + `RssFile 1080.1`) | - | - |
 | Active peak RSS (`VmHWM`, process RAM delta) | **`1796.6 MiB` (`+1.75 GiB`)** (`RssAnon 719.5` + `RssFile 1077.1`) | `<= +1.2 GB` | **FAILED** |
 | Vietnamese output script hygiene | `4/12` (`33.3%`) segments leaked Chinese characters mid-sentence | `0%` | **FAILED** |
 
-**Verdict: Not shipped — exceeds latency and RAM budgets on CPU.** Neither `llama.cpp`, `LLamaSharp`, nor GGUF weights are bundled in the app. On a typical 4C/8T AVX2 Windows laptop (more physical cores, without AVX-512), CPU token generation would scale to roughly `~18–25 tok/s` (`~1.3–1.8 s/segment` idle, and slower when sharing CPU cores with local Whisper ASR), while the `~1.75 GiB` active RSS footprint remains unchanged and still exceeds the `+1.2 GB` RAM ceiling — alongside the observed 33% Chinese script-switching leakage on `en -> vi` at 1.5B Q4 scale.
+**Verdict: Not shipped — exceeds latency and RAM budgets on CPU.** Neither `llama.cpp`, `LLamaSharp`, nor GGUF weights are bundled in the app. Measurements are from the Linux VPS CPU above (Windows CPU hardware has not been measured for this local LLM); regardless of host CPU speed, the `+1.75 GiB` active RSS footprint (`> +1.2 GB` cap) and the `4/12` (`33.3%`) Chinese script-switching leaks on `en -> vi` at 1.5B Q4 scale independently rule out shipping.
 
 ### 6.3 25-Segment English-to-Vietnamese Tech-Speech Evaluation (`Opus-MT CTranslate2 int8`)
 
 Measured on the real local `opus-mt-en-vi` CTranslate2 `int8` pack (~92 MB RAM delta, greedy decoding, 2 intra-op / 1 inter-op threads) in Release configuration through `TranslationEvalHarness` on all 25 synthetic developer/tech-speech segments of `tests/fixtures/eval/en-vi-tech-youtube-eval.json` (same Linux VPS Skylake Xeon 4 logical / 2 physical cores):
 
+#### Automatic metrics
+
 | Metric | Opus-MT CTranslate2 `int8` (Measured) | Remote OpenAI-Compatible LLM (Streaming) |
 |---|---:|---|
-| Segments evaluated | 25 | *Requires user API key (not measured live)* |
+| Segments evaluated | 25 | *Not yet measured (requires user API key)* |
 | Succeeded | `20/25` (`80.0%`) | *To be measured on hardware* |
 | Rejected by `OpusMtDegenerationGuard` (`ValidationFailed`) | `5/25` (`20.0%`) | - |
 | Unavailable | `0/25` (`0.0%`) | - |
@@ -443,7 +446,19 @@ Measured on the real local `opus-mt-en-vi` CTranslate2 `int8` pack (~92 MB RAM d
 | Degeneration rate (on succeeded) | **`0/20` (`0.0%`)** | - |
 | Vietnamese diacritics (on succeeded) | `20/20` (`100.0%`) | - |
 | Proper-noun preservation (on succeeded / all 25) | `8/27` (`29.6%`) / `8/34` (`23.5%`) | - |
-| Latency `p50` / `p95` (max) | **`792.1 ms` / `1192.8 ms`** (`2643.7 ms`) | *To be measured on hardware* |
+| Latency `p50` / `p95` (max; nearest-rank) | **`792.1 ms` / `1192.8 ms`** (`2643.7 ms`) | *To be measured on hardware* |
 | Active RAM delta | `~92 MB` (see §3) | Negligible local RAM (remote inference) |
 
-**Takeaway:** Local Opus-MT `int8` stays light (`~92 MB` RAM), fast (`p50 = 792.1 ms`), and prevents untranslated English passthrough or repetition garbage from reaching the overlay (`0.0%` leaked passthrough/degeneration; `5/25` weak outputs cleanly rejected by `OpusMtDegenerationGuard`), but struggles with domain-specific proper nouns (`29.6%` preserved on succeeded segments; e.g., `PostgreSQL`, `Kubernetes`, `ONNX`, `FFmpeg`, `CMake` are often corrupted). This validates SubFloat's two-tier design: **local Opus-MT `int8` as the zero-config offline fallback** and **streaming remote OpenAI-compatible LLMs** (with simultaneous prefix streaming and automatic fallback to Opus-MT) as the recommended high-accuracy translation tier for technical speech. Live remote LLM API latency and quality require a user-configured API key and will be validated on hardware.
+#### Evaluation quality scores (1–5 rubric, single judge against reference Vietnamese)
+
+Each segment was scored 1–5 on Adequacy, Fluency, Technical-term preservation, and Overall fitness against the reference Vietnamese set (guard-rejected segments score `1` across axes; usable defined as `Overall >= 3`):
+
+| System / Slice | Segments | Adequacy | Fluency | Technical Terms | Overall | Usable (`Overall >= 3`) | Notes |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Local Opus-MT `int8` (all 25, guard-rejected = 1) | 25 | **1.48** | **2.08** | **1.44** | **1.48** | **1/25** | `5` guard-rejected; `9/20` succeeded outputs contain meaning-inverting hallucinations (incl. `1` offensive mistranslation) |
+| Local Opus-MT `int8` (20 succeeded only) | 20 | 1.60 | 2.35 | 1.55 | 1.60 | 1/20 | `29.6%` proper-noun preservation |
+| Local Opus-MT `int8` (segments #1–#12 subset) | 12 | 1.67 | 2.25 | 1.50 | 1.67 | 1/12 | Direct subset comparison against local Q4 LLM |
+| Local `Qwen2.5-1.5B-Instruct` Q4 (#1–#12, not shipped) | 12 | 3.08 | 2.75 | 4.00 | 2.75 | 7/12 | `4/12` CJK script leaks; `p50 2.370 s`; peak `+1.75 GiB` |
+| Remote OpenAI-compatible streaming LLM | 25 | *Unmeasured* | *Unmeasured* | *Unmeasured* | *Unmeasured* | *Unmeasured* | Requires user API key; to be measured on live API |
+
+**Takeaway:** While `OpusMtDegenerationGuard` blocks untranslated passthrough (`0/20`) and repetition loops (`0/20`) on local Opus-MT `int8` (`~92 MB` RAM, `p50 = 792.1 ms`), local Opus-MT is a **lightweight offline fallback of last resort** for technical English-to-Vietnamese speech: only `1/25` segments was judged usable (`Overall = 1.48/5` across all 25; `1.60/5` across 20 succeeded), `9/20` succeeded outputs contained meaning-inverting hallucinations (including `1` offensive mistranslation that reached the overlay), and proper-noun preservation on succeeded outputs was `29.6%`. This directly motivates the opt-in remote streaming OpenAI-compatible LLM tier (with simultaneous prefix streaming and automatic fallback to local Opus-MT when offline), whose live API latency and quality remain to be measured on hardware with a user-configured API key.
