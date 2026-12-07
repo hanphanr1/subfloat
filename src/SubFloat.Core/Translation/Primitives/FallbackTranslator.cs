@@ -116,7 +116,7 @@ public sealed class FallbackTranslator : IStreamingTranslator, IAsyncDisposable,
         cancellationToken.ThrowIfCancellationRequested();
 
         bool isHalfOpenProbe = false;
-        if (_fallback is not null && ShouldBypassPrimary(out isHalfOpenProbe))
+        if (_fallback is not null && ShouldRouteToFallback(out isHalfOpenProbe))
         {
             return await InvokeFallbackAsync(request, onDelta, cancellationToken).ConfigureAwait(false);
         }
@@ -217,7 +217,7 @@ public sealed class FallbackTranslator : IStreamingTranslator, IAsyncDisposable,
     public override string ToString() =>
         $"FallbackTranslator(Primary={_primary.GetType().Name}, HasFallback={_fallback is not null}, TimeoutMs={_primaryTimeout.TotalMilliseconds:F0}, UsingFallback={IsUsingFallback})";
 
-    private bool ShouldBypassPrimary(out bool isHalfOpenProbe)
+    private bool ShouldRouteToFallback(out bool isHalfOpenProbe)
     {
         lock (_gate)
         {

@@ -1,5 +1,5 @@
-using SubFloat.Core.Translation.Primitives;
 using SubFloat.Core.Tests.Settings;
+using SubFloat.Core.Translation.Primitives;
 using Xunit;
 
 namespace SubFloat.Core.Tests.Translation.Primitives;
@@ -125,7 +125,7 @@ public sealed class FallbackTranslatorTests
         Assert.Equal("Dịch ngoại tuyến.", r1.Text);
         Assert.Equal(1, primaryCalls);
 
-        // At +4 s still in backoff -> bypassed.
+        // At +4 s still in backoff -> routed directly to fallback.
         time.Advance(TimeSpan.FromSeconds(4));
         await translator.TranslateAsync(new TranslationRequest("B.", "en", "vi"), ct);
         Assert.Equal(1, primaryCalls);
@@ -135,7 +135,7 @@ public sealed class FallbackTranslatorTests
         await translator.TranslateAsync(new TranslationRequest("C.", "en", "vi"), ct);
         Assert.Equal(2, primaryCalls);
 
-        // At +9 s still in backoff -> bypassed.
+        // At +9 s still in backoff -> routed directly to fallback.
         time.Advance(TimeSpan.FromSeconds(9));
         await translator.TranslateAsync(new TranslationRequest("D.", "en", "vi"), ct);
         Assert.Equal(2, primaryCalls);
