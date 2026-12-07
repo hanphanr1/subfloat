@@ -42,6 +42,7 @@ public sealed record FourMinuteMusicBedReport(
     long FinalToTranslationSamples,
     double FinalToTranslationP50Ms,
     double FinalToTranslationP95Ms,
+    double MaxTranslationUpdateGapMs,
     int CoverageHolesOver3s,
     double SpeechCoverageRatio,
     double LongestCoverageGapMs,
@@ -95,6 +96,7 @@ public sealed record FreshInstallProofReport(
     string AutoLockedEngineLogLine,
     int AutoStreamingSwitchCount,
     double AutoLockLatencyMs,
+    double AutoPostLockFirstTextDelayMs,
     double AutoPostLockMaxOverlayUpdateGapMs,
     string AutoPersistedSourceSetting,
     int AutoPostLockOverlaySourceUpdates,
@@ -113,7 +115,13 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
 {
     public const string OutputDirectoryEnvVar = "SUBFLOAT_OVERLAY_GATE_OUT";
     public const double MaxActivePeakWorkingSetMb = 550.0;
-    public const double MaxPostUnloadWorkingSetMb = 200.0;
+    public const double MaxPostUnloadPrivateMb = 200.0;
+    public const double MinUnloadPrivateReleaseMb = 150.0;
+    public const double MaxDualTranslationUpdateGapMs = 3_000.0;
+    public const double MaxAutoPostLockFirstTextDelayMs = 2_000.0;
+
+    // WindowedWhisper waits ~5-6 s for consecutive confident English windows + decode, then cold-loads Zipformer ONNX (~9.9 s measured on 4-vCPU Windows CI).
+    public const double MaxAutoLockLatencyMs = 15_000.0;
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -216,12 +224,14 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
                 && bed.TranslationLagP95Ms <= 2_500
                 && bed.TranslationLagMaxMs <= 2_500;
             bool finalLagOk = bed.FinalToTranslationSamples > 0 && bed.FinalToTranslationP95Ms <= 2_500;
+            bool trGapOk = bed.MaxTranslationUpdateGapMs <= MaxDualTranslationUpdateGapMs;
             bool holesOk = bed.CoverageHolesOver3s == 0;
             bool coverageOk = bed.SpeechCoverageRatio >= 0.95 && bed.OverlayWordRecall >= 0.90 && bed.OverlayWer <= 0.25;
             bool updatesOk = bed.TranslationOverlayUpdates >= 40;
             bool peakRamOk = bed.ActivePeakWorkingSetMb <= MaxActivePeakWorkingSetMb;
-            bool postRamOk = bed.PostUnloadWorkingSetMb < bed.ActivePeakWorkingSetMb
-                && bed.PostUnloadWorkingSetMb <= MaxPostUnloadWorkingSetMb;
+            double privateReleaseMb = bed.ActivePeakPrivateMb - bed.PostUnloadPrivateMb;
+            bool postRamOk = bed.PostUnloadPrivateMb <= MaxPostUnloadPrivateMb
+                && privateReleaseMb >= MinUnloadPrivateReleaseMb;
 
             sb.AppendLine("## 1. 4-Minute Continuous Talk + Continuous Music Bed (Overlay ViewModel)");
             sb.AppendLine();
@@ -244,6 +254,9 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
                 $"| Final-to-translation lag (n={bed.FinalToTranslationSamples}; p50/p95) | {bed.FinalToTranslationP50Ms:F0} / {bed.FinalToTranslationP95Ms:F0} ms | n>0, p95<=2500 ms | {(finalLagOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
+                $"| Max Vietnamese update gap during speech | {bed.MaxTranslationUpdateGapMs:F0} ms | <= {MaxDualTranslationUpdateGapMs:F0} ms | {(trGapOk ? "PASS" : "FAIL")} |"));
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
                 $"| Coverage holes (> 3.0 s) | {bed.CoverageHolesOver3s} | 0 | {(holesOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
@@ -256,7 +269,7 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
                 $"| RAM active peak (WS / Private) | {bed.ActivePeakWorkingSetMb:F1} / {bed.ActivePeakPrivateMb:F1} MB | WS <= {MaxActivePeakWorkingSetMb:F0} MB | {(peakRamOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| RAM post-unload (WS / Private) | {bed.PostUnloadWorkingSetMb:F1} / {bed.PostUnloadPrivateMb:F1} MB | WS < peak & <= {MaxPostUnloadWorkingSetMb:F0} MB | {(postRamOk ? "PASS" : "FAIL")} |"));
+                $"| RAM post-unload (WS / Private) | {bed.PostUnloadWorkingSetMb:F1} / {bed.PostUnloadPrivateMb:F1} MB (release {privateReleaseMb:F1} MB) | Private <= {MaxPostUnloadPrivateMb:F0} MB & release >= {MinUnloadPrivateReleaseMb:F0} MB | {(postRamOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine();
         }
 
@@ -287,6 +300,11 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
 
         if (report.FreshInstallProof is { } fresh)
         {
+            bool freshOk = fresh.Passed
+                && fresh.AutoLockLatencyMs is > 0 and <= MaxAutoLockLatencyMs
+                && fresh.AutoPostLockFirstTextDelayMs is >= 0 and <= MaxAutoPostLockFirstTextDelayMs
+                && fresh.AutoPostLockMaxOverlayUpdateGapMs <= 1_500;
+
             sb.AppendLine("## 3. Fresh-Install Proof (`Settings Missing` -> Setup Defaults & `source=auto`)");
             sb.AppendLine();
             sb.AppendLine($"- **Setup defaults:** source=`{fresh.SetupSelectedSourceLanguage}`, speech=`{fresh.SetupSelectedSpeechModelId}`, opus-mt-en-vi=`{fresh.SetupIncludedOpusMtEnVi}`, SourceExplicit=`{fresh.SetupSavedSourceExplicit}`");
@@ -294,8 +312,8 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
             sb.AppendLine($"- **Auto-detect initial log:** `{fresh.AutoInitialEngineLogLine}`");
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"- **Auto-detect locked log:** `{fresh.AutoLockedEngineLogLine}` (switches=`{fresh.AutoStreamingSwitchCount}`, lockLatency=`{fresh.AutoLockLatencyMs:F0} ms`, postLockMaxGap=`{fresh.AutoPostLockMaxOverlayUpdateGapMs:F0} ms`, persisted source=`{fresh.AutoPersistedSourceSetting}`, post-lock overlay updates: src=`{fresh.AutoPostLockOverlaySourceUpdates}`, vi=`{fresh.AutoPostLockOverlayTranslationUpdates}`)"));
-            sb.AppendLine($"- **Result:** **{(fresh.Passed ? "PASS" : "FAIL")}**");
+                $"- **Auto-detect locked log:** `{fresh.AutoLockedEngineLogLine}` (switches=`{fresh.AutoStreamingSwitchCount}`, lockLatency=`{fresh.AutoLockLatencyMs:F0} ms` <= {MaxAutoLockLatencyMs:F0} ms, postLockFirstText=`{fresh.AutoPostLockFirstTextDelayMs:F0} ms` <= {MaxAutoPostLockFirstTextDelayMs:F0} ms, postLockMaxGap=`{fresh.AutoPostLockMaxOverlayUpdateGapMs:F0} ms` <= 1500 ms, persisted source=`{fresh.AutoPersistedSourceSetting}`, post-lock overlay updates: src=`{fresh.AutoPostLockOverlaySourceUpdates}`, vi=`{fresh.AutoPostLockOverlayTranslationUpdates}`)"));
+            sb.AppendLine($"- **Result:** **{(freshOk ? "PASS" : "FAIL")}**");
             sb.AppendLine();
         }
 

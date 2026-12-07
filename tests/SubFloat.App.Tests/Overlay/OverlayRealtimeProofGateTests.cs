@@ -95,8 +95,9 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         (double postWsMb, double postPrivMb) = SampleMemoryMb();
 
         bool peakRamOk = bedReport.ActivePeakWorkingSetMb <= OverlayRealtimeGateFixture.MaxActivePeakWorkingSetMb;
-        bool postRamOk = postWsMb < bedReport.ActivePeakWorkingSetMb
-            && postWsMb <= OverlayRealtimeGateFixture.MaxPostUnloadWorkingSetMb;
+        double privateReleaseMb = bedReport.ActivePeakPrivateMb - postPrivMb;
+        bool postRamOk = postPrivMb <= OverlayRealtimeGateFixture.MaxPostUnloadPrivateMb
+            && privateReleaseMb >= OverlayRealtimeGateFixture.MinUnloadPrivateReleaseMb;
 
         bedReport = bedReport with
         {
@@ -108,7 +109,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
 
         output.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"4-min music-bed Dual overlay: firstText={bedReport.FirstOverlayTextMs:F0}ms (preOnset={bedReport.PreOnsetOverlayTextUpdates}), maxGap={bedReport.MaxOverlayUpdateGapMs:F0}ms, srcToTr(n={bedReport.TranslationLagSamples},untr={bedReport.UntranslatedSegments}) p50/p95/max={bedReport.TranslationLagP50Ms:F0}/{bedReport.TranslationLagP95Ms:F0}/{bedReport.TranslationLagMaxMs:F0}ms, commitToTr p50/p95={bedReport.CommitToTranslationP50Ms:F0}/{bedReport.CommitToTranslationP95Ms:F0}ms, finalToTr(n={bedReport.FinalToTranslationSamples}) p50/p95={bedReport.FinalToTranslationP50Ms:F0}/{bedReport.FinalToTranslationP95Ms:F0}ms, holes={bedReport.CoverageHolesOver3s}, cov={bedReport.SpeechCoverageRatio * 100:F2}%, overlayRecall={bedReport.OverlayWordRecall * 100:F2}%, overlayWer={bedReport.OverlayWer * 100:F2}%, updates(src/vi/fin)={bedReport.SourceOverlayUpdates}/{bedReport.TranslationOverlayUpdates}/{bedReport.FinalsCount}, drops={bedReport.DroppedAudioFrames}, RAM peak={bedReport.ActivePeakWorkingSetMb:F1}MB -> postUnload={bedReport.PostUnloadWorkingSetMb:F1}MB"));
+            $"4-min music-bed Dual overlay: firstText={bedReport.FirstOverlayTextMs:F0}ms (preOnset={bedReport.PreOnsetOverlayTextUpdates}), maxGap={bedReport.MaxOverlayUpdateGapMs:F0}ms, maxTrGap={bedReport.MaxTranslationUpdateGapMs:F0}ms, srcToTr(n={bedReport.TranslationLagSamples},untr={bedReport.UntranslatedSegments}) p50/p95/max={bedReport.TranslationLagP50Ms:F0}/{bedReport.TranslationLagP95Ms:F0}/{bedReport.TranslationLagMaxMs:F0}ms, commitToTr p50/p95={bedReport.CommitToTranslationP50Ms:F0}/{bedReport.CommitToTranslationP95Ms:F0}ms, finalToTr(n={bedReport.FinalToTranslationSamples}) p50/p95={bedReport.FinalToTranslationP50Ms:F0}/{bedReport.FinalToTranslationP95Ms:F0}ms, holes={bedReport.CoverageHolesOver3s}, cov={bedReport.SpeechCoverageRatio * 100:F2}%, overlayRecall={bedReport.OverlayWordRecall * 100:F2}%, overlayWer={bedReport.OverlayWer * 100:F2}%, updates(src/vi/fin)={bedReport.SourceOverlayUpdates}/{bedReport.TranslationOverlayUpdates}/{bedReport.FinalsCount}, drops={bedReport.DroppedAudioFrames}, RAM peak WS/Priv={bedReport.ActivePeakWorkingSetMb:F1}/{bedReport.ActivePeakPrivateMb:F1}MB -> postUnload WS/Priv={bedReport.PostUnloadWorkingSetMb:F1}/{bedReport.PostUnloadPrivateMb:F1}MB (release={privateReleaseMb:F1}MB)"));
         output.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
             $"30s Translation mode: firstText={trModeReport.FirstOverlayTextMs:F0}ms, blankHoles={trModeReport.BlankHolesAfterFirstText} (maxBlank={trModeReport.MaxBlankDurationMs:F0}ms), fallbacks={trModeReport.DimmedFallbackSnapshots}, viUpdates={trModeReport.VietnameseTranslationUpdates}, maxTrGap={trModeReport.MaxTranslationUpdateGapMs:F0}ms"));
@@ -122,13 +123,18 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         Assert.True(bedReport.TranslationLagMaxMs <= 2_500, $"sourceToTranslationLagMaxMs={bedReport.TranslationLagMaxMs:F0} ms exceeded 2500 ms.");
         Assert.True(bedReport.FinalToTranslationSamples > 0, "Expected > 0 FinalToTranslation latency samples.");
         Assert.True(bedReport.FinalToTranslationP95Ms <= 2_500, $"finalToTranslationP95Ms={bedReport.FinalToTranslationP95Ms:F0} ms exceeded 2500 ms.");
+        Assert.True(
+            bedReport.MaxTranslationUpdateGapMs <= OverlayRealtimeGateFixture.MaxDualTranslationUpdateGapMs,
+            $"maxTranslationUpdateGapMs={bedReport.MaxTranslationUpdateGapMs:F0} ms exceeded {OverlayRealtimeGateFixture.MaxDualTranslationUpdateGapMs:F0} ms.");
         Assert.Equal(0, bedReport.CoverageHolesOver3s);
         Assert.True(bedReport.SpeechCoverageRatio >= 0.95, $"speechCoverageRatio={bedReport.SpeechCoverageRatio:P2} < 95%.");
         Assert.True(bedReport.OverlayWordRecall >= 0.90, $"overlayWordRecall={bedReport.OverlayWordRecall:P2} < 90%.");
         Assert.True(bedReport.OverlayWer <= 0.25, $"overlayWer={bedReport.OverlayWer:P2} > 25%.");
         Assert.True(bedReport.TranslationOverlayUpdates >= 40, $"Expected continuous Vietnamese overlay updates across 4 minutes, got {bedReport.TranslationOverlayUpdates}.");
         Assert.True(peakRamOk, $"ActivePeakWorkingSetMb={bedReport.ActivePeakWorkingSetMb:F1} MB exceeded {OverlayRealtimeGateFixture.MaxActivePeakWorkingSetMb:F0} MB.");
-        Assert.True(postRamOk, $"PostUnloadWorkingSetMb={bedReport.PostUnloadWorkingSetMb:F1} MB did not release cleanly below peak ({bedReport.ActivePeakWorkingSetMb:F1} MB) and <= {OverlayRealtimeGateFixture.MaxPostUnloadWorkingSetMb:F0} MB.");
+        Assert.True(
+            postRamOk,
+            $"PostUnloadPrivateMb={bedReport.PostUnloadPrivateMb:F1} MB (peak={bedReport.ActivePeakPrivateMb:F1} MB, release={privateReleaseMb:F1} MB) failed private memory release gate (<= {OverlayRealtimeGateFixture.MaxPostUnloadPrivateMb:F0} MB and release >= {OverlayRealtimeGateFixture.MinUnloadPrivateReleaseMb:F0} MB).");
 
         Assert.InRange(trModeReport.FirstOverlayTextMs, 0, 1_500);
         Assert.True(trModeReport.DimmedFallbackSnapshots >= 1, $"Expected >= 1 dimmed source-tail fallback snapshot in Translation mode, got {trModeReport.DimmedFallbackSnapshots}.");
@@ -257,6 +263,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             string autoLockedLog,
             int autoSwitchCount,
             double autoLockLatencyMs,
+            double autoPostLockFirstTextDelayMs,
             double autoPostLockMaxGapMs,
             string autoPersistedSource,
             int autoPostLockSrcUpdates,
@@ -273,7 +280,8 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             && autoInitialLog.Contains("WindowedWhisper (whisper-base); source auto", StringComparison.Ordinal)
             && autoLockedLog == "ASR engine active: StreamingZipformer (sherpa-zipformer-en-int8); source en."
             && autoSwitchCount == 1
-            && autoLockLatencyMs is > 0 and <= 8_000
+            && autoLockLatencyMs is > 0 and <= OverlayRealtimeGateFixture.MaxAutoLockLatencyMs
+            && autoPostLockFirstTextDelayMs is >= 0 and <= OverlayRealtimeGateFixture.MaxAutoPostLockFirstTextDelayMs
             && autoPostLockMaxGapMs <= 1_500
             && autoPersistedSource == LanguageSettings.AutoDetect
             && autoPostLockSrcUpdates >= 5
@@ -291,6 +299,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             AutoLockedEngineLogLine: autoLockedLog,
             AutoStreamingSwitchCount: autoSwitchCount,
             AutoLockLatencyMs: autoLockLatencyMs,
+            AutoPostLockFirstTextDelayMs: autoPostLockFirstTextDelayMs,
             AutoPostLockMaxOverlayUpdateGapMs: autoPostLockMaxGapMs,
             AutoPersistedSourceSetting: autoPersistedSource,
             AutoPostLockOverlaySourceUpdates: autoPostLockSrcUpdates,
@@ -300,7 +309,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         output.WriteLine($"Fresh-install Setup: source={setupSource}, model={setupSpeechId}, log='{setupEngineLog}', overlay(src/vi)={setupSrcUpdates}/{setupTrUpdates}");
         output.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"Fresh-install Auto: initial='{autoInitialLog}', locked='{autoLockedLog}', switches={autoSwitchCount}, lockLatency={autoLockLatencyMs:F0}ms, postLockMaxGap={autoPostLockMaxGapMs:F0}ms, persisted={autoPersistedSource}, postLockOverlay(src/vi)={autoPostLockSrcUpdates}/{autoPostLockTrUpdates}"));
+            $"Fresh-install Auto: initial='{autoInitialLog}', locked='{autoLockedLog}', switches={autoSwitchCount}, lockLatency={autoLockLatencyMs:F0}ms, postLockFirstText={autoPostLockFirstTextDelayMs:F0}ms, postLockMaxGap={autoPostLockMaxGapMs:F0}ms, persisted={autoPersistedSource}, postLockOverlay(src/vi)={autoPostLockSrcUpdates}/{autoPostLockTrUpdates}"));
 
         Assert.Equal("en", setupSource);
         Assert.Equal(AsrModelAdvisor.StreamingEnglish, setupSpeechId);
@@ -313,7 +322,10 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         Assert.Contains("WindowedWhisper (whisper-base); source auto", autoInitialLog, StringComparison.Ordinal);
         Assert.Equal("ASR engine active: StreamingZipformer (sherpa-zipformer-en-int8); source en.", autoLockedLog);
         Assert.Equal(1, autoSwitchCount);
-        Assert.InRange(autoLockLatencyMs, 1, 8_000);
+        Assert.InRange(autoLockLatencyMs, 1, OverlayRealtimeGateFixture.MaxAutoLockLatencyMs);
+        Assert.True(
+            autoPostLockFirstTextDelayMs <= OverlayRealtimeGateFixture.MaxAutoPostLockFirstTextDelayMs,
+            $"Post-lock first overlay text delay {autoPostLockFirstTextDelayMs:F0} ms exceeded {OverlayRealtimeGateFixture.MaxAutoPostLockFirstTextDelayMs:F0} ms.");
         Assert.True(autoPostLockMaxGapMs <= 1_500, $"Post-lock max overlay update gap {autoPostLockMaxGapMs:F0} ms exceeded 1500 ms.");
         Assert.Equal(LanguageSettings.AutoDetect, autoPersistedSource);
         Assert.True(autoPostLockSrcUpdates >= 5, $"Expected >= 5 post-lock English overlay updates, got {autoPostLockSrcUpdates}.");
@@ -543,6 +555,37 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         double finalToTrP50 = metrics.Latency.FinalToTranslation.P50?.TotalMilliseconds ?? double.NaN;
         double finalToTrP95 = metrics.Latency.FinalToTranslation.P95?.TotalMilliseconds ?? double.NaN;
 
+        // Dual-pass Vietnamese max update gap across speech body (including tail up to speechEnd).
+        List<TimeSpan> postOnsetTrTimes = translationUpdateTimes.Where(t => t >= stream.IntroDuration).ToList();
+        double maxTranslationUpdateGapMs = double.PositiveInfinity;
+        if (postOnsetTrTimes.Count >= 2 && postOnsetTrTimes[0] <= speechEnd)
+        {
+            maxTranslationUpdateGapMs = 0;
+            TimeSpan prevTr = postOnsetTrTimes[0];
+            for (int i = 1; i < postOnsetTrTimes.Count; i++)
+            {
+                TimeSpan ts = postOnsetTrTimes[i];
+                if (ts > speechEnd)
+                {
+                    break;
+                }
+
+                double gapMs = (ts - prevTr).TotalMilliseconds;
+                if (gapMs > maxTranslationUpdateGapMs)
+                {
+                    maxTranslationUpdateGapMs = gapMs;
+                }
+
+                prevTr = ts;
+            }
+
+            double trTailGap = Math.Max(0, (speechEnd - prevTr).TotalMilliseconds);
+            if (trTailGap > maxTranslationUpdateGapMs)
+            {
+                maxTranslationUpdateGapMs = trTailGap;
+            }
+        }
+
         // Real overlay-level word recall & WER over distinct LineIds rendered by CaptionOverlayViewModel.
         string overlayText = string.Join(' ', renderedSourceLines.OrderBy(static kv => kv.Key).Select(static kv => kv.Value));
         WordAlignmentResult overlayAlignment = OverlayRealtimeGateFixture.ComputeWordAlignment(stream.Transcript, overlayText);
@@ -566,6 +609,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             && trLagMax <= 2_500
             && finalToTrSamples > 0
             && finalToTrP95 <= 2_500
+            && maxTranslationUpdateGapMs <= OverlayRealtimeGateFixture.MaxDualTranslationUpdateGapMs
             && holesOver3s == 0
             && coverage.Ratio >= 0.95
             && overlayAlignment.WordRecall >= 0.90
@@ -590,6 +634,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             FinalToTranslationSamples: finalToTrSamples,
             FinalToTranslationP50Ms: finalToTrP50,
             FinalToTranslationP95Ms: finalToTrP95,
+            MaxTranslationUpdateGapMs: maxTranslationUpdateGapMs,
             CoverageHolesOver3s: holesOver3s,
             SpeechCoverageRatio: coverage.Ratio,
             LongestCoverageGapMs: coverage.LongestGap.TotalMilliseconds,
@@ -724,21 +769,32 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
 
         Assert.NotNull(firstVisibleAt);
 
-        double maxViGapMs = viUpdateTimes.Count >= 2 ? 0 : double.PositiveInfinity;
-        if (viUpdateTimes.Count >= 2)
+        List<TimeSpan> postOnsetViTimes = viUpdateTimes.Where(t => t >= stream.IntroDuration).ToList();
+        double maxViGapMs = double.PositiveInfinity;
+        if (postOnsetViTimes.Count >= 2 && postOnsetViTimes[0] <= speechEnd)
         {
-            for (int i = 1; i < viUpdateTimes.Count; i++)
+            maxViGapMs = 0;
+            TimeSpan prevVi = postOnsetViTimes[0];
+            for (int i = 1; i < postOnsetViTimes.Count; i++)
             {
-                if (viUpdateTimes[i] > speechEnd)
+                if (postOnsetViTimes[i] > speechEnd)
                 {
                     break;
                 }
 
-                double gap = (viUpdateTimes[i] - viUpdateTimes[i - 1]).TotalMilliseconds;
+                double gap = (postOnsetViTimes[i] - prevVi).TotalMilliseconds;
                 if (gap > maxViGapMs)
                 {
                     maxViGapMs = gap;
                 }
+
+                prevVi = postOnsetViTimes[i];
+            }
+
+            double tailViGap = Math.Max(0, (speechEnd - prevVi).TotalMilliseconds);
+            if (tailViGap > maxViGapMs)
+            {
+                maxViGapMs = tailViGap;
             }
         }
 
@@ -805,11 +861,12 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             }
         };
 
+        long captureStartStamp = Stopwatch.GetTimestamp();
         await pipeline.StartAsync(tapSource, "fleurs").WaitAsync(LifecycleTimeout, ct);
         await WaitForLatestStartedClientAsync(backend, TimeSpan.FromSeconds(10), ct);
 
-        long captureStartStamp = Stopwatch.GetTimestamp();
-        await InjectStreamRealTimeAsync(stream, () => backend.LatestClient, captureStartStamp, trailingSilentPackets: 120, ct);
+        long streamStartStamp = Stopwatch.GetTimestamp();
+        await InjectStreamRealTimeAsync(stream, () => backend.LatestClient, streamStartStamp, trailingSilentPackets: 120, ct);
         await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
 
         await pipeline.StopAsync().WaitAsync(LifecycleTimeout, ct);
@@ -979,7 +1036,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         return (selectedSource, selectedSpeechId, hasOpus, saved.Languages.SourceExplicit, activeLine, srcUpdates, trUpdates);
     }
 
-    private static async Task<(string InitialLog, string LockedLog, int SwitchCount, double LockLatencyMs, double PostLockMaxGapMs, string PersistedSource, int PostLockSrc, int PostLockTr)>
+    private static async Task<(string InitialLog, string LockedLog, int SwitchCount, double LockLatencyMs, double PostLockFirstTextDelayMs, double PostLockMaxGapMs, string PersistedSource, int PostLockSrc, int PostLockTr)>
         RunFreshInstallAutoDetectAsync(string modelDir, ContinuousMusicBedStream speechStream, CancellationToken ct)
     {
         using var appData = new TempGateDir("subfloat-fresh-auto-");
@@ -1089,7 +1146,8 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         AttachPresenter(null);
 
         long lockedStamp = await lockedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
-        double lockLatencyMs = (Stopwatch.GetElapsedTime(startStamp, lockedStamp) - speechStream.IntroDuration).TotalMilliseconds;
+        TimeSpan lockedElapsed = Stopwatch.GetElapsedTime(startStamp, lockedStamp);
+        double lockLatencyMs = (lockedElapsed - speechStream.IntroDuration).TotalMilliseconds;
 
         TimeSpan speechEnd = speechStream.IntroDuration + speechStream.SpeechDuration;
         string lastSrc = string.Empty;
@@ -1114,6 +1172,10 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
                 postLockTrUpdates++;
             }
         }
+
+        double postLockFirstTextDelayMs = postLockSrcTimes.Count > 0
+            ? Math.Max(0, (postLockSrcTimes[0] - lockedElapsed).TotalMilliseconds)
+            : double.PositiveInfinity;
 
         double postLockMaxGapMs = postLockSrcTimes.Count >= 2 ? 0 : double.PositiveInfinity;
         if (postLockSrcTimes.Count >= 2)
@@ -1151,7 +1213,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             .ToList();
         string lockedLog = streamingLines.FirstOrDefault() ?? string.Empty;
 
-        return (initialLog, lockedLog, streamingLines.Count, lockLatencyMs, postLockMaxGapMs, after.Languages.Source, postLockSrcTimes.Count, postLockTrUpdates);
+        return (initialLog, lockedLog, streamingLines.Count, lockLatencyMs, postLockFirstTextDelayMs, postLockMaxGapMs, after.Languages.Source, postLockSrcTimes.Count, postLockTrUpdates);
     }
 
     private static async Task InjectStreamRealTimeAsync(

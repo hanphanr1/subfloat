@@ -60,6 +60,7 @@ public sealed class OverlayRealtimeGateReportTests
                 FinalToTranslationSamples: 30,
                 FinalToTranslationP50Ms: 260,
                 FinalToTranslationP95Ms: 480,
+                MaxTranslationUpdateGapMs: 1850,
                 CoverageHolesOver3s: 0,
                 SpeechCoverageRatio: 0.995,
                 LongestCoverageGapMs: 0,
@@ -70,10 +71,10 @@ public sealed class OverlayRealtimeGateReportTests
                 TranslationOverlayUpdates: 160,
                 FinalsCount: 34,
                 DroppedAudioFrames: 0,
-                ActivePeakWorkingSetMb: 357.3,
-                ActivePeakPrivateMb: 295.0,
-                PostUnloadWorkingSetMb: 12.4,
-                PostUnloadPrivateMb: 10.0,
+                ActivePeakWorkingSetMb: 371.3,
+                ActivePeakPrivateMb: 340.0,
+                PostUnloadWorkingSetMb: 1.2,
+                PostUnloadPrivateMb: 70.0,
                 Passed: true),
             TranslationModePass = new TranslationModePassReport(31.0, 1320, 0, 0, 3, 18, 1780, true),
             RealFleursWer = new RealFleursWerReport(45.9, 0.21, 0.27, 93, 91, 90, 47.1, 0.88f, 49.0, 0.85f, 110, 108, true),
@@ -88,8 +89,9 @@ public sealed class OverlayRealtimeGateReportTests
                 "ASR engine active: WindowedWhisper (whisper-base); source auto.",
                 "ASR engine active: StreamingZipformer (sherpa-zipformer-en-int8); source en.",
                 1,
-                3800,
-                910,
+                9862,
+                720,
+                864,
                 "auto",
                 35,
                 10,
@@ -102,21 +104,46 @@ public sealed class OverlayRealtimeGateReportTests
         Assert.Contains("StreamingZipformer (sherpa-zipformer-en-int8)", md, StringComparison.Ordinal);
         Assert.Contains("99.50%", md, StringComparison.Ordinal);
         Assert.Contains("93.00% recall", md, StringComparison.Ordinal);
+        Assert.Contains("Max Vietnamese update gap during speech", md, StringComparison.Ordinal);
         Assert.DoesNotContain("| FAIL |", md, StringComparison.Ordinal);
+        Assert.DoesNotContain("**FAIL**", md, StringComparison.Ordinal);
 
-        // Verify empty translation samples and excessive RAM render as FAIL, never PASS.
-        var failing = new OverlayRealtimeGateReport
+        // Verify empty translation samples, Vietnamese stall, and leaked private RAM render as FAIL, never PASS.
+        var failingLeak = new OverlayRealtimeGateReport
         {
             FourMinuteMusicBed = report.FourMinuteMusicBed with
             {
                 TranslationLagSamples = 0,
+                MaxTranslationUpdateGapMs = 3_500,
                 ActivePeakWorkingSetMb = 900.0,
-                PostUnloadWorkingSetMb = 910.0,
+                PostUnloadWorkingSetMb = 1.2,
+                PostUnloadPrivateMb = 250.0,
+                Passed = false,
+            },
+            FreshInstallProof = report.FreshInstallProof with
+            {
+                AutoLockLatencyMs = OverlayRealtimeGateFixture.MaxAutoLockLatencyMs + 500,
                 Passed = false,
             },
         };
-        string failMd = OverlayRealtimeGateFixture.FormatMarkdown(failing);
-        Assert.Contains("| FAIL |", failMd, StringComparison.Ordinal);
+        string failLeakMd = OverlayRealtimeGateFixture.FormatMarkdown(failingLeak);
+        Assert.Contains("| Max Vietnamese update gap during speech | 3500 ms | <= 3000 ms | FAIL |", failLeakMd, StringComparison.Ordinal);
+        Assert.Contains("| RAM post-unload (WS / Private) | 1.2 / 250.0 MB (release 90.0 MB) | Private <= 200 MB & release >= 150 MB | FAIL |", failLeakMd, StringComparison.Ordinal);
+        Assert.Contains("- **Result:** **FAIL**", failLeakMd, StringComparison.Ordinal);
+
+        // Verify insufficient private release (even when PostUnloadPrivateMb <= 200 MB) also renders as FAIL.
+        var failingSmallRelease = new OverlayRealtimeGateReport
+        {
+            FourMinuteMusicBed = report.FourMinuteMusicBed with
+            {
+                ActivePeakPrivateMb = 280.0,
+                PostUnloadWorkingSetMb = 1.2,
+                PostUnloadPrivateMb = 180.0,
+                Passed = false,
+            },
+        };
+        string failReleaseMd = OverlayRealtimeGateFixture.FormatMarkdown(failingSmallRelease);
+        Assert.Contains("| RAM post-unload (WS / Private) | 1.2 / 180.0 MB (release 100.0 MB) | Private <= 200 MB & release >= 150 MB | FAIL |", failReleaseMd, StringComparison.Ordinal);
 
         string json = JsonSerializer.Serialize(report);
         Assert.Contains("FourMinuteMusicBed", json, StringComparison.Ordinal);

@@ -249,6 +249,36 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
         double lagP95 = sourceToTrLags.Count > 0 ? sourceToTrLags[Math.Min(sourceToTrLags.Count - 1, (int)Math.Ceiling(sourceToTrLags.Count * 0.95) - 1)] : 0;
         double lagMax = sourceToTrLags.Count > 0 ? sourceToTrLags[^1] : 0;
 
+        List<TimeSpan> postOnsetTrTimes = translationUpdateTimes.Where(t => t >= stream.IntroDuration).ToList();
+        double maxTrGapMs = double.PositiveInfinity;
+        if (postOnsetTrTimes.Count >= 2 && postOnsetTrTimes[0] <= speechEnd)
+        {
+            maxTrGapMs = 0;
+            TimeSpan prevTr = postOnsetTrTimes[0];
+            for (int i = 1; i < postOnsetTrTimes.Count; i++)
+            {
+                TimeSpan ts = postOnsetTrTimes[i];
+                if (ts > speechEnd)
+                {
+                    break;
+                }
+
+                double gapMs = (ts - prevTr).TotalMilliseconds;
+                if (gapMs > maxTrGapMs)
+                {
+                    maxTrGapMs = gapMs;
+                }
+
+                prevTr = ts;
+            }
+
+            double trTailGap = Math.Max(0, (speechEnd - prevTr).TotalMilliseconds);
+            if (trTailGap > maxTrGapMs)
+            {
+                maxTrGapMs = trTailGap;
+            }
+        }
+
         string overlayText = string.Join(' ', renderedSourceLines.OrderBy(static kv => kv.Key).Select(static kv => kv.Value));
         (double overlayWer, double overlayWordRecall, int refWords, int matchedWords) = ComputeAlignment(stream.Transcript, overlayText);
 
@@ -261,10 +291,11 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
 
         output.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"60s music-bed: firstText={firstTextAfterSpeechMs:F0}ms (preOnset={preOnsetUpdates}), maxGap={maxGapMs:F0}ms, srcToTr(n={sourceToTrLags.Count},untr={untranslatedSegments}) p50/p95/max={lagP50:F0}/{lagP95:F0}/{lagMax:F0}ms, overlayRecall={overlayWordRecall * 100:F2}% ({matchedWords}/{refWords}), overlayWer={overlayWer * 100:F2}%, holes>3s={holesOver3s}, srcUpdates={sourceUpdates.Count}, trUpdates={translationUpdateTimes.Count}, finals={finals.Count}, coverage={coverage.Ratio * 100:F2}%"));
+            $"60s music-bed: firstText={firstTextAfterSpeechMs:F0}ms (preOnset={preOnsetUpdates}), maxGap={maxGapMs:F0}ms, maxTrGap={maxTrGapMs:F0}ms, srcToTr(n={sourceToTrLags.Count},untr={untranslatedSegments}) p50/p95/max={lagP50:F0}/{lagP95:F0}/{lagMax:F0}ms, overlayRecall={overlayWordRecall * 100:F2}% ({matchedWords}/{refWords}), overlayWer={overlayWer * 100:F2}%, holes>3s={holesOver3s}, srcUpdates={sourceUpdates.Count}, trUpdates={translationUpdateTimes.Count}, finals={finals.Count}, coverage={coverage.Ratio * 100:F2}%"));
 
         Assert.True(firstTextAfterSpeechMs <= 1_000, $"First text {firstTextAfterSpeechMs:F0} ms > 1000 ms.");
         Assert.True(maxGapMs <= 1_500, $"Max source update gap {maxGapMs:F0} ms > 1500 ms.");
+        Assert.True(maxTrGapMs <= 3_000, $"Max translation update gap {maxTrGapMs:F0} ms > 3000 ms.");
         Assert.Equal(0, holesOver3s);
         Assert.True(coverage.Ratio >= 0.95, $"Coverage {coverage.Ratio:P2} < 95%.");
         Assert.True(overlayWordRecall >= 0.90, $"Overlay word recall {overlayWordRecall:P2} < 90%.");
