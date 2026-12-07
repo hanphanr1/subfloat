@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using SubFloat.Engines.Compute;
 
 namespace SubFloat.Bench;
 
@@ -20,7 +21,8 @@ internal static class HardwareAndMemoryProbe
             TimestampUtc: DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
             CpuModel: cpuModel,
             LogicalCores: Environment.ProcessorCount,
-            PhysicalCores: physicalCores,
+            // Windows has no /proc/cpuinfo: fall back to the topology the ASR thread budget uses.
+            PhysicalCores: physicalCores ?? CpuTopology.PhysicalCoreCount,
             OsDescription: RuntimeInformation.OSDescription.Trim(),
             Architecture: RuntimeInformation.ProcessArchitecture.ToString(),
             Runtime: RuntimeInformation.FrameworkDescription.Trim());
