@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace SubFloat.App.Tests.Overlay;
 
@@ -29,16 +30,24 @@ public sealed record FourMinuteMusicBedReport(
     double MusicBedRelativeDb,
     int MaxSpeechBodySilenceRunMs,
     double FirstOverlayTextMs,
+    int PreOnsetOverlayTextUpdates,
     double MaxOverlayUpdateGapMs,
+    int TranslationLagSamples,
+    int UntranslatedSegments,
     double TranslationLagP50Ms,
     double TranslationLagP95Ms,
     double TranslationLagMaxMs,
+    double CommitToTranslationP50Ms,
+    double CommitToTranslationP95Ms,
+    long FinalToTranslationSamples,
     double FinalToTranslationP50Ms,
     double FinalToTranslationP95Ms,
     int CoverageHolesOver3s,
     double SpeechCoverageRatio,
     double LongestCoverageGapMs,
-    double WordErrorRate,
+    double OverlayWordRecall,
+    double OverlayWer,
+    double HistoryWer,
     int SourceOverlayUpdates,
     int TranslationOverlayUpdates,
     int FinalsCount,
@@ -85,19 +94,31 @@ public sealed record FreshInstallProofReport(
     string AutoInitialEngineLogLine,
     string AutoLockedEngineLogLine,
     int AutoStreamingSwitchCount,
+    double AutoLockLatencyMs,
+    double AutoPostLockMaxOverlayUpdateGapMs,
     string AutoPersistedSourceSetting,
     int AutoPostLockOverlaySourceUpdates,
     int AutoPostLockOverlayTranslationUpdates,
     bool Passed);
 
+public readonly record struct WordAlignmentResult(
+    double Wer,
+    double WordRecall,
+    int ReferenceWords,
+    int HypothesisWords,
+    int MatchedWords);
+
 /// <summary>Accumulates metrics across all tests in the overlay proof gate and writes JSON + Markdown summaries.</summary>
 public sealed class OverlayRealtimeGateFixture : IDisposable
 {
     public const string OutputDirectoryEnvVar = "SUBFLOAT_OVERLAY_GATE_OUT";
+    public const double MaxActivePeakWorkingSetMb = 550.0;
+    public const double MaxPostUnloadWorkingSetMb = 200.0;
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
+        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
     };
 
     private readonly Lock _gate = new();
@@ -155,6 +176,13 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
             return;
         }
 
+        if (!Path.IsPathFullyQualified(outDir))
+        {
+            throw new ArgumentException(
+                $"'{OutputDirectoryEnvVar}' must be an absolute path so reports are never written inside the test output directory; got '{outDir}'.",
+                OutputDirectoryEnvVar);
+        }
+
         _report.GeneratedAtUtc = DateTimeOffset.UtcNow;
         Directory.CreateDirectory(outDir);
 
@@ -180,40 +208,55 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
 
         if (report.FourMinuteMusicBed is { } bed)
         {
+            bool speechOk = bed.SpeechDurationSec >= 240 && bed.MaxSpeechBodySilenceRunMs <= 300;
+            bool firstOk = bed.FirstOverlayTextMs >= 0 && bed.FirstOverlayTextMs <= 1_000 && bed.PreOnsetOverlayTextUpdates == 0;
+            bool gapOk = bed.MaxOverlayUpdateGapMs <= 1_500;
+            bool trLagOk = bed.TranslationLagSamples >= 10
+                && bed.UntranslatedSegments == 0
+                && bed.TranslationLagP95Ms <= 2_500
+                && bed.TranslationLagMaxMs <= 2_500;
+            bool finalLagOk = bed.FinalToTranslationSamples > 0 && bed.FinalToTranslationP95Ms <= 2_500;
+            bool holesOk = bed.CoverageHolesOver3s == 0;
+            bool coverageOk = bed.SpeechCoverageRatio >= 0.95 && bed.OverlayWordRecall >= 0.90 && bed.OverlayWer <= 0.25;
+            bool updatesOk = bed.TranslationOverlayUpdates >= 40;
+            bool peakRamOk = bed.ActivePeakWorkingSetMb <= MaxActivePeakWorkingSetMb;
+            bool postRamOk = bed.PostUnloadWorkingSetMb < bed.ActivePeakWorkingSetMb
+                && bed.PostUnloadWorkingSetMb <= MaxPostUnloadWorkingSetMb;
+
             sb.AppendLine("## 1. 4-Minute Continuous Talk + Continuous Music Bed (Overlay ViewModel)");
             sb.AppendLine();
             sb.AppendLine("| Metric | Measured | Gate | Status |");
             sb.AppendLine("|---|---:|---:|:---:|");
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Speech duration (music intro) | {bed.SpeechDurationSec:F1} s ({bed.IntroDurationSec:F1} s intro, {bed.MusicBedRelativeDb:F1} dB bed) | >= 240 s, <= 300 ms max gap ({bed.MaxSpeechBodySilenceRunMs} ms) | {(bed.SpeechDurationSec >= 240 && bed.MaxSpeechBodySilenceRunMs <= 300 ? "PASS" : "FAIL")} |"));
+                $"| Speech duration (music intro) | {bed.SpeechDurationSec:F1} s ({bed.IntroDurationSec:F1} s intro, {bed.MusicBedRelativeDb:F1} dB bed) | >= 240 s, <= 300 ms max gap ({bed.MaxSpeechBodySilenceRunMs} ms) | {(speechOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| First overlay text after speech onset | {bed.FirstOverlayTextMs:F0} ms | <= 1000 ms | {(bed.FirstOverlayTextMs <= 1000 ? "PASS" : "FAIL")} |"));
+                $"| First overlay text after speech onset | {bed.FirstOverlayTextMs:F0} ms (pre-onset: {bed.PreOnsetOverlayTextUpdates}) | 0..1000 ms, 0 pre-onset | {(firstOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Max overlay update gap during speech | {bed.MaxOverlayUpdateGapMs:F0} ms | <= 1500 ms | {(bed.MaxOverlayUpdateGapMs <= 1500 ? "PASS" : "FAIL")} |"));
+                $"| Max overlay update gap during speech | {bed.MaxOverlayUpdateGapMs:F0} ms | <= 1500 ms | {(gapOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Translation lag (p50 / p95 / max) | {bed.TranslationLagP50Ms:F0} / {bed.TranslationLagP95Ms:F0} / {bed.TranslationLagMaxMs:F0} ms | p95 <= 2500 ms | {(bed.TranslationLagP95Ms <= 2500 ? "PASS" : "FAIL")} |"));
+                $"| Source-to-translation lag (n={bed.TranslationLagSamples}, untr={bed.UntranslatedSegments}; p50/p95/max) | {bed.TranslationLagP50Ms:F0} / {bed.TranslationLagP95Ms:F0} / {bed.TranslationLagMaxMs:F0} ms (commit p50/p95: {bed.CommitToTranslationP50Ms:F0}/{bed.CommitToTranslationP95Ms:F0} ms) | n>=10, untr=0, p95<=2500 ms, max<=2500 ms | {(trLagOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Final-to-translation lag (p50 / p95) | {bed.FinalToTranslationP50Ms:F0} / {bed.FinalToTranslationP95Ms:F0} ms | p95 <= 2500 ms | {(bed.FinalToTranslationP95Ms <= 2500 ? "PASS" : "FAIL")} |"));
+                $"| Final-to-translation lag (n={bed.FinalToTranslationSamples}; p50/p95) | {bed.FinalToTranslationP50Ms:F0} / {bed.FinalToTranslationP95Ms:F0} ms | n>0, p95<=2500 ms | {(finalLagOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Coverage holes (> 3.0 s) | {bed.CoverageHolesOver3s} | 0 | {(bed.CoverageHolesOver3s == 0 ? "PASS" : "FAIL")} |"));
+                $"| Coverage holes (> 3.0 s) | {bed.CoverageHolesOver3s} | 0 | {(holesOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Speech coverage (longest gap) | {bed.SpeechCoverageRatio * 100:F2}% ({bed.LongestCoverageGapMs:F0} ms) | >= 95% | {(bed.SpeechCoverageRatio >= 0.95 ? "PASS" : "FAIL")} |"));
+                $"| Speech coverage & overlay word recall / WER | {bed.SpeechCoverageRatio * 100:F2}% time ({bed.LongestCoverageGapMs:F0} ms gap), {bed.OverlayWordRecall * 100:F2}% recall, {bed.OverlayWer * 100:F2}% overlay WER ({bed.HistoryWer * 100:F2}% history WER) | >=95% time, >=90% recall, <=25% WER | {(coverageOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Overlay updates (src / vi / finals / drops) | {bed.SourceOverlayUpdates} / {bed.TranslationOverlayUpdates} / {bed.FinalsCount} / {bed.DroppedAudioFrames} | continuous | {(bed.TranslationOverlayUpdates > 0 ? "PASS" : "FAIL")} |"));
+                $"| Overlay updates (src / vi / finals / drops) | {bed.SourceOverlayUpdates} / {bed.TranslationOverlayUpdates} / {bed.FinalsCount} / {bed.DroppedAudioFrames} | vi >= 40 | {(updatesOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| RAM active peak (WS / Private) | {bed.ActivePeakWorkingSetMb:F1} / {bed.ActivePeakPrivateMb:F1} MB | bounded | PASS |"));
+                $"| RAM active peak (WS / Private) | {bed.ActivePeakWorkingSetMb:F1} / {bed.ActivePeakPrivateMb:F1} MB | WS <= {MaxActivePeakWorkingSetMb:F0} MB | {(peakRamOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| RAM post-unload (WS / Private) | {bed.PostUnloadWorkingSetMb:F1} / {bed.PostUnloadPrivateMb:F1} MB | released | PASS |"));
+                $"| RAM post-unload (WS / Private) | {bed.PostUnloadWorkingSetMb:F1} / {bed.PostUnloadPrivateMb:F1} MB | WS < peak & <= {MaxPostUnloadWorkingSetMb:F0} MB | {(postRamOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine();
         }
 
@@ -223,7 +266,7 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
             sb.AppendLine();
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"- First overlay text: `{trMode.FirstOverlayTextMs:F0} ms`, blank holes after first text: `{trMode.BlankHolesAfterFirstText}` (max blank `{trMode.MaxBlankDurationMs:F0} ms`), dimmed source fallback snapshots: `{trMode.DimmedFallbackSnapshots}`, Vietnamese updates: `{trMode.VietnameseTranslationUpdates}` (max gap `{trMode.MaxTranslationUpdateGapMs:F0} ms`) — **{(trMode.Passed ? "PASS" : "FAIL")}**"));
+                $"- First overlay text: `{trMode.FirstOverlayTextMs:F0} ms` (<= 1500 ms), blank holes after first text: `{trMode.BlankHolesAfterFirstText}` (max blank `{trMode.MaxBlankDurationMs:F0} ms`), dimmed source fallback snapshots: `{trMode.DimmedFallbackSnapshots}` (>= 1), Vietnamese updates: `{trMode.VietnameseTranslationUpdates}` (>= 6, max gap `{trMode.MaxTranslationUpdateGapMs:F0} ms` <= 2500 ms) — **{(trMode.Passed ? "PASS" : "FAIL")}**"));
             sb.AppendLine();
         }
 
@@ -249,7 +292,9 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
             sb.AppendLine($"- **Setup defaults:** source=`{fresh.SetupSelectedSourceLanguage}`, speech=`{fresh.SetupSelectedSpeechModelId}`, opus-mt-en-vi=`{fresh.SetupIncludedOpusMtEnVi}`, SourceExplicit=`{fresh.SetupSavedSourceExplicit}`");
             sb.AppendLine($"- **Setup active engine log:** `{fresh.SetupActiveEngineLogLine}` (overlay updates: src=`{fresh.SetupOverlaySourceUpdates}`, vi=`{fresh.SetupOverlayTranslationUpdates}`)");
             sb.AppendLine($"- **Auto-detect initial log:** `{fresh.AutoInitialEngineLogLine}`");
-            sb.AppendLine($"- **Auto-detect locked log:** `{fresh.AutoLockedEngineLogLine}` (switches=`{fresh.AutoStreamingSwitchCount}`, persisted source=`{fresh.AutoPersistedSourceSetting}`, post-lock overlay updates: src=`{fresh.AutoPostLockOverlaySourceUpdates}`, vi=`{fresh.AutoPostLockOverlayTranslationUpdates}`)");
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"- **Auto-detect locked log:** `{fresh.AutoLockedEngineLogLine}` (switches=`{fresh.AutoStreamingSwitchCount}`, lockLatency=`{fresh.AutoLockLatencyMs:F0} ms`, postLockMaxGap=`{fresh.AutoPostLockMaxOverlayUpdateGapMs:F0} ms`, persisted source=`{fresh.AutoPersistedSourceSetting}`, post-lock overlay updates: src=`{fresh.AutoPostLockOverlaySourceUpdates}`, vi=`{fresh.AutoPostLockOverlayTranslationUpdates}`)"));
             sb.AppendLine($"- **Result:** **{(fresh.Passed ? "PASS" : "FAIL")}**");
             sb.AppendLine();
         }
@@ -257,43 +302,83 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
         return sb.ToString();
     }
 
-    /// <summary>Word error rate over lower-cased words (letters, digits, apostrophes); matches <c>SubFloat.Bench.WordErrorRate</c>.</summary>
-    public static (double Wer, int RefWords, int HypWords) ComputeWer(string referenceText, string hypothesisText)
+    /// <summary>Word error rate and exact reference word recall over lower-cased words (letters, digits, apostrophes).</summary>
+    public static WordAlignmentResult ComputeWordAlignment(string referenceText, string hypothesisText)
     {
         string[] reference = Tokenize(referenceText);
         string[] hypothesis = Tokenize(hypothesisText);
         if (reference.Length == 0)
         {
-            return (hypothesis.Length == 0 ? 0.0 : 1.0, 0, hypothesis.Length);
+            return new WordAlignmentResult(hypothesis.Length == 0 ? 0.0 : 1.0, 1.0, 0, hypothesis.Length, 0);
         }
 
-        int[] previous = new int[hypothesis.Length + 1];
-        int[] current = new int[hypothesis.Length + 1];
-        for (int j = 0; j <= hypothesis.Length; j++)
+        int n = reference.Length;
+        int m = hypothesis.Length;
+        int[] prevCost = new int[m + 1];
+        int[] currCost = new int[m + 1];
+        int[] prevMatches = new int[m + 1];
+        int[] currMatches = new int[m + 1];
+
+        for (int j = 0; j <= m; j++)
         {
-            previous[j] = j;
+            prevCost[j] = j;
         }
 
-        for (int i = 1; i <= reference.Length; i++)
+        for (int i = 1; i <= n; i++)
         {
-            current[0] = i;
-            for (int j = 1; j <= hypothesis.Length; j++)
+            currCost[0] = i;
+            currMatches[0] = 0;
+            for (int j = 1; j <= m; j++)
             {
-                int sub = previous[j - 1] + (string.Equals(reference[i - 1], hypothesis[j - 1], StringComparison.Ordinal) ? 0 : 1);
-                current[j] = Math.Min(sub, Math.Min(previous[j], current[j - 1]) + 1);
+                bool eq = string.Equals(reference[i - 1], hypothesis[j - 1], StringComparison.Ordinal);
+                int subCost = prevCost[j - 1] + (eq ? 0 : 1);
+                int subMatches = prevMatches[j - 1] + (eq ? 1 : 0);
+                int delCost = prevCost[j] + 1;
+                int delMatches = prevMatches[j];
+                int insCost = currCost[j - 1] + 1;
+                int insMatches = currMatches[j - 1];
+
+                int bestCost = subCost;
+                int bestMatches = subMatches;
+                if (delCost < bestCost || (delCost == bestCost && delMatches > bestMatches))
+                {
+                    bestCost = delCost;
+                    bestMatches = delMatches;
+                }
+
+                if (insCost < bestCost || (insCost == bestCost && insMatches > bestMatches))
+                {
+                    bestCost = insCost;
+                    bestMatches = insMatches;
+                }
+
+                currCost[j] = bestCost;
+                currMatches[j] = bestMatches;
             }
 
-            (previous, current) = (current, previous);
+            (prevCost, currCost) = (currCost, prevCost);
+            (prevMatches, currMatches) = (currMatches, prevMatches);
         }
 
-        return ((double)previous[hypothesis.Length] / reference.Length, reference.Length, hypothesis.Length);
+        return new WordAlignmentResult(
+            Wer: (double)prevCost[m] / n,
+            WordRecall: (double)prevMatches[m] / n,
+            ReferenceWords: n,
+            HypothesisWords: m,
+            MatchedWords: prevMatches[m]);
+    }
+
+    public static (double Wer, int RefWords, int HypWords) ComputeWer(string referenceText, string hypothesisText)
+    {
+        WordAlignmentResult aligned = ComputeWordAlignment(referenceText, hypothesisText);
+        return (aligned.Wer, aligned.ReferenceWords, aligned.HypothesisWords);
     }
 
     public static double Percentile(IReadOnlyList<double> values, double percentile)
     {
         if (values.Count == 0)
         {
-            return 0;
+            throw new InvalidOperationException("Cannot compute percentile of an empty latency sample set.");
         }
 
         double[] sorted = [.. values];

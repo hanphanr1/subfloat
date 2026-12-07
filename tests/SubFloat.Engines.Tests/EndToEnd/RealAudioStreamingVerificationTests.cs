@@ -90,7 +90,7 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
 
         using var historyDir = new TempDirectory("subfloat-music-hist-");
         var history = new HistoryStore(historyDir.Path, TimeProvider.System, enabled: true);
-        var translator = new SimulatedLocalTranslator(TimeSpan.FromMilliseconds(180));
+        var translator = new SimulatedLocalTranslator(TimeSpan.FromMilliseconds(375));
         var options = new CaptionPipelineOptions
         {
             Mode = CaptionMode.Dual,
@@ -105,11 +105,7 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
 
         var gate = new Lock();
         long startStamp = 0;
-        TimeSpan? firstTextAt = null;
-        string lastSource = string.Empty;
-        string lastTranslation = string.Empty;
-        var sourceUpdates = new List<(TimeSpan At, string Text, long Seg0, long Seg1)>();
-        var translationUpdateTimes = new List<TimeSpan>();
+        var frames = new List<(TimeSpan Elapsed, CaptionPresentationSnapshot Snapshot)>(512);
         var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         pipeline.StateChanged += state =>
@@ -123,43 +119,84 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
         pipeline.Presenter.SnapshotChanged += (_, snapshot) =>
         {
             TimeSpan elapsed = Stopwatch.GetElapsedTime(startStamp);
-            string src = JoinLines(snapshot.SourceLines);
-            string tr = JoinNonFallbackLines(snapshot.TranslationLines);
-            long seg0 = snapshot.SourceLines.Length > 0 ? snapshot.SourceLines[0].SegmentId : 0;
-            long seg1 = snapshot.SourceLines.Length > 1 ? snapshot.SourceLines[1].SegmentId : 0;
-
             lock (gate)
             {
-                if (!string.IsNullOrWhiteSpace(src) && !string.Equals(src, lastSource, StringComparison.Ordinal))
-                {
-                    firstTextAt ??= elapsed;
-                    lastSource = src;
-                    sourceUpdates.Add((elapsed, src, seg0, seg1));
-                }
-
-                if (!string.IsNullOrWhiteSpace(tr) && !string.Equals(tr, lastTranslation, StringComparison.Ordinal))
-                {
-                    lastTranslation = tr;
-                    translationUpdateTimes.Add(elapsed);
-                }
+                frames.Add((elapsed, snapshot));
             }
         };
 
         startStamp = Stopwatch.GetTimestamp();
-        await pipeline.StartAsync(source, title: "music-bed-verify");
+        await pipeline.StartAsync(source, title: "music-bed-verify").WaitAsync(TimeSpan.FromSeconds(30), cts.Token);
         await ended.Task.WaitAsync(TimeSpan.FromMinutes(2), cts.Token);
-        await Task.Delay(TimeSpan.FromMilliseconds(600), cts.Token);
-        await pipeline.StopAsync();
+        await Task.Delay(TimeSpan.FromMilliseconds(1_000), cts.Token);
+        await pipeline.StopAsync().WaitAsync(TimeSpan.FromSeconds(30), cts.Token);
         await pipeline.WhenProviderCallsDrained().WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
 
+        TimeSpan speechEnd = stream.IntroDuration + stream.SpeechDuration;
+        TimeSpan? firstTextAt = null;
+        int preOnsetUpdates = 0;
+        string lastSource = string.Empty;
+        string lastTranslation = string.Empty;
+        var sourceUpdates = new List<(TimeSpan At, string Text)>(256);
+        var translationUpdateTimes = new List<TimeSpan>(64);
+        var firstSourceBySegment = new Dictionary<long, TimeSpan>();
+        var firstTranslationBySegment = new Dictionary<long, TimeSpan>();
+        var renderedSourceLines = new Dictionary<long, string>();
+
+        foreach ((TimeSpan elapsed, CaptionPresentationSnapshot snapshot) in frames)
+        {
+            string src = JoinLines(snapshot.SourceLines);
+            string tr = JoinNonFallbackLines(snapshot.TranslationLines);
+
+            foreach (CaptionLine line in snapshot.SourceLines)
+            {
+                if (!line.IsEmpty && line.LineId > 0)
+                {
+                    renderedSourceLines[line.LineId] = line.Text;
+                }
+
+                if (!line.IsEmpty && line.SegmentId > 0 && elapsed >= stream.IntroDuration)
+                {
+                    firstSourceBySegment.TryAdd(line.SegmentId, elapsed);
+                }
+            }
+
+            foreach (CaptionLine line in snapshot.TranslationLines)
+            {
+                if (!line.IsEmpty && !line.IsSourceFallback && line.SegmentId > 0)
+                {
+                    firstTranslationBySegment.TryAdd(line.SegmentId, elapsed);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(src) && !string.Equals(src, lastSource, StringComparison.Ordinal))
+            {
+                lastSource = src;
+                if (elapsed < stream.IntroDuration)
+                {
+                    preOnsetUpdates++;
+                }
+                else
+                {
+                    firstTextAt ??= elapsed;
+                    sourceUpdates.Add((elapsed, src));
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(tr) && !string.Equals(tr, lastTranslation, StringComparison.Ordinal))
+            {
+                lastTranslation = tr;
+                translationUpdateTimes.Add(elapsed);
+            }
+        }
+
         Assert.NotNull(firstTextAt);
+        Assert.Equal(0, preOnsetUpdates);
         double firstTextAfterSpeechMs = (firstTextAt!.Value - stream.IntroDuration).TotalMilliseconds;
 
-        TimeSpan speechEnd = stream.IntroDuration + stream.SpeechDuration;
         double maxGapMs = 0;
         int holesOver3s = 0;
         var prevUpdate = sourceUpdates[0];
-        var bigGaps = new List<string>();
         foreach (var item in sourceUpdates.Skip(1))
         {
             if (item.At > speechEnd)
@@ -168,13 +205,6 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
             }
 
             double gapMs = (item.At - prevUpdate.At).TotalMilliseconds;
-            if (gapMs > 1_200)
-            {
-                bigGaps.Add(string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"gap={gapMs:F0}ms ({prevUpdate.At.TotalSeconds:F2}s seg=[{prevUpdate.Seg0},{prevUpdate.Seg1}] '{prevUpdate.Text}' -> {item.At.TotalSeconds:F2}s seg=[{item.Seg0},{item.Seg1}] '{item.Text}')"));
-            }
-
             if (gapMs > maxGapMs)
             {
                 maxGapMs = gapMs;
@@ -199,6 +229,29 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
             holesOver3s++;
         }
 
+        var sourceToTrLags = new List<double>();
+        int untranslatedSegments = 0;
+        foreach ((long segId, TimeSpan appearedAt) in firstSourceBySegment)
+        {
+            if (firstTranslationBySegment.TryGetValue(segId, out TimeSpan translatedAt))
+            {
+                sourceToTrLags.Add(Math.Max(0, (translatedAt - appearedAt).TotalMilliseconds));
+            }
+            else if (appearedAt <= speechEnd - TimeSpan.FromSeconds(2))
+            {
+                untranslatedSegments++;
+                sourceToTrLags.Add(Math.Max(0, (speechEnd - appearedAt).TotalMilliseconds));
+            }
+        }
+
+        sourceToTrLags.Sort();
+        double lagP50 = sourceToTrLags.Count > 0 ? sourceToTrLags[(int)Math.Ceiling(sourceToTrLags.Count * 0.50) - 1] : 0;
+        double lagP95 = sourceToTrLags.Count > 0 ? sourceToTrLags[Math.Min(sourceToTrLags.Count - 1, (int)Math.Ceiling(sourceToTrLags.Count * 0.95) - 1)] : 0;
+        double lagMax = sourceToTrLags.Count > 0 ? sourceToTrLags[^1] : 0;
+
+        string overlayText = string.Join(' ', renderedSourceLines.OrderBy(static kv => kv.Key).Select(static kv => kv.Value));
+        (double overlayWer, double overlayWordRecall, int refWords, int matchedWords) = ComputeAlignment(stream.Transcript, overlayText);
+
         List<HistoryEntry> finals = [.. history.ListSessions().SelectMany(s => history.ReadEntries(s.Id))];
         SpeechSpan[] finalSpans = finals
             .Where(static f => !string.IsNullOrWhiteSpace(f.SourceText) && f.EndOffset > f.StartOffset)
@@ -208,23 +261,17 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
 
         output.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"60s music-bed: firstText={firstTextAfterSpeechMs:F0}ms, maxGap={maxGapMs:F0}ms, holes>3s={holesOver3s}, srcUpdates={sourceUpdates.Count}, trUpdates={translationUpdateTimes.Count}, finals={finals.Count}, coverage={coverage.Ratio * 100:F2}%, longestCovGap={coverage.LongestGap.TotalMilliseconds:F0}ms"));
-        foreach (string g in bigGaps.Take(10))
-        {
-            output.WriteLine("  BIG GAP: " + g);
-        }
-
-        foreach (HistoryEntry f in finals)
-        {
-            output.WriteLine(string.Create(
-                CultureInfo.InvariantCulture,
-                $"  FINAL [{f.StartOffset.TotalSeconds:F2}..{f.EndOffset.TotalSeconds:F2}s]: {f.SourceText}"));
-        }
+            $"60s music-bed: firstText={firstTextAfterSpeechMs:F0}ms (preOnset={preOnsetUpdates}), maxGap={maxGapMs:F0}ms, srcToTr(n={sourceToTrLags.Count},untr={untranslatedSegments}) p50/p95/max={lagP50:F0}/{lagP95:F0}/{lagMax:F0}ms, overlayRecall={overlayWordRecall * 100:F2}% ({matchedWords}/{refWords}), overlayWer={overlayWer * 100:F2}%, holes>3s={holesOver3s}, srcUpdates={sourceUpdates.Count}, trUpdates={translationUpdateTimes.Count}, finals={finals.Count}, coverage={coverage.Ratio * 100:F2}%"));
 
         Assert.True(firstTextAfterSpeechMs <= 1_000, $"First text {firstTextAfterSpeechMs:F0} ms > 1000 ms.");
         Assert.True(maxGapMs <= 1_500, $"Max source update gap {maxGapMs:F0} ms > 1500 ms.");
         Assert.Equal(0, holesOver3s);
         Assert.True(coverage.Ratio >= 0.95, $"Coverage {coverage.Ratio:P2} < 95%.");
+        Assert.True(overlayWordRecall >= 0.90, $"Overlay word recall {overlayWordRecall:P2} < 90%.");
+        Assert.True(overlayWer <= 0.25, $"Overlay WER {overlayWer:P2} > 25%.");
+        Assert.Equal(0, untranslatedSegments);
+        Assert.True(sourceToTrLags.Count >= 6, $"Expected >= 6 translated segments, got {sourceToTrLags.Count}.");
+        Assert.True(lagP95 <= 2_500, $"Source-to-translation lag p95 {lagP95:F0} ms > 2500 ms (max={lagMax:F0} ms).");
         Assert.True(translationUpdateTimes.Count >= 10, $"Expected continuous translations, got only {translationUpdateTimes.Count}.");
     }
 
@@ -312,6 +359,78 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
         }
 
         return string.Join(" | ", lines.Where(static l => !l.IsEmpty && !l.IsSourceFallback).Select(static l => l.Text));
+    }
+
+    private static (double Wer, double WordRecall, int RefWords, int MatchedWords) ComputeAlignment(string referenceText, string hypothesisText)
+    {
+        string[] reference = Tokenize(referenceText);
+        string[] hypothesis = Tokenize(hypothesisText);
+        if (reference.Length == 0)
+        {
+            return (hypothesis.Length == 0 ? 0.0 : 1.0, 1.0, 0, 0);
+        }
+
+        int n = reference.Length;
+        int m = hypothesis.Length;
+        int[] prevCost = new int[m + 1];
+        int[] currCost = new int[m + 1];
+        int[] prevMatches = new int[m + 1];
+        int[] currMatches = new int[m + 1];
+
+        for (int j = 0; j <= m; j++)
+        {
+            prevCost[j] = j;
+        }
+
+        for (int i = 1; i <= n; i++)
+        {
+            currCost[0] = i;
+            currMatches[0] = 0;
+            for (int j = 1; j <= m; j++)
+            {
+                bool eq = string.Equals(reference[i - 1], hypothesis[j - 1], StringComparison.Ordinal);
+                int subCost = prevCost[j - 1] + (eq ? 0 : 1);
+                int subMatches = prevMatches[j - 1] + (eq ? 1 : 0);
+                int delCost = prevCost[j] + 1;
+                int delMatches = prevMatches[j];
+                int insCost = currCost[j - 1] + 1;
+                int insMatches = currMatches[j - 1];
+
+                int bestCost = subCost;
+                int bestMatches = subMatches;
+                if (delCost < bestCost || (delCost == bestCost && delMatches > bestMatches))
+                {
+                    bestCost = delCost;
+                    bestMatches = delMatches;
+                }
+
+                if (insCost < bestCost || (insCost == bestCost && insMatches > bestMatches))
+                {
+                    bestCost = insCost;
+                    bestMatches = insMatches;
+                }
+
+                currCost[j] = bestCost;
+                currMatches[j] = bestMatches;
+            }
+
+            (prevCost, currCost) = (currCost, prevCost);
+            (prevMatches, currMatches) = (currMatches, prevMatches);
+        }
+
+        return ((double)prevCost[m] / n, (double)prevMatches[m] / n, n, prevMatches[m]);
+    }
+
+    private static string[] Tokenize(string text)
+    {
+        var sb = new System.Text.StringBuilder(text.Length);
+        foreach (char c in text)
+        {
+            char mapped = c is '\u2018' or '\u2019' ? '\'' : c;
+            sb.Append(char.IsLetterOrDigit(mapped) || mapped == '\'' ? char.ToLowerInvariant(mapped) : ' ');
+        }
+
+        return sb.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries);
     }
 
     private sealed class SimulatedLocalTranslator(TimeSpan delay) : ITranslator

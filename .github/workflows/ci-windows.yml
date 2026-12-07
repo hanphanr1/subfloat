@@ -789,7 +789,7 @@ jobs:
         env:
           SUBFLOAT_MODEL_DIR: ${{ runner.temp }}/subfloat-models
           SUBFLOAT_CT2_NATIVE: ${{ github.workspace }}/native/subfloat-ct2/out/win-x64/subfloat_ct2.dll
-          SUBFLOAT_OVERLAY_GATE_OUT: artifacts/overlay-realtime-gate
+          SUBFLOAT_OVERLAY_GATE_OUT: ${{ github.workspace }}/artifacts/overlay-realtime-gate
         run: |
           New-Item -ItemType Directory -Path artifacts/overlay-realtime-gate -Force | Out-Null
           dotnet test tests/SubFloat.App.Tests -c Release --no-build `
