@@ -411,6 +411,122 @@ public sealed class FallbackTranslatorTests
         Assert.Equal(1, unloadCalls);
     }
 
+    [Fact]
+    public async Task Lazy_fallback_unload_is_deferred_while_another_fallback_call_is_in_flight()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var time = new ManualTimeProvider();
+        bool primaryHealthy = false;
+        int unloadCalls = 0;
+        var fallbackEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFallback = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var primary = new DelegateTranslator(TranslatorKind.Remote, (_, _) =>
+            primaryHealthy
+                ? ValueTask.FromResult(TranslationResult.Succeeded("Bản dịch từ máy chủ."))
+                : ValueTask.FromResult(TranslationResult.Unavailable("offline")));
+        var fallback = new DelegateTranslator(TranslatorKind.Local, async (_, token) =>
+        {
+            fallbackEntered.TrySetResult();
+            await releaseFallback.Task.WaitAsync(token).ConfigureAwait(false);
+            return TranslationResult.Succeeded("Bản dịch cục bộ đang chạy.");
+        });
+
+        using var translator = new FallbackTranslator(
+            primary,
+            fallback,
+            initialBackoff: TimeSpan.FromSeconds(5),
+            timeProvider: time,
+            unloadFallbackAsync: _ =>
+            {
+                unloadCalls++;
+                return ValueTask.CompletedTask;
+            },
+            fallbackUnloadSuccessThreshold: 5);
+
+        // Start call A which fails primary and pauses mid-flight inside the fallback translator.
+        ValueTask<TranslationResult> inFlightFallback = translator.TranslateAsync(
+            new TranslationRequest("In-flight fallback segment.", "en", "vi"),
+            ct);
+        await fallbackEntered.Task.WaitAsync(Bound, ct);
+
+        // Primary recovers and completes 5 consecutive successes while call A is STILL inside fallback.
+        primaryHealthy = true;
+        time.Advance(TimeSpan.FromSeconds(6));
+        for (int i = 1; i <= 5; i++)
+        {
+            TranslationResult ok = await translator.TranslateAsync(new TranslationRequest($"Primary {i}.", "en", "vi"), ct);
+            Assert.Equal("Bản dịch từ máy chủ.", ok.Text);
+        }
+
+        // Unload must NOT fire while call A is still using the fallback.
+        Assert.Equal(0, unloadCalls);
+
+        // Once call A completes, the next primary success performs the deferred unload exactly once.
+        releaseFallback.SetResult();
+        TranslationResult fallbackResult = await inFlightFallback.AsTask().WaitAsync(Bound, ct);
+        Assert.Equal("Bản dịch cục bộ đang chạy.", fallbackResult.Text);
+        Assert.Equal(0, unloadCalls);
+
+        TranslationResult afterRelease = await translator.TranslateAsync(new TranslationRequest("Primary 6.", "en", "vi"), ct);
+        Assert.Equal("Bản dịch từ máy chủ.", afterRelease.Text);
+        Assert.Equal(1, unloadCalls);
+    }
+
+    [Fact]
+    public async Task Streaming_hard_ceiling_falls_back_without_recording_outage_when_tokens_keep_arriving()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var time = new ManualTimeProvider();
+        var deltaReady = new SemaphoreSlim(0);
+        TaskCompletionSource[] gates = Enumerable.Range(0, 5)
+            .Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+            .ToArray();
+
+        var primary = new StreamingDelegateTranslator(async (_, onDelta, token) =>
+        {
+            string accumulated = string.Empty;
+            for (int i = 0; i < gates.Length; i++)
+            {
+                await gates[i].Task.WaitAsync(token).ConfigureAwait(false);
+                string piece = $"phần{i + 1} ";
+                accumulated += piece;
+                onDelta?.Invoke(new TranslationStreamChunk(piece, accumulated, IsCompleted: false));
+                deltaReady.Release();
+            }
+
+            await Task.Delay(Timeout.InfiniteTimeSpan, token).ConfigureAwait(false);
+            return TranslationResult.Succeeded("unreachable");
+        });
+        var fallback = new DelegateTranslator(TranslatorKind.Local, (_, _) =>
+            ValueTask.FromResult(TranslationResult.Succeeded("Bản dịch dự phòng sau giới hạn 8 giây.")));
+
+        using var translator = new FallbackTranslator(primary, fallback, timeProvider: time);
+        var deltas = new List<TranslationStreamChunk>();
+        ValueTask<TranslationResult> pending = translator.TranslateStreamingAsync(
+            new TranslationRequest("Very long steady stream exceeding hard ceiling.", "en", "vi"),
+            deltas.Add,
+            ct);
+
+        // Emit 5 steady tokens at 1.5 s intervals (total 7.5 s, always inside the 2.5 s idle-gap watchdog).
+        for (int i = 0; i < gates.Length; i++)
+        {
+            time.Advance(TimeSpan.FromMilliseconds(1_500));
+            gates[i].SetResult();
+            Assert.True(await deltaReady.WaitAsync(Bound, ct));
+        }
+
+        // Advance another 600 ms (total 8.1 s > 8.0 s hard ceiling, still < 2.5 s since last delta).
+        time.Advance(TimeSpan.FromMilliseconds(600));
+
+        TranslationResult result = await pending.AsTask().WaitAsync(Bound, ct);
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal("Bản dịch dự phòng sau giới hạn 8 giây.", result.Text);
+        Assert.Equal(0, translator.ConsecutivePrimaryFailures);
+        Assert.False(translator.IsUsingFallback);
+        Assert.Contains(deltas, d => d.IsRetraction && d.AccumulatedText == string.Empty);
+    }
+
     private sealed class StreamingDelegateTranslator(
         Func<TranslationRequest, Action<TranslationStreamChunk>?, CancellationToken, ValueTask<TranslationResult>> handler) : IStreamingTranslator
     {

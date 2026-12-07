@@ -49,6 +49,7 @@ public sealed class FallbackTranslator : IStreamingTranslator, IAsyncDisposable,
     private bool _usingFallback;
     private bool _fallbackUsed;
     private bool _unloadInFlight;
+    private int _inFlightFallbacks;
     private int _disposed;
 
     public FallbackTranslator(
@@ -424,6 +425,7 @@ public sealed class FallbackTranslator : IStreamingTranslator, IAsyncDisposable,
             if (_fallbackUsed
                 && _unloadFallbackAsync is not null
                 && !_unloadInFlight
+                && _inFlightFallbacks == 0
                 && _consecutivePrimarySuccesses >= _fallbackUnloadSuccessThreshold)
             {
                 _unloadInFlight = true;
@@ -478,11 +480,23 @@ public sealed class FallbackTranslator : IStreamingTranslator, IAsyncDisposable,
         {
             _fallbackUsed = true;
             _consecutivePrimarySuccesses = 0;
+            _inFlightFallbacks++;
         }
 
-        TranslationResult result = _fallback is IStreamingTranslator streamingFallback
-            ? await streamingFallback.TranslateStreamingAsync(request, onDelta, cancellationToken).ConfigureAwait(false)
-            : await _fallback!.TranslateAsync(request, cancellationToken).ConfigureAwait(false);
+        TranslationResult result;
+        try
+        {
+            result = _fallback is IStreamingTranslator streamingFallback
+                ? await streamingFallback.TranslateStreamingAsync(request, onDelta, cancellationToken).ConfigureAwait(false)
+                : await _fallback!.TranslateAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _inFlightFallbacks--;
+            }
+        }
 
         if (onDelta is not null && result.IsSuccess && _fallback is not IStreamingTranslator)
         {
