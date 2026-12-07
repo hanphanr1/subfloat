@@ -14,7 +14,7 @@ public sealed partial class ModelCatalogTests
         ModelCatalog catalog = ModelCatalog.LoadDefault();
 
         Assert.NotEmpty(catalog.Entries);
-        Assert.Equal(13, catalog.Entries.Count);
+        Assert.Equal(16, catalog.Entries.Count);
 
         ModelCatalogEntry? defaultAsr = catalog.GetDefault(ModelRole.Asr);
         Assert.NotNull(defaultAsr);
@@ -32,6 +32,9 @@ public sealed partial class ModelCatalogTests
         Assert.NotNull(catalog.FindById("whisper-small-q8_0"));
         Assert.NotNull(catalog.FindById("whisper-small"));
         Assert.NotNull(catalog.FindById("whisper-large-v3-turbo-q5"));
+        Assert.NotNull(catalog.FindById("whisper-tiny.en-q5_1"));
+        Assert.NotNull(catalog.FindById("whisper-base.en-q5_1"));
+        Assert.NotNull(catalog.FindById("whisper-small.en-q5_1"));
         Assert.NotNull(catalog.FindById("opus-mt-en-vi"));
         Assert.NotNull(catalog.FindById("opus-mt-vi-en"));
         Assert.NotNull(catalog.FindById("opus-mt-ja-en"));
@@ -271,4 +274,26 @@ public sealed partial class ModelCatalogTests
         @"(/resolve/[0-9a-f]{40}/|\Ahttps://github\.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/)",
         RegexOptions.CultureInvariant)]
     private static partial Regex PinnedRevisionRegex();
+
+    [Theory]
+    // Sizes and SHA-256 read from the host API at the pinned revision and re-verified by downloading each file.
+    [InlineData("whisper-tiny.en-q5_1", "ggml-tiny.en-q5_1.bin", 32_166_155L, "c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b")]
+    [InlineData("whisper-base.en-q5_1", "ggml-base.en-q5_1.bin", 59_721_011L, "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f")]
+    [InlineData("whisper-small.en-q5_1", "ggml-small.en-q5_1.bin", 190_098_681L, "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30")]
+    public void English_only_quantised_models_are_pinned_to_the_verified_revision(
+        string id, string fileName, long bytes, string sha256)
+    {
+        ModelCatalogEntry entry = ModelCatalog.LoadDefault().GetRequired(id);
+
+        Assert.Equal(ModelRole.Asr, entry.Role);
+        Assert.True(entry.IsPublished);
+        Assert.False(entry.IsDefault);
+        Assert.Equal(fileName, entry.FileName);
+        Assert.Equal(bytes, entry.TotalBytes);
+        Assert.Equal(sha256, entry.Sha256);
+        Assert.Equal("MIT", entry.Licence);
+        Assert.Equal(
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/" + fileName,
+            entry.DownloadUrl);
+    }
 }

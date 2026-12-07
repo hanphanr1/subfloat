@@ -142,6 +142,9 @@ Converted to ggml format by `ggml-org/whisper.cpp` (`ggerganov/whisper.cpp` @ `5
 | `whisper-small-q8_0` | `ggerganov/whisper.cpp` @ `5359861c739e955e79d9a303bcbc70fb988958b1` | MIT | Whisper model weights (MIT) converted by ggml-org/whisper.cpp | https://spdx.org/licenses/MIT.html |
 | `whisper-small` | `ggerganov/whisper.cpp` @ `5359861c739e955e79d9a303bcbc70fb988958b1` | MIT | Whisper model weights (MIT) converted by ggml-org/whisper.cpp | https://spdx.org/licenses/MIT.html |
 | `whisper-large-v3-turbo-q5` | `ggerganov/whisper.cpp` @ `5359861c739e955e79d9a303bcbc70fb988958b1` | MIT | Whisper model weights (MIT) converted by ggml-org/whisper.cpp | https://spdx.org/licenses/MIT.html |
+| `whisper-tiny.en-q5_1` | `ggerganov/whisper.cpp` @ `5359861c739e955e79d9a303bcbc70fb988958b1` | MIT | Whisper model weights (MIT) converted by ggml-org/whisper.cpp | https://spdx.org/licenses/MIT.html |
+| `whisper-base.en-q5_1` | `ggerganov/whisper.cpp` @ `5359861c739e955e79d9a303bcbc70fb988958b1` | MIT | Whisper model weights (MIT) converted by ggml-org/whisper.cpp | https://spdx.org/licenses/MIT.html |
+| `whisper-small.en-q5_1` | `ggerganov/whisper.cpp` @ `5359861c739e955e79d9a303bcbc70fb988958b1` | MIT | Whisper model weights (MIT) converted by ggml-org/whisper.cpp | https://spdx.org/licenses/MIT.html |
 
 ### Translation models: OPUS-MT
 
