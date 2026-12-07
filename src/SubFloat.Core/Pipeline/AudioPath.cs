@@ -121,6 +121,9 @@ internal sealed class AudioPath
 
     public long Processed => Interlocked.Read(ref processed);
 
+    /// <summary>Frames processed or lost to overflow: how far this path has moved along the source clock.</summary>
+    public long Consumed => Processed + Dropped;
+
     public int Queued => channel.Reader.Count;
 
     public void Write(AudioFrame frame)

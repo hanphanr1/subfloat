@@ -516,7 +516,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
         }
 
         current.Cancellation.Dispose();
-        current.Owner.Timeline = current.Offset + TimeSpan.FromTicks(current.Path.Processed * FrameTicks);
+        // Dropped frames count: the segmenter skipped them, so the next run must continue after them.
+        current.Owner.Timeline = current.Offset + TimeSpan.FromTicks(current.Path.Consumed * FrameTicks);
         lock (metricsGate)
         {
             run = null;

@@ -78,6 +78,9 @@ public sealed class AudioPathTests
         Assert.Equal(20 * FrameSize, Assert.Single(ends));
         Assert.Equal([6 * FrameSize, 26 * FrameSize], starts);
         Assert.Equal(12, path.Dropped);
+
+        // The session timeline after this run counts lost audio too, so a resumed run continues on the source clock.
+        Assert.Equal(30, path.Consumed);
     }
 
     [Fact]
