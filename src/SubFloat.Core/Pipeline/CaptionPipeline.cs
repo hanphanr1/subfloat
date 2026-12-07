@@ -27,6 +27,12 @@ namespace SubFloat.Core.Pipeline;
 /// and history store; the pipeline owns <see cref="Presenter"/>.
 /// </para>
 /// <para>
+/// A transcriber that also implements <see cref="IStreamingRecognizer"/> captions runs in its language with a
+/// <see cref="StreamingCaptionEngine"/>: each chunk is decoded once on the run's processing loop, so no growing window
+/// is ever decoded again, and the run's native session is closed before its loops are reported stopped. Runs in other
+/// languages (including auto-detect) use the growing-window engine over the same transcriber.
+/// </para>
+/// <para>
 /// Presenter updates, history writes and <see cref="StateChanged"/> all run on one notification worker, outside any lock.
 /// A handler may call any lifecycle method, including blocking on it: a call made on the worker does not wait for the
 /// worker, and its effect is applied right after the handler returns.
@@ -60,6 +66,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
     private readonly HistoryStore? history;
     private readonly ProviderCalls calls = new();
     private readonly SerialTranscriber transcriber;
+    private readonly IStreamingRecognizer? streaming;
     private readonly GatedTranslator? localTranslator;
     private readonly GatedTranslator? remoteTranslator;
     private readonly AudioFramePool frames = new(AudioQueueCapacity + 2);
@@ -123,6 +130,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
         this.options = options;
         this.history = history;
         this.transcriber = new SerialTranscriber(transcriber, calls);
+        streaming = transcriber as IStreamingRecognizer;
         this.localTranslator = localTranslator is null ? null : new GatedTranslator(localTranslator, calls);
         this.remoteTranslator = remoteTranslator is null ? null : new GatedTranslator(remoteTranslator, calls);
         latency = new LatencyTracker(timeProvider);
@@ -429,10 +437,19 @@ public sealed class CaptionPipeline : IAsyncDisposable
         var settings = options;
         var vad = new VadOptions { EndSilenceMs = settings.VadEndSilenceMs };
         var segmenter = new SpeechSegmenter(vad);
-        // Auto-detect pins the detected language per run: detecting on every partial costs a full encoder pass.
-        ITranscriber decoder = settings.SourceLanguage is null ? new AutoLanguageTranscriber(transcriber, time) : transcriber;
-        var engine = new CaptionEngine(decoder, time, new TranscriptionOptions(settings.SourceLanguage), vad,
-            new CaptionEngineOptions { VisibleCellsPerLine = settings.CellsPerLine });
+        ICaptionRunEngine engine;
+        if (streaming is not null && SameLanguage(streaming.Language, settings.SourceLanguage))
+        {
+            engine = new StreamingCaptionEngine(streaming, time, settings.CellsPerLine);
+        }
+        else
+        {
+            // Auto-detect pins the detected language per run: detecting on every partial costs a full encoder pass.
+            ITranscriber decoder = settings.SourceLanguage is null ? new AutoLanguageTranscriber(transcriber, time) : transcriber;
+            engine = new WindowedCaptionEngine(new CaptionEngine(decoder, time, new TranscriptionOptions(settings.SourceLanguage), vad,
+                new CaptionEngineOptions { VisibleCellsPerLine = settings.CellsPerLine }));
+        }
+
         ITranslator? translator = settings.Translator switch
         {
             TranslatorKind.Local => localTranslator,
@@ -484,6 +501,27 @@ public sealed class CaptionPipeline : IAsyncDisposable
         }
 
         return next;
+    }
+
+    /// <summary>
+    /// True when <paramref name="source"/> is <paramref name="model"/>'s language, comparing primary subtags
+    /// (<c>en-US</c> is <c>en</c>). Auto-detect (<see langword="null"/>) never matches.
+    /// </summary>
+    internal static bool SameLanguage(string? model, string? source)
+    {
+        if (string.IsNullOrWhiteSpace(model) || string.IsNullOrWhiteSpace(source))
+        {
+            return false;
+        }
+
+        return Primary(model).Equals(Primary(source), StringComparison.OrdinalIgnoreCase);
+
+        static ReadOnlySpan<char> Primary(string code)
+        {
+            ReadOnlySpan<char> trimmed = code.AsSpan().Trim();
+            int separator = trimmed.IndexOfAny('-', '_');
+            return separator < 0 ? trimmed : trimmed[..separator];
+        }
     }
 
     /// <summary>Stops the current run: its loops are awaited, its provider calls are abandoned and tracked.</summary>
@@ -1073,7 +1111,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
         IAudioSource source,
         CaptionPipelineOptions options,
         AudioPath path,
-        CaptionEngine engine,
+        ICaptionRunEngine engine,
         TranslationScheduler? scheduler,
         Session owner,
         TimeSpan offset)
@@ -1090,7 +1128,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
         public IAudioSource Source { get; } = source;
         public CaptionPipelineOptions Options { get; } = options;
         public AudioPath Path { get; } = path;
-        public CaptionEngine Engine { get; } = engine;
+        public ICaptionRunEngine Engine { get; } = engine;
         public TranslationScheduler? Scheduler { get; } = scheduler;
         public Session Owner { get; } = owner;
 

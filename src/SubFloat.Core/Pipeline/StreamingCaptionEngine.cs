@@ -1,0 +1,471 @@
+using SubFloat.Core.Audio;
+using SubFloat.Core.Captions.Engine;
+using SubFloat.Core.Vad;
+
+namespace SubFloat.Core.Pipeline;
+
+/// <summary>
+/// Captions a run with a streaming recognizer: each VAD chunk is decoded once, as it arrives, so partials follow the
+/// model's chunk cadence (about 320 ms for the shipped English model) and a final is ready as soon as speech ends.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Threading: the pipeline's processing loop calls <see cref="Feed(SpeechChunkEvent)"/> and the other feeds, one at a
+/// time, and disposes the engine only after that loop has ended, so the session needs no lock. Decoding runs inline on
+/// that loop; it is bounded by the pipeline's audio queue (two seconds, oldest dropped), so a stalled decode can never
+/// grow memory. Events are raised on the feeding thread, outside any lock. <see cref="DecodeStats"/> may be read from
+/// any thread.
+/// </para>
+/// <para>
+/// Segments: a VAD segment opens a recognizer utterance (the native session is created lazily on the first speech,
+/// so a silent run allocates nothing). The model text only grows, so every word but the last is stable. Continuous
+/// speech is committed without waiting for a pause: once the uncommitted text would fill the two visible lines, or
+/// <see cref="SoftCommitSamples"/> of audio has passed, the complete words are published as a final and the rest
+/// continues under a new, negative continuation id. Speech end flushes the model's look-ahead, publishes the final and
+/// resets the utterance. Empty finals are not published.
+/// </para>
+/// <para>
+/// Errors: a failing session reports <see cref="CaptionEngineState.Error"/>, is disposed, and a new one is opened at the
+/// next segment, so the engine recovers by itself. Slow is reported when the recent decode time exceeds 0.8 of the
+/// audio it covered and clears below 0.7, like <see cref="CaptionEngine"/>.
+/// </para>
+/// <para>
+/// Bounds: one native session per run; a few counters and one ring of <see cref="RecentDecodes"/> decode records; the
+/// last model text (bounded by the VAD segment cap of 30 seconds). Each decoded model chunk reads the text once and
+/// a partial allocates its strings only when the text changed. No timers, no worker, no queue.
+/// </para>
+/// </remarks>
+internal sealed class StreamingCaptionEngine : ICaptionRunEngine
+{
+    /// <summary>Continuous speech is committed as a final at least every eight seconds.</summary>
+    public const int SoftCommitSamples = 8 * AudioFormat.CaptionSampleRate;
+
+    /// <summary>Decode records in the recent real-time factor.</summary>
+    public const int RecentDecodes = 16;
+
+    private const double SlowFactor = 0.8;
+    private const double RecoveredFactor = 0.7;
+
+    private readonly IStreamingRecognizer recognizer;
+    private readonly TimeProvider time;
+    private readonly int commitCells;
+    private readonly string language;
+
+    // Owned by the feeding thread.
+    private IStreamingRecognizerSession? session;
+    private bool running;
+    private bool active;
+    private bool disposed;
+    private bool failed;
+    private int vadSegment;
+    private int publishId;
+    private int nextContinuation = -1;
+    private TimeSpan commitStart;
+    private TimeSpan audioEnd;
+    private long samplesSinceCommit;
+    private int committedLength;
+    private string lastRaw = string.Empty;
+    private string lastPartial = string.Empty;
+    private long pendingSamples;
+
+    private readonly Lock statsGate = new();
+    private readonly long[] recentTicks = new long[RecentDecodes];
+    private readonly long[] recentSamples = new long[RecentDecodes];
+    private int recentCount;
+    private int recentNext;
+    private bool warmedUp;
+    private bool slow;
+    private long decodes;
+    private long decodeTicks;
+    private long decodedSamples;
+    private long lastTicks;
+    private long lastSamples;
+    private double recentFactor;
+
+    public StreamingCaptionEngine(IStreamingRecognizer recognizer, TimeProvider time, int visibleCellsPerLine)
+    {
+        ArgumentNullException.ThrowIfNull(recognizer);
+        ArgumentNullException.ThrowIfNull(time);
+        ArgumentOutOfRangeException.ThrowIfLessThan(visibleCellsPerLine, 2);
+        this.recognizer = recognizer;
+        this.time = time;
+        commitCells = 2 * visibleCellsPerLine;
+        language = string.IsNullOrWhiteSpace(recognizer.Language) ? "en" : recognizer.Language.Trim();
+    }
+
+    public event Action<PartialUpdatedEvent>? PartialUpdated;
+
+    public event Action<FinalizedEvent>? Finalized;
+
+    public event Action<CaptionEngineStateChange>? StateChanged;
+
+    public long DroppedFinalCount => 0;
+
+    public CaptionDecodeStats DecodeStats
+    {
+        get
+        {
+            lock (statsGate)
+            {
+                return new CaptionDecodeStats(decodes, TimeSpan.FromTicks(decodeTicks), SampleTime(decodedSamples),
+                    TimeSpan.FromTicks(lastTicks), SampleTime(lastSamples), recentFactor);
+            }
+        }
+    }
+
+    /// <summary>Whether a native session is open (for tests).</summary>
+    internal bool HasSession => session is not null;
+
+    public void Start()
+    {
+        if (disposed || running)
+        {
+            return;
+        }
+
+        running = true;
+        Raise(StateChanged, new CaptionEngineStateChange(CaptionEngineState.Listening));
+    }
+
+    public void Feed(SpeechStartedEvent value)
+    {
+        if (!running || disposed)
+        {
+            return;
+        }
+
+        if (active)
+        {
+            // A segment that never ended: publish what it heard before the new one starts.
+            EndSegment(audioEnd, endSentence: false);
+        }
+
+        if (session is null && !TryOpenSession(value.SegmentId))
+        {
+            return;
+        }
+
+        active = true;
+        vadSegment = value.SegmentId;
+        publishId = value.SegmentId;
+        commitStart = value.StartTime;
+        audioEnd = value.StartTime;
+        samplesSinceCommit = 0;
+        committedLength = 0;
+        lastRaw = string.Empty;
+        lastPartial = string.Empty;
+    }
+
+    public void Feed(SpeechChunkEvent value)
+    {
+        if (!active || value.SegmentId != vadSegment || value.Samples.IsEmpty)
+        {
+            return;
+        }
+
+        int count = value.Samples.Length;
+        audioEnd = value.StartTime + SampleTime(count);
+        samplesSinceCommit += count;
+        pendingSamples += count;
+        bool decoded;
+        long started = time.GetTimestamp();
+        try
+        {
+            decoded = session!.Accept(value.Samples.Span);
+        }
+        catch (Exception error)
+        {
+            Fail(error);
+            return;
+        }
+
+        if (!decoded)
+        {
+            return;
+        }
+
+        RecordDecode(time.GetElapsedTime(started).Ticks, recent: true);
+        Publish();
+    }
+
+    public void Feed(SpeechEndedEvent value)
+    {
+        if (!active || value.SegmentId != vadSegment)
+        {
+            return;
+        }
+
+        audioEnd = value.EndTime;
+        long started = time.GetTimestamp();
+        try
+        {
+            session!.Flush();
+        }
+        catch (Exception error)
+        {
+            Fail(error);
+            return;
+        }
+
+        // The flush decodes look-ahead padding, not live audio: it counts in the totals but not in the speed check.
+        RecordDecode(time.GetElapsedTime(started).Ticks, recent: false);
+        EndSegment(value.EndTime, endSentence: !value.MaxLengthReached);
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        if (!disposed)
+        {
+            disposed = true;
+            running = false;
+            active = false;
+            CloseSession();
+            Raise(StateChanged, new CaptionEngineStateChange(CaptionEngineState.Stopped));
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    private bool TryOpenSession(int segment)
+    {
+        try
+        {
+            session = recognizer.CreateSession();
+            return true;
+        }
+        catch (Exception error)
+        {
+            ReportError(segment, error);
+            return false;
+        }
+    }
+
+    /// <summary>Reads the model text and publishes a partial (or a soft commit) when it changed.</summary>
+    private void Publish()
+    {
+        string raw;
+        try
+        {
+            raw = session!.ReadText();
+        }
+        catch (Exception error)
+        {
+            Fail(error);
+            return;
+        }
+
+        if (string.Equals(raw, lastRaw, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        lastRaw = raw;
+        if (committedLength > raw.Length)
+        {
+            // The model restarted its text (it never should): keep going from the start.
+            committedLength = 0;
+        }
+
+        string text = StreamingCaptionText.Format(raw, committedLength, committedLength == 0, endSentence: false);
+        if (text.Length == 0)
+        {
+            return;
+        }
+
+        if ((text.Length > commitCells || samplesSinceCommit >= SoftCommitSamples) && SoftCommit(raw))
+        {
+            text = StreamingCaptionText.Format(raw, committedLength, sentenceStart: false, endSentence: false);
+            if (text.Length == 0)
+            {
+                return;
+            }
+        }
+
+        if (string.Equals(text, lastPartial, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        lastPartial = text;
+        ClearFailure();
+        (string committed, string tail) = StreamingCaptionText.SplitPartial(text);
+        Raise(PartialUpdated, new PartialUpdatedEvent(publishId, committed, tail, language));
+    }
+
+    /// <summary>Publishes the complete words as a final and continues the rest under a continuation id.</summary>
+    private bool SoftCommit(string raw)
+    {
+        int cut = raw.LastIndexOf(' ');
+        if (cut <= committedLength || raw.AsSpan(committedLength, cut - committedLength).IsWhiteSpace())
+        {
+            // Not one complete word yet.
+            return false;
+        }
+
+        string text = StreamingCaptionText.Format(raw[..cut], committedLength, committedLength == 0, endSentence: false);
+        var final = new FinalizedEvent(publishId, text, commitStart, audioEnd, language);
+        committedLength = cut + 1;
+        commitStart = audioEnd;
+        samplesSinceCommit = 0;
+        publishId = nextContinuation;
+        nextContinuation = nextContinuation == int.MinValue ? -1 : nextContinuation - 1;
+        lastPartial = string.Empty;
+        ClearFailure();
+        Raise(Finalized, final);
+        return true;
+    }
+
+    private void EndSegment(TimeSpan end, bool endSentence)
+    {
+        active = false;
+        string raw;
+        try
+        {
+            raw = session!.ReadText();
+            session.Reset();
+        }
+        catch (Exception error)
+        {
+            Fail(error);
+            return;
+        }
+
+        lastRaw = string.Empty;
+        lastPartial = string.Empty;
+        if (committedLength > raw.Length)
+        {
+            committedLength = 0;
+        }
+
+        string text = StreamingCaptionText.Format(raw, committedLength, committedLength == 0, endSentence);
+        committedLength = 0;
+        if (text.Length == 0)
+        {
+            return;
+        }
+
+        ClearFailure();
+        Raise(Finalized, new FinalizedEvent(publishId, text, commitStart, end, language));
+    }
+
+    /// <summary>Reports the failure as state and drops the session; the next segment opens a fresh one.</summary>
+    private void Fail(Exception error)
+    {
+        int segment = publishId;
+        active = false;
+        lastRaw = string.Empty;
+        lastPartial = string.Empty;
+        committedLength = 0;
+        CloseSession();
+        ReportError(segment, error);
+    }
+
+    private void ReportError(int segment, Exception error)
+    {
+        failed = true;
+        Raise(StateChanged, new CaptionEngineStateChange(CaptionEngineState.Error, segment, error));
+    }
+
+    private void ClearFailure()
+    {
+        if (failed)
+        {
+            failed = false;
+            Raise(StateChanged, new CaptionEngineStateChange(slow ? CaptionEngineState.Slow : CaptionEngineState.Listening));
+        }
+    }
+
+    private void CloseSession()
+    {
+        var closing = session;
+        session = null;
+        try
+        {
+            closing?.Dispose();
+        }
+        catch (Exception)
+        {
+            // A session that cannot close cleanly has nothing left to report.
+        }
+    }
+
+    /// <summary>Counts one decode: its wall time against the audio fed since the previous decode.</summary>
+    private void RecordDecode(long ticks, bool recent)
+    {
+        long samples = pendingSamples;
+        pendingSamples = 0;
+        CaptionEngineState? change = null;
+        lock (statsGate)
+        {
+            decodes++;
+            decodeTicks += ticks;
+            decodedSamples += samples;
+            lastTicks = ticks;
+            lastSamples = samples;
+            if (!recent)
+            {
+                return;
+            }
+
+            if (!warmedUp)
+            {
+                // The first decode pays for first-touch paging, like the windowed engine's warm-up decode.
+                warmedUp = true;
+                return;
+            }
+
+            recentTicks[recentNext] = ticks;
+            recentSamples[recentNext] = samples;
+            recentNext = (recentNext + 1) % RecentDecodes;
+            recentCount = Math.Min(recentCount + 1, RecentDecodes);
+            long tickSum = 0;
+            long sampleSum = 0;
+            for (int i = 0; i < recentCount; i++)
+            {
+                tickSum += recentTicks[i];
+                sampleSum += recentSamples[i];
+            }
+
+            recentFactor = sampleSum > 0 ? (double)tickSum / SampleTime(sampleSum).Ticks : 0;
+            if (!slow && recentCount >= RecentDecodes / 2 && recentFactor > SlowFactor)
+            {
+                slow = true;
+                change = CaptionEngineState.Slow;
+            }
+            else if (slow && recentFactor < RecoveredFactor)
+            {
+                slow = false;
+                change = CaptionEngineState.Listening;
+            }
+        }
+
+        if (change is { } state && !failed)
+        {
+            Raise(StateChanged, new CaptionEngineStateChange(state));
+        }
+    }
+
+    private static TimeSpan SampleTime(long samples) =>
+        TimeSpan.FromTicks(samples * TimeSpan.TicksPerSecond / AudioFormat.CaptionSampleRate);
+
+    /// <summary>Raises an event; one failing subscriber never stops the others or the engine.</summary>
+    private static void Raise<T>(Action<T>? handlers, T value)
+    {
+        if (handlers is null)
+        {
+            return;
+        }
+
+        foreach (Action<T> handler in Delegate.EnumerateInvocationList(handlers))
+        {
+            try
+            {
+                handler(value);
+            }
+            catch (Exception)
+            {
+                // Isolated: see the summary.
+            }
+        }
+    }
+}

@@ -1,0 +1,150 @@
+using SubFloat.Core.Audio;
+using SubFloat.Core.Pipeline;
+using SubFloat.Core.Transcription;
+
+namespace SubFloat.Core.Tests.Pipeline;
+
+/// <summary>
+/// A deterministic streaming model: every <see cref="ChunkSamples"/> accepted samples complete one model chunk, which
+/// emits the next scripted word (upper case, like the shipped English transducer). Optionally advances a manual clock
+/// by a fraction of the decoded audio to simulate decode cost.
+/// </summary>
+internal sealed class FakeStreamingRecognizer : IStreamingRecognizer, ITranscriber
+{
+    /// <summary>320 ms, the shipped model's chunk.</summary>
+    public const int ChunkSamples = AudioFormat.CaptionSampleRate * 320 / 1_000;
+
+    private readonly Lock gate = new();
+    private readonly string[] words;
+    private int created;
+    private int open;
+    private long accepted;
+    private int flushes;
+    private int resets;
+    private int transcribeCalls;
+
+    public FakeStreamingRecognizer(params string[] words) => this.words = words.Length == 0 ? ["WORD"] : words;
+
+    public string Language { get; init; } = "en";
+
+    /// <summary>Clock advanced by <see cref="DecodeCost"/> × the chunk's audio on every decode.</summary>
+    public PipelineClock? Clock { get; set; }
+
+    public double DecodeCost { get; set; }
+
+    /// <summary>Thrown by <see cref="CreateSession"/> while set.</summary>
+    public Exception? CreateFailure { get; set; }
+
+    /// <summary>Thrown by the next <see cref="IStreamingRecognizerSession.Accept"/> while set, once.</summary>
+    public Exception? AcceptFailure { get; set; }
+
+    public int Created => Volatile.Read(ref created);
+
+    public int Open => Volatile.Read(ref open);
+
+    public long Accepted => Interlocked.Read(ref accepted);
+
+    public int Flushes => Volatile.Read(ref flushes);
+
+    public int Resets => Volatile.Read(ref resets);
+
+    public int TranscribeCalls => Volatile.Read(ref transcribeCalls);
+
+    public IStreamingRecognizerSession CreateSession()
+    {
+        if (CreateFailure is { } failure)
+        {
+            throw failure;
+        }
+
+        Interlocked.Increment(ref created);
+        Interlocked.Increment(ref open);
+        return new Session(this);
+    }
+
+    public Task<TranscriptionResult> TranscribeAsync(
+        ReadOnlyMemory<float> samples, TranscriptionOptions options, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref transcribeCalls);
+        return Task.FromResult(new TranscriptionResult("windowed", options.Language));
+    }
+
+    private sealed class Session(FakeStreamingRecognizer owner) : IStreamingRecognizerSession
+    {
+        // Word boundaries are kept as offsets into one preallocated buffer so Accept never allocates.
+        private readonly char[] text = new char[4_096];
+        private int length;
+        private int buffered;
+        private int nextWord;
+        private bool disposed;
+
+        public bool Accept(ReadOnlySpan<float> samples)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (owner.AcceptFailure is { } failure)
+            {
+                owner.AcceptFailure = null;
+                throw failure;
+            }
+
+            Interlocked.Add(ref owner.accepted, samples.Length);
+            buffered += samples.Length;
+            bool decoded = false;
+            while (buffered >= ChunkSamples)
+            {
+                buffered -= ChunkSamples;
+                decoded = true;
+                Emit();
+                owner.Clock?.Advance(TimeSpan.FromTicks((long)(owner.DecodeCost * TimeSpan.TicksPerSecond * ChunkSamples / AudioFormat.CaptionSampleRate)));
+            }
+
+            return decoded;
+        }
+
+        public void Flush()
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            Interlocked.Increment(ref owner.flushes);
+            if (buffered > 0)
+            {
+                buffered = 0;
+                Emit();
+            }
+        }
+
+        public string ReadText() => new(text, 0, length);
+
+        public void Reset()
+        {
+            Interlocked.Increment(ref owner.resets);
+            length = 0;
+            buffered = 0;
+        }
+
+        public void Dispose()
+        {
+            if (!disposed)
+            {
+                disposed = true;
+                Interlocked.Decrement(ref owner.open);
+            }
+        }
+
+        private void Emit()
+        {
+            string word = owner.words[nextWord++ % owner.words.Length];
+            if (length + word.Length + 1 > text.Length)
+            {
+                return;
+            }
+
+            if (length > 0)
+            {
+                text[length++] = ' ';
+            }
+
+            word.CopyTo(text.AsSpan(length));
+            length += word.Length;
+        }
+    }
+}
