@@ -429,7 +429,9 @@ public sealed class CaptionPipeline : IAsyncDisposable
         var settings = options;
         var vad = new VadOptions { EndSilenceMs = settings.VadEndSilenceMs };
         var segmenter = new SpeechSegmenter(vad);
-        var engine = new CaptionEngine(transcriber, time, new TranscriptionOptions(settings.SourceLanguage), vad,
+        // Auto-detect pins the detected language per run: detecting on every partial costs a full encoder pass.
+        ITranscriber decoder = settings.SourceLanguage is null ? new AutoLanguageTranscriber(transcriber, time) : transcriber;
+        var engine = new CaptionEngine(decoder, time, new TranscriptionOptions(settings.SourceLanguage), vad,
             new CaptionEngineOptions { VisibleCellsPerLine = settings.CellsPerLine });
         ITranslator? translator = settings.Translator switch
         {
