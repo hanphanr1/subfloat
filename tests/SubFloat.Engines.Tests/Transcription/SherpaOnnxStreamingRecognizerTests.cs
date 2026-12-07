@@ -332,6 +332,28 @@ public sealed class SherpaOnnxStreamingRecognizerTests : IDisposable
         Assert.Equal(0, native.Violations);
     }
 
+    [Fact]
+    public void Model_paths_reach_the_native_config_as_utf8()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "tiếng-việt-Nguyễn", "模型");
+        var files = new SherpaOnnxModelFiles(
+            Path.Combine(root, "encoder.onnx"), Path.Combine(root, "decoder.onnx"), Path.Combine(root, "joiner.onnx"), Path.Combine(root, "tokens.txt"));
+
+        using var config = new SherpaOnnxNative.RecognizerConfig(files, threads: 1);
+
+        Assert.Equal(files.Encoder, config.ReadUtf8(SherpaOnnxNative.RecognizerConfig.EncoderOffset));
+        Assert.Equal(files.Decoder, config.ReadUtf8(SherpaOnnxNative.RecognizerConfig.DecoderOffset));
+        Assert.Equal(files.Joiner, config.ReadUtf8(SherpaOnnxNative.RecognizerConfig.JoinerOffset));
+        Assert.Equal(files.Tokens, config.ReadUtf8(SherpaOnnxNative.RecognizerConfig.TokensOffset));
+        int[] offsets =
+        [
+            SherpaOnnxNative.RecognizerConfig.EncoderOffset, SherpaOnnxNative.RecognizerConfig.DecoderOffset,
+            SherpaOnnxNative.RecognizerConfig.JoinerOffset, SherpaOnnxNative.RecognizerConfig.TokensOffset,
+        ];
+        Assert.Equal(offsets.Length, offsets.Distinct().Count());
+        Assert.All(offsets, static offset => Assert.Equal(0, offset % IntPtr.Size));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(9)]

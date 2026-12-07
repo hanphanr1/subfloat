@@ -39,6 +39,11 @@ internal interface ISherpaOnnxNative
 /// is loaded on the first call and stays mapped for the process lifetime (DllImport libraries are never unloaded); the
 /// model memory is released by <see cref="DestroyRecognizer"/>.
 /// </summary>
+/// <remarks>
+/// The native side reads every path as UTF-8, but the package declares its string fields as ANSI, which on Windows is
+/// the legacy code page and cannot hold a profile folder named <c>Nguyễn</c>. <see cref="RecognizerConfig"/> marshals
+/// the package struct and then swaps the path fields for UTF-8 copies at the offsets the package layout defines.
+/// </remarks>
 internal sealed class SherpaOnnxNative : ISherpaOnnxNative
 {
     private const string Library = "sherpa-onnx-c-api";
@@ -51,21 +56,8 @@ internal sealed class SherpaOnnxNative : ISherpaOnnxNative
 
     public IntPtr CreateRecognizer(SherpaOnnxModelFiles files, int threads)
     {
-        var config = new OnlineRecognizerConfig();
-        config.FeatConfig.SampleRate = 16_000;
-        config.FeatConfig.FeatureDim = 80;
-        config.ModelConfig.Transducer.Encoder = files.Encoder;
-        config.ModelConfig.Transducer.Decoder = files.Decoder;
-        config.ModelConfig.Transducer.Joiner = files.Joiner;
-        config.ModelConfig.Tokens = files.Tokens;
-        config.ModelConfig.NumThreads = threads;
-        config.ModelConfig.Provider = "cpu";
-        config.ModelConfig.Debug = 0;
-        config.DecodingMethod = "greedy_search";
-
-        // Utterances are cut by SubFloat's VAD, not by the model's endpoint rules.
-        config.EnableEndpoint = 0;
-        return SherpaOnnxCreateOnlineRecognizer(ref config);
+        using var config = new RecognizerConfig(files, threads);
+        return SherpaOnnxCreateOnlineRecognizer(config.Pointer);
     }
 
     public void DestroyRecognizer(IntPtr recognizer) => SherpaOnnxDestroyOnlineRecognizer(recognizer);
@@ -107,33 +99,112 @@ internal sealed class SherpaOnnxNative : ISherpaOnnxNative
 
     public void Reset(IntPtr recognizer, IntPtr stream) => SherpaOnnxOnlineStreamReset(recognizer, stream);
 
-    [DllImport(Library)]
-    private static extern IntPtr SherpaOnnxCreateOnlineRecognizer(ref OnlineRecognizerConfig config);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr SherpaOnnxCreateOnlineRecognizer(IntPtr config);
 
-    [DllImport(Library)]
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern void SherpaOnnxDestroyOnlineRecognizer(IntPtr recognizer);
 
-    [DllImport(Library)]
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr SherpaOnnxCreateOnlineStream(IntPtr recognizer);
 
-    [DllImport(Library)]
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern void SherpaOnnxDestroyOnlineStream(IntPtr stream);
 
-    [DllImport(Library)]
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern void SherpaOnnxOnlineStreamAcceptWaveform(IntPtr stream, int sampleRate, ref float samples, int count);
 
-    [DllImport(Library)]
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern int SherpaOnnxIsOnlineStreamReady(IntPtr recognizer, IntPtr stream);
 
-    [DllImport(Library)]
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern void SherpaOnnxDecodeOnlineStream(IntPtr recognizer, IntPtr stream);
 
-    [DllImport(Library)]
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr SherpaOnnxGetOnlineStreamResult(IntPtr recognizer, IntPtr stream);
 
-    [DllImport(Library)]
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern void SherpaOnnxDestroyOnlineRecognizerResult(IntPtr result);
 
-    [DllImport(Library)]
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern void SherpaOnnxOnlineStreamReset(IntPtr recognizer, IntPtr stream);
+
+    /// <summary>
+    /// An unmanaged <c>SherpaOnnxOnlineRecognizerConfig</c> whose model paths are UTF-8, freed on dispose (the native
+    /// recognizer copies what it needs while it is created).
+    /// </summary>
+    internal sealed class RecognizerConfig : IDisposable
+    {
+        private static readonly int ModelConfig = Offset<OnlineRecognizerConfig>(nameof(OnlineRecognizerConfig.ModelConfig));
+        private static readonly int Transducer = ModelConfig + Offset<OnlineModelConfig>(nameof(OnlineModelConfig.Transducer));
+
+        private bool disposed;
+
+        public RecognizerConfig(SherpaOnnxModelFiles files, int threads)
+        {
+            ArgumentNullException.ThrowIfNull(files);
+            var config = new OnlineRecognizerConfig();
+            config.FeatConfig.SampleRate = 16_000;
+            config.FeatConfig.FeatureDim = 80;
+            config.ModelConfig.NumThreads = threads;
+            config.ModelConfig.Provider = "cpu";
+            config.ModelConfig.Debug = 0;
+            config.DecodingMethod = "greedy_search";
+
+            // Utterances are cut by SubFloat's VAD, not by the model's endpoint rules.
+            config.EnableEndpoint = 0;
+
+            Pointer = Marshal.AllocHGlobal(Marshal.SizeOf<OnlineRecognizerConfig>());
+            try
+            {
+                Marshal.StructureToPtr(config, Pointer, fDeleteOld: false);
+            }
+            catch
+            {
+                Marshal.FreeHGlobal(Pointer);
+                throw;
+            }
+
+            SetUtf8(EncoderOffset, files.Encoder);
+            SetUtf8(DecoderOffset, files.Decoder);
+            SetUtf8(JoinerOffset, files.Joiner);
+            SetUtf8(TokensOffset, files.Tokens);
+        }
+
+        public static int EncoderOffset { get; } = Transducer + Offset<OnlineTransducerModelConfig>(nameof(OnlineTransducerModelConfig.Encoder));
+
+        public static int DecoderOffset { get; } = Transducer + Offset<OnlineTransducerModelConfig>(nameof(OnlineTransducerModelConfig.Decoder));
+
+        public static int JoinerOffset { get; } = Transducer + Offset<OnlineTransducerModelConfig>(nameof(OnlineTransducerModelConfig.Joiner));
+
+        public static int TokensOffset { get; } = ModelConfig + Offset<OnlineModelConfig>(nameof(OnlineModelConfig.Tokens));
+
+        public IntPtr Pointer { get; }
+
+        /// <summary>The UTF-8 string at <paramref name="offset"/> (for tests).</summary>
+        public string? ReadUtf8(int offset) => Marshal.PtrToStringUTF8(Marshal.ReadIntPtr(Pointer, offset));
+
+        public void Dispose()
+        {
+            if (disposed)
+            {
+                return;
+            }
+
+            disposed = true;
+
+            // Frees every string field, the swapped UTF-8 copies included: both come from the CoTaskMem allocator.
+            Marshal.DestroyStructure<OnlineRecognizerConfig>(Pointer);
+            Marshal.FreeHGlobal(Pointer);
+        }
+
+        private static int Offset<T>(string field) => checked((int)Marshal.OffsetOf<T>(field));
+
+        private void SetUtf8(int offset, string value)
+        {
+            IntPtr previous = Marshal.ReadIntPtr(Pointer, offset);
+            Marshal.WriteIntPtr(Pointer, offset, Marshal.StringToCoTaskMemUTF8(value));
+            Marshal.FreeCoTaskMem(previous);
+        }
+    }
 }

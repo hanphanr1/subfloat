@@ -83,6 +83,34 @@ public sealed class SherpaOnnxStreamingIntegrationTests(WhisperModelFixture mode
     }
 
     [Fact]
+    public async Task A_pack_under_a_non_ascii_folder_loads_and_recognizes()
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        cts.CancelAfter(TimeSpan.FromMinutes(4));
+        string source = await models.EnsureModelAsync(AsrModelAdvisor.StreamingEnglish, cts.Token);
+
+        // A Windows profile folder named Nguyễn: the native side must receive the path as UTF-8.
+        using var temp = new TempDirectory("subfloat-utf8-");
+        string directory = Directory.CreateDirectory(Path.Combine(temp.Path, "tiếng-việt-Nguyễn")).FullName;
+        foreach (string file in Directory.EnumerateFiles(source))
+        {
+            if (!Path.GetFileName(file).StartsWith('.'))
+            {
+                File.Copy(file, Path.Combine(directory, Path.GetFileName(file)));
+            }
+        }
+
+        await using var recognizer = new SherpaOnnxStreamingRecognizer(new SherpaOnnxStreamingOptions { ModelDirectory = directory });
+        await recognizer.LoadAsync(cts.Token);
+        SpeechFixtureEntry fixture = SpeechFixtureLoader.LoadManifest().Fixtures.Single(static f => f.Id == "en_pauses_segments");
+        var result = await recognizer.TranscribeAsync(
+            SpeechFixtureLoader.ReadSamples(fixture.File), new SubFloat.Core.Transcription.TranscriptionOptions("en"), cts.Token);
+
+        output.WriteLine(result.Text);
+        Assert.True(SpeechFixtureLoader.ComputeWordErrorRate(fixture.Text, result.Text) <= 0.30, result.Text);
+    }
+
+    [Fact]
     public async Task The_pipeline_streams_english_runs_and_releases_the_session_on_stop()
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
