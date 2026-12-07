@@ -38,14 +38,16 @@ public sealed class EngineTranslatorFactory(ModelStore store, ISecretStore? secr
 
             if (hasLocalFallback)
             {
-                // Lazy fallback: OpusMtTranslator loads zero weights until a remote failure or >2.5 s timeout triggers fallback.
+                // Lazy fallback: OpusMtTranslator loads zero weights until a remote failure or >2.5 s TTFT triggers fallback,
+                // and unloads automatically after consecutive primary successes so RAM returns to baseline.
                 var localFallback = new OpusMtTranslator(new OpusMtTranslatorOptions(store.RootDirectory));
                 var wrapped = new FallbackTranslator(
                     remote,
                     localFallback,
                     primaryTimeout: FallbackTranslator.DefaultPrimaryTimeout,
                     timeProvider: time,
-                    ownsTranslators: true);
+                    ownsTranslators: true,
+                    unloadFallbackAsync: ct => localFallback.UnloadAsync(ct));
                 return new LoadedTranslator(wrapped, () => wrapped.DisposeAsync());
             }
 

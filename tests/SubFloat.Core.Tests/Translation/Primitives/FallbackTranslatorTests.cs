@@ -222,6 +222,210 @@ public sealed class FallbackTranslatorTests
             await wrapper.TranslateAsync(new TranslationRequest("Hi", "en", "vi"), TestContext.Current.CancellationToken));
     }
 
+    [Fact]
+    public async Task Streaming_slow_ttft_over_2_5s_falls_back_to_local()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var time = new ManualTimeProvider();
+        var entered = new SemaphoreSlim(0);
+
+        var primary = new StreamingDelegateTranslator(async (_, _, token) =>
+        {
+            entered.Release();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token).ConfigureAwait(false);
+            return TranslationResult.Succeeded("unreachable");
+        });
+        var fallback = new DelegateTranslator(TranslatorKind.Local, (_, _) =>
+            ValueTask.FromResult(TranslationResult.Succeeded("Dịch dự phòng TTFT.")));
+
+        using var translator = new FallbackTranslator(primary, fallback, timeProvider: time);
+        ValueTask<TranslationResult> pending = translator.TranslateStreamingAsync(
+            new TranslationRequest("Hello slow stream.", "en", "vi"),
+            onDelta: null,
+            ct);
+
+        Assert.True(await entered.WaitAsync(Bound, ct));
+        time.Advance(TimeSpan.FromMilliseconds(2_500));
+
+        TranslationResult result = await pending.AsTask().WaitAsync(Bound, ct);
+        Assert.True(result.IsSuccess);
+        Assert.Equal("Dịch dự phòng TTFT.", result.Text);
+        Assert.True(translator.IsUsingFallback);
+        Assert.Equal(1, translator.ConsecutivePrimaryFailures);
+    }
+
+    [Fact]
+    public async Task Streaming_fast_ttft_with_steady_tokens_finishing_at_3_2s_succeeds_without_fallback()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var time = new ManualTimeProvider();
+        var step1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var step2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var step3 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var step1Entered = new SemaphoreSlim(0);
+        var step2Entered = new SemaphoreSlim(0);
+        var step3Entered = new SemaphoreSlim(0);
+        int fallbackCalls = 0;
+
+        var primary = new StreamingDelegateTranslator(async (_, onDelta, token) =>
+        {
+            step1Entered.Release();
+            await step1.Task.WaitAsync(token).ConfigureAwait(false);
+            onDelta?.Invoke(new TranslationStreamChunk("Xin ", "Xin ", IsCompleted: false));
+
+            step2Entered.Release();
+            await step2.Task.WaitAsync(token).ConfigureAwait(false);
+            onDelta?.Invoke(new TranslationStreamChunk("chào ", "Xin chào ", IsCompleted: false));
+
+            step3Entered.Release();
+            await step3.Task.WaitAsync(token).ConfigureAwait(false);
+            onDelta?.Invoke(new TranslationStreamChunk("mọi người.", "Xin chào mọi người.", IsCompleted: true));
+            return TranslationResult.Succeeded("Xin chào mọi người.");
+        });
+        var fallback = new DelegateTranslator(TranslatorKind.Local, (_, _) =>
+        {
+            fallbackCalls++;
+            return ValueTask.FromResult(TranslationResult.Succeeded("fallback"));
+        });
+
+        using var translator = new FallbackTranslator(primary, fallback, timeProvider: time);
+        var deltas = new List<TranslationStreamChunk>();
+        ValueTask<TranslationResult> pending = translator.TranslateStreamingAsync(
+            new TranslationRequest("Hello everyone on this stream.", "en", "vi"),
+            deltas.Add,
+            ct);
+
+        // First visible token at 0.5 s (well under 2.5 s TTFT).
+        Assert.True(await step1Entered.WaitAsync(Bound, ct));
+        time.Advance(TimeSpan.FromMilliseconds(500));
+        step1.SetResult();
+
+        // Second visible token at 1.8 s (+1.3 s gap).
+        Assert.True(await step2Entered.WaitAsync(Bound, ct));
+        time.Advance(TimeSpan.FromMilliseconds(1_300));
+        step2.SetResult();
+
+        // Final token at 3.2 s (+1.4 s gap, total 3.2 s > 2.5 s but < 8 s ceiling).
+        Assert.True(await step3Entered.WaitAsync(Bound, ct));
+        time.Advance(TimeSpan.FromMilliseconds(1_400));
+        step3.SetResult();
+
+        TranslationResult result = await pending.AsTask().WaitAsync(Bound, ct);
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal("Xin chào mọi người.", result.Text);
+        Assert.Equal(0, fallbackCalls);
+        Assert.False(translator.IsUsingFallback);
+        Assert.Equal(0, translator.ConsecutivePrimaryFailures);
+        Assert.Equal(3, deltas.Count);
+    }
+
+    [Fact]
+    public async Task Streaming_mid_stream_stall_over_2_5s_retracts_partial_and_falls_back()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var time = new ManualTimeProvider();
+        var afterFirstDelta = new SemaphoreSlim(0);
+
+        var primary = new StreamingDelegateTranslator(async (_, onDelta, token) =>
+        {
+            onDelta?.Invoke(new TranslationStreamChunk("Xin ", "Xin ", IsCompleted: false));
+            afterFirstDelta.Release();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token).ConfigureAwait(false);
+            return TranslationResult.Succeeded("unreachable");
+        });
+        var fallback = new DelegateTranslator(TranslatorKind.Local, (_, _) =>
+            ValueTask.FromResult(TranslationResult.Succeeded("Dịch sau khi đứng luồng.")));
+
+        using var translator = new FallbackTranslator(primary, fallback, timeProvider: time);
+        var deltas = new List<TranslationStreamChunk>();
+        ValueTask<TranslationResult> pending = translator.TranslateStreamingAsync(
+            new TranslationRequest("Mid stream stall.", "en", "vi"),
+            deltas.Add,
+            ct);
+
+        Assert.True(await afterFirstDelta.WaitAsync(Bound, ct));
+        time.Advance(TimeSpan.FromMilliseconds(2_500));
+
+        TranslationResult result = await pending.AsTask().WaitAsync(Bound, ct);
+        Assert.True(result.IsSuccess);
+        Assert.Equal("Dịch sau khi đứng luồng.", result.Text);
+        Assert.True(translator.IsUsingFallback);
+        Assert.Contains(deltas, d => d.IsRetraction && d.AccumulatedText == string.Empty);
+        Assert.Equal("Dịch sau khi đứng luồng.", deltas[^1].AccumulatedText);
+    }
+
+    [Fact]
+    public async Task Lazy_fallback_is_unloaded_after_consecutive_primary_successes_following_recovery()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var time = new ManualTimeProvider();
+        bool primaryHealthy = false;
+        int unloadCalls = 0;
+
+        var primary = new DelegateTranslator(TranslatorKind.Remote, (_, _) =>
+            primaryHealthy
+                ? ValueTask.FromResult(TranslationResult.Succeeded("Bản dịch từ máy chủ."))
+                : ValueTask.FromResult(TranslationResult.Unavailable("offline")));
+        var fallback = new DelegateTranslator(TranslatorKind.Local, (_, _) =>
+            ValueTask.FromResult(TranslationResult.Succeeded("Bản dịch cục bộ.")));
+
+        using var translator = new FallbackTranslator(
+            primary,
+            fallback,
+            initialBackoff: TimeSpan.FromSeconds(5),
+            timeProvider: time,
+            unloadFallbackAsync: _ =>
+            {
+                unloadCalls++;
+                return ValueTask.CompletedTask;
+            },
+            fallbackUnloadSuccessThreshold: 5);
+
+        // Trigger fallback once.
+        TranslationResult fb = await translator.TranslateAsync(new TranslationRequest("Segment 0.", "en", "vi"), ct);
+        Assert.Equal("Bản dịch cục bộ.", fb.Text);
+        Assert.Equal(0, unloadCalls);
+
+        // Primary recovers after backoff.
+        primaryHealthy = true;
+        time.Advance(TimeSpan.FromSeconds(6));
+
+        for (int i = 1; i <= 4; i++)
+        {
+            TranslationResult ok = await translator.TranslateAsync(new TranslationRequest($"Segment {i}.", "en", "vi"), ct);
+            Assert.Equal("Bản dịch từ máy chủ.", ok.Text);
+            Assert.Equal(0, unloadCalls);
+        }
+
+        // 5th consecutive primary success unloads the idle fallback once.
+        TranslationResult fifth = await translator.TranslateAsync(new TranslationRequest("Segment 5.", "en", "vi"), ct);
+        Assert.Equal("Bản dịch từ máy chủ.", fifth.Text);
+        Assert.Equal(1, unloadCalls);
+
+        // Further successes do NOT repeatedly call unload until fallback is used again.
+        for (int i = 6; i <= 11; i++)
+        {
+            await translator.TranslateAsync(new TranslationRequest($"Segment {i}.", "en", "vi"), ct);
+        }
+
+        Assert.Equal(1, unloadCalls);
+    }
+
+    private sealed class StreamingDelegateTranslator(
+        Func<TranslationRequest, Action<TranslationStreamChunk>?, CancellationToken, ValueTask<TranslationResult>> handler) : IStreamingTranslator
+    {
+        public TranslatorCapabilities Capabilities { get; } = new(TranslatorKind.Remote, canAffordPartials: true, maxConcurrency: 2);
+
+        public ValueTask<TranslationResult> TranslateAsync(TranslationRequest request, CancellationToken cancellationToken = default) =>
+            TranslateStreamingAsync(request, null, cancellationToken);
+
+        public ValueTask<TranslationResult> TranslateStreamingAsync(
+            TranslationRequest request,
+            Action<TranslationStreamChunk>? onDelta,
+            CancellationToken cancellationToken = default) =>
+            handler(request, onDelta, cancellationToken);
+    }
+
     private sealed class DelegateTranslator(
         TranslatorKind kind,
         Func<TranslationRequest, CancellationToken, ValueTask<TranslationResult>> handler) : ITranslator
