@@ -50,7 +50,6 @@ internal static class BenchRunner
             await transcriber.LoadAsync(cancellationToken).ConfigureAwait(false);
             TimeSpan warmup = await transcriber.WarmupAsync(cancellationToken).ConfigureAwait(false);
             string asrRuntime = transcriber.GetRuntimeDiagnostics().ToString();
-            Console.Error.WriteLine($"ASR runtime: {asrRuntime}");
             MemorySnapshot asrLoadedMem = HardwareAndMemoryProbe.CaptureMemory(forceGc: false);
 
             OpusMtTranslator? localTranslator = null;
@@ -141,9 +140,6 @@ internal static class BenchRunner
                     {
                         minCoverage = Math.Min(minCoverage ?? 1.0, coverage);
                         longestGap = Math.Max(longestGap ?? 0, run.Result.LongestCoverageGapSeconds ?? 0);
-                        Console.Error.WriteLine(string.Create(
-                            System.Globalization.CultureInfo.InvariantCulture,
-                            $"Coverage {run.Result.Id}: {coverage:P1}, longest gap {run.Result.LongestCoverageGapSeconds:F1} s at {run.Result.LongestCoverageGapStartSeconds:F1} s"));
                     }
 
                     if (run.Result.FirstPartialAfterScriptOnsetMs is { } fpScript)
