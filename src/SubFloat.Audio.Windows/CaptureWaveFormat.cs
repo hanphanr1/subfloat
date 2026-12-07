@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using NAudio.Wave;
 using SubFloat.Core.Audio;
@@ -82,54 +83,41 @@ public sealed record CaptureWaveFormat
 /// <summary>Maps NAudio <see cref="WaveFormat"/> descriptors to <see cref="CaptureWaveFormat"/>.</summary>
 internal static class WaveFormatMapper
 {
+    public static bool TryFromNaudio(WaveFormat waveFormat, [NotNullWhen(true)] out CaptureWaveFormat? format)
+    {
+        ArgumentNullException.ThrowIfNull(waveFormat);
+
+        if (!TryMapEncodingAndMask(waveFormat, out CaptureSampleEncoding encoding, out uint mask, out _))
+        {
+            format = null;
+            return false;
+        }
+
+        if (waveFormat.SampleRate <= 0 || waveFormat.SampleRate > CaptureWaveFormat.MaxSampleRate
+            || waveFormat.Channels < 1 || waveFormat.Channels > 8)
+        {
+            format = null;
+            return false;
+        }
+
+        var candidate = new CaptureWaveFormat(waveFormat.SampleRate, waveFormat.Channels, encoding, mask);
+        if (waveFormat.BlockAlign != candidate.BlockAlign)
+        {
+            format = null;
+            return false;
+        }
+
+        format = candidate;
+        return true;
+    }
+
     public static CaptureWaveFormat FromNaudio(WaveFormat waveFormat)
     {
         ArgumentNullException.ThrowIfNull(waveFormat);
 
-        CaptureSampleEncoding encoding;
-        uint mask = 0;
-
-        if (waveFormat is WaveFormatExtensible extensible)
+        if (!TryMapEncodingAndMask(waveFormat, out CaptureSampleEncoding encoding, out uint mask, out string? error))
         {
-            mask = unchecked((uint)extensible.ChannelMask);
-            if (extensible.SubFormat == AudioMediaSubtypes.MEDIASUBTYPE_IEEE_FLOAT)
-            {
-                if (extensible.BitsPerSample != 32)
-                {
-                    throw new AudioFormatNotSupportedException(
-                        $"Unsupported IEEE float bit depth: {extensible.BitsPerSample}.");
-                }
-
-                encoding = CaptureSampleEncoding.IeeeFloat32;
-            }
-            else if (extensible.SubFormat == AudioMediaSubtypes.MEDIASUBTYPE_PCM)
-            {
-                encoding = MapPcmBitDepth(extensible.BitsPerSample);
-            }
-            else
-            {
-                throw new AudioFormatNotSupportedException(
-                    $"Unsupported extensible audio subformat '{extensible.SubFormat}'.");
-            }
-        }
-        else if (waveFormat.Encoding == WaveFormatEncoding.IeeeFloat)
-        {
-            if (waveFormat.BitsPerSample != 32)
-            {
-                throw new AudioFormatNotSupportedException(
-                    $"Unsupported IEEE float bit depth: {waveFormat.BitsPerSample}.");
-            }
-
-            encoding = CaptureSampleEncoding.IeeeFloat32;
-        }
-        else if (waveFormat.Encoding == WaveFormatEncoding.Pcm)
-        {
-            encoding = MapPcmBitDepth(waveFormat.BitsPerSample);
-        }
-        else
-        {
-            throw new AudioFormatNotSupportedException(
-                $"Unsupported wave encoding '{waveFormat.Encoding}' ({waveFormat.BitsPerSample}-bit).");
+            throw new AudioFormatNotSupportedException(error!);
         }
 
         var result = new CaptureWaveFormat(waveFormat.SampleRate, waveFormat.Channels, encoding, mask);
@@ -142,12 +130,88 @@ internal static class WaveFormatMapper
         return result;
     }
 
-    private static CaptureSampleEncoding MapPcmBitDepth(int bitsPerSample) => bitsPerSample switch
+    private static bool TryMapEncodingAndMask(
+        WaveFormat waveFormat,
+        out CaptureSampleEncoding encoding,
+        out uint mask,
+        out string? error)
     {
-        16 => CaptureSampleEncoding.Pcm16,
-        24 => CaptureSampleEncoding.Pcm24,
-        32 => CaptureSampleEncoding.Pcm32,
-        8 => CaptureSampleEncoding.Pcm8,
-        _ => throw new AudioFormatNotSupportedException($"Unsupported PCM bit depth: {bitsPerSample}."),
-    };
+        mask = 0;
+        if (waveFormat is WaveFormatExtensible extensible)
+        {
+            mask = unchecked((uint)extensible.ChannelMask);
+            if (extensible.SubFormat == AudioMediaSubtypes.MEDIASUBTYPE_IEEE_FLOAT)
+            {
+                if (extensible.BitsPerSample != 32)
+                {
+                    encoding = default;
+                    error = $"Unsupported IEEE float bit depth: {extensible.BitsPerSample}.";
+                    return false;
+                }
+
+                encoding = CaptureSampleEncoding.IeeeFloat32;
+                error = null;
+                return true;
+            }
+
+            if (extensible.SubFormat == AudioMediaSubtypes.MEDIASUBTYPE_PCM)
+            {
+                return TryMapPcmBitDepth(extensible.BitsPerSample, out encoding, out error);
+            }
+
+            encoding = default;
+            error = $"Unsupported extensible audio subformat '{extensible.SubFormat}'.";
+            return false;
+        }
+
+        if (waveFormat.Encoding == WaveFormatEncoding.IeeeFloat)
+        {
+            if (waveFormat.BitsPerSample != 32)
+            {
+                encoding = default;
+                error = $"Unsupported IEEE float bit depth: {waveFormat.BitsPerSample}.";
+                return false;
+            }
+
+            encoding = CaptureSampleEncoding.IeeeFloat32;
+            error = null;
+            return true;
+        }
+
+        if (waveFormat.Encoding == WaveFormatEncoding.Pcm)
+        {
+            return TryMapPcmBitDepth(waveFormat.BitsPerSample, out encoding, out error);
+        }
+
+        encoding = default;
+        error = $"Unsupported wave encoding '{waveFormat.Encoding}' ({waveFormat.BitsPerSample}-bit).";
+        return false;
+    }
+
+    private static bool TryMapPcmBitDepth(int bitsPerSample, out CaptureSampleEncoding encoding, out string? error)
+    {
+        switch (bitsPerSample)
+        {
+            case 16:
+                encoding = CaptureSampleEncoding.Pcm16;
+                error = null;
+                return true;
+            case 24:
+                encoding = CaptureSampleEncoding.Pcm24;
+                error = null;
+                return true;
+            case 32:
+                encoding = CaptureSampleEncoding.Pcm32;
+                error = null;
+                return true;
+            case 8:
+                encoding = CaptureSampleEncoding.Pcm8;
+                error = null;
+                return true;
+            default:
+                encoding = default;
+                error = $"Unsupported PCM bit depth: {bitsPerSample}.";
+                return false;
+        }
+    }
 }

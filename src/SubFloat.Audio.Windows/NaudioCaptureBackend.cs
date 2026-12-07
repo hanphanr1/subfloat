@@ -5,15 +5,26 @@ using NAudio.Wave;
 namespace SubFloat.Audio.Windows;
 
 /// <summary>
+/// Optional capture backend capability allowing loopback sessions to reopen with WASAPI polling sync
+/// when event-driven loopback sees sustained <c>AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY</c> timeouts.
+/// </summary>
+internal interface IPollingFallbackCaptureBackend
+{
+    IAudioCaptureClient OpenLoopbackPolling(string? deviceId = null);
+}
+
+/// <summary>
 /// Production NAudio WASAPI backend using <see cref="WasapiRecorder"/>. Every <see cref="MMDeviceEnumerator"/>,
 /// <see cref="MMDeviceCollection"/>, <see cref="MMDevice"/>, <see cref="WasapiRecorder"/> and
 /// <see cref="MMDeviceNotificationClient"/> COM wrapper is deterministically disposed on normal exit, error,
 /// device removal and source disposal.
 /// </summary>
-internal sealed class NaudioCaptureBackend : IAudioCaptureBackend
+internal sealed class NaudioCaptureBackend : IAudioCaptureBackend, IPollingFallbackCaptureBackend
 {
-    private const int LoopbackBufferMilliseconds = 100;
+    internal const int LoopbackBufferMilliseconds = 100;
+    internal const int LoopbackPollingBufferMilliseconds = 40;
     private const int MicrophoneBufferMilliseconds = 40;
+    private const string MmcssAudioTask = "Audio";
 
     public static NaudioCaptureBackend Instance { get; } = new();
 
@@ -138,10 +149,13 @@ internal sealed class NaudioCaptureBackend : IAudioCaptureBackend
     }
 
     public IAudioCaptureClient OpenLoopback(string? deviceId = null) =>
-        OpenCapture(AudioDeviceFlow.Render, deviceId);
+        OpenCapture(AudioDeviceFlow.Render, deviceId, usePollingSync: false);
+
+    public IAudioCaptureClient OpenLoopbackPolling(string? deviceId = null) =>
+        OpenCapture(AudioDeviceFlow.Render, deviceId, usePollingSync: true);
 
     public IAudioCaptureClient OpenMicrophone(string? deviceId = null) =>
-        OpenCapture(AudioDeviceFlow.Capture, deviceId);
+        OpenCapture(AudioDeviceFlow.Capture, deviceId, usePollingSync: false);
 
     public IAudioDeviceNotificationSource CreateNotificationSource()
     {
@@ -165,7 +179,82 @@ internal sealed class NaudioCaptureBackend : IAudioCaptureBackend
         }
     }
 
-    private static IAudioCaptureClient OpenCapture(AudioDeviceFlow flow, string? deviceId)
+    internal static WaveFormat? SelectPreferredCaptureFormat(AudioDeviceFlow flow, WaveFormat nativeFormat)
+    {
+        ArgumentNullException.ThrowIfNull(nativeFormat);
+
+        bool supportedNative = WaveFormatMapper.TryFromNaudio(nativeFormat, out _);
+        if (flow == AudioDeviceFlow.Render && nativeFormat.Channels > 2)
+        {
+            return WaveFormat.CreateIeeeFloatWaveFormat(SafeSampleRate(nativeFormat.SampleRate), 2);
+        }
+
+        if (!supportedNative)
+        {
+            int targetChannels = Math.Clamp(nativeFormat.Channels, 1, 2);
+            return WaveFormat.CreateIeeeFloatWaveFormat(SafeSampleRate(nativeFormat.SampleRate), targetChannels);
+        }
+
+        return null;
+    }
+
+    internal static TClient OpenWithFormatFallback<TClient>(
+        AudioDeviceFlow flow,
+        WaveFormat? mixFormat,
+        Func<WaveFormat?, TClient> openWithFormat,
+        Func<TClient, WaveFormat> getFormat,
+        Action<TClient> disposeClient,
+        out CaptureWaveFormat resolvedFormat)
+    {
+        WaveFormat? preferredFormat = mixFormat is not null
+            ? SelectPreferredCaptureFormat(flow, mixFormat)
+            : null;
+
+        TClient client;
+        if (preferredFormat is not null)
+        {
+            try
+            {
+                client = openWithFormat(preferredFormat);
+            }
+            catch (Exception ex) when (ex is COMException or ArgumentException or NotSupportedException)
+            {
+                // Driver/APO rejected AUTOCONVERTPCM stereo float32; fall back cleanly to native MixFormat.
+                client = openWithFormat(null);
+            }
+        }
+        else
+        {
+            client = openWithFormat(null);
+            WaveFormat? fallbackFormat = SelectPreferredCaptureFormat(flow, getFormat(client));
+            if (fallbackFormat is not null)
+            {
+                try
+                {
+                    TClient converted = openWithFormat(fallbackFormat);
+                    disposeClient(client);
+                    client = converted;
+                }
+                catch (Exception ex) when (ex is COMException or ArgumentException or NotSupportedException)
+                {
+                    // Keep the native client if it maps cleanly; otherwise WaveFormatMapper.FromNaudio reports it.
+                }
+            }
+        }
+
+        try
+        {
+            resolvedFormat = WaveFormatMapper.FromNaudio(getFormat(client));
+            return client;
+        }
+        catch
+        {
+            disposeClient(client);
+            throw;
+        }
+    }
+
+    private static IAudioCaptureClient OpenCapture(AudioDeviceFlow flow, string? deviceId, bool usePollingSync)
     {
         DataFlow naudioFlow = ToNaudioFlow(flow);
         Role role = DefaultRoleFor(flow);
@@ -206,45 +295,15 @@ internal sealed class NaudioCaptureBackend : IAudioCaptureBackend
             }
 
             string resolvedId = device.ID;
-            WasapiRecorderBuilder builder = new WasapiRecorderBuilder()
-                .WithDevice(device)
-                .WithSharedMode();
+            WaveFormat? mixFormat = TryReadMixFormat(device);
+            recorder = OpenWithFormatFallback(
+                flow,
+                mixFormat,
+                requestedFormat => BuildRecorder(device, flow, usePollingSync, requestedFormat),
+                static r => r.WaveFormat,
+                static r => r.Dispose(),
+                out CaptureWaveFormat format);
 
-            // NAudio's WasapiRecorderBuilder uses event-driven sync by default for both loopback and microphone
-            // on Windows 10/11 (real hardware loopback verified in the manual checklist).
-            if (flow == AudioDeviceFlow.Render)
-            {
-                builder = builder
-                    .WithLoopbackCapture()
-                    .WithBufferLength(LoopbackBufferMilliseconds);
-            }
-            else
-            {
-                builder = builder
-                    .WithEventSync()
-                    .WithBufferLength(MicrophoneBufferMilliseconds);
-            }
-
-            // Clear SynchronizationContext around Build() so WasapiRecorder never captures a UI Dispatcher
-            // context for RecordingStopped callbacks.
-            SynchronizationContext? previousContext = SynchronizationContext.Current;
-            if (previousContext is not null)
-            {
-                SynchronizationContext.SetSynchronizationContext(null);
-            }
-
-            try
-            {
-                recorder = builder.Build();
-            }
-            finally
-            {
-                if (previousContext is not null)
-                {
-                    SynchronizationContext.SetSynchronizationContext(previousContext);
-                }
-            }
-            CaptureWaveFormat format = WaveFormatMapper.FromNaudio(recorder.WaveFormat);
             var client = new NaudioCaptureClient(device, recorder, resolvedId, format);
             device = null;
             recorder = null;
@@ -263,6 +322,76 @@ internal sealed class NaudioCaptureBackend : IAudioCaptureBackend
             throw;
         }
     }
+
+    private static WasapiRecorder BuildRecorder(
+        MMDevice device,
+        AudioDeviceFlow flow,
+        bool usePollingSync,
+        WaveFormat? requestedFormat)
+    {
+        WasapiRecorderBuilder builder = new WasapiRecorderBuilder()
+            .WithDevice(device)
+            .WithSharedMode()
+            .WithMmcssThreadPriority(MmcssAudioTask);
+
+        // NAudio's WasapiRecorderBuilder uses event-driven sync by default for loopback on Windows 10/11;
+        // polling sync with a 40 ms buffer is used as an automatic fallback when an endpoint never signals
+        // EVENTCALLBACK and stalls into repeated DataDiscontinuity timeouts.
+        if (flow == AudioDeviceFlow.Render)
+        {
+            builder = builder.WithLoopbackCapture();
+            builder = usePollingSync
+                ? builder.WithPollingSync().WithBufferLength(LoopbackPollingBufferMilliseconds)
+                : builder.WithBufferLength(LoopbackBufferMilliseconds);
+        }
+        else
+        {
+            builder = builder
+                .WithEventSync()
+                .WithBufferLength(MicrophoneBufferMilliseconds);
+        }
+
+        if (requestedFormat is not null)
+        {
+            builder = builder.WithFormat(requestedFormat);
+        }
+
+        // Clear SynchronizationContext around Build() so WasapiRecorder never captures a UI Dispatcher
+        // context for RecordingStopped callbacks.
+        SynchronizationContext? previousContext = SynchronizationContext.Current;
+        if (previousContext is not null)
+        {
+            SynchronizationContext.SetSynchronizationContext(null);
+        }
+
+        try
+        {
+            return builder.Build();
+        }
+        finally
+        {
+            if (previousContext is not null)
+            {
+                SynchronizationContext.SetSynchronizationContext(previousContext);
+            }
+        }
+    }
+
+    private static WaveFormat? TryReadMixFormat(MMDevice device)
+    {
+        try
+        {
+            using AudioClient audioClient = device.CreateAudioClient();
+            return audioClient.MixFormat;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static int SafeSampleRate(int sampleRate) =>
+        sampleRate is > 0 and <= CaptureWaveFormat.MaxSampleRate ? sampleRate : 48_000;
 
     private static DataFlow ToNaudioFlow(AudioDeviceFlow flow) => flow switch
     {

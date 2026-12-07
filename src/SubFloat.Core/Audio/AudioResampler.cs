@@ -13,6 +13,7 @@ public sealed class AudioResampler
     private const double CutoffRatio = 0.93;
 
     private readonly float[] weights;
+    private readonly bool requiresSoftLimit;
     private readonly float[] kernels;
     private readonly float[] history;
     private readonly int radius;
@@ -40,7 +41,7 @@ public sealed class AudioResampler
         kernels = radius == 0 ? [1] : BuildFilter(CutoffRatio * Math.Min(1, 1 / rateRatio));
         // Mirror the delay line so each convolution reads one contiguous history window.
         history = new float[2 * taps];
-        weights = BuildMixWeights(inputFormat);
+        weights = BuildMixWeights(inputFormat, out requiresSoftLimit);
     }
 
     public AudioFormat InputFormat { get; }
@@ -83,6 +84,11 @@ public sealed class AudioResampler
                 }
             }
 
+            if (requiresSoftLimit)
+            {
+                mono = SoftLimit(mono);
+            }
+
             Append(mono, destination, ref written);
         }
 
@@ -100,6 +106,11 @@ public sealed class AudioResampler
             for (int channel = 0; channel < weights.Length; channel++)
             {
                 mono += Pcm16.ToFloat(interleaved[offset + channel]) * weights[channel];
+            }
+
+            if (requiresSoftLimit)
+            {
+                mono = SoftLimit(mono);
             }
 
             Append(mono, destination, ref written);
@@ -235,56 +246,88 @@ public sealed class AudioResampler
         return bank;
     }
 
-    private static float[] BuildMixWeights(AudioFormat format)
+    private static float SoftLimit(float sample)
     {
-        const float minCentreWeight = 0.51f; // ~-5.85 dB: keeps centre-only dialogue within 6 dB of mono while keeping coherent sum <= 1.
+        const float knee = 0.95f;
+        const float headroom = 1f - knee;
+        float abs = MathF.Abs(sample);
+        if (abs <= knee)
+        {
+            return sample;
+        }
+
+        float limited = knee + headroom * MathF.Tanh((abs - knee) / headroom);
+        return Math.Clamp(MathF.CopySign(limited, sample), -1f, 1f);
+    }
+
+    private static float[] BuildMixWeights(AudioFormat format, out bool requiresSoftLimit)
+    {
+        // ITU-R BS.775 stereo downmix averaged to mono:
+        // L_out = FL + 0.7071*FC + 0.7071*Ls, R_out = FR + 0.7071*FC + 0.7071*Rs
+        // => mono = 0.5*FL + 0.5*FR + 0.7071*FC + 0.3536*Ls + 0.3536*Rs (LFE omitted).
+        // This keeps stereo-in-surround at 0.0 dB and centre-only dialogue at -3.01 dB, with
+        // SoftLimit preventing clipping when all channels peak coherently.
+        const float frontStereoWeight = 0.5f;
+        const float centreWeight = 0.70710678f; // 1 / sqrt(2)
+        const float surroundWeight = 0.35355339f; // 0.5 / sqrt(2)
 
         var mix = new float[format.Channels];
+        if (format.Channels == 1)
+        {
+            mix[0] = 1f;
+            requiresSoftLimit = false;
+            return mix;
+        }
+
         uint speakers = format.ChannelMask;
-        int centreIndex = -1;
         float total = 0;
+        if (format.Channels == 2)
+        {
+            for (int channel = 0; channel < 2; channel++)
+            {
+                int speaker = BitOperations.TrailingZeroCount(speakers);
+                speakers &= speakers - 1;
+                mix[channel] = speaker == 3 ? 0f : 1f;
+                total += mix[channel];
+            }
+
+            if (total == 0)
+            {
+                Array.Fill(mix, 0.5f);
+            }
+            else
+            {
+                mix[0] /= total;
+                mix[1] /= total;
+            }
+
+            requiresSoftLimit = false;
+            return mix;
+        }
+
         for (int channel = 0; channel < mix.Length; channel++)
         {
             int speaker = BitOperations.TrailingZeroCount(speakers);
             speakers &= speakers - 1;
-            if (speaker == 2)
-            {
-                centreIndex = channel;
-            }
-
             mix[channel] = speaker switch
             {
-                0 or 1 or 2 => 1f, // Front left, right and centre
+                0 or 1 => frontStereoWeight, // Front left and right
+                2 => centreWeight, // Front centre
                 3 => 0f, // Low-frequency effects
-                _ => 0.70710678f,
+                _ => surroundWeight, // Back, side and height channels
             };
             total += mix[channel];
         }
 
         if (total == 0)
         {
-            // Fall back to equal weights when all declared channels are LFE-only (e.g. mask 0x8).
+            // Fall back to equal weights when all declared channels are LFE-only.
             Array.Fill(mix, 1f / mix.Length);
+            requiresSoftLimit = false;
             return mix;
         }
 
-        float otherTotal = centreIndex >= 0 ? total - mix[centreIndex] : total;
-        if (centreIndex >= 0 && otherTotal > 0 && mix[centreIndex] / total < minCentreWeight)
-        {
-            float otherScale = (1f - minCentreWeight) / otherTotal;
-            for (int channel = 0; channel < mix.Length; channel++)
-            {
-                mix[channel] = channel == centreIndex ? minCentreWeight : mix[channel] * otherScale;
-            }
-
-            return mix;
-        }
-
-        for (int channel = 0; channel < mix.Length; channel++)
-        {
-            mix[channel] /= total;
-        }
-
+        requiresSoftLimit = total > 1.0001f;
         return mix;
     }
 }

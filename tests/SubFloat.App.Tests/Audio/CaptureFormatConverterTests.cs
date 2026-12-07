@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using NAudio.Wave;
 using SubFloat.Audio.Windows;
 using Xunit;
@@ -134,5 +135,95 @@ public sealed class CaptureFormatConverterTests
         Assert.Throws<AudioFormatNotSupportedException>(() => WaveFormatMapper.FromNaudio(new WaveFormat(500_000, 16, 2)));
         Assert.Throws<AudioFormatNotSupportedException>(() => WaveFormatMapper.FromNaudio(
             WaveFormat.CreateCustomFormat(WaveFormatEncoding.Pcm, 48_000, 2, 48_000 * 8, blockAlign: 8, bitsPerSample: 16)));
+    }
+
+    [Theory]
+    [InlineData(6, Speakers.Surround51)]
+    [InlineData(8, Speakers.Surround71)]
+    public void Loopback_surround_requests_stereo_float32_and_falls_back_to_native_if_driver_rejects(int channels, Speakers mask)
+    {
+        var nativeSurround = new WaveFormatExtensible(48_000, 32, channels, AudioMediaSubtypes.MEDIASUBTYPE_IEEE_FLOAT, 32, mask);
+
+        // Normal path: requests 2-ch IEEE Float32 at native 48 kHz so WASAPI AUTOCONVERTPCM downmixes cleanly.
+        List<WaveFormat?> requested = [];
+        int disposed = 0;
+        var stereoHandle = NaudioCaptureBackend.OpenWithFormatFallback(
+            AudioDeviceFlow.Render,
+            nativeSurround,
+            req =>
+            {
+                requested.Add(req);
+                return req ?? nativeSurround;
+            },
+            static wf => wf,
+            _ => disposed++,
+            out CaptureWaveFormat resolvedStereo);
+
+        Assert.Single(requested);
+        Assert.NotNull(requested[0]);
+        Assert.Equal(48_000, resolvedStereo.SampleRate);
+        Assert.Equal(2, resolvedStereo.Channels);
+        Assert.Equal(CaptureSampleEncoding.IeeeFloat32, resolvedStereo.Encoding);
+        Assert.Equal(0, disposed);
+        Assert.Equal(2, stereoHandle.Channels);
+
+        // Fallback path: driver rejects AUTOCONVERTPCM with AUDCLNT_E_UNSUPPORTED_FORMAT -> falls back to native surround.
+        requested.Clear();
+        NaudioCaptureBackend.OpenWithFormatFallback(
+            AudioDeviceFlow.Render,
+            nativeSurround,
+            req =>
+            {
+                requested.Add(req);
+                if (req is not null)
+                {
+                    throw new COMException("Unsupported", WindowsAudioErrorMapper.AudclntEUnsupportedFormat);
+                }
+
+                return nativeSurround;
+            },
+            static wf => wf,
+            _ => disposed++,
+            out CaptureWaveFormat resolvedNative);
+
+        Assert.Equal(2, requested.Count);
+        Assert.NotNull(requested[0]);
+        Assert.Null(requested[1]);
+        Assert.Equal(channels, resolvedNative.Channels);
+        Assert.Equal((uint)mask, resolvedNative.ChannelMask);
+    }
+
+    [Theory]
+    [InlineData(AudioDeviceFlow.Render, 10)]
+    [InlineData(AudioDeviceFlow.Render, 16)]
+    [InlineData(AudioDeviceFlow.Capture, 10)]
+    public void Greater_than_8_channel_endpoint_falls_back_to_stereo_float32_without_throwing(AudioDeviceFlow flow, int channels)
+    {
+        var nativeManyChannels = WaveFormat.CreateIeeeFloatWaveFormat(48_000, channels);
+
+        // Both pre-inspected MixFormat and late post-open detection must recover cleanly without throwing.
+        NaudioCaptureBackend.OpenWithFormatFallback(
+            flow,
+            nativeManyChannels,
+            req => req ?? nativeManyChannels,
+            static wf => wf,
+            static _ => { },
+            out CaptureWaveFormat resolvedFromMix);
+
+        Assert.Equal(48_000, resolvedFromMix.SampleRate);
+        Assert.Equal(2, resolvedFromMix.Channels);
+        Assert.Equal(CaptureSampleEncoding.IeeeFloat32, resolvedFromMix.Encoding);
+
+        int disposed = 0;
+        NaudioCaptureBackend.OpenWithFormatFallback(
+            flow,
+            mixFormat: null,
+            req => req ?? nativeManyChannels,
+            static wf => wf,
+            _ => disposed++,
+            out CaptureWaveFormat resolvedLate);
+
+        Assert.Equal(2, resolvedLate.Channels);
+        Assert.Equal(1, disposed);
     }
 }

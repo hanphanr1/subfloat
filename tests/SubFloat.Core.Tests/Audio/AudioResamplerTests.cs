@@ -62,11 +62,43 @@ public sealed class AudioResamplerTests
 
         float[] output = Resample(input, new AudioFormat(16_000, channels, mask));
 
-        Assert.InRange(output[0], 0.502f, 0.55f);
+        // ITU-R BS.775 centre weight (1/sqrt(2) ≈ 0.7071, -3.01 dB), LFE omitted, surround = 0.3536,
+        // and smooth soft-limiting prevents coherent clipping outside [-1, 1].
+        Assert.InRange(output[0], 0.70f, 0.72f);
         Assert.Equal(0, output[1]);
         Assert.True(output[2] > 0 && output[0] > output[2]);
-        Assert.InRange(output[3], 0.99999f, 1.00001f);
-        Assert.InRange(output[4], -1.00001f, -0.99999f);
+        Assert.InRange(output[3], 0.99f, 1.0f);
+        Assert.InRange(output[4], -1.0f, -0.99f);
+    }
+
+    [Theory]
+    [InlineData(4, 0x33u)]
+    [InlineData(6, 0x3fu)]
+    [InlineData(6, 0x60fu)]
+    [InlineData(8, 0x63fu)]
+    public void Stereo_in_surround_preserves_speech_level_within_1_decibel_of_stereo(int channels, uint mask)
+    {
+        const int sampleRate = 48_000;
+        const float amplitude = 0.4f;
+        float[] monoTone = TestSignals.Sine(sampleRate, sampleRate, 1_000, amplitude);
+
+        var stereoInput = new float[sampleRate * 2];
+        var surroundInput = new float[sampleRate * channels];
+        for (int frame = 0; frame < sampleRate; frame++)
+        {
+            stereoInput[frame * 2] = monoTone[frame];
+            stereoInput[frame * 2 + 1] = monoTone[frame];
+            // Browser stereo playback into a surround endpoint populates FL (0) and FR (1), leaving others 0.
+            surroundInput[frame * channels] = monoTone[frame];
+            surroundInput[frame * channels + 1] = monoTone[frame];
+        }
+
+        float[] stereoOutput = Resample(stereoInput, new AudioFormat(sampleRate, 2));
+        float[] surroundOutput = Resample(surroundInput, new AudioFormat(sampleRate, channels, mask));
+
+        double relativeDb = 20 * Math.Log10(
+            Rms(surroundOutput.AsSpan(512, 14_976)) / Rms(stereoOutput.AsSpan(512, 14_976)));
+        Assert.InRange(relativeDb, -1.0, 1.0);
     }
 
     [Theory]
@@ -165,10 +197,12 @@ public sealed class AudioResamplerTests
         Assert.Throws<InvalidOperationException>(() => resampler.Process(input, output));
     }
 
-    [Fact]
-    public void Live_float_and_pcm16_conversion_allocate_no_managed_memory()
+    [Theory]
+    [InlineData(2, 0x3u)]
+    [InlineData(8, 0x63fu)]
+    public void Live_float_and_pcm16_conversion_allocate_no_managed_memory(int channels, uint mask)
     {
-        var format = new AudioFormat(48_000, 2);
+        var format = new AudioFormat(48_000, channels, mask);
         var resampler = new AudioResampler(format);
         float[] samples = TestSignals.Silence(960 * format.Channels);
         var pcmSamples = new short[samples.Length];
