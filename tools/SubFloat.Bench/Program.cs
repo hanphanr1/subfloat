@@ -76,6 +76,22 @@ try
         return 4;
     }
 
+    if (report.Summary.FirstPartialGatePassed == false)
+    {
+        Console.Error.WriteLine(string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"First-partial gate failed: script onset max {report.Summary.FirstPartialAfterScriptOnsetMs.Max} ms, VAD onset p95 {report.Summary.VadOnsetToFirstPartialMs.P95} ms > {options.MaxFirstPartialMs} ms."));
+        return 5;
+    }
+
+    if (report.Summary.MemoryGatePassed == false)
+    {
+        Console.Error.WriteLine(string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"Memory gate failed: active peak {report.MemoryMb.ActivePeakRssMb:F1} MB > {options.MaxRssMb} MB."));
+        return 6;
+    }
+
     return 0;
 }
 catch (OperationCanceledException) when (cts.IsCancellationRequested)

@@ -37,7 +37,9 @@ internal sealed record BenchConfiguration(
     double? AsrWarmupMs = null,
     bool Loopback = false,
     int CpuLoadThreads = 0,
-    double? MinCoverage = null);
+    double? MinCoverage = null,
+    double? MaxFirstPartialMs = null,
+    double? MaxRssMb = null);
 
 /// <summary>
 /// Serializes finite playback speeds as JSON numbers and non-finite speeds as valid RFC 8259
@@ -133,7 +135,12 @@ internal sealed record BenchSummary(
     PercentileStats PerDecodeRtf,
     double? MinSpeechCoverage = null,
     double? LongestCoverageGapSeconds = null,
-    bool? CoverageGatePassed = null);
+    bool? CoverageGatePassed = null,
+    double? Wer = null,
+    int? ReferenceWords = null,
+    int? WordErrors = null,
+    bool? FirstPartialGatePassed = null,
+    bool? MemoryGatePassed = null);
 
 internal sealed record FixtureBenchResult(
     string Id,
@@ -164,7 +171,11 @@ internal sealed record FixtureBenchResult(
     double? SpeechCoverage = null,
     double? LongestCoverageGapSeconds = null,
     double? LongestCoverageGapStartSeconds = null,
-    double? LongestCaptureBurstMs = null);
+    double? LongestCaptureBurstMs = null,
+    int CaptionWords = 0,
+    int? ReferenceWords = null,
+    int? WordErrors = null,
+    double? Wer = null);
 
 internal sealed record BenchReport(
     int SchemaVersion,

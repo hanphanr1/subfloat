@@ -57,6 +57,12 @@ internal sealed record BenchCliOptions
     /// <summary>Fail (exit 4) when a fixture with known speech spans covers less than this fraction of them.</summary>
     public double? MinCoverage { get; init; }
 
+    /// <summary>Fail (exit 5) when the first partial comes later than this after the speech onset (script or VAD p95).</summary>
+    public double? MaxFirstPartialMs { get; init; }
+
+    /// <summary>Fail (exit 6) when the active peak RSS / working set exceeds this many MB.</summary>
+    public double? MaxRssMb { get; init; }
+
     /// <summary>Size ASR threads like the app does (one per physical core, at most four) instead of <see cref="Threads"/>.</summary>
     public bool AutoThreads { get; init; }
 
@@ -99,8 +105,8 @@ internal sealed record BenchCliOptions
           dotnet run --project tools/SubFloat.Bench -c Release -- [options]
 
         Options:
-          --model <id>                 Catalog ASR model id (default: whisper-tiny)
-          --model-path <path>          Direct path to a ggml Whisper model file
+          --model <id>                 Catalog ASR model id (default: whisper-tiny), e.g. sherpa-zipformer-en-int8
+          --model-path <path>          Direct path to a ggml Whisper model file (or a streaming pack directory)
           --model-dir <dir>            Shared model cache directory (default: SUBFLOAT_MODEL_DIR)
           --fixtures-dir <dir>         Directory containing scripts.json and speech WAVs
           --fixture <id[,id...]>       Run only the named fixture id(s) (repeatable)
@@ -112,8 +118,12 @@ internal sealed record BenchCliOptions
           --loopback                   Replay like a capture device: 10 ms packets on the wall clock (needs --speed 1)
           --cpu-load <int>             Busy background threads competing for the CPU, 0..64 (default: 0)
           --min-coverage <0..1>        Exit 4 when captions cover less of the known speech than this
+          --max-first-partial-ms <ms>  Exit 5 when the first partial after the script onset (max) or the VAD
+                                       onset (p95) is later than this
+          --max-rss-mb <MB>            Exit 6 when the active peak RSS / working set is above this
           --speed <number|inf>         Playback speed multiplier (default: 1.0 = real-time)
-          --threads <int|auto>         Whisper CPU threads, or 'auto' to size them like the app (default: 2)
+          --threads <int|auto>         ASR CPU threads, or 'auto' to size them like the app (default: 2; 'auto'
+                                       gives the streaming model one thread, as the app does)
           --auto-audio-ctx[=bool]      Enable Whisper audio_ctx window scaling (default: true)
           --min-audio-ctx <int>        Lower bound on scaled audio_ctx steps, 1..1500 (default: 256)
           --local-translator <mode>    Local translator: none (default), opus-mt-ct2, auto
@@ -148,6 +158,8 @@ internal sealed record BenchCliOptions
         bool loopback = false;
         int cpuLoad = 0;
         double? minCoverage = null;
+        double? maxFirstPartialMs = null;
+        double? maxRssMb = null;
         bool autoThreads = false;
         double speed = 1.0;
         int threads = DefaultThreads;
@@ -369,6 +381,33 @@ internal sealed record BenchCliOptions
                     }
 
                     minCoverage = coverage;
+                    break;
+
+                case "--max-first-partial-ms":
+                case "--max-rss-mb":
+                    string? limitArg = TakeValue(key, out error);
+                    if (error is not null)
+                    {
+                        return false;
+                    }
+
+                    if (!double.TryParse(limitArg, NumberStyles.Float, CultureInfo.InvariantCulture, out double limit)
+                        || !double.IsFinite(limit)
+                        || limit <= 0)
+                    {
+                        error = $"Invalid {key} '{limitArg}'. Expected a positive number.";
+                        return false;
+                    }
+
+                    if (key == "--max-rss-mb")
+                    {
+                        maxRssMb = limit;
+                    }
+                    else
+                    {
+                        maxFirstPartialMs = limit;
+                    }
+
                     break;
 
                 case "--speed":
@@ -645,6 +684,8 @@ internal sealed record BenchCliOptions
             Loopback = loopback,
             CpuLoadThreads = cpuLoad,
             MinCoverage = minCoverage,
+            MaxFirstPartialMs = maxFirstPartialMs,
+            MaxRssMb = maxRssMb,
             AutoThreads = autoThreads,
             Speed = speed,
             Threads = threads,

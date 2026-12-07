@@ -39,9 +39,11 @@ internal static class BenchReportFormatter
         sb.AppendLine(CultureInfo.InvariantCulture, $"| Core count | {coresText} |");
         sb.AppendLine(CultureInfo.InvariantCulture, $"| OS / Arch | {EscapeCell(env.OsDescription)} ({env.Architecture}) |");
         sb.AppendLine(CultureInfo.InvariantCulture, $"| Runtime | {EscapeCell(env.Runtime)} |");
-        string audioCtxText = cfg.AutoScaleAudioContext
-            ? string.Create(CultureInfo.InvariantCulture, $"auto audio_ctx: on, min {cfg.MinAudioContextSize}")
-            : "auto audio_ctx: off";
+        string audioCtxText = SubFloat.Core.Catalog.AsrModelAdvisor.IsStreaming(cfg.AsrModelId)
+            ? "streaming, 320 ms chunks"
+            : cfg.AutoScaleAudioContext
+                ? string.Create(CultureInfo.InvariantCulture, $"auto audio_ctx: on, min {cfg.MinAudioContextSize}")
+                : "auto audio_ctx: off";
         sb.AppendLine(CultureInfo.InvariantCulture, $"| ASR model id | `{cfg.AsrModelId}` ({cfg.AsrThreads} threads, {audioCtxText}) |");
         string transText = cfg.TranslatorThreads is { } tt
             ? string.Create(CultureInfo.InvariantCulture, $"`{cfg.TranslatorId}` ({tt} threads, target `{cfg.TargetLanguage}`)")
@@ -90,6 +92,24 @@ internal static class BenchReportFormatter
                 $"- **Speech coverage (lowest fixture):** `{lowest:P1}`, longest caption gap {sum.LongestCoverageGapSeconds:F1} s{gate}");
         }
 
+        if (sum.Wer is { } wer)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture,
+                $"- **Word error rate (finals vs script):** `{wer:P1}` ({sum.WordErrors} errors / {sum.ReferenceWords} reference words)");
+        }
+
+        if (sum.FirstPartialGatePassed is { } latencyPassed)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture,
+                $"- **First-partial gate (<= {cfg.MaxFirstPartialMs:F0} ms after onset):** {(latencyPassed ? "PASSED" : "FAILED")} (script onset max {FormatNullable(sum.FirstPartialAfterScriptOnsetMs.Max, "F0")} ms, VAD onset p95 {FormatNullable(sum.VadOnsetToFirstPartialMs.P95, "F0")} ms)");
+        }
+
+        if (sum.MemoryGatePassed is { } memoryPassed)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture,
+                $"- **Memory gate (active peak <= {cfg.MaxRssMb:F0} MB):** {(memoryPassed ? "PASSED" : "FAILED")} ({mem.ActivePeakRssMb:F1} MB)");
+        }
+
         sb.AppendLine();
 
         sb.AppendLine("### Memory (RSS / Managed Heap)");
@@ -110,8 +130,8 @@ internal static class BenchReportFormatter
 
         sb.AppendLine("### Per-Fixture Breakdown");
         sb.AppendLine();
-        sb.AppendLine("| Fixture | Lang | Audio (s) | Segs | 1st Partial (ms) | VAD->1st (ms) | End->Final (ms) | Trans (ms) | Decodes | Stream RTF | Decode RTF p50 | Dropped | Slow | Errors |");
-        sb.AppendLine("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+        sb.AppendLine("| Fixture | Lang | Audio (s) | Segs | Words | WER | 1st Partial (ms) | VAD->1st (ms) | End->Final (ms) | Trans (ms) | Decodes | Stream RTF | Decode RTF p50 | Dropped | Slow | Errors |");
+        sb.AppendLine("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
         foreach (FixtureBenchResult f in report.Fixtures)
         {
             string segText = f.ExpectedSegments is { } exp
@@ -130,7 +150,7 @@ internal static class BenchReportFormatter
                 : string.Create(CultureInfo.InvariantCulture, $"{f.ErrorCount}");
 
             sb.AppendLine(CultureInfo.InvariantCulture,
-                $"| `{f.Id}` | {f.Language} | {f.AudioSeconds:F2} | {segText} | {fpScript} | {vadFp} | {endFinal} | {trans} | {f.DecodeCalls} | {f.StreamingRtf:F3} | {rtfP50} | {dropped} | {f.SlowStateCount} | {errorCell} |");
+                $"| `{f.Id}` | {f.Language} | {f.AudioSeconds:F2} | {segText} | {f.CaptionWords} | {(f.Wer is { } fixtureWer ? fixtureWer.ToString("P1", CultureInfo.InvariantCulture) : "-")} | {fpScript} | {vadFp} | {endFinal} | {trans} | {f.DecodeCalls} | {f.StreamingRtf:F3} | {rtfP50} | {dropped} | {f.SlowStateCount} | {errorCell} |");
         }
 
         bool anyCoverage = false;

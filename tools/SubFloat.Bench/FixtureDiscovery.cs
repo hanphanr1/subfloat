@@ -14,7 +14,8 @@ internal sealed record BenchFixtureSpec(
     int? ExpectedSegments,
     int? SpeechOnsetMs,
     bool IsTemporary = false,
-    IReadOnlyList<SpeechSpan>? SpeechSpans = null);
+    IReadOnlyList<SpeechSpan>? SpeechSpans = null,
+    string? ReferenceText = null);
 
 internal sealed record ManifestFixtureEntry(
     string Id,
@@ -23,7 +24,8 @@ internal sealed record ManifestFixtureEntry(
     string Role,
     int ExpectedSegments,
     int SpeechOnsetMs,
-    int DurationMs);
+    int DurationMs,
+    string? Text = null);
 
 internal sealed record ManifestDocument(
     int SchemaVersion,
@@ -153,7 +155,8 @@ internal static class FixtureDiscovery
                 Language: lang,
                 DurationSeconds: entry.DurationMs / 1000.0,
                 ExpectedSegments: entry.ExpectedSegments,
-                SpeechOnsetMs: entry.SpeechOnsetMs));
+                SpeechOnsetMs: entry.SpeechOnsetMs,
+                ReferenceText: entry.Text));
         }
 
         if (requestedIds is not null)
@@ -187,9 +190,9 @@ internal static class FixtureDiscovery
         if (!string.IsNullOrWhiteSpace(options.ModelPath))
         {
             string explicitPath = Path.GetFullPath(options.ModelPath.Trim());
-            if (!File.Exists(explicitPath))
+            if (AsrModelAdvisor.IsStreaming(options.ModelId) ? !Directory.Exists(explicitPath) : !File.Exists(explicitPath))
             {
-                throw new FileNotFoundException($"Whisper model file not found: '{explicitPath}'.", explicitPath);
+                throw new FileNotFoundException($"Speech model not found: '{explicitPath}'.", explicitPath);
             }
 
             return (options.ModelId, explicitPath);
@@ -214,7 +217,7 @@ internal static class FixtureDiscovery
             return (entry.Id, info.ModelPath);
         }
 
-        Console.Error.WriteLine($"Downloading ASR model '{entry.Id}' ({entry.Bytes / (1024.0 * 1024.0):F1} MB) into model cache...");
+        Console.Error.WriteLine($"Downloading ASR model '{entry.Id}' ({entry.TotalBytes / (1024.0 * 1024.0):F1} MB) into model cache...");
         using var downloader = new ModelDownloader(store);
         string downloaded = await downloader.DownloadAsync(entry, progress: null, cancellationToken).ConfigureAwait(false);
         return (entry.Id, downloaded);
@@ -422,7 +425,8 @@ internal static class FixtureDiscovery
             ExpectedSegments: null,
             SpeechOnsetMs: LeadingSilenceMs,
             IsTemporary: true,
-            SpeechSpans: speechSpans);
+            SpeechSpans: speechSpans,
+            ReferenceText: string.Join(' ', picks.Select(pick => utterances[pick].Text ?? string.Empty)));
     }
 
     private static TimeSpan SampleTime(long sample, int sampleRate) =>

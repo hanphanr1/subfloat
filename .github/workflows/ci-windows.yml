@@ -603,6 +603,7 @@ jobs:
           }
 
       - name: Build bench
+        id: build-bench
         shell: pwsh
         run: dotnet build tools/SubFloat.Bench -c Release
 
@@ -622,6 +623,29 @@ jobs:
           $benchExit = $LASTEXITCODE
           if (Test-Path -LiteralPath artifacts/asr-coverage/report.md) {
             Get-Content -LiteralPath artifacts/asr-coverage/report.md -Raw | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8NoBOM -Append
+          }
+          exit $benchExit
+
+      # LC-P0B-3: the streaming English recognizer (sherpa-onnx Zipformer, what an English source runs on) over the same
+      # four minutes, with one ONNX Runtime thread like the app. The bench downloads the pinned pack through the verified
+      # ModelDownloader into the cached model folder. Fails below 95 % coverage, when the first partial comes more than
+      # 1.0 s after the speech onset (script onset, and VAD onset p95), or above a 400 MB active peak working set.
+      - name: Streaming English gate (4 min, CPU contention)
+        if: ${{ !cancelled() && steps.build-bench.outcome == 'success' }}
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          SUBFLOAT_MODEL_DIR: ${{ runner.temp }}/subfloat-models
+        run: |
+          New-Item -ItemType Directory -Path artifacts/asr-coverage -Force | Out-Null
+          dotnet run --no-build --project tools/SubFloat.Bench -c Release -- `
+            --model sherpa-zipformer-en-int8 --model-dir $env:SUBFLOAT_MODEL_DIR `
+            --long-seconds 240 --long-only --loopback --cpu-load 1 --threads auto --source-lang en `
+            --min-coverage 0.95 --max-first-partial-ms 1000 --max-rss-mb 400 --fixture-timeout 330 `
+            --json artifacts/asr-coverage/streaming-en.json --markdown artifacts/asr-coverage/streaming-en.md --format markdown
+          $benchExit = $LASTEXITCODE
+          if (Test-Path -LiteralPath artifacts/asr-coverage/streaming-en.md) {
+            Get-Content -LiteralPath artifacts/asr-coverage/streaming-en.md -Raw | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8NoBOM -Append
           }
           exit $benchExit
 

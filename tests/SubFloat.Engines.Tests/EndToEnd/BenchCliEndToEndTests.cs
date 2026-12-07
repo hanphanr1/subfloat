@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using SubFloat.Core.Audio;
+using SubFloat.Core.Catalog;
 using SubFloat.Engines.Tests.Support;
 using Xunit;
 
@@ -277,6 +278,88 @@ public sealed class BenchCliEndToEndTests(WhisperModelFixture models)
         Assert.True(string.IsNullOrWhiteSpace(mdStderr), $"Expected empty stderr on --speed inf --format markdown, got: {mdStderr}");
         Assert.Contains("unpaced (inf)", mdStdout, StringComparison.Ordinal);
         Assert.Contains("en_pauses_segments", mdStdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Streaming_model_run_reports_wer_and_passes_its_gates()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        timeout.CancelAfter(TimeSpan.FromMinutes(4));
+        _ = await models.EnsureModelAsync(AsrModelAdvisor.StreamingEnglish, timeout.Token);
+        using var outDir = new TempDirectory("subfloat-bench-stream-");
+        string jsonPath = outDir.Combine("bench.json");
+
+        (int exitCode, string stdout, string stderr) = await RunBenchAsync(
+            [
+                "--model", AsrModelAdvisor.StreamingEnglish,
+                "--model-dir", models.CacheDirectory,
+                "--fixtures-dir", SpeechFixtureLoader.ResolveSpeechDirectory(),
+                "--fixture", "en_pauses_segments",
+                "--threads", "auto",
+                "--speed", "1.0",
+                "--max-first-partial-ms", "3000",
+                "--max-rss-mb", "4000",
+                "--json", jsonPath,
+            ],
+            timeout.Token);
+
+        Assert.True(exitCode == 0, $"SubFloat.Bench failed with exit {exitCode}.\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+        using JsonDocument doc = JsonDocument.Parse(await File.ReadAllTextAsync(jsonPath, timeout.Token));
+        JsonElement root = doc.RootElement;
+        JsonElement config = root.GetProperty("configuration");
+        Assert.Equal(AsrModelAdvisor.StreamingEnglish, config.GetProperty("asrModelId").GetString());
+        Assert.Equal(1, config.GetProperty("asrThreads").GetInt32());
+        Assert.StartsWith("sherpa-onnx", config.GetProperty("asrRuntime").GetString(), StringComparison.Ordinal);
+
+        JsonElement summary = root.GetProperty("summary");
+        Assert.True(summary.GetProperty("firstPartialGatePassed").GetBoolean());
+        Assert.True(summary.GetProperty("memoryGatePassed").GetBoolean());
+        Assert.Equal(15, summary.GetProperty("referenceWords").GetInt32());
+        Assert.InRange(summary.GetProperty("wer").GetDouble(), 0, 0.3);
+        Assert.Equal(0, summary.GetProperty("totalErrorCount").GetInt32());
+
+        // Streaming decodes every 320 ms chunk once: many small decodes, each far faster than real time.
+        Assert.True(summary.GetProperty("totalDecodeCalls").GetInt32() >= 15);
+        Assert.InRange(summary.GetProperty("streamingRtf").GetDouble(), 0.001, 0.9);
+
+        JsonElement fixture = root.GetProperty("fixtures")[0];
+        Assert.Equal(3, fixture.GetProperty("finalSegments").GetInt32());
+        Assert.InRange(fixture.GetProperty("captionWords").GetInt32(), 12, 18);
+        Assert.True(root.GetProperty("memoryMb").GetProperty("postUnloadRssMb").GetDouble() > 0);
+    }
+
+    [Fact]
+    public async Task Latency_and_memory_gates_fail_with_their_own_exit_codes()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        timeout.CancelAfter(TimeSpan.FromMinutes(4));
+
+        (int badExit, _, string badErr) = await RunBenchAsync(["--max-rss-mb", "-5"], timeout.Token);
+        Assert.Equal(2, badExit);
+        Assert.Contains("--max-rss-mb", badErr, StringComparison.Ordinal);
+
+        _ = await models.EnsureModelAsync(AsrModelAdvisor.StreamingEnglish, timeout.Token);
+        string[] run =
+        [
+            "--model", AsrModelAdvisor.StreamingEnglish,
+            "--model-dir", models.CacheDirectory,
+            "--fixtures-dir", SpeechFixtureLoader.ResolveSpeechDirectory(),
+            "--fixture", "en_pauses_segments",
+            "--speed", "4",
+            "--format", "json",
+        ];
+
+        (int memoryExit, string memoryOut, string memoryErr) = await RunBenchAsync([.. run, "--max-rss-mb", "1"], timeout.Token);
+        Assert.True(memoryExit == 6, $"Expected exit 6, got {memoryExit}.\nSTDERR:\n{memoryErr}");
+        Assert.Contains("Memory gate failed", memoryErr, StringComparison.Ordinal);
+        using (JsonDocument doc = JsonDocument.Parse(memoryOut))
+        {
+            Assert.False(doc.RootElement.GetProperty("summary").GetProperty("memoryGatePassed").GetBoolean());
+        }
+
+        (int latencyExit, _, string latencyErr) = await RunBenchAsync([.. run, "--max-first-partial-ms", "1"], timeout.Token);
+        Assert.True(latencyExit == 5, $"Expected exit 5, got {latencyExit}.\nSTDERR:\n{latencyErr}");
+        Assert.Contains("First-partial gate failed", latencyErr, StringComparison.Ordinal);
     }
 
     private static async Task<(int ExitCode, string Stdout, string Stderr)> RunBenchAsync(
