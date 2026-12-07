@@ -341,6 +341,104 @@ internal static class TranslationEvalHarness
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Formats a detailed single-system evaluation report (summary metrics, per-segment table with latencies and
+    /// outputs, and a ready-to-score bilingual LLM-judge prompt).
+    /// </summary>
+    public static string FormatDetailedEvalReport(EvalDataset dataset, EvalRunResult result)
+    {
+        ArgumentNullException.ThrowIfNull(dataset);
+        ArgumentNullException.ThrowIfNull(result);
+
+        var sb = new StringBuilder(8_192);
+        EvalSummary s = result.Summary;
+        int passthroughCount = result.Outcomes.Count(o => o.Status == TranslationStatus.Success && o.IsPassthrough);
+        int degenerationCount = result.Outcomes.Count(o => o.Status == TranslationStatus.Success && o.IsDegenerated);
+        int totalExpectedNouns = result.Outcomes.Where(o => o.Status == TranslationStatus.Success).Sum(o => o.ProperNounsExpected);
+        int totalPreservedNouns = result.Outcomes.Where(o => o.Status == TranslationStatus.Success).Sum(o => o.ProperNounsPreserved);
+        int allExpectedNouns = result.Outcomes.Sum(o => o.ProperNounsExpected);
+        int allPreservedNouns = result.Outcomes.Sum(o => o.ProperNounsPreserved);
+        int diacriticCount = result.Outcomes.Count(o => o.Status == TranslationStatus.Success && o.HasVietnameseDiacritics);
+
+        sb.AppendLine($"# En -> Vi Tech-Speech Translation Evaluation Report — {s.SystemName} (25 Segments)");
+        sb.AppendLine();
+        sb.AppendLine("## Summary Metrics");
+        sb.AppendLine();
+        sb.AppendLine("| Metric | Value |");
+        sb.AppendLine("|---|---:|");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"| Total segments | {s.TotalSegments} |");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"| Success | {s.SuccessCount}/{s.TotalSegments} ({FormatPercent((double)s.SuccessCount / Math.Max(1, s.TotalSegments))}) |");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"| ValidationFailed (caught by guard) | {s.ValidationFailedCount}/{s.TotalSegments} ({FormatPercent((double)s.ValidationFailedCount / Math.Max(1, s.TotalSegments))}) |");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"| Unavailable | {s.UnavailableCount}/{s.TotalSegments} |");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"| Passthrough (on succeeded outputs) | {passthroughCount}/{s.SuccessCount} ({FormatPercent(s.PassthroughRate)}) |");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"| Degeneration (on succeeded outputs) | {degenerationCount}/{s.SuccessCount} ({FormatPercent(s.DegenerationRate)}) |");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"| Reasoning leaks | {s.ReasoningLeakCount} |");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"| Proper-noun preservation (on succeeded) | {totalPreservedNouns}/{totalExpectedNouns} ({FormatPercent(s.ProperNounPreservationRate)}) |");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"| Proper-noun preservation (all 25 segs) | {allPreservedNouns}/{allExpectedNouns} ({FormatPercent(allExpectedNouns == 0 ? 1.0 : (double)allPreservedNouns / allExpectedNouns)}) |");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"| Vietnamese diacritics (on succeeded) | {diacriticCount}/{s.SuccessCount} ({FormatPercent(s.VietnameseDiacriticRate)}) |");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"| Latency p50 / p95 (ms) | {FormatPair(s.LatencyP50Ms, s.LatencyP95Ms)} |");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"| TTFT p50 / p95 (ms) | {FormatOptionalPair(s.TtftP50Ms, s.TtftP95Ms)} |");
+        sb.AppendLine();
+        sb.AppendLine("## Per-Segment Real Outputs");
+        sb.AppendLine();
+        sb.AppendLine("| # | Category | Status | Latency (ms) | Nouns | Output |");
+        sb.AppendLine("|---:|---|---|---:|---:|---|");
+
+        for (int i = 0; i < result.Outcomes.Count && i < dataset.Segments.Count; i++)
+        {
+            EvalSegment seg = dataset.Segments[i];
+            EvalSegmentOutcome o = result.Outcomes[i];
+            string cellOutput = (o.Output ?? $"[{o.Status}]").Replace("|", "\\|", StringComparison.Ordinal);
+            sb.AppendLine(CultureInfo.InvariantCulture, $"| {o.SegmentId} | {seg.Category} | {o.Status} | {o.LatencyMs:F1} | {o.ProperNounsPreserved}/{o.ProperNounsExpected} | {cellOutput} |");
+        }
+
+        sb.AppendLine();
+        sb.AppendLine("## Detailed Side-by-Side Comparison (Source vs Reference vs Real Output)");
+        sb.AppendLine();
+
+        for (int i = 0; i < result.Outcomes.Count && i < dataset.Segments.Count; i++)
+        {
+            EvalSegment seg = dataset.Segments[i];
+            EvalSegmentOutcome o = result.Outcomes[i];
+            sb.AppendLine(CultureInfo.InvariantCulture, $"### Segment {o.SegmentId} (`{seg.Category}`, `{o.Status}`, `{o.LatencyMs:F1} ms`)");
+            sb.AppendLine($"- **Source (en):** {o.Source}");
+            sb.AppendLine($"- **Reference (vi):** {o.ReferenceVi}");
+            sb.AppendLine($"- **{s.SystemName}:** {(o.Output ?? $"[{o.Status}]")}");
+            sb.AppendLine();
+        }
+
+        sb.AppendLine("## Ready-to-Score LLM-Judge Prompt");
+        sb.AppendLine();
+        sb.AppendLine("```text");
+        sb.AppendLine("You are an impartial bilingual English-to-Vietnamese subtitle quality evaluator.");
+        sb.AppendLine("Score the candidate translation system across all 25 developer/tech-video segments below against the English source and reference Vietnamese.");
+        sb.AppendLine();
+        sb.AppendLine("Score each segment from 1 to 5 on:");
+        sb.AppendLine("1. accuracy: faithful meaning without hallucinations, omissions, or untranslated English passthrough.");
+        sb.AppendLine("2. fluency: natural spoken Vietnamese suitable for live video subtitles (no robotic literal phrasing).");
+        sb.AppendLine("3. proper_nouns: product names, libraries, and technical identifiers preserved accurately.");
+        sb.AppendLine("4. conciseness: crisp single-line subtitle length with zero meta-commentary or reasoning leakage.");
+        sb.AppendLine("(Score <ValidationFailed> or <Unavailable> segments as accuracy=1, fluency=1, conciseness=1 and note guard rejection.)");
+        sb.AppendLine();
+        sb.AppendLine("Return strict JSON matching:");
+        sb.AppendLine("""{"segments":[{"id":1,"accuracy":5,"fluency":5,"proper_nouns":5,"conciseness":5,"note":"short reason"}],"overall":{"mean_accuracy":0.0,"mean_fluency":0.0,"mean_proper_nouns":0.0,"mean_conciseness":0.0,"summary":"..."}}""");
+        sb.AppendLine();
+        sb.AppendLine("Segments:");
+
+        for (int i = 0; i < dataset.Segments.Count && i < result.Outcomes.Count; i++)
+        {
+            EvalSegment seg = dataset.Segments[i];
+            EvalSegmentOutcome o = result.Outcomes[i];
+            sb.AppendLine(CultureInfo.InvariantCulture, $"[{seg.Id}] ({seg.Category})");
+            sb.AppendLine($"  source_en: {seg.Source}");
+            sb.AppendLine($"  reference_vi: {seg.ReferenceVi}");
+            sb.AppendLine($"  candidate_vi: {o.Output ?? $"<{o.Status}>"}");
+        }
+
+        sb.AppendLine("```");
+        return sb.ToString();
+    }
+
     private static EvalSummary Summarize(string systemName, IReadOnlyList<EvalSegmentOutcome> outcomes)
     {
         int total = outcomes.Count;

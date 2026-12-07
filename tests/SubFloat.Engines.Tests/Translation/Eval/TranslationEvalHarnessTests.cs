@@ -146,6 +146,11 @@ public sealed class TranslationEvalHarnessTests
         Assert.Contains("proper_nouns", judgePrompt, StringComparison.Ordinal);
         Assert.DoesNotContain("<think", judgePrompt, StringComparison.OrdinalIgnoreCase);
 
+        string detailed = TranslationEvalHarness.FormatDetailedEvalReport(dataset, opusResult);
+        Assert.Contains("## Ready-to-Score LLM-Judge Prompt", detailed, StringComparison.Ordinal);
+        Assert.Contains("### Segment 1", detailed, StringComparison.Ordinal);
+        Assert.Contains("### Segment 25", detailed, StringComparison.Ordinal);
+
         TestContext.Current.TestOutputHelper?.WriteLine(report);
     }
 
@@ -166,11 +171,24 @@ public sealed class TranslationEvalHarnessTests
 
         EvalDataset dataset = TranslationEvalHarness.LoadDataset();
         await using var translator = new OpusMtTranslator(new OpusMtTranslatorOptions(root));
-        EvalRunResult result = await TranslationEvalHarness.EvaluateAsync("Opus-MT (real)", translator, dataset, TestContext.Current.CancellationToken);
+        EvalRunResult result = await TranslationEvalHarness.EvaluateAsync("Opus-MT CTranslate2 int8 (real)", translator, dataset, TestContext.Current.CancellationToken);
 
         Assert.Equal(25, result.Summary.TotalSegments);
         Assert.Equal(0.0, result.Summary.PassthroughRate);
-        TestContext.Current.TestOutputHelper?.WriteLine(TranslationEvalHarness.FormatComparisonReport(result, result));
+        string detailedReport = TranslationEvalHarness.FormatDetailedEvalReport(dataset, result);
+        string? reportOutPath = Environment.GetEnvironmentVariable("SUBFLOAT_EVAL_REPORT_OUT");
+        if (!string.IsNullOrWhiteSpace(reportOutPath))
+        {
+            string? dir = Path.GetDirectoryName(reportOutPath);
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            File.WriteAllText(reportOutPath, detailedReport, System.Text.Encoding.UTF8);
+        }
+
+        TestContext.Current.TestOutputHelper?.WriteLine(detailedReport);
     }
 
     private static string ExtractTranscriptBody(string userMessage)
