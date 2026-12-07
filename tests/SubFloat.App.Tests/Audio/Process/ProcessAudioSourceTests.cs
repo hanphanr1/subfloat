@@ -144,7 +144,7 @@ public sealed class ProcessAudioSourceTests
         var monitor = backend.LatestMonitor!;
         await client.Started.WaitAsync(TestTimeout, token);
 
-        clock.AdvanceMs(200);
+        clock.AdvanceMs(300);
         Assert.True(await firstMove.WaitAsync(TestTimeout, token));
         Assert.Equal(0f, SyntheticAudioPackets.Peak(enumerator.Current.Samples.Span));
 
@@ -886,6 +886,67 @@ public sealed class ProcessAudioSourceTests
         Assert.True(client.IsDisposed);
         Assert.True(monitor.IsDisposed);
         Assert.Equal(0, clock.ActiveTimers);
+    }
+
+    [Fact]
+    public async Task Process_loopback_reports_raw_format_discontinuities_and_overflow_gap_synthesis()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var clock = new ManualAudioClock();
+        var rawFormat = new CaptureWaveFormat(44_100, 2, CaptureSampleEncoding.IeeeFloat32, 0x3);
+        var backend = new FakeProcessLoopbackBackend { CaptureFormat = rawFormat };
+        var options = new WindowsAudioSourceOptions
+        {
+            PacketQueueCapacity = 4,
+            SilenceThreshold = TimeSpan.FromMilliseconds(250),
+        };
+
+        List<CaptureDiagnosticsEvent> diagnostics = [];
+        await using var source = new ProcessAudioSource(backend, targetProcessId: 4242, "media-player", clock, options);
+        source.DiagnosticsUpdated += diagnostics.Add;
+
+        using (var runCts = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            await using var enumerator = source.ReadFramesAsync(runCts.Token).GetAsyncEnumerator(runCts.Token);
+            var firstMove = enumerator.MoveNextAsync().AsTask();
+            await WaitUntilAsync(() => backend.LatestClient is not null, token);
+            var client = backend.LatestClient!;
+            await client.Started.WaitAsync(TestTimeout, token);
+
+            Assert.Equal(rawFormat, source.RawFormat);
+            Assert.Contains(diagnostics, d => d.Kind == CaptureDiagnosticsKind.SessionOpened && d.RawFormat == rawFormat);
+
+            byte[] chunk20ms = SyntheticAudioPackets.Sine(rawFormat, durationMs: 20, frequencyHz: 1_000, amplitude: 0.5f);
+            clock.AdvanceMs(20);
+            client.Push(chunk20ms, AudioPacketFlags.DataDiscontinuity);
+            clock.AdvanceMs(20);
+            client.Push(chunk20ms);
+            Assert.True(await firstMove.WaitAsync(TestTimeout, token));
+            Assert.Equal(1, source.DiscontinuityPackets);
+
+            // Overflow capacity 4 while consumer pauses -> drops 3 chunks (60 ms < 250 ms threshold).
+            for (int i = 0; i < 7; i++)
+            {
+                clock.AdvanceMs(20);
+                client.Push(chunk20ms);
+            }
+
+            Assert.Equal(3, source.DroppedPackets);
+            for (int i = 0; i < 6; i++)
+            {
+                Assert.True(await enumerator.MoveNextAsync().AsTask().WaitAsync(TestTimeout, token));
+            }
+
+            Assert.True(source.SynthesizedSilenceFrames >= 1);
+            runCts.Cancel();
+        }
+
+        Assert.Null(source.RawFormat);
+        Assert.Contains(diagnostics, d =>
+            d.Kind == CaptureDiagnosticsKind.SessionStopped
+            && d.RawFormat == rawFormat
+            && d.DiscontinuityPackets == 1
+            && d.DroppedPackets == 3);
     }
 
     private static async Task WaitUntilAsync(Func<bool> predicate, CancellationToken cancellationToken)

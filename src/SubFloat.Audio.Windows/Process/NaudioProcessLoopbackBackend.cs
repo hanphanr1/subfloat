@@ -19,6 +19,7 @@ namespace SubFloat.Audio.Windows.Process;
 internal sealed class NaudioProcessLoopbackBackend : IProcessLoopbackBackend, IProcessAudioSessionProvider
 {
     private const int ProcessLoopbackBufferMilliseconds = 100;
+    private const string MmcssAudioTask = "Audio";
 
     public static NaudioProcessLoopbackBackend Instance { get; } = new();
 
@@ -229,6 +230,7 @@ internal sealed class NaudioProcessLoopbackBackend : IProcessLoopbackBackend, IP
         // with ProcessLoopbackMode.IncludeTargetProcessTree (capturing the target process and its children).
         WasapiRecorderBuilder builder = new WasapiRecorderBuilder()
             .WithProcessLoopback((uint)processId, ProcessLoopbackMode.IncludeTargetProcessTree)
+            .WithMmcssThreadPriority(MmcssAudioTask)
             .WithBufferLength(ProcessLoopbackBufferMilliseconds);
 
         Task<WasapiRecorder> buildTask = StartWithoutSynchronizationContext(builder.BuildAsync);

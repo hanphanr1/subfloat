@@ -107,8 +107,8 @@ public sealed class LoopbackAudioSourceTests
         client.Push(tone2);
 
         // Drain through the end of tone2: 100 ms tone1 + 500 ms silence + 100 ms tone2 = 700 ms (35 frames = 11,200 samples).
-        // Advance past silence threshold so tone2's 3 ms resampler tail also drains into the 35th frame.
-        clock.AdvanceMs(140);
+        // Advance past default 250 ms silence threshold so tone2's 3 ms resampler tail also drains into the 35th frame.
+        clock.AdvanceMs(260);
 
         while (allSamples.Count < 11_200)
         {
@@ -167,8 +167,8 @@ public sealed class LoopbackAudioSourceTests
         var moveTask = enumerator.MoveNextAsync().AsTask();
         await backend.LatestClient!.Started.WaitAsync(TestTimeout, token);
 
-        // Default grace is 120 ms; advancing 320 ms yields 200 ms (10 frames) of silence.
-        clock.AdvanceMs(320);
+        // Default grace is 250 ms; advancing 450 ms yields 200 ms (10 frames) of silence.
+        clock.AdvanceMs(450);
 
         Assert.True(await moveTask.WaitAsync(TestTimeout, token));
         Assert.Equal(0, enumerator.Current.StartSample);
@@ -653,8 +653,8 @@ public sealed class LoopbackAudioSourceTests
         await using var second = source.ReadFramesAsync(token).GetAsyncEnumerator(token);
         await Assert.ThrowsAsync<InvalidOperationException>(() => second.MoveNextAsync().AsTask().WaitAsync(TestTimeout, token));
 
-        // Clean exit for first enumerator.
-        clock.AdvanceMs(200);
+        // Clean exit for first enumerator (advance past default 250 ms silence threshold).
+        clock.AdvanceMs(300);
         Assert.True(await moveTask.WaitAsync(TestTimeout, token));
     }
 
@@ -853,7 +853,11 @@ public sealed class LoopbackAudioSourceTests
         var format = new CaptureWaveFormat(48_000, 2, CaptureSampleEncoding.IeeeFloat32);
         backend.AddEndpoint("speakers-1", "Speakers", AudioDeviceFlow.Render, format, isDefault: true);
 
-        await using var source = new LoopbackAudioSource(backend, timeProvider: clock);
+        var options = new WindowsAudioSourceOptions
+        {
+            SilenceThreshold = TimeSpan.FromMilliseconds(120),
+        };
+        await using var source = new LoopbackAudioSource(backend, timeProvider: clock, options: options);
         using var runCts = CancellationTokenSource.CreateLinkedTokenSource(token);
         await using var enumerator = source.ReadFramesAsync(runCts.Token).GetAsyncEnumerator(runCts.Token);
 
@@ -1241,6 +1245,480 @@ public sealed class LoopbackAudioSourceTests
         // Second 100 ms packet interior [120..180 ms] = samples [1,920..2,880) must contain the queued tone.
         Assert.True(SyntheticAudioPackets.Rms(samples.ToArray().AsSpan(1_920, 960)) > 0.30f);
         runCts.Cancel();
+    }
+
+    [Theory]
+    [InlineData(6, 0x3fu)]
+    [InlineData(8, 0x63fu)]
+    public async Task Stereo_in_surround_loopback_keeps_speech_rms_within_1_db_of_stereo(int channels, uint mask)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var stereoFormat = new CaptureWaveFormat(48_000, 2, CaptureSampleEncoding.IeeeFloat32, 0x3);
+        var surroundFormat = new CaptureWaveFormat(48_000, channels, CaptureSampleEncoding.IeeeFloat32, mask);
+
+        float stereoRms = await CaptureStereoToneRmsAsync(stereoFormat, token);
+        float surroundRms = await CaptureStereoToneRmsAsync(surroundFormat, token);
+
+        double relativeDb = 20.0 * Math.Log10(surroundRms / stereoRms);
+        Assert.InRange(relativeDb, -1.0, 1.0);
+    }
+
+    [Fact]
+    public async Task Sustained_spaced_discontinuities_increment_counter_and_switch_loopback_to_polling_fallback()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var clock = new ManualAudioClock();
+        var backend = new FakeCaptureBackend();
+        var format = new CaptureWaveFormat(48_000, 2, CaptureSampleEncoding.IeeeFloat32);
+        backend.AddEndpoint("speakers-1", "Speakers", AudioDeviceFlow.Render, format, isDefault: true);
+
+        List<CaptureDiagnosticsEvent> diagnostics = [];
+        await using var source = new LoopbackAudioSource(backend, timeProvider: clock);
+        source.DiagnosticsUpdated += diagnostics.Add;
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await using var enumerator = source.ReadFramesAsync(runCts.Token).GetAsyncEnumerator(runCts.Token);
+
+        var moveTask = enumerator.MoveNextAsync().AsTask();
+        var client1 = backend.LatestClient!;
+        await client1.Started.WaitAsync(TestTimeout, token);
+        Assert.False(client1.UsePollingSync);
+
+        byte[] packet = SyntheticAudioPackets.Sine(format, durationMs: 40, frequencyHz: 1_000, amplitude: 0.5f);
+
+        // 4 consecutive DataDiscontinuity packets spaced 300 ms apart (>= 250 ms) with zero healthy packets.
+        for (int i = 0; i < 4; i++)
+        {
+            clock.AdvanceMs(300);
+            client1.Push(packet, AudioPacketFlags.DataDiscontinuity);
+        }
+
+        // Drain frames until the polling fallback client opens (never overlap MoveNextAsync calls).
+        Assert.True(await moveTask.WaitAsync(TestTimeout, token));
+        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        waitCts.CancelAfter(TestTimeout);
+        Task<bool>? pendingMove = null;
+        while (backend.CreatedClients.Count < 2)
+        {
+            pendingMove ??= enumerator.MoveNextAsync().AsTask();
+            Task completed = await Task.WhenAny(pendingMove, Task.Delay(10, waitCts.Token));
+            if (completed == pendingMove)
+            {
+                Assert.True(await pendingMove);
+                pendingMove = null;
+            }
+        }
+
+        var client2 = backend.CreatedClients[1];
+        await client2.Started.WaitAsync(TestTimeout, token);
+
+        Assert.True(client1.IsDisposed);
+        Assert.True(client2.UsePollingSync);
+        Assert.Equal(1, backend.PollingOpenCalls);
+        Assert.True(source.UsingPollingFallback);
+        Assert.Equal(4, source.DiscontinuityPackets);
+        Assert.Contains(diagnostics, d => d.Kind == CaptureDiagnosticsKind.PollingFallbackActivated && d.UsingPollingFallback);
+
+        // Subsequent healthy audio continues cleanly on the polling client.
+        clock.AdvanceMs(40);
+        client2.Push(packet, AudioPacketFlags.None);
+        Task<bool> healthyMove = pendingMove ?? enumerator.MoveNextAsync().AsTask();
+        Assert.True(await healthyMove.WaitAsync(TestTimeout, token));
+        Assert.Equal(WindowsAudioSourceState.Running, source.State);
+        runCts.Cancel();
+    }
+
+    [Fact]
+    public async Task Interleaved_healthy_packet_resets_discontinuity_polling_fallback_detector()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var clock = new ManualAudioClock();
+        var backend = new FakeCaptureBackend();
+        var format = new CaptureWaveFormat(48_000, 2, CaptureSampleEncoding.IeeeFloat32);
+        backend.AddEndpoint("speakers-1", "Speakers", AudioDeviceFlow.Render, format, isDefault: true);
+
+        await using var source = new LoopbackAudioSource(backend, timeProvider: clock);
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await using var enumerator = source.ReadFramesAsync(runCts.Token).GetAsyncEnumerator(runCts.Token);
+
+        var moveTask = enumerator.MoveNextAsync().AsTask();
+        var client = backend.LatestClient!;
+        await client.Started.WaitAsync(TestTimeout, token);
+
+        byte[] packet = SyntheticAudioPackets.Sine(format, durationMs: 40, frequencyHz: 1_000, amplitude: 0.5f);
+
+        // 3 spaced discontinuities, then a healthy packet, then 3 more spaced discontinuities -> must NOT fall back.
+        for (int i = 0; i < 3; i++)
+        {
+            clock.AdvanceMs(300);
+            client.Push(packet, AudioPacketFlags.DataDiscontinuity);
+        }
+
+        clock.AdvanceMs(40);
+        client.Push(packet, AudioPacketFlags.None);
+
+        for (int i = 0; i < 3; i++)
+        {
+            clock.AdvanceMs(300);
+            client.Push(packet, AudioPacketFlags.DataDiscontinuity);
+        }
+
+        Assert.True(await moveTask.WaitAsync(TestTimeout, token));
+        Assert.Equal(6, source.DiscontinuityPackets);
+        Assert.Equal(0, backend.PollingOpenCalls);
+        Assert.False(source.UsingPollingFallback);
+        Assert.Single(backend.CreatedClients);
+        runCts.Cancel();
+    }
+
+    [Fact]
+    public async Task Delivery_jitter_150_to_200ms_with_continuous_qpc_produces_zero_silence_and_zero_holes()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var clock = new ManualAudioClock();
+        var backend = new FakeCaptureBackend();
+        var format = new CaptureWaveFormat(48_000, 2, CaptureSampleEncoding.IeeeFloat32);
+        backend.AddEndpoint("speakers-1", "Speakers", AudioDeviceFlow.Render, format, isDefault: true);
+
+        // Default SilenceThreshold is 250 ms.
+        await using var source = new LoopbackAudioSource(backend, timeProvider: clock);
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await using var enumerator = source.ReadFramesAsync(runCts.Token).GetAsyncEnumerator(runCts.Token);
+
+        var firstMove = enumerator.MoveNextAsync().AsTask();
+        var client = backend.LatestClient!;
+        await client.Started.WaitAsync(TestTimeout, token);
+
+        long qpcBase = TimeSpan.FromSeconds(50).Ticks;
+        const int packetFrames = 480; // 10 ms at 48 kHz
+        long packetTicks = TimeSpan.FromMilliseconds(10).Ticks;
+        long totalSentFrames = 0;
+        List<float> allSamples = [];
+
+        async Task DrainToSampleCountAsync(int targetSamples)
+        {
+            while (allSamples.Count < targetSamples)
+            {
+                bool moved = allSamples.Count == 0
+                    ? await firstMove.WaitAsync(TestTimeout, token)
+                    : await enumerator.MoveNextAsync().AsTask().WaitAsync(TestTimeout, token);
+                Assert.True(moved);
+                allSamples.AddRange(enumerator.Current.Samples.ToArray());
+            }
+        }
+
+        void PushPacket(int packetIndex, int advanceMs)
+        {
+            byte[] data = SyntheticAudioPackets.SineFrames(
+                format,
+                packetFrames,
+                frequencyHz: 1_000,
+                amplitude: 0.5f,
+                startFrame: totalSentFrames);
+            totalSentFrames += packetFrames;
+
+            if (advanceMs > 0)
+            {
+                clock.AdvanceMs(advanceMs);
+            }
+
+            long qpcStart = qpcBase + packetIndex * packetTicks;
+            client.Push(data, AudioPacketFlags.None, qpcStart);
+        }
+
+        // Send 20 normal 10 ms packets (0..200 ms = 3,200 samples; minus 48 FIR delay -> 9 full frames = 2,880 samples).
+        for (int p = 0; p < 20; p++)
+        {
+            PushPacket(p, advanceMs: 10);
+        }
+
+        await DrainToSampleCountAsync(2_880);
+
+        // Stall delivery for 180 ms (within 250 ms default), then deliver the 18 buffered packets in a burst.
+        clock.AdvanceMs(180);
+        for (int p = 20; p < 38; p++)
+        {
+            PushPacket(p, advanceMs: 0);
+        }
+
+        // 380 ms = 6,080 samples; minus 48 FIR delay -> 18 full frames = 5,760 samples.
+        await DrainToSampleCountAsync(5_760);
+
+        // Stall delivery for 200 ms (within 250 ms default), then deliver the 20 buffered packets in a burst.
+        clock.AdvanceMs(200);
+        for (int p = 38; p < 58; p++)
+        {
+            PushPacket(p, advanceMs: 0);
+        }
+
+        // 580 ms = 9,280 samples; minus 48 FIR delay -> 28 full frames = 8,960 samples.
+        await DrainToSampleCountAsync(8_960);
+
+        // Send 10 more normal packets (580..680 ms).
+        for (int p = 58; p < 68; p++)
+        {
+            PushPacket(p, advanceMs: 10);
+        }
+
+        // 680 ms = 10,880 samples; minus 48-sample FIR delay = 10,832 -> 33 full 20 ms frames = 10,560 samples.
+        await DrainToSampleCountAsync(10_560);
+
+        Assert.Equal(0, source.DroppedPackets);
+        Assert.Equal(0, source.SynthesizedSilenceFrames);
+
+        // Verify zero digital-zero holes anywhere in the steady-state interior (every 10 ms window has active tone).
+        float[] timeline = allSamples.ToArray();
+        for (int offset = 320; offset + 160 <= timeline.Length - 320; offset += 160)
+        {
+            float windowRms = SyntheticAudioPackets.Rms(timeline.AsSpan(offset, 160));
+            Assert.True(windowRms > 0.25f, $"Unexpected dip/hole at sample {offset}: RMS={windowRms:F4}.");
+        }
+
+        runCts.Cancel();
+    }
+
+    [Fact]
+    public async Task Late_packet_after_jitter_drain_trims_fir_zeros_without_hole_or_silence()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var clock = new ManualAudioClock();
+        var backend = new FakeCaptureBackend();
+        var format = new CaptureWaveFormat(48_000, 2, CaptureSampleEncoding.IeeeFloat32);
+        backend.AddEndpoint("speakers-1", "Speakers", AudioDeviceFlow.Render, format, isDefault: true);
+
+        var options = new WindowsAudioSourceOptions
+        {
+            SilenceThreshold = TimeSpan.FromMilliseconds(120),
+        };
+        await using var source = new LoopbackAudioSource(backend, timeProvider: clock, options: options);
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await using var enumerator = source.ReadFramesAsync(runCts.Token).GetAsyncEnumerator(runCts.Token);
+
+        var firstMove = enumerator.MoveNextAsync().AsTask();
+        var client = backend.LatestClient!;
+        await client.Started.WaitAsync(TestTimeout, token);
+
+        long qpcBase = TimeSpan.FromSeconds(10).Ticks;
+        const int frames100ms = 4_800;
+
+        // [0..100 ms] normal packet.
+        clock.AdvanceMs(100);
+        client.Push(
+            SyntheticAudioPackets.SineFrames(format, frames100ms, 1_000, 0.5f, startFrame: 0),
+            AudioPacketFlags.None,
+            qpcBase);
+
+        List<float> samples = [];
+        Assert.True(await firstMove.WaitAsync(TestTimeout, token));
+        samples.AddRange(enumerator.Current.Samples.ToArray());
+        for (int i = 1; i < 4; i++)
+        {
+            Assert.True(await enumerator.MoveNextAsync().AsTask().WaitAsync(TestTimeout, token));
+            samples.AddRange(enumerator.Current.Samples.ToArray());
+        }
+
+        // Advance 120 ms: triggers DrainTailToMemory (completing frame 5) without emitting any silence frame yet.
+        var tailMove = enumerator.MoveNextAsync().AsTask();
+        clock.AdvanceMs(120);
+        Assert.True(await tailMove.WaitAsync(TestTimeout, token));
+        samples.AddRange(enumerator.Current.Samples.ToArray());
+        Assert.Equal(0, source.SynthesizedSilenceFrames);
+
+        // Delayed packet [100..200 ms] arrives with continuous QPC (no actual gap -> silenceNeeded = -48 < 0).
+        client.Push(
+            SyntheticAudioPackets.SineFrames(format, frames100ms, 1_000, 0.5f, startFrame: frames100ms),
+            AudioPacketFlags.None,
+            qpcBase + TimeSpan.FromMilliseconds(100).Ticks);
+
+        // Consume 4 more frames covering [100..180 ms].
+        for (int i = 0; i < 4; i++)
+        {
+            Assert.True(await enumerator.MoveNextAsync().AsTask().WaitAsync(TestTimeout, token));
+            samples.AddRange(enumerator.Current.Samples.ToArray());
+        }
+
+        Assert.Equal(0, source.SynthesizedSilenceFrames);
+        // Check around the 100 ms boundary (samples 1,552..1,664): no 48-sample digital-zero hole spliced in.
+        int maxZeroRun = 0;
+        int currentZeroRun = 0;
+        for (int i = 1_500; i < 1_720; i++)
+        {
+            if (MathF.Abs(samples[i]) < 1e-5f)
+            {
+                currentZeroRun++;
+                if (currentZeroRun > maxZeroRun)
+                {
+                    maxZeroRun = currentZeroRun;
+                }
+            }
+            else
+            {
+                currentZeroRun = 0;
+            }
+        }
+
+        Assert.True(maxZeroRun < 16, $"Expected no digital-zero hole at jitter boundary, found {maxZeroRun} consecutive zeros.");
+        runCts.Cancel();
+    }
+
+    [Fact]
+    public async Task Queue_overflow_under_silence_threshold_marks_discontinuity_and_accounts_for_dropped_gap()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var clock = new ManualAudioClock();
+        var backend = new FakeCaptureBackend();
+        var format = new CaptureWaveFormat(48_000, 2, CaptureSampleEncoding.IeeeFloat32);
+        backend.AddEndpoint("speakers-1", "Speakers", AudioDeviceFlow.Render, format, isDefault: true);
+
+        var options = new WindowsAudioSourceOptions
+        {
+            PacketQueueCapacity = 4,
+            SilenceThreshold = TimeSpan.FromMilliseconds(250),
+        };
+        await using var source = new LoopbackAudioSource(backend, timeProvider: clock, options: options);
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await using var enumerator = source.ReadFramesAsync(runCts.Token).GetAsyncEnumerator(runCts.Token);
+
+        var firstMove = enumerator.MoveNextAsync().AsTask();
+        var client = backend.LatestClient!;
+        await client.Started.WaitAsync(TestTimeout, token);
+
+        byte[] chunk20ms = SyntheticAudioPackets.Sine(format, durationMs: 20, frequencyHz: 1_000, amplitude: 0.5f);
+
+        // Prime two 20 ms packets so the enumerator yields frame 0 and pauses at yield return.
+        clock.AdvanceMs(20);
+        client.Push(chunk20ms);
+        clock.AdvanceMs(20);
+        client.Push(chunk20ms);
+        Assert.True(await firstMove.WaitAsync(TestTimeout, token));
+
+        // While consumer is paused, push 7 packets of 20 ms into capacity 4 -> drops 3 oldest chunks (60 ms < 250 ms SilenceThreshold).
+        for (int i = 0; i < 7; i++)
+        {
+            clock.AdvanceMs(20);
+            client.Push(chunk20ms);
+        }
+
+        Assert.Equal(3, source.DroppedPackets);
+
+        // Drain all surviving frames (should include clean FIR tail drain + synthesized silence for the 60 ms drop).
+        List<float[]> frames = [enumerator.Current.Samples.ToArray()];
+        for (int i = 0; i < 6; i++)
+        {
+            Assert.True(await enumerator.MoveNextAsync().AsTask().WaitAsync(TestTimeout, token));
+            frames.Add(enumerator.Current.Samples.ToArray());
+        }
+
+        Assert.True(
+            source.SynthesizedSilenceFrames >= 1,
+            $"Expected dropped 60 ms overflow to trigger discontinuity gap synthesis (< 250 ms threshold), got {source.SynthesizedSilenceFrames}.");
+        runCts.Cancel();
+    }
+
+    [Fact]
+    public async Task Diagnostics_reports_raw_format_on_open_and_updates_after_default_device_switch()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var clock = new ManualAudioClock();
+        var backend = new FakeCaptureBackend();
+        var formatA = new CaptureWaveFormat(48_000, 2, CaptureSampleEncoding.IeeeFloat32, 0x3);
+        var formatB = new CaptureWaveFormat(44_100, 1, CaptureSampleEncoding.Pcm16, 0x4);
+        backend.AddEndpoint("speakers-a", "Secret Private Speakers Name", AudioDeviceFlow.Render, formatA, isDefault: true);
+        backend.AddEndpoint("headset-b", "Secret Private Headset Name", AudioDeviceFlow.Render, formatB, isDefault: false);
+
+        List<CaptureDiagnosticsEvent> events = [];
+        await using var source = new LoopbackAudioSource(backend, timeProvider: clock);
+        source.DiagnosticsUpdated += events.Add;
+
+        using (var runCts = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            await using var enumerator = source.ReadFramesAsync(runCts.Token).GetAsyncEnumerator(runCts.Token);
+            var firstMove = enumerator.MoveNextAsync().AsTask();
+            var clientA = backend.LatestClient!;
+            await clientA.Started.WaitAsync(TestTimeout, token);
+
+            Assert.Equal(formatA, source.RawFormat);
+            Assert.Contains(events, e => e.Kind == CaptureDiagnosticsKind.SessionOpened && e.RawFormat == formatA);
+            string openedSummary = events.First(e => e.Kind == CaptureDiagnosticsKind.SessionOpened).FormatRawSummary();
+            Assert.Equal("48000 Hz, 2 ch, mask 0x3, IeeeFloat32", openedSummary);
+
+            clock.AdvanceMs(100);
+            clientA.Push(SyntheticAudioPackets.Sine(formatA, durationMs: 100, amplitude: 0.3f));
+            Assert.True(await firstMove.WaitAsync(TestTimeout, token));
+            for (int i = 1; i < 4; i++)
+            {
+                Assert.True(await enumerator.MoveNextAsync().AsTask().WaitAsync(TestTimeout, token));
+            }
+
+            // Switch default render device from A to B.
+            var switchMove = enumerator.MoveNextAsync().AsTask();
+            backend.SetDefault(AudioDeviceFlow.Render, "headset-b");
+            backend.LatestNotificationSource!.RaiseDefaultDeviceChanged(AudioDeviceFlow.Render, "headset-b");
+            Assert.True(await switchMove.WaitAsync(TestTimeout, token));
+
+            var nextMove = enumerator.MoveNextAsync().AsTask();
+            var clientB = await WaitForSecondClientAsync(backend, token);
+            await clientB.Started.WaitAsync(TestTimeout, token);
+
+            Assert.Equal(formatB, source.RawFormat);
+            CaptureDiagnosticsEvent switched = Assert.Single(events, e => e.Kind == CaptureDiagnosticsKind.DeviceSwitched);
+            Assert.Equal(formatB, switched.RawFormat);
+            Assert.Equal("44100 Hz, 1 ch, mask 0x4, Pcm16", switched.FormatRawSummary());
+            Assert.Equal(1, switched.DeviceSwitchCount);
+
+            runCts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => nextMove.WaitAsync(TestTimeout, token));
+        }
+
+        Assert.Null(source.RawFormat);
+        Assert.Contains(events, e => e.Kind == CaptureDiagnosticsKind.SessionStopped && e.RawFormat == formatB);
+        Assert.All(events, e =>
+        {
+            string summary = e.FormatRawSummary();
+            Assert.DoesNotContain("Secret", summary, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("speakers-a", summary, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("headset-b", summary, StringComparison.OrdinalIgnoreCase);
+        });
+    }
+
+    private static async Task<float> CaptureStereoToneRmsAsync(CaptureWaveFormat format, CancellationToken token)
+    {
+        var clock = new ManualAudioClock();
+        var backend = new FakeCaptureBackend();
+        backend.AddEndpoint("ep-1", "Endpoint", AudioDeviceFlow.Render, format, isDefault: true);
+
+        await using var source = new LoopbackAudioSource(backend, timeProvider: clock);
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await using var enumerator = source.ReadFramesAsync(runCts.Token).GetAsyncEnumerator(runCts.Token);
+
+        var firstMove = enumerator.MoveNextAsync().AsTask();
+        var client = backend.LatestClient!;
+        await client.Started.WaitAsync(TestTimeout, token);
+
+        const int totalInputFrames = 9_600; // 200 ms at 48 kHz
+        float[] interleaved = new float[totalInputFrames * format.Channels];
+        double omega = 2.0 * Math.PI * 1_000.0 / format.SampleRate;
+        for (int frame = 0; frame < totalInputFrames; frame++)
+        {
+            float sample = (float)(Math.Sin(omega * frame) * 0.4);
+            interleaved[frame * format.Channels] = sample;
+            interleaved[frame * format.Channels + 1] = sample;
+        }
+
+        byte[] packet = SyntheticAudioPackets.Encode(format, interleaved);
+        clock.AdvanceMs(200);
+        client.Push(packet);
+
+        List<float> collected = [];
+        Assert.True(await firstMove.WaitAsync(TestTimeout, token));
+        collected.AddRange(enumerator.Current.Samples.ToArray());
+        for (int i = 1; i < 9; i++)
+        {
+            Assert.True(await enumerator.MoveNextAsync().AsTask().WaitAsync(TestTimeout, token));
+            collected.AddRange(enumerator.Current.Samples.ToArray());
+        }
+
+        runCts.Cancel();
+        return SyntheticAudioPackets.Rms(collected.ToArray().AsSpan(320, collected.Count - 640));
     }
 
     private static async Task<FakeCaptureClient> WaitForSecondClientAsync(

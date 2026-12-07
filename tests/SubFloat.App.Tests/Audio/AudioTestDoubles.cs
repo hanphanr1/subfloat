@@ -161,7 +161,7 @@ internal sealed class ManualAudioClock : TimeProvider
 }
 
 /// <summary>Fake capture client allowing synchronous packet pushes, error injection, and disposal checks.</summary>
-internal sealed class FakeCaptureClient(string deviceId, CaptureWaveFormat format) : IAudioCaptureClient
+internal sealed class FakeCaptureClient(string deviceId, CaptureWaveFormat format, bool usePollingSync = false) : IAudioCaptureClient
 {
     private readonly TaskCompletionSource startedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int startCalls;
@@ -171,6 +171,8 @@ internal sealed class FakeCaptureClient(string deviceId, CaptureWaveFormat forma
     public string DeviceId { get; } = deviceId;
 
     public CaptureWaveFormat Format { get; } = format;
+
+    public bool UsePollingSync { get; } = usePollingSync;
 
     public event AudioPacketHandler? DataAvailable;
 
@@ -259,7 +261,7 @@ internal sealed class FakeDeviceNotificationSource : IAudioDeviceNotificationSou
 }
 
 /// <summary>Controllable in-memory capture backend modeling endpoints, defaults, errors, and COM disposal.</summary>
-internal sealed class FakeCaptureBackend : IAudioCaptureBackend
+internal sealed class FakeCaptureBackend : IAudioCaptureBackend, IPollingFallbackCaptureBackend
 {
     private readonly Lock gate = new();
     private readonly Dictionary<string, FakeEndpoint> endpoints = new(StringComparer.OrdinalIgnoreCase);
@@ -270,6 +272,9 @@ internal sealed class FakeCaptureBackend : IAudioCaptureBackend
     private readonly List<SynchronizationContext?> observedNotificationContexts = [];
     private string? defaultRenderId;
     private string? defaultCaptureId;
+    private int pollingOpenCalls;
+
+    public int PollingOpenCalls => Volatile.Read(ref pollingOpenCalls);
 
     public Exception? OpenException { get; set; }
 
@@ -457,10 +462,16 @@ internal sealed class FakeCaptureBackend : IAudioCaptureBackend
     }
 
     public IAudioCaptureClient OpenLoopback(string? deviceId = null) =>
-        Open(AudioDeviceFlow.Render, deviceId);
+        Open(AudioDeviceFlow.Render, deviceId, usePollingSync: false);
+
+    public IAudioCaptureClient OpenLoopbackPolling(string? deviceId = null)
+    {
+        Interlocked.Increment(ref pollingOpenCalls);
+        return Open(AudioDeviceFlow.Render, deviceId, usePollingSync: true);
+    }
 
     public IAudioCaptureClient OpenMicrophone(string? deviceId = null) =>
-        Open(AudioDeviceFlow.Capture, deviceId);
+        Open(AudioDeviceFlow.Capture, deviceId, usePollingSync: false);
 
     public IAudioDeviceNotificationSource CreateNotificationSource()
     {
@@ -474,7 +485,7 @@ internal sealed class FakeCaptureBackend : IAudioCaptureBackend
         return notifications;
     }
 
-    private FakeCaptureClient Open(AudioDeviceFlow flow, string? deviceId)
+    private FakeCaptureClient Open(AudioDeviceFlow flow, string? deviceId, bool usePollingSync)
     {
         lock (gate)
         {
@@ -504,7 +515,7 @@ internal sealed class FakeCaptureBackend : IAudioCaptureBackend
                 throw new AudioNoDeviceException($"No active {flow} endpoint '{deviceId ?? "<default>"}'.");
             }
 
-            var client = new FakeCaptureClient(endpoint.Id, endpoint.Format)
+            var client = new FakeCaptureClient(endpoint.Id, endpoint.Format, usePollingSync)
             {
                 StartException = endpoint.StartException,
             };

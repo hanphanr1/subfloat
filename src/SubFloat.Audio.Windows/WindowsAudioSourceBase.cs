@@ -27,6 +27,10 @@ namespace SubFloat.Audio.Windows;
 /// </remarks>
 public abstract class WindowsAudioSourceBase : IAudioSource
 {
+    private const int PollingFallbackDiscontinuityThreshold = 4;
+    private const long PollingFallbackMinIntervalTicks = TimeSpan.TicksPerMillisecond * 250;
+    private const int MinDiscontinuityGapSamples = AudioFormat.CaptionSampleRate / 200; // 5 ms
+
     private static readonly float[] SilenceFrame = new float[AudioFormat.CaptionFrameSize];
 
     private readonly Lock stateGate = new();
@@ -37,12 +41,15 @@ public abstract class WindowsAudioSourceBase : IAudioSource
 
     private WindowsAudioSourceState state = WindowsAudioSourceState.Idle;
     private string? activeDeviceId;
+    private CaptureWaveFormat? rawFormat;
     private int reading;
     private int disposed;
     private Task? disposalTask;
     private long droppedPackets;
     private long synthesizedSilenceFrames;
+    private long discontinuityPackets;
     private int deviceSwitchCount;
+    private int usingPollingFallback;
 
     // Active run resources tracked for immediate cleanup on cancellation or concurrent DisposeAsync.
     private CaptureSession? activeSession;
@@ -55,6 +62,7 @@ public abstract class WindowsAudioSourceBase : IAudioSource
     private string? pendingDefaultDeviceId;
     private bool deviceRemoved;
     private bool captureStopped;
+    private bool pollingFallbackRequested;
     private Exception? stopException;
     private int tickPending;
 
@@ -91,6 +99,9 @@ public abstract class WindowsAudioSourceBase : IAudioSource
 
     public string? ActiveDeviceId => Volatile.Read(ref activeDeviceId);
 
+    /// <summary>Raw WASAPI capture format of the active session, or <see langword="null"/> when idle/stopped.</summary>
+    public CaptureWaveFormat? RawFormat => Volatile.Read(ref rawFormat);
+
     public WindowsAudioSourceState State
     {
         get
@@ -106,10 +117,20 @@ public abstract class WindowsAudioSourceBase : IAudioSource
 
     public long SynthesizedSilenceFrames => Interlocked.Read(ref synthesizedSilenceFrames);
 
+    public long DiscontinuityPackets => Interlocked.Read(ref discontinuityPackets);
+
     public int DeviceSwitchCount => Volatile.Read(ref deviceSwitchCount);
+
+    public bool UsingPollingFallback => Volatile.Read(ref usingPollingFallback) != 0;
 
     /// <summary>Raised outside internal locks whenever <see cref="State"/> transitions.</summary>
     public event Action<WindowsAudioSourceState>? StateChanged;
+
+    /// <summary>
+    /// Raised outside internal locks on session open, device switch, polling fallback, and session stop
+    /// with privacy-safe format and health counters.
+    /// </summary>
+    public event Action<CaptureDiagnosticsEvent>? DiagnosticsUpdated;
 
     public async IAsyncEnumerable<AudioFrame> ReadFramesAsync(
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -120,6 +141,7 @@ public abstract class WindowsAudioSourceBase : IAudioSource
         }
 
         CancellationTokenSource? linkedCts = null;
+        CaptureWaveFormat? lastSessionFormat = null;
         try
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
@@ -146,6 +168,7 @@ public abstract class WindowsAudioSourceBase : IAudioSource
             Volatile.Write(ref activeWakeSignal, wakeSignal);
 
             ResetControlFlags();
+            Volatile.Write(ref usingPollingFallback, 0);
 
             IAudioDeviceNotificationSource notifications;
             try
@@ -163,10 +186,14 @@ public abstract class WindowsAudioSourceBase : IAudioSource
             notifications.DeviceAvailabilityChanged += OnDeviceAvailabilityChanged;
 
             long clockOrigin = TimeProvider.GetTimestamp();
-            CaptureSession session = OpenAndStartSession(RequestedDeviceId, wakeSignal, clockOrigin, isSwitch: false, linkedToken);
+            CaptureSession session = OpenAndStartSession(
+                RequestedDeviceId, wakeSignal, clockOrigin, isSwitch: false, usePollingSync: false, linkedToken);
             Volatile.Write(ref activeSession, session);
             Volatile.Write(ref activeDeviceId, session.DeviceId);
+            lastSessionFormat = session.Format;
+            Volatile.Write(ref rawFormat, session.Format);
             SetState(WindowsAudioSourceState.Running);
+            RaiseDiagnostics(CaptureDiagnosticsKind.SessionOpened, session.Format);
 
             if (Options.SynthesizeSilence)
             {
@@ -183,6 +210,7 @@ public abstract class WindowsAudioSourceBase : IAudioSource
             long emittedSamples = 0;
             long clockBiasSamples = 0;
             int queuedZeroSamples = 0;
+            int zerosToSkip = 0;
             bool hasUndrainedAudio = false;
             bool inSilenceGap = false;
             int consecutiveSwitchesWithoutAudio = 0;
@@ -209,12 +237,13 @@ public abstract class WindowsAudioSourceBase : IAudioSource
                         long gapEndSample = expectedAtPacket - packetDurationSamples;
 
                         long receivedBeforeGap = emittedSamples + pendingCount
-                            + (hasUndrainedAudio ? session.Converter.PendingOutputCount : 0);
+                            + (hasUndrainedAudio ? session.Converter.PendingOutputCount : 0)
+                            - zerosToSkip;
                         long gapSamples = gapEndSample - receivedBeforeGap;
                         bool shouldSynthesizeGap = Options.SynthesizeSilence
                             && (inSilenceGap
                                 || gapSamples >= silenceThresholdSamples
-                                || (packet.IsDiscontinuity && gapSamples >= AudioFormat.CaptionFrameSize));
+                                || (packet.IsDiscontinuity && gapSamples >= MinDiscontinuityGapSamples));
 
                         if (shouldSynthesizeGap)
                         {
@@ -222,6 +251,13 @@ public abstract class WindowsAudioSourceBase : IAudioSource
                             {
                                 ReadOnlyMemory<float> tail = session.Converter.DrainTailToMemory(out queuedZeroSamples);
                                 hasUndrainedAudio = false;
+
+                                if (zerosToSkip > 0 && tail.Length > 0)
+                                {
+                                    int skip = Math.Min(zerosToSkip, tail.Length);
+                                    tail = tail.Slice(skip);
+                                    zerosToSkip -= skip;
+                                }
 
                                 int tailOffset = 0;
                                 while (tailOffset < tail.Length)
@@ -280,11 +316,58 @@ public abstract class WindowsAudioSourceBase : IAudioSource
                                     pendingCount += tailZeros;
                                 }
                             }
+                            else if (silenceNeeded < 0 && queuedZeroSamples > 0)
+                            {
+                                // A delayed packet arrived after a brief jitter tick drained the FIR tail without an
+                                // actual QPC gap: trim the injected drain zeros from the next resampler output so
+                                // neither a digital-zero hole nor a spurious clockBiasSamples jump is spliced in.
+                                zerosToSkip += (int)Math.Min(queuedZeroSamples, -silenceNeeded);
+                            }
+                        }
+                        else if (packet.IsDiscontinuity && hasUndrainedAudio)
+                        {
+                            // Discontinuity without a gap above synthesis threshold: still drain the FIR tail
+                            // cleanly so pre-drop and post-drop audio are not convolved together, then trim the
+                            // drain zeros so the timeline stays continuous.
+                            ReadOnlyMemory<float> tail = session.Converter.DrainTailToMemory(out queuedZeroSamples);
+                            hasUndrainedAudio = false;
+
+                            if (zerosToSkip > 0 && tail.Length > 0)
+                            {
+                                int skip = Math.Min(zerosToSkip, tail.Length);
+                                tail = tail.Slice(skip);
+                                zerosToSkip -= skip;
+                            }
+
+                            int tailOffset = 0;
+                            while (tailOffset < tail.Length)
+                            {
+                                int copy = Math.Min(tail.Length - tailOffset, AudioFormat.CaptionFrameSize - pendingCount);
+                                tail.Span.Slice(tailOffset, copy).CopyTo(pendingFrame.AsSpan(pendingCount));
+                                pendingCount += copy;
+                                tailOffset += copy;
+                                if (pendingCount == AudioFormat.CaptionFrameSize)
+                                {
+                                    var frame = new AudioFrame(AudioFormat.Caption, pendingFrame, emittedSamples);
+                                    emittedSamples += AudioFormat.CaptionFrameSize;
+                                    pendingCount = 0;
+                                    yield return frame;
+                                }
+                            }
+
+                            zerosToSkip += queuedZeroSamples;
                         }
 
                         inSilenceGap = false;
                         queuedZeroSamples = 0;
                         converted = session.Converter.ConvertToMemory(packet.Buffer.AsSpan(0, packet.ByteCount));
+                        if (zerosToSkip > 0 && converted.Length > 0)
+                        {
+                            int skip = Math.Min(zerosToSkip, converted.Length);
+                            converted = converted.Slice(skip);
+                            zerosToSkip -= skip;
+                        }
+
                         if (inputFrames > 0)
                         {
                             hasUndrainedAudio = true;
@@ -315,16 +398,18 @@ public abstract class WindowsAudioSourceBase : IAudioSource
                     // Re-anchor in both directions so device/QPC clock drift (±100..±1000 ppm) and
                     // callback jitter never accumulate into spurious silence dropouts.
                     long receivedAfterPacket = emittedSamples + pendingCount
-                        + (hasUndrainedAudio ? session.Converter.PendingOutputCount : 0);
+                        + (hasUndrainedAudio ? session.Converter.PendingOutputCount : 0)
+                        - zerosToSkip;
                     clockBiasSamples = receivedAfterPacket - elapsedAtPacketSamples;
                 }
 
-                // 2. Process coalesced device-change, removal and unexpected-stop events.
+                // 2. Process coalesced device-change, polling-fallback, removal and unexpected-stop events.
                 if (TryConsumeControlEvent(
                         out bool defaultChanged,
                         out string? nextDefaultId,
                         out bool removed,
                         out bool stopped,
+                        out bool pollingFallback,
                         out Exception? stoppedError))
                 {
                     if (Volatile.Read(ref disposed) != 0)
@@ -404,15 +489,98 @@ public abstract class WindowsAudioSourceBase : IAudioSource
                             }
 
                             session = await OpenSwitchSessionWithRetryAsync(
-                                nextDefaultId, wakeSignal, clockOrigin, linkedToken).ConfigureAwait(false);
+                                nextDefaultId, wakeSignal, clockOrigin, linkedToken, usePollingSync: false).ConfigureAwait(false);
+                            Volatile.Write(ref usingPollingFallback, 0);
                             Volatile.Write(ref activeSession, session);
                             Volatile.Write(ref activeDeviceId, session.DeviceId);
+                            lastSessionFormat = session.Format;
+                            Volatile.Write(ref rawFormat, session.Format);
                             Interlocked.Increment(ref deviceSwitchCount);
                             hasUndrainedAudio = false;
                             queuedZeroSamples = 0;
+                            zerosToSkip = 0;
                             SetState(WindowsAudioSourceState.Running);
+                            RaiseDiagnostics(CaptureDiagnosticsKind.DeviceSwitched, session.Format);
                             continue;
                         }
+                    }
+
+                    if (pollingFallback
+                        && !removed
+                        && !stopped
+                        && Flow == AudioDeviceFlow.Render
+                        && !session.IsPollingFallback
+                        && Backend is IPollingFallbackCaptureBackend)
+                    {
+                        string currentDeviceId = session.DeviceId;
+                        session.DeactivateAndStop();
+
+                        while (session.TryReadPacket(out CapturedPacket finalPacket))
+                        {
+                            ReadOnlyMemory<float> converted;
+                            try
+                            {
+                                converted = session.Converter.ConvertToMemory(
+                                    finalPacket.Buffer.AsSpan(0, finalPacket.ByteCount));
+                            }
+                            finally
+                            {
+                                session.ReturnBuffer(finalPacket.Buffer);
+                            }
+
+                            int offset = 0;
+                            while (offset < converted.Length)
+                            {
+                                int copy = Math.Min(
+                                    converted.Length - offset,
+                                    AudioFormat.CaptionFrameSize - pendingCount);
+                                converted.Span.Slice(offset, copy).CopyTo(pendingFrame.AsSpan(pendingCount));
+                                pendingCount += copy;
+                                offset += copy;
+                                if (pendingCount == AudioFormat.CaptionFrameSize)
+                                {
+                                    var frame = new AudioFrame(AudioFormat.Caption, pendingFrame, emittedSamples);
+                                    emittedSamples += AudioFormat.CaptionFrameSize;
+                                    pendingCount = 0;
+                                    yield return frame;
+                                }
+                            }
+                        }
+
+                        ReadOnlyMemory<float> flushed = session.Converter.FlushToMemory();
+                        await DisposeActiveSessionAsync(session).ConfigureAwait(false);
+
+                        int flushOffset = 0;
+                        while (flushOffset < flushed.Length)
+                        {
+                            int copy = Math.Min(
+                                flushed.Length - flushOffset,
+                                AudioFormat.CaptionFrameSize - pendingCount);
+                            flushed.Span.Slice(flushOffset, copy).CopyTo(pendingFrame.AsSpan(pendingCount));
+                            pendingCount += copy;
+                            flushOffset += copy;
+                            if (pendingCount == AudioFormat.CaptionFrameSize)
+                            {
+                                var frame = new AudioFrame(AudioFormat.Caption, pendingFrame, emittedSamples);
+                                emittedSamples += AudioFormat.CaptionFrameSize;
+                                pendingCount = 0;
+                                yield return frame;
+                            }
+                        }
+
+                        session = await OpenSwitchSessionWithRetryAsync(
+                            currentDeviceId, wakeSignal, clockOrigin, linkedToken, usePollingSync: true).ConfigureAwait(false);
+                        Volatile.Write(ref usingPollingFallback, 1);
+                        Volatile.Write(ref activeSession, session);
+                        Volatile.Write(ref activeDeviceId, session.DeviceId);
+                        lastSessionFormat = session.Format;
+                        Volatile.Write(ref rawFormat, session.Format);
+                        hasUndrainedAudio = false;
+                        queuedZeroSamples = 0;
+                        zerosToSkip = 0;
+                        SetState(WindowsAudioSourceState.Running);
+                        RaiseDiagnostics(CaptureDiagnosticsKind.PollingFallbackActivated, session.Format);
+                        continue;
                     }
 
                     if (removed || stopped)
@@ -486,13 +654,18 @@ public abstract class WindowsAudioSourceBase : IAudioSource
                                 }
 
                                 session = await OpenSwitchSessionWithRetryAsync(
-                                    fallback.Id, wakeSignal, clockOrigin, linkedToken).ConfigureAwait(false);
+                                    fallback.Id, wakeSignal, clockOrigin, linkedToken, usePollingSync: false).ConfigureAwait(false);
+                                Volatile.Write(ref usingPollingFallback, 0);
                                 Volatile.Write(ref activeSession, session);
                                 Volatile.Write(ref activeDeviceId, session.DeviceId);
+                                lastSessionFormat = session.Format;
+                                Volatile.Write(ref rawFormat, session.Format);
                                 Interlocked.Increment(ref deviceSwitchCount);
                                 hasUndrainedAudio = false;
                                 queuedZeroSamples = 0;
+                                zerosToSkip = 0;
                                 SetState(WindowsAudioSourceState.Running);
+                                RaiseDiagnostics(CaptureDiagnosticsKind.DeviceSwitched, session.Format);
                                 continue;
                             }
                         }
@@ -527,7 +700,8 @@ public abstract class WindowsAudioSourceBase : IAudioSource
                     long now = TimeProvider.GetTimestamp();
                     long expectedNow = ElapsedSamples(clockOrigin, now) + clockBiasSamples;
                     long received = emittedSamples + pendingCount
-                        + (hasUndrainedAudio ? session.Converter.PendingOutputCount : 0);
+                        + (hasUndrainedAudio ? session.Converter.PendingOutputCount : 0)
+                        - zerosToSkip;
 
                     if (!inSilenceGap)
                     {
@@ -541,6 +715,13 @@ public abstract class WindowsAudioSourceBase : IAudioSource
                         {
                             ReadOnlyMemory<float> tail = session.Converter.DrainTailToMemory(out queuedZeroSamples);
                             hasUndrainedAudio = false;
+
+                            if (zerosToSkip > 0 && tail.Length > 0)
+                            {
+                                int skip = Math.Min(zerosToSkip, tail.Length);
+                                tail = tail.Slice(skip);
+                                zerosToSkip -= skip;
+                            }
 
                             int tailOffset = 0;
                             while (tailOffset < tail.Length)
@@ -603,6 +784,7 @@ public abstract class WindowsAudioSourceBase : IAudioSource
 
             linkedCts?.Dispose();
             Volatile.Write(ref activeDeviceId, null);
+            Volatile.Write(ref rawFormat, null);
 
             if (Volatile.Read(ref disposed) != 0)
             {
@@ -611,6 +793,11 @@ public abstract class WindowsAudioSourceBase : IAudioSource
             else if (State is WindowsAudioSourceState.Running or WindowsAudioSourceState.SwitchingDevice)
             {
                 SetState(WindowsAudioSourceState.Idle);
+            }
+
+            if (lastSessionFormat is not null)
+            {
+                RaiseDiagnostics(CaptureDiagnosticsKind.SessionStopped, lastSessionFormat);
             }
 
             Volatile.Write(ref reading, 0);
@@ -649,11 +836,14 @@ public abstract class WindowsAudioSourceBase : IAudioSource
 
     internal void IncrementDroppedPackets() => Interlocked.Increment(ref droppedPackets);
 
+    internal void IncrementDiscontinuityPackets() => Interlocked.Increment(ref discontinuityPackets);
+
     private async ValueTask<CaptureSession> OpenSwitchSessionWithRetryAsync(
         string? preferredDeviceId,
         Channel<byte> wakeSignal,
         long clockOrigin,
-        CancellationToken linkedToken)
+        CancellationToken linkedToken,
+        bool usePollingSync)
     {
         int totalAttempts = 1 + Options.MaxConsecutiveSwitchRetries;
         string? targetId = preferredDeviceId;
@@ -668,7 +858,7 @@ public abstract class WindowsAudioSourceBase : IAudioSource
 
             try
             {
-                return OpenAndStartSession(targetId, wakeSignal, clockOrigin, isSwitch: true, linkedToken);
+                return OpenAndStartSession(targetId, wakeSignal, clockOrigin, isSwitch: true, usePollingSync, linkedToken);
             }
             catch (OperationCanceledException)
             {
@@ -735,6 +925,7 @@ public abstract class WindowsAudioSourceBase : IAudioSource
         Channel<byte> wakeSignal,
         long clockOrigin,
         bool isSwitch,
+        bool usePollingSync,
         CancellationToken linkedToken)
     {
         if (Volatile.Read(ref disposed) != 0 || linkedToken.IsCancellationRequested)
@@ -748,7 +939,9 @@ public abstract class WindowsAudioSourceBase : IAudioSource
         {
             client = RunWithoutSynchronizationContext(() =>
                 Flow == AudioDeviceFlow.Render
-                    ? Backend.OpenLoopback(deviceId)
+                    ? (usePollingSync && Backend is IPollingFallbackCaptureBackend pollingBackend
+                        ? pollingBackend.OpenLoopbackPolling(deviceId)
+                        : Backend.OpenLoopback(deviceId))
                     : Backend.OpenMicrophone(deviceId));
 
             if (Volatile.Read(ref disposed) != 0 || linkedToken.IsCancellationRequested)
@@ -764,7 +957,8 @@ public abstract class WindowsAudioSourceBase : IAudioSource
                 wakeSignal,
                 TimeProvider,
                 clockOrigin,
-                Options.PacketQueueCapacity);
+                Options.PacketQueueCapacity,
+                usePollingSync);
             client = null; // Ownership transferred to session.
 
             session.Start();
@@ -888,6 +1082,7 @@ public abstract class WindowsAudioSourceBase : IAudioSource
             pendingDefaultDeviceId = null;
             deviceRemoved = false;
             captureStopped = false;
+            pollingFallbackRequested = false;
             stopException = null;
         }
 
@@ -899,6 +1094,7 @@ public abstract class WindowsAudioSourceBase : IAudioSource
         out string? nextDefaultId,
         out bool removed,
         out bool stopped,
+        out bool pollingFallback,
         out Exception? stoppedError)
     {
         lock (controlGate)
@@ -907,16 +1103,18 @@ public abstract class WindowsAudioSourceBase : IAudioSource
             nextDefaultId = pendingDefaultDeviceId;
             removed = deviceRemoved;
             stopped = captureStopped;
+            pollingFallback = pollingFallbackRequested;
             stoppedError = stopException;
 
             hasDefaultChange = false;
             pendingDefaultDeviceId = null;
             deviceRemoved = false;
             captureStopped = false;
+            pollingFallbackRequested = false;
             stopException = null;
         }
 
-        return defaultChanged || removed || stopped;
+        return defaultChanged || removed || stopped || pollingFallback;
     }
 
     private void OnDefaultDeviceChanged(AudioDeviceFlow changedFlow, string? newDeviceId)
@@ -975,6 +1173,21 @@ public abstract class WindowsAudioSourceBase : IAudioSource
         SignalWake();
     }
 
+    private void OnPollingFallbackRequested(CaptureSession session)
+    {
+        if (!ReferenceEquals(Volatile.Read(ref activeSession), session))
+        {
+            return;
+        }
+
+        lock (controlGate)
+        {
+            pollingFallbackRequested = true;
+        }
+
+        SignalWake();
+    }
+
     private void SignalSilenceTick()
     {
         Volatile.Write(ref tickPending, 1);
@@ -1022,6 +1235,36 @@ public abstract class WindowsAudioSourceBase : IAudioSource
         }
     }
 
+    private void RaiseDiagnostics(CaptureDiagnosticsKind kind, CaptureWaveFormat? format)
+    {
+        Action<CaptureDiagnosticsEvent>? handlers = DiagnosticsUpdated;
+        if (handlers is null)
+        {
+            return;
+        }
+
+        var snapshot = new CaptureDiagnosticsEvent(
+            kind,
+            format,
+            DroppedPackets,
+            SynthesizedSilenceFrames,
+            DiscontinuityPackets,
+            DeviceSwitchCount,
+            UsingPollingFallback);
+
+        foreach (Delegate handler in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<CaptureDiagnosticsEvent>)handler)(snapshot);
+            }
+            catch
+            {
+                // Subscriber exceptions must never break capture or teardown.
+            }
+        }
+    }
+
     private static T RunWithoutSynchronizationContext<T>(Func<T> action)
     {
         SynchronizationContext? previous = SynchronizationContext.Current;
@@ -1065,12 +1308,20 @@ public abstract class WindowsAudioSourceBase : IAudioSource
         private readonly long clockOrigin;
         private readonly PacketPool pool;
         private readonly BoundedPacketQueue packetQueue;
+        private readonly Lock queueGate = new();
         private readonly int blockAlign;
         private readonly double ticksPerInputFrame100Ns;
         private readonly AudioPacketHandler onDataAvailable;
         private readonly Action<Exception?> onCaptureStopped;
         private int active = 1;
         private int disposed;
+        private bool droppedSinceLastRead;
+        private bool droppedRentBeforeNextWrite;
+
+        // Event-sync discontinuity timeout detector (single WASAPI callback thread).
+        private int consecutiveTimedDiscontinuities;
+        private long lastDiscontinuityArrivalTicks;
+        private bool pollingFallbackSignaled;
 
         // WASAPI QPC capture-timestamp anchoring (touched only on the single WASAPI capture callback thread).
         private bool hasQpcAnchor;
@@ -1083,13 +1334,15 @@ public abstract class WindowsAudioSourceBase : IAudioSource
             Channel<byte> wakeSignal,
             TimeProvider timeProvider,
             long clockOrigin,
-            int queueCapacity)
+            int queueCapacity,
+            bool isPollingFallback)
         {
             this.owner = owner;
             this.client = client;
             this.wakeSignal = wakeSignal;
             this.timeProvider = timeProvider;
             this.clockOrigin = clockOrigin;
+            IsPollingFallback = isPollingFallback;
             Format = client.Format;
             blockAlign = Format.BlockAlign;
             ticksPerInputFrame100Ns = (double)TimeSpan.TicksPerSecond / Format.SampleRate;
@@ -1105,6 +1358,8 @@ public abstract class WindowsAudioSourceBase : IAudioSource
 
         public string DeviceId => client.DeviceId;
 
+        public bool IsPollingFallback { get; }
+
         public CaptureWaveFormat Format { get; }
 
         public CaptureFormatConverter Converter { get; }
@@ -1116,7 +1371,27 @@ public abstract class WindowsAudioSourceBase : IAudioSource
             client.StartCapture();
         }
 
-        public bool TryReadPacket(out CapturedPacket packet) => packetQueue.TryRead(out packet);
+        public bool TryReadPacket(out CapturedPacket packet)
+        {
+            bool hasPacket;
+            bool hadDrop = false;
+            lock (queueGate)
+            {
+                hasPacket = packetQueue.TryRead(out packet);
+                if (hasPacket && droppedSinceLastRead)
+                {
+                    hadDrop = true;
+                    droppedSinceLastRead = false;
+                }
+            }
+
+            if (hasPacket && hadDrop && !packet.IsDiscontinuity)
+            {
+                packet = packet with { IsDiscontinuity = true };
+            }
+
+            return hasPacket;
+        }
 
         public void ReturnBuffer(byte[] buffer) => pool.Return(buffer);
 
@@ -1178,6 +1453,41 @@ public abstract class WindowsAudioSourceBase : IAudioSource
             bool hasTimestampError = (flags & AudioPacketFlags.TimestampError) != 0;
 
             long nowRelativeTicks = timeProvider.GetElapsedTime(clockOrigin, timeProvider.GetTimestamp()).Ticks;
+
+            if (isDiscontinuity)
+            {
+                owner.IncrementDiscontinuityPackets();
+                if (owner.Flow == AudioDeviceFlow.Render && !IsPollingFallback && !pollingFallbackSignaled)
+                {
+                    if (consecutiveTimedDiscontinuities == 0)
+                    {
+                        consecutiveTimedDiscontinuities = 1;
+                        lastDiscontinuityArrivalTicks = nowRelativeTicks;
+                    }
+                    else if (nowRelativeTicks - lastDiscontinuityArrivalTicks >= PollingFallbackMinIntervalTicks)
+                    {
+                        consecutiveTimedDiscontinuities++;
+                        lastDiscontinuityArrivalTicks = nowRelativeTicks;
+                    }
+                    else
+                    {
+                        consecutiveTimedDiscontinuities = 1;
+                        lastDiscontinuityArrivalTicks = nowRelativeTicks;
+                    }
+
+                    if (consecutiveTimedDiscontinuities >= PollingFallbackDiscontinuityThreshold)
+                    {
+                        pollingFallbackSignaled = true;
+                        owner.OnPollingFallbackRequested(this);
+                    }
+                }
+            }
+            else
+            {
+                consecutiveTimedDiscontinuities = 0;
+                lastDiscontinuityArrivalTicks = 0;
+            }
+
             int totalInputFrames = usableBytes / blockAlign;
             long packetDurationTicks = (long)Math.Round(totalInputFrames * ticksPerInputFrame100Ns);
             long packetStartTicks = ResolvePacketStartTicks(
@@ -1195,6 +1505,7 @@ public abstract class WindowsAudioSourceBase : IAudioSource
                 if (!pool.TryRent(out byte[]? buffer))
                 {
                     owner.IncrementDroppedPackets();
+                    droppedRentBeforeNextWrite = true;
                     offset += chunkLength;
                     continue;
                 }
@@ -1217,10 +1528,23 @@ public abstract class WindowsAudioSourceBase : IAudioSource
 
                 int chunkEndFrame = (offset + chunkLength) / blockAlign;
                 long chunkEndTicks = packetStartTicks + (long)Math.Round(chunkEndFrame * ticksPerInputFrame100Ns);
-                bool chunkDiscontinuity = offset == 0 && isDiscontinuity;
+                bool chunkDiscontinuity = (offset == 0 && isDiscontinuity) || droppedRentBeforeNextWrite;
+                droppedRentBeforeNextWrite = false;
 
                 var packet = new CapturedPacket(buffer, chunkLength, chunkEndTicks, chunkDiscontinuity);
-                if (!packetQueue.TryWrite(in packet, out bool droppedOldest, out CapturedPacket dropped))
+                bool written;
+                bool droppedOldest;
+                CapturedPacket dropped;
+                lock (queueGate)
+                {
+                    written = packetQueue.TryWrite(in packet, out droppedOldest, out dropped);
+                    if (droppedOldest)
+                    {
+                        droppedSinceLastRead = true;
+                    }
+                }
+
+                if (!written)
                 {
                     pool.Return(buffer);
                     return;

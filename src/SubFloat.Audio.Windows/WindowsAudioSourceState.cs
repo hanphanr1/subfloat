@@ -25,6 +25,41 @@ public enum WindowsAudioSourceState
     Disposed,
 }
 
+/// <summary>Event kind for <see cref="CaptureDiagnosticsEvent"/>.</summary>
+public enum CaptureDiagnosticsKind
+{
+    /// <summary>Initial WASAPI capture session opened.</summary>
+    SessionOpened,
+
+    /// <summary>Capture switched to a different default endpoint.</summary>
+    DeviceSwitched,
+
+    /// <summary>Event-sync loopback switched to polling sync after sustained discontinuities.</summary>
+    PollingFallbackActivated,
+
+    /// <summary>Capture session ended (stopped, cancelled, or failed).</summary>
+    SessionStopped,
+}
+
+/// <summary>
+/// Privacy-safe capture format and health snapshot emitted on session lifecycle transitions
+/// (never carries device names or endpoint IDs).
+/// </summary>
+public readonly record struct CaptureDiagnosticsEvent(
+    CaptureDiagnosticsKind Kind,
+    CaptureWaveFormat? RawFormat,
+    long DroppedPackets,
+    long SynthesizedSilenceFrames,
+    long DiscontinuityPackets,
+    int DeviceSwitchCount,
+    bool UsingPollingFallback)
+{
+    /// <summary>Formats the raw capture format as numbers/enum only (e.g. <c>48000 Hz, 2 ch, mask 0x3, IeeeFloat32</c>).</summary>
+    public string FormatRawSummary() => RawFormat is null
+        ? "unknown"
+        : $"{RawFormat.SampleRate} Hz, {RawFormat.Channels} ch, mask 0x{RawFormat.AudioFormat.ChannelMask:x}, {RawFormat.Encoding}";
+}
+
 /// <summary>
 /// Configuration and memory/timing bounds for <see cref="LoopbackAudioSource"/> and
 /// <see cref="MicrophoneAudioSource"/>.
@@ -46,10 +81,11 @@ public sealed record WindowsAudioSourceOptions
     public bool SynthesizeSilence { get; init; } = true;
 
     /// <summary>
-    /// Minimum quiet gap before clock-driven silence frames are emitted. Default 120 ms sits above NAudio's
-    /// 100 ms loopback buffer so continuous playback never triggers spurious silence.
+    /// Minimum quiet gap before clock-driven silence frames are emitted. Default 250 ms sits comfortably above
+    /// NAudio's 100 ms loopback buffer plus scheduler/Bluetooth delivery jitter so continuous playback never
+    /// triggers spurious silence, while still injecting silence well within speech endpointing latency.
     /// </summary>
-    public TimeSpan SilenceThreshold { get; init; } = TimeSpan.FromMilliseconds(120);
+    public TimeSpan SilenceThreshold { get; init; } = TimeSpan.FromMilliseconds(250);
 
     /// <summary>Period of the silence synthesis timer while capturing. Default 20 ms matches one caption frame.</summary>
     public TimeSpan SilenceTickInterval { get; init; } = TimeSpan.FromMilliseconds(20);
