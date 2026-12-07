@@ -227,9 +227,10 @@ public sealed class OpusMtIntegrationTests
             $"unrecoverable {stopwatch.Elapsed.TotalMilliseconds:F0} ms | src='T3' -> status={result.Status} out='{result.Text}'"));
 
         Assert.InRange(stopwatch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(2));
-        Assert.True(result.IsSuccess, result.ToString());
-        Assert.Equal("T3", result.Text);
-        Assert.Contains(logs, e => e.EventName == "degeneration.fallback");
+        Assert.False(result.IsSuccess, result.ToString());
+        Assert.Equal(TranslationStatus.ValidationFailed, result.Status);
+        Assert.Null(result.Text);
+        Assert.Contains(logs, e => e.EventName == "degeneration.rejected");
     }
 
     [Fact]

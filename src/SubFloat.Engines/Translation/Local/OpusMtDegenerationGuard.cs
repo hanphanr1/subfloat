@@ -14,6 +14,7 @@ internal enum OpusMtDegenerationReason
     HyphenDigitStutter,
     MissingSourceToken,
     RestartLoop,
+    UntranslatedSourcePassthrough,
 }
 
 /// <summary>
@@ -28,11 +29,29 @@ internal static class OpusMtDegenerationGuard
 
     public static bool IsDegenerated(ReadOnlySpan<char> source, ReadOnlySpan<char> output, out OpusMtDegenerationReason reason)
     {
-        reason = Detect(source, output);
+        reason = Detect(source, output, ReadOnlySpan<char>.Empty, ReadOnlySpan<char>.Empty);
         return reason != OpusMtDegenerationReason.None;
     }
 
-    public static OpusMtDegenerationReason Detect(ReadOnlySpan<char> source, ReadOnlySpan<char> output)
+    public static bool IsDegenerated(
+        ReadOnlySpan<char> source,
+        ReadOnlySpan<char> output,
+        ReadOnlySpan<char> sourceLanguage,
+        ReadOnlySpan<char> targetLanguage,
+        out OpusMtDegenerationReason reason)
+    {
+        reason = Detect(source, output, sourceLanguage, targetLanguage);
+        return reason != OpusMtDegenerationReason.None;
+    }
+
+    public static OpusMtDegenerationReason Detect(ReadOnlySpan<char> source, ReadOnlySpan<char> output) =>
+        Detect(source, output, ReadOnlySpan<char>.Empty, ReadOnlySpan<char>.Empty);
+
+    public static OpusMtDegenerationReason Detect(
+        ReadOnlySpan<char> source,
+        ReadOnlySpan<char> output,
+        ReadOnlySpan<char> sourceLanguage,
+        ReadOnlySpan<char> targetLanguage)
     {
         ReadOnlySpan<char> trimmedOutput = output.Trim();
         if (trimmedOutput.IsEmpty)
@@ -88,6 +107,19 @@ internal static class OpusMtDegenerationGuard
         if (HasRunawayLengthExpansion(trimmedSource, srcEffectiveUnits, trimmedOutput, outTotalTokens))
         {
             return OpusMtDegenerationReason.RunawayLengthExpansion;
+        }
+
+        if (HasUntranslatedSourcePassthrough(
+            trimmedSource,
+            sourceTokens,
+            srcCount,
+            trimmedOutput,
+            outputTokens,
+            outCount,
+            sourceLanguage,
+            targetLanguage))
+        {
+            return OpusMtDegenerationReason.UntranslatedSourcePassthrough;
         }
 
         return OpusMtDegenerationReason.None;
@@ -1024,4 +1056,147 @@ internal static class OpusMtDegenerationGuard
             or (>= '\u4E00' and <= '\u9FFF')
             or (>= '\uAC00' and <= '\uD7AF')
             or (>= '\uF900' and <= '\uFAFF');
+
+    private static bool HasUntranslatedSourcePassthrough(
+        ReadOnlySpan<char> source,
+        ReadOnlySpan<Range> sourceTokens,
+        int srcCount,
+        ReadOnlySpan<char> output,
+        ReadOnlySpan<Range> outputTokens,
+        int outCount,
+        ReadOnlySpan<char> sourceLanguage,
+        ReadOnlySpan<char> targetLanguage)
+    {
+        ReadOnlySpan<char> srcLang = sourceLanguage.Trim();
+        ReadOnlySpan<char> tgtLang = targetLanguage.Trim();
+        if (srcLang.IsEmpty || tgtLang.IsEmpty || srcLang.Equals(tgtLang, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (srcCount < 2 || outCount < 2)
+        {
+            return false;
+        }
+
+        int srcLetterTokens = CountLetterTokens(source, sourceTokens, srcCount);
+        int outLetterTokens = CountLetterTokens(output, outputTokens, outCount);
+        if (srcLetterTokens == 0 || outLetterTokens == 0)
+        {
+            return false;
+        }
+
+        if (srcCount == outCount && TokenSequencesEqual(source, sourceTokens, output, outputTokens, srcCount))
+        {
+            return true;
+        }
+
+        int matchedOutput = CountMatchingTokens(output, outputTokens, outCount, source, sourceTokens, srcCount);
+        double outOverlap = (double)matchedOutput / outCount;
+
+        if (tgtLang.Equals("vi", StringComparison.OrdinalIgnoreCase))
+        {
+            if (HasVietnameseDiacritic(output))
+            {
+                return false;
+            }
+
+            // Output for a Vietnamese target contains zero Vietnamese diacritics and overwhelmingly copies English tokens.
+            return outOverlap >= 0.70;
+        }
+
+        int matchedSource = CountMatchingTokens(source, sourceTokens, srcCount, output, outputTokens, outCount);
+        double srcOverlap = (double)matchedSource / srcCount;
+        return outOverlap >= 0.85 && srcOverlap >= 0.85;
+    }
+
+    private static int CountLetterTokens(ReadOnlySpan<char> text, ReadOnlySpan<Range> tokens, int count)
+    {
+        int total = 0;
+        for (int i = 0; i < count; i++)
+        {
+            ReadOnlySpan<char> tok = text[tokens[i]];
+            for (int c = 0; c < tok.Length; c++)
+            {
+                if (char.IsLetter(tok[c]))
+                {
+                    total++;
+                    break;
+                }
+            }
+        }
+
+        return total;
+    }
+
+    private static bool TokenSequencesEqual(
+        ReadOnlySpan<char> leftText,
+        ReadOnlySpan<Range> leftTokens,
+        ReadOnlySpan<char> rightText,
+        ReadOnlySpan<Range> rightTokens,
+        int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            if (!leftText[leftTokens[i]].Equals(rightText[rightTokens[i]], StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static int CountMatchingTokens(
+        ReadOnlySpan<char> needleText,
+        ReadOnlySpan<Range> needleTokens,
+        int needleCount,
+        ReadOnlySpan<char> haystackText,
+        ReadOnlySpan<Range> haystackTokens,
+        int haystackCount)
+    {
+        int matched = 0;
+        for (int i = 0; i < needleCount; i++)
+        {
+            ReadOnlySpan<char> tok = needleText[needleTokens[i]];
+            for (int j = 0; j < haystackCount; j++)
+            {
+                if (tok.Equals(haystackText[haystackTokens[j]], StringComparison.OrdinalIgnoreCase))
+                {
+                    matched++;
+                    break;
+                }
+            }
+        }
+
+        return matched;
+    }
+
+    internal static bool HasVietnameseDiacritic(ReadOnlySpan<char> text)
+    {
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c < 0x00C0)
+            {
+                continue;
+            }
+
+            if (c is 'đ' or 'Đ'
+                or (>= '\u1EA0' and <= '\u1EFF')
+                or (>= '\u0300' and <= '\u036F')
+                or '\u0102' or '\u0103' or '\u0110' or '\u0111'
+                or '\u0128' or '\u0129' or '\u0168' or '\u0169'
+                or '\u01A0' or '\u01A1' or '\u01AF' or '\u01B0'
+                or (>= '\u00C0' and <= '\u00FF'))
+            {
+                if (c is not ('×' or '÷'))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
 }

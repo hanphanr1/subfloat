@@ -160,4 +160,68 @@ public sealed class OpusMtDegenerationGuardTests
         Assert.Equal(0, allocated);
         Assert.InRange(elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(2));
     }
+
+    [Theory]
+    [InlineData("T3 code? It's a free open source software.", "T3 code? It's a free open source software.", "en", "vi")]
+    [InlineData("what people are owed", "what people are owed", "en", "vi")]
+    [InlineData("Open source software", "Open source software!", "en", "vi")]
+    [InlineData("This is open source software for developers", "This is open source software for dev", "en", "vi")]
+    [InlineData("T3 code", "T3 code", "en", "vi")]
+    public void Detects_untranslated_source_passthrough_across_different_languages(
+        string source,
+        string output,
+        string sourceLanguage,
+        string targetLanguage)
+    {
+        OpusMtDegenerationReason reason = OpusMtDegenerationGuard.Detect(source, output, sourceLanguage, targetLanguage);
+        Assert.Equal(OpusMtDegenerationReason.UntranslatedSourcePassthrough, reason);
+    }
+
+    [Theory]
+    [InlineData("This is T3 code.", "Đây là mã T3.", "en", "vi")]
+    [InlineData("working with T3 code.", "Làm việc với T3 code.", "en", "vi")]
+    [InlineData("Use Docker and Git to deploy.", "Dùng Docker và Git để triển khai.", "en", "vi")]
+    [InlineData("Hello world", "Hello world", "en", "en")]
+    [InlineData("100%", "100%", "en", "vi")]
+    [InlineData("Xin chào mọi người.", "Hello everyone.", "vi", "en")]
+    public void Does_not_false_positive_passthrough_on_valid_translations_or_same_language(
+        string source,
+        string output,
+        string sourceLanguage,
+        string targetLanguage)
+    {
+        OpusMtDegenerationReason reason = OpusMtDegenerationGuard.Detect(source, output, sourceLanguage, targetLanguage);
+        Assert.Equal(OpusMtDegenerationReason.None, reason);
+    }
+
+    [Fact]
+    public void Language_aware_guard_allocates_zero_bytes()
+    {
+        const string source = "T3 code? It's a free open source software.";
+        const string clean = "T3 code? Đây là phần mềm mã nguồn mở miễn phí.";
+
+        _ = OpusMtDegenerationGuard.Detect(source, source, "en", "vi");
+        _ = OpusMtDegenerationGuard.Detect(source, clean, "en", "vi");
+
+        int passthroughCount = 0;
+        int cleanCount = 0;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 500; i++)
+        {
+            if (OpusMtDegenerationGuard.Detect(source, source, "en", "vi") == OpusMtDegenerationReason.UntranslatedSourcePassthrough)
+            {
+                passthroughCount++;
+            }
+
+            if (OpusMtDegenerationGuard.Detect(source, clean, "en", "vi") == OpusMtDegenerationReason.None)
+            {
+                cleanCount++;
+            }
+        }
+
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(500, passthroughCount);
+        Assert.Equal(500, cleanCount);
+        Assert.Equal(0, allocated);
+    }
 }

@@ -711,7 +711,7 @@ public sealed class OpusMtTranslatorTests : IDisposable
     }
 
     [Fact]
-    public async Task Slow_first_pass_exceeding_retry_budget_skips_retry_and_falls_back_in_one_call()
+    public async Task Slow_first_pass_exceeding_retry_budget_skips_retry_and_returns_structured_failure_without_source_passthrough()
     {
         var time = new FakeTimeProvider();
         _native.Transform = (_, _) =>
@@ -724,11 +724,13 @@ public sealed class OpusMtTranslatorTests : IDisposable
 
         TranslationResult result = await translator.TranslateAsync(Request(source), Ct);
 
-        Assert.True(result.IsSuccess, result.ToString());
-        Assert.Equal(source, result.Text);
+        Assert.False(result.IsSuccess, result.ToString());
+        Assert.Equal(TranslationStatus.ValidationFailed, result.Status);
+        Assert.Null(result.Text);
+        Assert.NotNull(result.Reason);
         Assert.Equal(1, _native.TranslateCalls);
         Assert.DoesNotContain(_logs, e => e.EventName == "degeneration.retry");
-        Assert.Contains(_logs, e => e.EventName == "degeneration.fallback");
+        Assert.Contains(_logs, e => e.EventName == "degeneration.rejected");
         Assert.True(translator.Capabilities.CanAffordPartials);
     }
 
@@ -761,7 +763,7 @@ public sealed class OpusMtTranslatorTests : IDisposable
     }
 
     [Fact]
-    public async Task Missing_source_token_skips_retry_and_falls_back_in_one_call()
+    public async Task Missing_source_token_skips_retry_and_returns_structured_failure_without_source_passthrough()
     {
         _native.Transform = static (_, _) => "Tải về 10 ltp video.";
         using OpusMtTranslator translator = Create();
@@ -769,15 +771,16 @@ public sealed class OpusMtTranslatorTests : IDisposable
 
         TranslationResult result = await translator.TranslateAsync(Request(source), Ct);
 
-        Assert.True(result.IsSuccess, result.ToString());
-        Assert.Equal(source, result.Text);
+        Assert.False(result.IsSuccess, result.ToString());
+        Assert.Equal(TranslationStatus.ValidationFailed, result.Status);
+        Assert.Null(result.Text);
         Assert.Equal(1, _native.TranslateCalls);
         Assert.DoesNotContain(_logs, e => e.EventName == "degeneration.retry");
-        Assert.Contains(_logs, e => e.EventName == "degeneration.fallback" && e.Message.Contains("missing protected source token", StringComparison.Ordinal));
+        Assert.Contains(_logs, e => e.EventName == "degeneration.rejected" && e.Message.Contains("missing protected source token", StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task Runaway_output_approaching_decoding_cap_skips_retry_and_falls_back_in_one_call()
+    public async Task Runaway_output_approaching_decoding_cap_skips_retry_and_returns_structured_failure_without_source_passthrough()
     {
         _native.Transform = static (_, _) => string.Join(' ', Enumerable.Repeat("cục", 45));
         using OpusMtTranslator translator = Create();
@@ -785,15 +788,16 @@ public sealed class OpusMtTranslatorTests : IDisposable
 
         TranslationResult result = await translator.TranslateAsync(Request(source), Ct);
 
-        Assert.True(result.IsSuccess, result.ToString());
-        Assert.Equal(source, result.Text);
+        Assert.False(result.IsSuccess, result.ToString());
+        Assert.Equal(TranslationStatus.ValidationFailed, result.Status);
+        Assert.Null(result.Text);
         Assert.Equal(1, _native.TranslateCalls);
         Assert.DoesNotContain(_logs, e => e.EventName == "degeneration.retry");
-        Assert.Contains(_logs, e => e.EventName == "degeneration.fallback");
+        Assert.Contains(_logs, e => e.EventName == "degeneration.rejected");
     }
 
     [Fact]
-    public async Task Stalled_retry_is_cancelled_by_deadline_and_falls_back_cleanly()
+    public async Task Stalled_retry_is_cancelled_by_deadline_and_returns_unavailable_without_source_passthrough()
     {
         var time = new FakeTimeProvider();
         var retryEntered = new SemaphoreSlim(0);
@@ -819,10 +823,11 @@ public sealed class OpusMtTranslatorTests : IDisposable
         time.Advance(OpusMtTranslator.MinRetryAttemptTimeout + TimeSpan.FromMilliseconds(50));
         TranslationResult result = await pending.AsTask().WaitAsync(TimeSpan.FromSeconds(10), Ct);
 
-        Assert.True(result.IsSuccess, result.ToString());
-        Assert.Equal(source, result.Text);
+        Assert.False(result.IsSuccess, result.ToString());
+        Assert.Equal(TranslationStatus.Unavailable, result.Status);
+        Assert.Null(result.Text);
         Assert.Equal(2, _native.TranslateCalls);
-        Assert.Contains(_logs, e => e.EventName == "degeneration.fallback" && e.Message.Contains("deadline", StringComparison.Ordinal));
+        Assert.Contains(_logs, e => e.EventName == "degeneration.rejected" && e.Message.Contains("deadline", StringComparison.Ordinal));
 
         _native.BlockUntilCancelled = false;
         _native.TranslateEntered = null;
@@ -861,7 +866,7 @@ public sealed class OpusMtTranslatorTests : IDisposable
     }
 
     [Fact]
-    public async Task Double_degeneration_falls_back_cleanly_to_source_text_after_one_retry()
+    public async Task Double_degeneration_returns_structured_failure_after_one_retry_without_source_passthrough()
     {
         _native.Transform = static (_, _) => "Đa đa chiều đa tỉ tỷ đa đa kích nhiều tổ hợp, và";
         using OpusMtTranslator translator = Create();
@@ -869,17 +874,18 @@ public sealed class OpusMtTranslatorTests : IDisposable
 
         TranslationResult result = await translator.TranslateAsync(Request(source), Ct);
 
-        Assert.True(result.IsSuccess, result.ToString());
-        Assert.Equal(source, result.Text);
+        Assert.False(result.IsSuccess, result.ToString());
+        Assert.Equal(TranslationStatus.ValidationFailed, result.Status);
+        Assert.Null(result.Text);
         Assert.Equal(2, _native.TranslateCalls);
         Assert.Contains(_logs, e => e.EventName == "degeneration.retry");
-        Assert.Contains(_logs, e => e.EventName == "degeneration.fallback");
+        Assert.Contains(_logs, e => e.EventName == "degeneration.rejected");
         Assert.All(_logs, e => Assert.DoesNotContain(source, e.ToString(), StringComparison.OrdinalIgnoreCase));
         Assert.All(_logs, e => Assert.DoesNotContain("tổ hợp", e.ToString(), StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
-    public async Task Degeneration_retry_native_failure_falls_back_cleanly_to_source_text()
+    public async Task Degeneration_retry_native_failure_returns_unavailable_without_source_passthrough()
     {
         int calls = 0;
         _native.Transform = (_, _) =>
@@ -896,10 +902,11 @@ public sealed class OpusMtTranslatorTests : IDisposable
 
         TranslationResult result = await translator.TranslateAsync(Request("...T3 code"), Ct);
 
-        Assert.True(result.IsSuccess, result.ToString());
-        Assert.Equal("...T3 code", result.Text);
+        Assert.False(result.IsSuccess, result.ToString());
+        Assert.Equal(TranslationStatus.Unavailable, result.Status);
+        Assert.Null(result.Text);
         Assert.Equal(2, _native.TranslateCalls);
-        Assert.Contains(_logs, e => e.EventName == "degeneration.fallback");
+        Assert.Contains(_logs, e => e.EventName == "degeneration.rejected");
     }
 
     [Fact]
@@ -955,7 +962,7 @@ public sealed class OpusMtTranslatorTests : IDisposable
     }
 
     [Fact]
-    public async Task Pivot_degeneration_on_first_leg_falls_back_to_original_source_without_feeding_second_leg()
+    public async Task Pivot_degeneration_on_first_leg_returns_structured_failure_without_feeding_second_leg()
     {
         _native.Transform = static (pack, _) => pack == "opus-mt-ja-en"
             ? "repeat repeat repeat repeat repeat repeat"
@@ -965,10 +972,89 @@ public sealed class OpusMtTranslatorTests : IDisposable
 
         TranslationResult result = await translator.TranslateAsync(Request(source, "ja", "vi"), Ct);
 
-        Assert.True(result.IsSuccess, result.ToString());
-        Assert.Equal(source, result.Text);
+        Assert.False(result.IsSuccess, result.ToString());
+        Assert.Equal(TranslationStatus.ValidationFailed, result.Status);
+        Assert.Null(result.Text);
         Assert.Equal(2, _native.TranslateCalls);
         Assert.All(_native.Batches, b => Assert.Equal("opus-mt-ja-en", b.Pack));
+    }
+
+    [Fact]
+    public async Task Untranslated_english_passthrough_retries_once_and_recovers_when_retry_translates()
+    {
+        int calls = 0;
+        _native.Transform = (_, _) => ++calls == 1
+            ? "what people are owed."
+            : "những gì mọi người xứng đáng được nhận.";
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult result = await translator.TranslateAsync(Request("what people are owed"), Ct);
+
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal("những gì mọi người xứng đáng được nhận", result.Text);
+        Assert.Equal(2, _native.TranslateCalls);
+        Assert.Contains(_logs, e => e.EventName == "degeneration.retry");
+        Assert.Contains(_logs, e => e.EventName == "degeneration.recovered");
+    }
+
+    [Fact]
+    public async Task Untranslated_english_passthrough_persisting_after_retry_never_returns_source_text()
+    {
+        const string source = "T3 code? It's a free open source software.";
+        _native.Transform = static (_, line) => line;
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult result = await translator.TranslateAsync(Request(source), Ct);
+
+        Assert.False(result.IsSuccess, result.ToString());
+        Assert.Equal(TranslationStatus.ValidationFailed, result.Status);
+        Assert.Null(result.Text);
+        Assert.Equal(2, _native.TranslateCalls);
+        Assert.Contains(_logs, e => e.EventName == "degeneration.retry");
+        Assert.Contains(_logs, e => e.EventName == "degeneration.rejected");
+    }
+
+    [Fact]
+    public async Task Multi_segment_with_unrecovered_segment_never_leaks_english_into_vietnamese_output()
+    {
+        string firstSegment = string.Join(' ', Enumerable.Range(1, 18).Select(i => $"Normal sentence number {i}."));
+        string secondSegment = "what people are owed";
+        string text = firstSegment + " " + secondSegment;
+
+        _native.Transform = (_, line) =>
+        {
+            if (line.Contains("what people are owed", StringComparison.OrdinalIgnoreCase))
+            {
+                return line;
+            }
+
+            return "Câu tiếng Việt hợp lệ cho đoạn đầu tiên.";
+        };
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult result = await translator.TranslateAsync(Request(text), Ct);
+
+        Assert.False(result.IsSuccess, result.ToString());
+        Assert.Equal(TranslationStatus.ValidationFailed, result.Status);
+        Assert.Null(result.Text);
+    }
+
+    [Fact]
+    public async Task Post_retry_sanitizer_failure_never_falls_back_to_source_text()
+    {
+        int calls = 0;
+        _native.Transform = (_, _) => ++calls == 1
+            ? "Đa đa chiều đa tỉ tỷ đa đa kích nhiều tổ hợp."
+            : "Ok.";
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult result = await translator.TranslateAsync(
+            Request("This is a much longer sentence that requires a proportional Vietnamese translation."),
+            Ct);
+
+        Assert.False(result.IsSuccess, result.ToString());
+        Assert.Equal(TranslationStatus.ValidationFailed, result.Status);
+        Assert.Null(result.Text);
     }
 
     [Fact]
