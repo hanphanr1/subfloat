@@ -2,7 +2,7 @@ REPO_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 SOLUTION := SubFloat.slnx
 LINUX_SOLUTION := SubFloat.Linux.slnf
 CORE_TESTS := tests/SubFloat.Core.Tests
-FAST_FILTER := Category!=LocalLlm&Category!=ModelBase&Category!=AudioDevice&Category!=Gpu
+FAST_FILTER := Category!=LocalLlm&Category!=ModelBase&Category!=AudioDevice&Category!=OverlayRealtimeGate&Category!=Gpu
 LINUX_FILTER := Category!=AudioDevice&Category!=Gpu
 HYGIENE ?= scripts/hygiene.sh
 BENCH_ARGS ?=

@@ -19,7 +19,15 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../SubFloat.Core.Tests/Fixtures/FixtureAudio.cs" Link="Fixtures/FixtureAudio.cs" />
+    <Compile Include="../SubFloat.Core.Tests/Fixtures/RealSpeechFixtureAudio.cs" Link="Fixtures/RealSpeechFixtureAudio.cs" />
+    <Compile Include="../SubFloat.Core.Tests/Fixtures/ContinuousMusicBedGenerator.cs" Link="Fixtures/ContinuousMusicBedGenerator.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Content Include="../fixtures/speech/**/*" Link="Fixtures/Speech/%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../fixtures/real-speech/**/*" Link="Fixtures/RealSpeech/%(RecursiveDir)%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
