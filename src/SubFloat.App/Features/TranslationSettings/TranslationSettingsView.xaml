@@ -223,12 +223,62 @@
             <!-- OpenAI-compatible API settings -->
             <StackPanel Margin="{StaticResource Margin.Top.24}"
                         Visibility="{Binding IsRemoteSelected, Converter={StaticResource BoolToVisibility}}">
+              <TextBlock Text="{Binding Copy.PresetHeading}"
+                         Style="{StaticResource Translation.FieldLabel}"
+                         Margin="{StaticResource Margin.Bottom.8}" />
+              <Grid Margin="{StaticResource Margin.Bottom.16}">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <RadioButton Grid.Column="0"
+                             GroupName="RemoteTranslationPreset"
+                             Style="{StaticResource Translation.ChoiceCard}"
+                             IsChecked="{Binding IsMiniMaxPresetSelected, Mode=OneWay}"
+                             Command="{Binding SelectMiniMaxPresetCommand}"
+                             AutomationProperties.Name="{Binding Copy.PresetMiniMax}"
+                             Margin="{StaticResource Margin.Right.8}">
+                  <StackPanel>
+                    <TextBlock Text="{Binding Copy.PresetMiniMax}" Style="{StaticResource Text.BodyStrong}" />
+                    <TextBlock Text="{Binding Copy.PresetMiniMaxDescription}" Style="{StaticResource Text.CaptionMuted}" TextWrapping="Wrap" />
+                  </StackPanel>
+                </RadioButton>
+                <RadioButton Grid.Column="1"
+                             GroupName="RemoteTranslationPreset"
+                             Style="{StaticResource Translation.ChoiceCard}"
+                             IsChecked="{Binding IsCustomPresetSelected, Mode=OneWay}"
+                             Command="{Binding SelectCustomPresetCommand}"
+                             AutomationProperties.Name="{Binding Copy.PresetCustom}">
+                  <StackPanel>
+                    <TextBlock Text="{Binding Copy.PresetCustom}" Style="{StaticResource Text.BodyStrong}" />
+                    <TextBlock Text="{Binding Copy.PresetCustomDescription}" Style="{StaticResource Text.CaptionMuted}" TextWrapping="Wrap" />
+                  </StackPanel>
+                </RadioButton>
+              </Grid>
+
+              <StackPanel Margin="{StaticResource Margin.Bottom.12}"
+                          Visibility="{Binding IsMiniMaxPresetSelected, Converter={StaticResource BoolToVisibility}}">
+                <TextBlock Text="{Binding Copy.MiniMaxModelLabel}" Style="{StaticResource Translation.FieldLabel}" />
+                <ComboBox ItemsSource="{Binding MiniMaxModelOptions}"
+                          SelectedValuePath="ModelId"
+                          SelectedValue="{Binding SelectedMiniMaxModelChoice, Mode=TwoWay}"
+                          DisplayMemberPath="Label"
+                          MinHeight="{StaticResource Space.32}"
+                          FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                          AutomationProperties.Name="{Binding Copy.MiniMaxModelLabel}" />
+              </StackPanel>
+
               <TextBlock Text="{Binding Copy.EndpointUrl}" Style="{StaticResource Translation.FieldLabel}" />
               <TextBox Text="{Binding EndpointUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                        Style="{StaticResource Translation.Field}"
                        AutomationProperties.Name="{Binding Copy.EndpointUrl}"
                        AutomationProperties.HelpText="{Binding Copy.EndpointUrlExample}" />
-              <TextBlock Text="{Binding Copy.EndpointUrlExample}" Style="{StaticResource Translation.NoteText}" />
+              <TextBlock Text="{Binding Copy.MiniMaxUrlHint}"
+                         Style="{StaticResource Translation.NoteText}"
+                         Visibility="{Binding IsMiniMaxPresetSelected, Converter={StaticResource BoolToVisibility}}" />
+              <TextBlock Text="{Binding Copy.EndpointUrlExample}"
+                         Style="{StaticResource Translation.NoteText}"
+                         Visibility="{Binding IsCustomPresetSelected, Converter={StaticResource BoolToVisibility}}" />
               <TextBlock Text="{Binding EndpointHint}"
                          Style="{StaticResource Translation.NoteText}"
                          Foreground="{DynamicResource Brush.Warning}" />

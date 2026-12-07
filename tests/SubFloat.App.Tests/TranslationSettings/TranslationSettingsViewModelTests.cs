@@ -1016,6 +1016,86 @@ public sealed class TranslationSettingsViewModelTests
         Assert.True(vm.IsRemoteIndicatorVisible);
     }
 
+    // ---------------------------------------------------------------- MiniMax high-quality preset
+
+    [Fact]
+    public async Task Selecting_MiniMax_preset_prefills_verified_defaults_and_requires_explicit_consent_before_saving()
+    {
+        using Harness h = await new Harness().LoadedAsync();
+        await h.ViewModel.SelectRemoteCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        h.ViewModel.SelectMiniMaxPresetCommand.Execute(null);
+
+        Assert.Equal(RemoteTranslationPreset.MiniMax, h.ViewModel.SelectedPreset);
+        Assert.True(h.ViewModel.IsMiniMaxPresetSelected);
+        Assert.False(h.ViewModel.IsCustomPresetSelected);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxDefaultBaseUrl, h.ViewModel.EndpointUrl);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxDefaultModel, h.ViewModel.EndpointModel);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxDefaultModel, h.ViewModel.SelectedMiniMaxModelChoice);
+        Assert.True(h.ViewModel.HasUnsavedEndpointChanges);
+
+        // Saving a non-loopback MiniMax endpoint must open the privacy consent dialog first.
+        await h.ViewModel.SaveEndpointCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.True(h.ViewModel.IsConsentDialogOpen);
+        Assert.Contains("api.minimax.io", h.ViewModel.ConsentTitle, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(TranslationProvider.Local, h.Persisted.Provider);
+
+        await h.ViewModel.AcceptConsentCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.False(h.ViewModel.IsConsentDialogOpen);
+        Assert.Equal(TranslationProvider.OpenAiCompatible, h.Persisted.Provider);
+        Assert.Equal(RemoteTranslationPreset.MiniMax, h.Persisted.Endpoint.Preset);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxDefaultBaseUrl, h.Persisted.Endpoint.BaseUrl);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxDefaultModel, h.Persisted.Endpoint.Model);
+        Assert.True(h.Persisted.ConsentGiven);
+        Assert.True(h.ViewModel.IsRemoteIndicatorVisible);
+    }
+
+    [Fact]
+    public async Task MiniMax_preset_supports_selecting_models_custom_model_id_and_china_base_url()
+    {
+        using Harness h = await new Harness().LoadedAsync();
+        await h.ViewModel.SelectRemoteCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        h.ViewModel.SelectMiniMaxPresetCommand.Execute(null);
+
+        h.ViewModel.SelectedMiniMaxModelChoice = "MiniMax-M4";
+        Assert.Equal("MiniMax-M4", h.ViewModel.EndpointModel);
+
+        // Custom model ID clears the preset dropdown to the custom sentinel while keeping text editable.
+        h.ViewModel.EndpointModel = "MiniMax-Custom-Preview";
+        Assert.Equal(string.Empty, h.ViewModel.SelectedMiniMaxModelChoice);
+
+        // Mainland China endpoint is editable and preserved when saving.
+        h.ViewModel.EndpointUrl = RemoteTranslationPresets.MiniMaxChinaBaseUrl;
+        await h.ViewModel.SaveEndpointCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        await h.ViewModel.AcceptConsentCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.Equal(RemoteTranslationPresets.MiniMaxChinaBaseUrl, h.Persisted.Endpoint.BaseUrl);
+        Assert.Equal("MiniMax-Custom-Preview", h.Persisted.Endpoint.Model);
+        Assert.Equal(RemoteTranslationPreset.MiniMax, h.Persisted.Endpoint.Preset);
+
+        // TestConnection forwards the MiniMax preset.
+        h.Tester.Outcome = ConnectionTestState.Ok;
+        await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        ConnectionTestRequest probed = Assert.Single(h.Tester.Requests);
+        Assert.Equal(RemoteTranslationPreset.MiniMax, probed.Preset);
+    }
+
+    [Fact]
+    public async Task MiniMax_preset_copy_switches_between_Vietnamese_and_English()
+    {
+        using Harness h = await new Harness(culture: "vi").LoadedAsync();
+        Assert.Contains("MiniMax", h.ViewModel.Copy.PresetMiniMax, StringComparison.Ordinal);
+        Assert.Contains("Chất lượng cao", h.ViewModel.Copy.PresetMiniMax, StringComparison.Ordinal);
+        string viCustomOption = h.ViewModel.MiniMaxModelOptions.Last().Label;
+        Assert.Contains("tùy chỉnh", viCustomOption, StringComparison.OrdinalIgnoreCase);
+
+        h.Localizer.SetCulture("en");
+        Assert.Contains("High quality", h.ViewModel.Copy.PresetMiniMax, StringComparison.Ordinal);
+        string enCustomOption = h.ViewModel.MiniMaxModelOptions.Last().Label;
+        Assert.Contains("Custom", enCustomOption, StringComparison.Ordinal);
+    }
+
     private static void AssertNoExposure(TranslationSettingsViewModel vm, string secret)
     {
         Assert.DoesNotContain(secret, vm.ToString(), StringComparison.Ordinal);

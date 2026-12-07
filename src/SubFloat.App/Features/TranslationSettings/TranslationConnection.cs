@@ -22,13 +22,16 @@ public enum ConnectionTestState
 }
 
 /// <summary>The endpoint to probe. Carries no key: the tester reads it from the secret store at the point of use.</summary>
-public sealed record ConnectionTestRequest(string BaseUrl, string Model)
+public sealed record ConnectionTestRequest(
+    string BaseUrl,
+    string Model,
+    RemoteTranslationPreset Preset = RemoteTranslationPreset.Custom)
 {
     /// <summary>Scheme and host only (the path may carry account ids).</summary>
     public override string ToString() =>
         Uri.TryCreate(BaseUrl, UriKind.Absolute, out Uri? uri)
-            ? $"ConnectionTestRequest({uri.Scheme}://{uri.Host})"
-            : "ConnectionTestRequest(invalid)";
+            ? $"ConnectionTestRequest({uri.Scheme}://{uri.Host}, Preset={Preset})"
+            : $"ConnectionTestRequest(invalid, Preset={Preset})";
 }
 
 /// <summary>One user-initiated probe of an OpenAI-compatible endpoint. Must honour cancellation promptly.</summary>
@@ -54,7 +57,12 @@ public sealed class EngineConnectionTester(ISecretStore? secrets, TimeProvider t
         OpenAiCompatibleTranslatorOptions options;
         try
         {
-            options = new OpenAiCompatibleTranslatorOptions(request.BaseUrl ?? string.Empty, request.Model ?? string.Empty);
+            options = OpenAiCompatibleTranslatorOptions.FromEndpoint(new TranslationEndpoint
+            {
+                Preset = request.Preset,
+                BaseUrl = request.BaseUrl ?? string.Empty,
+                Model = request.Model ?? string.Empty,
+            });
         }
         catch (Exception ex) when (ex is RemoteTranslationException or ArgumentException)
         {

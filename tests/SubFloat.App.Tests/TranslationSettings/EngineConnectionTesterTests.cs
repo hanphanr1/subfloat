@@ -80,4 +80,18 @@ public sealed class EngineConnectionTesterTests
         Assert.DoesNotContain("private-path", text, StringComparison.Ordinal);
         Assert.Contains("api.example.test", text, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task MiniMax_preset_with_plaintext_public_http_is_refused_without_a_connection()
+    {
+        var tester = new EngineConnectionTester(new InMemorySecretStore(), TimeProvider.System);
+
+        ConnectionTestState state = await tester
+            .TestAsync(
+                new ConnectionTestRequest("http://203.0.113.10/v1", RemoteTranslationPresets.MiniMaxDefaultModel, RemoteTranslationPreset.MiniMax),
+                TestContext.Current.CancellationToken)
+            .WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.Equal(ConnectionTestState.HttpRefused, state);
+    }
 }

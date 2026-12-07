@@ -32,6 +32,22 @@ public sealed record TranslationPageCopy
 
     public required string ProviderRemoteDescription { get; init; }
 
+    public required string PresetHeading { get; init; }
+
+    public required string PresetMiniMax { get; init; }
+
+    public required string PresetMiniMaxDescription { get; init; }
+
+    public required string PresetCustom { get; init; }
+
+    public required string PresetCustomDescription { get; init; }
+
+    public required string MiniMaxModelLabel { get; init; }
+
+    public required string MiniMaxModelCustomOption { get; init; }
+
+    public required string MiniMaxUrlHint { get; init; }
+
     public required string EndpointUrl { get; init; }
 
     public required string EndpointUrlExample { get; init; }
@@ -88,6 +104,7 @@ public sealed record TranslationPageCopy
     {
         ArgumentNullException.ThrowIfNull(localizer);
         string T(string key) => localizer[Area, key];
+        bool isVi = string.Equals(localizer.CurrentCulture.TwoLetterISOLanguageName, "vi", StringComparison.OrdinalIgnoreCase);
 
         return new TranslationPageCopy
         {
@@ -102,6 +119,20 @@ public sealed record TranslationPageCopy
             ProviderLocalDescription = T("Provider_LocalDescription"),
             ProviderRemote = T("Provider_Remote"),
             ProviderRemoteDescription = T("Provider_RemoteDescription"),
+            PresetHeading = isVi ? "Cấu hình nhà cung cấp" : "Provider preset",
+            PresetMiniMax = isVi ? "MiniMax (Chất lượng cao)" : "MiniMax (High quality)",
+            PresetMiniMaxDescription = isVi
+                ? "Điền sẵn địa chỉ chính thức và mô hình phản hồi nhanh. Tự động chuyển về dịch trên máy nếu quá 2,5 giây."
+                : "Pre-filled with the official MiniMax endpoint and lowest-latency model. Falls back offline if slower than 2.5 s.",
+            PresetCustom = isVi ? "OpenAI-compatible tùy chỉnh" : "Custom OpenAI-compatible",
+            PresetCustomDescription = isVi
+                ? "Dùng máy chủ cục bộ (như Ollama, LM Studio) hoặc địa chỉ API tương thích OpenAI khác."
+                : "Use a local server (such as Ollama or LM Studio) or any other OpenAI-compatible endpoint.",
+            MiniMaxModelLabel = isVi ? "Chọn mô hình MiniMax" : "MiniMax model",
+            MiniMaxModelCustomOption = isVi ? "Mã mô hình tùy chỉnh…" : "Custom model ID…",
+            MiniMaxUrlHint = isVi
+                ? "Mặc định: https://api.minimax.io/v1 (hỗ trợ cả https://api.minimaxi.com/v1)."
+                : "Default: https://api.minimax.io/v1 (https://api.minimaxi.com/v1 is also supported).",
             EndpointUrl = T("Endpoint_Url"),
             EndpointUrlExample = T("Endpoint_UrlExample"),
             EndpointModel = T("Endpoint_Model"),

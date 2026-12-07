@@ -17,6 +17,15 @@ public sealed partial class LanguageOptionViewModel(string code, string label) :
     private string _label = label;
 }
 
+/// <summary>One selectable MiniMax model option (verified official model ID or custom sentinel).</summary>
+public sealed partial class ModelPresetOptionViewModel(string modelId, string label) : ObservableObject
+{
+    public string ModelId { get; } = modelId;
+
+    [ObservableProperty]
+    private string _label = label;
+}
+
 /// <summary>One glossary row with an inline edit buffer.</summary>
 public sealed partial class GlossaryRowViewModel(string source, string target) : ObservableObject
 {
@@ -108,6 +117,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             LanguageCatalog.SourceLanguages.Select(l => new LanguageOptionViewModel(l.Code, l.GetDisplayName(_localizer))));
         TargetLanguages = new ObservableCollection<LanguageOptionViewModel>(
             LanguageCatalog.TargetLanguages.Select(l => new LanguageOptionViewModel(l.Code, l.GetDisplayName(_localizer))));
+        MiniMaxModelOptions = new ObservableCollection<ModelPresetOptionViewModel>(BuildMiniMaxModelOptions(_copy));
         RefreshDerivedText();
 
         _localizer.CultureChanged += OnLocalizerCultureChanged;
@@ -117,6 +127,8 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
     public ObservableCollection<LanguageOptionViewModel> SourceLanguages { get; }
 
     public ObservableCollection<LanguageOptionViewModel> TargetLanguages { get; }
+
+    public ObservableCollection<ModelPresetOptionViewModel> MiniMaxModelOptions { get; }
 
     public ObservableCollection<GlossaryRowViewModel> GlossaryEntries { get; } = [];
 
@@ -142,6 +154,18 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
 
     [ObservableProperty]
     private bool _isRemoteSelected;
+
+    [ObservableProperty]
+    private RemoteTranslationPreset _selectedPreset = RemoteTranslationPreset.Custom;
+
+    [ObservableProperty]
+    private bool _isMiniMaxPresetSelected;
+
+    [ObservableProperty]
+    private bool _isCustomPresetSelected = true;
+
+    [ObservableProperty]
+    private string _selectedMiniMaxModelChoice = RemoteTranslationPresets.MiniMaxDefaultModel;
 
     [ObservableProperty]
     private string _endpointUrl = string.Empty;
@@ -363,6 +387,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             Copy = TranslationPageCopy.Create(_localizer);
             OnPropertyChanged(nameof(KeySaveLabel));
             RefreshLanguageLabels();
+            RefreshMiniMaxModelOptionLabels();
             RefreshDerivedText();
             RefreshKeyText();
             ConnectionStatusText = DescribeConnectionState(_localizer, ConnectionState);
@@ -431,7 +456,19 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             return;
         }
 
-        await ActivateAsync(new ConnectionTestRequest(url, model)).ConfigureAwait(false);
+        await ActivateAsync(new ConnectionTestRequest(url, model, _persisted.Endpoint.Preset)).ConfigureAwait(false);
+    }
+
+    [RelayCommand]
+    private void SelectMiniMaxPreset()
+    {
+        ApplyPresetSelection(RemoteTranslationPreset.MiniMax, fillDefaults: true);
+    }
+
+    [RelayCommand]
+    private void SelectCustomPreset()
+    {
+        ApplyPresetSelection(RemoteTranslationPreset.Custom, fillDefaults: false);
     }
 
     [RelayCommand]
@@ -455,7 +492,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         }
 
         SetProviderSelection(remote: true);
-        await ActivateAsync(new ConnectionTestRequest(url, model)).ConfigureAwait(false);
+        await ActivateAsync(new ConnectionTestRequest(url, model, SelectedPreset)).ConfigureAwait(false);
     }
 
     [RelayCommand]
@@ -513,6 +550,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         bool ok = await WriteAsync(s =>
         {
             s.Translation.Provider = TranslationProvider.OpenAiCompatible;
+            s.Translation.Endpoint.Preset = target.Preset;
             s.Translation.Endpoint.BaseUrl = target.BaseUrl;
             s.Translation.Endpoint.Model = target.Model;
             s.Translation.ConsentGiven = true;
@@ -551,12 +589,107 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
     partial void OnEndpointModelChanged(string value)
     {
         EndpointError = string.Empty;
+        SyncMiniMaxModelChoiceFromText(value);
         RefreshUnsaved();
+    }
+
+    partial void OnSelectedMiniMaxModelChoiceChanged(string value)
+    {
+        if (_suppressWrites || string.IsNullOrEmpty(value))
+        {
+            return;
+        }
+
+        if (IsKnownMiniMaxModel(value) && !string.Equals(EndpointModel.Trim(), value, StringComparison.Ordinal))
+        {
+            EndpointModel = value;
+        }
+    }
+
+    private void ApplyPresetSelection(RemoteTranslationPreset preset, bool fillDefaults)
+    {
+        SelectedPreset = preset;
+        IsMiniMaxPresetSelected = preset == RemoteTranslationPreset.MiniMax;
+        IsCustomPresetSelected = preset != RemoteTranslationPreset.MiniMax;
+
+        if (fillDefaults && preset == RemoteTranslationPreset.MiniMax)
+        {
+            if (string.IsNullOrWhiteSpace(EndpointUrl) || !RemoteTranslationPresets.IsMiniMaxHost(EndpointUrl))
+            {
+                EndpointUrl = RemoteTranslationPresets.MiniMaxDefaultBaseUrl;
+            }
+
+            if (string.IsNullOrWhiteSpace(EndpointModel) || !RemoteTranslationPresets.IsMiniMaxModel(EndpointModel))
+            {
+                EndpointModel = RemoteTranslationPresets.MiniMaxDefaultModel;
+            }
+        }
+
+        SyncMiniMaxModelChoiceFromText(EndpointModel);
+        EndpointError = string.Empty;
+        RefreshUnsaved();
+    }
+
+    private void SyncMiniMaxModelChoiceFromText(string? modelText)
+    {
+        string trimmed = (modelText ?? string.Empty).Trim();
+        string matched = IsKnownMiniMaxModel(trimmed) ? trimmed : string.Empty;
+        if (!string.Equals(SelectedMiniMaxModelChoice, matched, StringComparison.Ordinal))
+        {
+            bool previousSuppress = _suppressWrites;
+            _suppressWrites = true;
+            try
+            {
+                SelectedMiniMaxModelChoice = matched;
+            }
+            finally
+            {
+                _suppressWrites = previousSuppress;
+            }
+        }
+    }
+
+    private static bool IsKnownMiniMaxModel(string model)
+    {
+        for (int i = 0; i < RemoteTranslationPresets.MiniMaxModels.Count; i++)
+        {
+            if (string.Equals(RemoteTranslationPresets.MiniMaxModels[i], model, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static List<ModelPresetOptionViewModel> BuildMiniMaxModelOptions(TranslationPageCopy copy)
+    {
+        var list = new List<ModelPresetOptionViewModel>(RemoteTranslationPresets.MiniMaxModels.Count + 1);
+        for (int i = 0; i < RemoteTranslationPresets.MiniMaxModels.Count; i++)
+        {
+            string id = RemoteTranslationPresets.MiniMaxModels[i];
+            list.Add(new ModelPresetOptionViewModel(id, id));
+        }
+
+        list.Add(new ModelPresetOptionViewModel(string.Empty, copy.MiniMaxModelCustomOption));
+        return list;
+    }
+
+    private void RefreshMiniMaxModelOptionLabels()
+    {
+        foreach (ModelPresetOptionViewModel option in MiniMaxModelOptions)
+        {
+            if (option.ModelId.Length == 0)
+            {
+                option.Label = Copy.MiniMaxModelCustomOption;
+            }
+        }
     }
 
     private void RefreshUnsaved()
     {
-        HasUnsavedEndpointChanges = !string.Equals(EndpointUrl.Trim(), _persisted.Endpoint.BaseUrl, StringComparison.Ordinal)
+        HasUnsavedEndpointChanges = SelectedPreset != _persisted.Endpoint.Preset
+            || !string.Equals(EndpointUrl.Trim(), _persisted.Endpoint.BaseUrl, StringComparison.Ordinal)
             || !string.Equals(EndpointModel.Trim(), _persisted.Endpoint.Model, StringComparison.Ordinal);
         RefreshCanTest();
     }
@@ -667,6 +800,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
 
         string url = _persisted.Endpoint.BaseUrl;
         string model = _persisted.Endpoint.Model;
+        RemoteTranslationPreset preset = _persisted.Endpoint.Preset;
 
         CancellationTokenSource run;
         CancellationTokenSource? previous;
@@ -701,7 +835,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         {
             try
             {
-                result = await _tester.TestAsync(new ConnectionTestRequest(url, model), linked.Token).ConfigureAwait(false);
+                result = await _tester.TestAsync(new ConnectionTestRequest(url, model, preset), linked.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (timeout.IsCancellationRequested && !run.IsCancellationRequested)
             {
@@ -1151,6 +1285,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             ConsentGiven = translation.ConsentGiven,
             Endpoint = new TranslationEndpoint
             {
+                Preset = translation.Endpoint?.Preset ?? RemoteTranslationPreset.Custom,
                 BaseUrl = translation.Endpoint?.BaseUrl ?? string.Empty,
                 Model = translation.Endpoint?.Model ?? string.Empty,
             },
@@ -1168,8 +1303,12 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             SelectedTargetCode = _persistedTarget;
             if (formWasClean)
             {
+                SelectedPreset = _persisted.Endpoint.Preset;
+                IsMiniMaxPresetSelected = SelectedPreset == RemoteTranslationPreset.MiniMax;
+                IsCustomPresetSelected = SelectedPreset != RemoteTranslationPreset.MiniMax;
                 EndpointUrl = _persisted.Endpoint.BaseUrl;
                 EndpointModel = _persisted.Endpoint.Model;
+                SyncMiniMaxModelChoiceFromText(EndpointModel);
             }
         }
         finally
@@ -1178,6 +1317,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         }
 
         if (previous.Provider != _persisted.Provider
+            || previous.Endpoint.Preset != _persisted.Endpoint.Preset
             || !string.Equals(previous.Endpoint.BaseUrl, _persisted.Endpoint.BaseUrl, StringComparison.Ordinal)
             || !string.Equals(previous.Endpoint.Model, _persisted.Endpoint.Model, StringComparison.Ordinal))
         {
