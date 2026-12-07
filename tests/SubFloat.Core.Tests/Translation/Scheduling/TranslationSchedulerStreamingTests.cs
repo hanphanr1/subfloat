@@ -647,20 +647,18 @@ public sealed class TranslationSchedulerStreamingTests
         presenter.UpdatePartial(new CaptionPartialUpdate(1, partial1, string.Empty, "en"));
         scheduler.OnPartial(1, partial1, "en");
 
-        // Cadence prefix fires immediately at 6 stable words (0 ms debounce!) without unstable trailing "Redi".
+        // Cadence prefix fires immediately with zero clock advance (0 ms debounce) and excludes unstable trailing "Redi".
         TranslationRequest prefixReq = await prefixStarted.Task.WaitAsync(Bound, ct);
+        Assert.Equal(speechPartialAt, schedulerClock.GetUtcNow());
         Assert.True(prefixReq.IsPartial);
         Assert.Equal("First, we spin up PostgreSQL and", prefixReq.SourceText);
 
-        // Advance fake clock by 350 ms to simulate LLM TTFT and observe streamed preview well within <= 2 s lag.
-        schedulerClock.Advance(350);
+        // First streamed token reaches the presenter without waiting for any debounce timer or OnFinal.
         await prefixShownOnScreen.Task.WaitAsync(Bound, ct);
-        TimeSpan firstTokenLag = schedulerClock.GetUtcNow() - speechPartialAt;
-        Assert.True(firstTokenLag <= TimeSpan.FromSeconds(2), $"Expected lag <= 2 s, got {firstTokenLag}.");
+        Assert.Equal(speechPartialAt, schedulerClock.GetUtcNow());
 
         // Finish streaming prefix while still speaking.
         releasePrefixToken2.SetResult();
-        schedulerClock.Advance(150);
 
         // Now OnFinal arrives: must cleanly replace provisional prefix in both Dual and Translation modes.
         const string finalSource = "First, spin up PostgreSQL and Redis in Docker.";
@@ -682,6 +680,135 @@ public sealed class TranslationSchedulerStreamingTests
         else
         {
             Assert.Empty(finalSnapshot.SourceLines);
+        }
+    }
+
+    [Theory]
+    [InlineData(CaptionMode.Dual)]
+    [InlineData(CaptionMode.Translation)]
+    public async Task Simultaneous_prefix_does_not_rewind_displayed_preview_when_superseding_prefix_streams_shorter_deltas(CaptionMode mode)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var schedulerClock = new SchedulerProbe.ClockForScheduler();
+        var presenterClock = new PipelineClock();
+        var prefix1Shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var prefix2ShortEmitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releasePrefix2Long = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var prefix2Shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finalShortEmitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFinalComplete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finalShown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        const string prefix1Text = "Đầu tiên, hãy khởi chạy PostgreSQL và";
+        const string prefix2Short1 = "Đầu";
+        const string prefix2Short2 = "Đầu tiên, hãy khởi chạy";
+        const string prefix2Long = "Đầu tiên, hãy khởi chạy PostgreSQL và Redis bằng Docker";
+        const string finalShort = "Đầu tiên,";
+        const string finalText = "Đầu tiên, khởi chạy PostgreSQL và Redis bằng Docker Compose.";
+
+        var observedLengths = new List<int>();
+        var translator = new ScriptedStreamingTranslator(
+            async (request, onDelta, token) =>
+            {
+                if (request.IsPartial && !request.SourceText.Contains("Docker", StringComparison.Ordinal))
+                {
+                    onDelta?.Invoke(new TranslationStreamChunk(prefix1Text, prefix1Text, IsCompleted: false));
+                    return TranslationResult.Succeeded(prefix1Text);
+                }
+
+                if (request.IsPartial)
+                {
+                    // Short initial deltas from the superseding prefix must NOT rewind the longer prefix1 preview.
+                    onDelta?.Invoke(new TranslationStreamChunk(prefix2Short1, prefix2Short1, IsCompleted: false));
+                    onDelta?.Invoke(new TranslationStreamChunk(" tiên, hãy khởi chạy", prefix2Short2, IsCompleted: false));
+                    prefix2ShortEmitted.TrySetResult();
+
+                    await releasePrefix2Long.Task.WaitAsync(token).ConfigureAwait(false);
+                    onDelta?.Invoke(new TranslationStreamChunk(" PostgreSQL và Redis bằng Docker", prefix2Long, IsCompleted: false));
+                    return TranslationResult.Succeeded(prefix2Long);
+                }
+
+                // Short initial delta from OnFinal must also NOT rewind the displayed provisional translation.
+                onDelta?.Invoke(new TranslationStreamChunk(finalShort, finalShort, IsCompleted: false));
+                finalShortEmitted.TrySetResult();
+
+                await releaseFinalComplete.Task.WaitAsync(token).ConfigureAwait(false);
+                return TranslationResult.Succeeded(finalText);
+            },
+            maxConcurrency: 2);
+
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = mode, CellsPerLine = 80, TargetLanguage = "vi" },
+            presenterClock);
+        presenter.SetStatus(CaptionOverlayStatus.Listening);
+
+        presenter.SnapshotChanged += (_, snapshot) =>
+        {
+            string shown = PipelineProbe.TranslationText(snapshot);
+            if (!string.IsNullOrEmpty(shown) && snapshot.TranslationLines.All(line => !line.IsSourceFallback))
+            {
+                lock (observedLengths)
+                {
+                    observedLengths.Add(shown.Length);
+                }
+            }
+
+            if (shown == prefix1Text)
+            {
+                prefix1Shown.TrySetResult();
+            }
+
+            if (shown == prefix2Long)
+            {
+                prefix2Shown.TrySetResult();
+            }
+
+            if (shown == finalText)
+            {
+                finalShown.TrySetResult();
+            }
+        };
+
+        await using var scheduler = new TranslationScheduler(translator, "vi", timeProvider: schedulerClock);
+        scheduler.TranslationUpdated += e =>
+            presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal));
+
+        // 1. Prefix 1 displays its 37-char provisional translation on the overlay.
+        const string partial1 = "First, we spin up PostgreSQL and Redi";
+        presenter.UpdatePartial(new CaptionPartialUpdate(1, partial1, string.Empty, "en"));
+        scheduler.OnPartial(1, partial1, "en");
+        await prefix1Shown.Task.WaitAsync(Bound, ct);
+
+        // 2. Prefix 2 supersedes Prefix 1 via punctuation and emits shorter initial deltas: screen must stay at prefix1Text.
+        const string partial2 = "First, we spin up PostgreSQL and Redis in Docker Compose,";
+        presenter.UpdatePartial(new CaptionPartialUpdate(1, partial2, string.Empty, "en"));
+        scheduler.OnPartial(1, partial2, "en");
+        await prefix2ShortEmitted.Task.WaitAsync(Bound, ct);
+
+        // Release the longer delta that overtakes prefix1Text and verify smooth forward progression.
+        releasePrefix2Long.SetResult();
+        await prefix2Shown.Task.WaitAsync(Bound, ct);
+
+        // 3. OnFinal arrives, emits a short delta (must not rewind), then completes cleanly.
+        const string finalSource = "First, we spin up PostgreSQL and Redis in Docker Compose so staging matches.";
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, finalSource, TimeSpan.Zero, TimeSpan.FromSeconds(3), "en"));
+        scheduler.OnFinal(1, finalSource, TimeSpan.Zero, TimeSpan.FromSeconds(3), "en");
+        await finalShortEmitted.Task.WaitAsync(Bound, ct);
+
+        releaseFinalComplete.SetResult();
+        await finalShown.Task.WaitAsync(Bound, ct);
+        await scheduler.WhenProviderCallsDrained().WaitAsync(Bound, ct);
+
+        Assert.Equal(finalText, PipelineProbe.TranslationText(presenter.CurrentSnapshot));
+        lock (observedLengths)
+        {
+            Assert.NotEmpty(observedLengths);
+            for (int i = 1; i < observedLengths.Count; i++)
+            {
+                Assert.True(
+                    observedLengths[i] >= observedLengths[i - 1],
+                    $"Displayed provisional translation rewound from {observedLengths[i - 1]} to {observedLengths[i]} chars.");
+            }
         }
     }
 

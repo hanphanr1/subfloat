@@ -84,6 +84,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private long _highestPublishedSegment = (long)int.MinValue - 1;
     private bool _hasActiveStreamingSegment;
     private int _activeStreamingSegment;
+    private int _activeStreamingPreviewLength;
     private long _partialChangedAt;
     private int _pendingWords;
     private int _startedWords;
@@ -319,6 +320,8 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 _pendingPrefixUnits = 0;
                 _lastPartialRawText = null;
                 _lastPartialSourceLanguage = null;
+                _hasActiveStreamingSegment = false;
+                _activeStreamingPreviewLength = 0;
                 _earliestFinal = _earlierFinal = _previousFinal = null;
                 _cache = null;
                 _samples = null;
@@ -952,6 +955,16 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 return true;
             }
 
+            // Hold back shorter initial deltas from a superseding prefix/final flight for the same segment
+            // until its accumulated text overtakes the currently displayed preview, preventing visible rewind jitter.
+            if (_hasActiveStreamingSegment
+                && _activeStreamingSegment == work.SegmentId
+                && !flight.PublishedStreamingText
+                && text!.Length < _activeStreamingPreviewLength)
+            {
+                continue;
+            }
+
             flight.PublishedStreamingText = true;
             notice = new Notice(work.SegmentId, IsFinal: false, Text: text, FromStreamingPreview: true);
             return true;
@@ -1132,6 +1145,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             if (_hasActiveStreamingSegment && _activeStreamingSegment == notice.SegmentId)
             {
                 _hasActiveStreamingSegment = false;
+                _activeStreamingPreviewLength = 0;
             }
 
             return false;
@@ -1144,6 +1158,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             {
                 retractPriorSegment = _activeStreamingSegment;
                 _hasActiveStreamingSegment = false;
+                _activeStreamingPreviewLength = 0;
                 shouldRetractPrior = true;
             }
 
@@ -1164,11 +1179,13 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 {
                     _hasActiveStreamingSegment = true;
                     _activeStreamingSegment = notice.SegmentId;
+                    _activeStreamingPreviewLength = notice.Text.Length;
                 }
             }
             else if (notice.IsFinal && _hasActiveStreamingSegment && _activeStreamingSegment == notice.SegmentId)
             {
                 _hasActiveStreamingSegment = false;
+                _activeStreamingPreviewLength = 0;
             }
 
             if (notice.SegmentId > _highestPublishedSegment)
@@ -1188,6 +1205,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             else if (_hasActiveStreamingSegment && _activeStreamingSegment == notice.SegmentId)
             {
                 _hasActiveStreamingSegment = false;
+                _activeStreamingPreviewLength = 0;
             }
         }
 

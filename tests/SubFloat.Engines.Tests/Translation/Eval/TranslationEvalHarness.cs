@@ -360,7 +360,7 @@ internal static class TranslationEvalHarness
         int allPreservedNouns = result.Outcomes.Sum(o => o.ProperNounsPreserved);
         int diacriticCount = result.Outcomes.Count(o => o.Status == TranslationStatus.Success && o.HasVietnameseDiacritics);
 
-        sb.AppendLine($"# En -> Vi Tech-Speech Translation Evaluation Report — {s.SystemName} (25 Segments)");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"# En -> Vi Tech-Speech Translation Evaluation Report — {s.SystemName} ({s.TotalSegments} Segments)");
         sb.AppendLine();
         sb.AppendLine("## Summary Metrics");
         sb.AppendLine();
