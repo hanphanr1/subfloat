@@ -438,7 +438,8 @@ function Invoke-ReleaseIdleRamSmoke([string]$exe, [string]$root, [string]$ver) {
         $nativeHeavy = @($modules | Where-Object {
                 $n = $_.ModuleName
                 $n -like '*whisper*' -or $n -like '*ggml*' -or $n -like '*subfloat_ct2*' -or
-                $n -like '*ctranslate2*' -or $n -like '*llama*' -or $n -like 'NAudio*'
+                $n -like '*ctranslate2*' -or $n -like '*llama*' -or $n -like 'NAudio*' -or
+                $n -like '*sherpa-onnx*' -or $n -like '*onnxruntime*'
             } | ForEach-Object { $_.ModuleName })
 
         Write-Output ("smoke: Release idle RAM (3 s settle, tray-only, subtitles OFF): WorkingSet={0:F2} MB, Private={1:F2} MB, Paged={2:F2} MB, Modules={3}, WpfUiLoaded={4}, NativeAsrCt2Audio={5}" -f $wsMb, $privMb, $pagedMb, $modules.Count, ($wpfUi.Count -gt 0), $nativeHeavy.Count)
@@ -635,6 +636,8 @@ function Invoke-SelfTest {
         @{ Name = 'installer no local translator'; RemoveInstaller = @('lib/app/runtimes/win-x64/native/subfloat_ct2.dll'); Expect = 'installer: missing lib/app/runtimes/win-x64/native/subfloat_ct2.dll' },
         @{ Name = 'no whisper cpu'; RemovePortable = @('current/runtimes/win-x64/ggml-cpu-whisper.dll'); Expect = 'portable zip: missing current/runtimes/win-x64/ggml-cpu-whisper.dll' },
         @{ Name = 'installer no whisper vulkan'; RemoveInstaller = @('lib/app/runtimes/vulkan/win-x64/ggml-vulkan-whisper.dll'); Expect = 'installer: missing lib/app/runtimes/vulkan/win-x64/ggml-vulkan-whisper.dll' },
+        @{ Name = 'no streaming runtime'; RemovePortable = @('current/onnxruntime.dll'); Expect = 'portable zip: missing current/onnxruntime.dll' },
+        @{ Name = 'installer no streaming recognizer'; RemoveInstaller = @('lib/app/sherpa-onnx-c-api.dll'); Expect = 'installer: missing lib/app/sherpa-onnx-c-api.dll' },
         @{ Name = 'stray portable root file'; Portable = @{ 'notes.txt' = 'x' }; Expect = 'portable zip: unexpected root entry: notes.txt' },
         @{ Name = 'portable root pdb'; Portable = @{ 'Update.pdb' = 'x' }; Expect = 'portable zip: forbidden file type: Update.pdb' },
         @{ Name = 'portable root env'; Portable = @{ '.env' = 'x' }; Expect = 'portable zip: user data or secret file: .env' },

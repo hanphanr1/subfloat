@@ -35,7 +35,10 @@
         'runtimes/vulkan/win-x64/ggml-whisper.dll',
         'runtimes/vulkan/win-x64/ggml-base-whisper.dll',
         'runtimes/vulkan/win-x64/ggml-cpu-whisper.dll',
-        'runtimes/vulkan/win-x64/ggml-vulkan-whisper.dll'
+        'runtimes/vulkan/win-x64/ggml-vulkan-whisper.dll',
+        # Streaming English recognizer (org.k2fsa.sherpa.onnx.runtime.win-x64; a RID publish puts them in the app folder).
+        'sherpa-onnx-c-api.dll',
+        'onnxruntime.dll'
     )
 
     # Native runtime folders kept under runtimes/ (everything else is another OS or CPU and is removed).
