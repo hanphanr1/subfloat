@@ -77,7 +77,8 @@ internal sealed class AudioFramePool(int capacity)
 /// </summary>
 /// <remarks>
 /// The queue holds at most <see cref="DefaultCapacity"/> frames (2 s). When it is full the oldest frame is dropped and
-/// counted, so capture never blocks and stale audio goes first. The writer and the reader each hold at most one frame
+/// counted, so capture never blocks and stale audio goes first. The reader tells the segmenter how much audio it lost
+/// before the next frame it reads, so captions stay on the source clock and no segment is spliced across the gap. The writer and the reader each hold at most one frame
 /// outside the queue, so a pool of capacity + 2 frames is never exhausted. Resampling scratch grows to the largest
 /// source block once. After warm-up the per-frame path allocates nothing.
 /// </remarks>
@@ -95,6 +96,7 @@ internal sealed class AudioPath
     private int pendingCount;
     private bool lengthLimitReached;
     private long dropped;
+    private long droppedUnseen;
     private long processed;
 
     public AudioPath(AudioFramePool pool, SpeechSegmenter segmenter, int capacity = DefaultCapacity)
@@ -186,6 +188,14 @@ internal sealed class AudioPath
 
         try
         {
+            // Drops take the oldest queued frames, so frames lost since the last read came before this one. A drop
+            // racing this read is attributed one frame early at worst; the total gap is always exact.
+            long lost = Interlocked.Exchange(ref droppedUnseen, 0);
+            if (lost > 0)
+            {
+                segmenter.SkipSamples(lost * frame.Length);
+            }
+
             segmenter.ProcessFrame(frame);
         }
         finally
@@ -266,5 +276,6 @@ internal sealed class AudioPath
     {
         pool.Return(frame);
         Interlocked.Increment(ref dropped);
+        Interlocked.Increment(ref droppedUnseen);
     }
 }

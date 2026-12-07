@@ -42,6 +42,45 @@ public sealed class AudioPathTests
     }
 
     [Fact]
+    public void Dropped_frames_keep_the_segmenter_on_the_source_clock()
+    {
+        var pool = new AudioFramePool(6);
+        var segmenter = new SpeechSegmenter();
+        var path = new AudioPath(pool, segmenter, capacity: 4);
+        var starts = new List<long>();
+        var ends = new List<long>();
+        segmenter.SpeechStarted += e => starts.Add(e.StartSample);
+        segmenter.SpeechEnded += e => ends.Add(e.EndSample);
+
+        // Ten speech frames into a four-frame queue: the six oldest are lost before the reader runs.
+        for (int i = 0; i < 10; i++)
+        {
+            path.Write(new AudioFrame(AudioFormat.Caption, Speech.Tone(20), i * FrameSize));
+        }
+
+        Drain(path);
+        Assert.Equal(6 * FrameSize, Assert.Single(starts));
+
+        // The reader keeps up again, then stalls once more in the middle of speech: the open segment ends where the
+        // audio was lost and a new one starts on the source clock after the gap.
+        for (int i = 10; i < 20; i++)
+        {
+            path.Write(new AudioFrame(AudioFormat.Caption, Speech.Tone(20), i * FrameSize));
+            Drain(path);
+        }
+
+        for (int i = 20; i < 30; i++)
+        {
+            path.Write(new AudioFrame(AudioFormat.Caption, Speech.Tone(20), i * FrameSize));
+        }
+
+        Drain(path);
+        Assert.Equal(20 * FrameSize, Assert.Single(ends));
+        Assert.Equal([6 * FrameSize, 26 * FrameSize], starts);
+        Assert.Equal(12, path.Dropped);
+    }
+
+    [Fact]
     public void Random_overload_keeps_the_queue_and_the_pool_bounded_and_accounts_for_every_frame()
     {
         const int capacity = 16;

@@ -34,6 +34,68 @@ public sealed class SpeechSegmenterTests
     }
 
     [Fact]
+    public void Skipped_input_ends_the_open_segment_and_advances_the_clock()
+    {
+        var segmenter = new SpeechSegmenter();
+        var started = new List<SpeechStartedEvent>();
+        var chunks = new List<SpeechChunkEvent>();
+        var ended = new List<SpeechEndedEvent>();
+        segmenter.SpeechStarted += started.Add;
+        segmenter.SpeechChunk += chunks.Add;
+        segmenter.SpeechEnded += ended.Add;
+        float[] tone = ToneFrame();
+
+        for (int i = 0; i < 20; i++)
+        {
+            segmenter.ProcessFrame(tone);
+        }
+
+        segmenter.SkipSamples(10 * FrameSize);
+        SpeechEndedEvent end = Assert.Single(ended);
+        Assert.Equal(20 * FrameSize, end.EndSample);
+
+        for (int i = 0; i < 20; i++)
+        {
+            segmenter.ProcessFrame(tone);
+        }
+
+        Assert.Equal(2, started.Count);
+        Assert.Equal(30 * FrameSize, started[1].StartSample);
+        Assert.Equal(TimeSpan.FromMilliseconds(600), started[1].StartTime);
+        Assert.Equal(50 * FrameSize, chunks[^1].StartSample + chunks[^1].Samples.Length);
+    }
+
+    [Fact]
+    public void Skipping_while_idle_only_advances_the_clock()
+    {
+        var segmenter = new SpeechSegmenter();
+        var started = new List<SpeechStartedEvent>();
+        segmenter.SpeechStarted += started.Add;
+        segmenter.SkipSamples(0);
+        segmenter.SkipSamples(5 * FrameSize);
+
+        float[] tone = ToneFrame();
+        for (int i = 0; i < 10; i++)
+        {
+            segmenter.ProcessFrame(tone);
+        }
+
+        Assert.Equal(5 * FrameSize, Assert.Single(started).StartSample);
+        Assert.Throws<ArgumentOutOfRangeException>(() => segmenter.SkipSamples(-1));
+    }
+
+    private static float[] ToneFrame()
+    {
+        var frame = new float[FrameSize];
+        for (int i = 0; i < frame.Length; i++)
+        {
+            frame[i] = 0.3f * MathF.Sin(2 * MathF.PI * 440 * i / SampleRate);
+        }
+
+        return frame;
+    }
+
+    [Fact]
     public void StationaryNoise_ProducesNoSegments()
     {
         var segmenter = new SpeechSegmenter();

@@ -170,6 +170,23 @@ public sealed class SpeechSegmenter
         ClearPreRoll();
     }
 
+    /// <summary>
+    /// Accounts for <paramref name="sampleCount"/> samples lost before the next frame (the capture queue overflowed).
+    /// An open segment ends at the last sample heard, because splicing audio across the gap would merge words that were
+    /// never adjacent, and the clock advances so later segments keep their place on the source timeline.
+    /// </summary>
+    public void SkipSamples(long sampleCount)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(sampleCount);
+        if (sampleCount == 0)
+        {
+            return;
+        }
+
+        Flush();
+        totalSamples += sampleCount;
+    }
+
     public void Reset()
     {
         vad.Reset();
