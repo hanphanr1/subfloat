@@ -796,6 +796,9 @@ public sealed class AppController : IAsyncDisposable
     private async Task StopCoreAsync()
     {
         CancelDownload();
+
+        // The lock to the streaming model holds for one run; the next start identifies the language again.
+        detectedSource = null;
         await EndSessionAsync().ConfigureAwait(false);
         PublishIdle(clearDownload: true);
     }
@@ -894,8 +897,11 @@ public sealed class AppController : IAsyncDisposable
             return;
         }
 
+        // New languages or another audio source: what auto-detect identified no longer applies. Clearing it first
+        // lets the engine comparison below move a locked run back to auto-detect.
         if (!string.Equals(next.Languages.Source, settings.Languages.Source, StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(next.Languages.Target, settings.Languages.Target, StringComparison.OrdinalIgnoreCase))
+            !string.Equals(next.Languages.Target, settings.Languages.Target, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(SourceKey(next), SourceKey(settings), StringComparison.Ordinal))
         {
             detectedSource = null;
         }

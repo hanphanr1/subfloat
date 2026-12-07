@@ -240,7 +240,7 @@ public sealed class AutoLanguageTranscriberTests
     public async Task Music_stops_detecting_after_three_empty_windows_and_speech_probes_once_then_pins()
     {
         // Detection hears nothing three times (a music intro), then the provisional English decodes run cheaply.
-        var inner = new RecordingTranscriber("en", "en", "en", "ja") { Texts = ["", "", "", "konnichiwa"], FixedText = "" };
+        var inner = new RecordingTranscriber("en", "en", "en", "en", "ja") { Texts = ["", "", "", "", "konnichiwa"], FixedText = "" };
         var clock = new PipelineClock();
         var sut = new AutoLanguageTranscriber(inner, clock, AutoLanguageTranscriber.FallbackFor("vi"));
         var pinned = new List<string>();
@@ -263,9 +263,18 @@ public sealed class AutoLanguageTranscriberTests
         Assert.All(inner.Requests.Skip(3), static request => Assert.Equal("en", request.Language));
         Assert.Empty(pinned);
 
-        // Speech heard provisionally: the next window (after the probe interval) detects once and pins the real language.
+        // The first speech heard provisionally is probed on the very next window, on a clock that just started.
         inner.FixedText = "words";
         await sut.TranscribeAsync(Samples(2.0), auto, token);
+        await sut.TranscribeAsync(Samples(2.0), auto, token);
+        Assert.Null(inner.Requests[^1].Language);
+        Assert.True(sut.IsProvisional);
+
+        // That probe heard nothing to judge by: the next one waits for the probe interval.
+        await sut.TranscribeAsync(Samples(2.0), auto, token);
+        await sut.TranscribeAsync(Samples(2.0), auto, token);
+        Assert.Equal("en", inner.Requests[^1].Language);
+
         clock.Advance(AutoLanguageTranscriber.ProvisionalProbeInterval);
         await sut.TranscribeAsync(Samples(2.0), auto, token);
 

@@ -244,6 +244,9 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         EndUtterance(flush: true, endSentence: false, continuation: true);
         audioEnd += SampleTime(samples);
         utteranceStart = audioEnd;
+
+        // Nor the pre-roll: the next audible frame resumes with nothing from before the gap.
+        silence.Reset();
     }
 
     public void EndAudio()

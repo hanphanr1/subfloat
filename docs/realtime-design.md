@@ -79,7 +79,7 @@ The energy VAD's noise floor follows the windowed minimum of frame energy while 
 
 | Rule | Value |
 |---|---|
-| Prefix commit | every ≥ 6 new words, or ≥ 1.5 s with ≥ 2 new words, or at sentence punctuation |
+| Prefix commit | every ≥ 6 new words, or ≥ 1.5 s with ≥ 2 new words, or at clause or sentence punctuation |
 | Endpoint (rule 2) | ≥ 3 unchanged chunks after text → final |
 | Reset (rule 1) | ≥ 8 unchanged chunks with no text → silent reset |
 | Maximum utterance | after 6 s, the first chunk that adds no word (a gap between words) → final and a continuation segment |
@@ -94,10 +94,10 @@ A dropped capture buffer commits what is on screen and resets the model state wi
 
 - The window is fed continuously and never exceeds 8 s; text is committed at 6 s (at a word boundary when the model gives word timings, otherwise at the window edge).
 - Partial decodes run every `max(1 s, 1.3 × last decode time)`, capped at 2.5 s. There is no exponential back-off.
-- At most one final waits behind the decode in flight. A second final is merged into the waiting one instead of queueing, so a slow model falls behind by one window, not by a growing backlog.
+- At most one final waits behind the decode in flight. A second final is merged into the waiting one instead of queueing (the merged final covers at most 16 s of audio), so a slow model falls behind by one window, not by a growing backlog.
 - Committed LocalAgreement-2 prefixes are reported with each partial, so translation can start before the window ends.
 
-**Auto-detect.** The spoken language is identified once: two agreeing detections, or one confident long window, pin it. While only music is heard, decoding continues provisionally in English (unless the target is English) and detection retries on the first window with text. When the pinned language is English and the streaming model is installed, the run restarts on the streaming engine. The user's "auto-detect" setting is kept; only the running session is locked.
+**Auto-detect.** The spoken language is identified once: two agreeing detections, or one confident long window, pin it. While only music is heard, decoding continues provisionally in English (unless the target is English) and detection retries on the first window with text. When the pinned language is English and the streaming model is installed, the run restarts on the streaming engine. The user's "auto-detect" setting is kept; only the running session is locked, and it lasts until captions are stopped, the audio source changes or the languages change. Pause and resume keep it.
 
 ### 3.4 Fresh install
 
@@ -131,6 +131,7 @@ There is no partial-translation latency budget, no throughput gate and no deboun
 ### 3.6 Presentation
 
 - **Translation mode is never blank.** If a segment has no translation 600 ms after its source first appeared, its source text is shown dimmed in the translation line and swapped in place when the translation arrives.
+- **Provisional translations are replaced, never duplicated.** A provisional translation, streamed or from the local model, is retracted before a later segment's translation (or a final covering both segments) is shown, and when its own final fails.
 - **Dual mode** accepts translations for the last four segments that are still within the display expiry; a late translation of an older segment is placed before the live one.
 - **Monotonic per segment.** A translation never replaces a newer translation of the same segment.
 
@@ -142,7 +143,7 @@ There is no partial-translation latency budget, no throughput gate and no deboun
 |---|---|
 | Captured audio waiting for the engine | the `AudioPath` ring (2 s); overflow is counted and skipped, never buffered |
 | Whisper window | 8 s |
-| Whisper finals waiting | 1 (merged) |
+| Whisper finals waiting | 1 (merged, at most 16 s of audio) |
 | Streaming utterance | 10 s hard cap |
 | Prefix translations | 1 in flight + 1 pending (local) |
 | Coalesced final request | 400 characters |

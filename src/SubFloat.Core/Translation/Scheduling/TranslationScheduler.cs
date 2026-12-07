@@ -93,7 +93,6 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private readonly Lock _gate = new();
     private readonly ITranslator _translator;
     private readonly bool _local;
-    private readonly bool _supportsStreaming;
     private readonly string _target;
     private readonly Glossary? _glossary;
     private readonly TimeProvider _time;
@@ -169,7 +168,6 @@ public sealed class TranslationScheduler : IAsyncDisposable
         TranslatorCapabilities capabilities = translator.Capabilities;
         _translator = translator;
         _local = capabilities.Kind == TranslatorKind.Local;
-        _supportsStreaming = translator is IStreamingTranslator { SupportsStreaming: true };
         _target = target;
         _glossary = glossary;
         _time = timeProvider ?? TimeProvider.System;
@@ -1329,7 +1327,10 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 }
             }
 
-            if (notice.FromStreamingPreview || (_supportsStreaming && !notice.IsFinal))
+            // Any provisional translation counts, streamed or not: a later segment (or a coalesced final that covers
+            // this one) retracts it, so it is never kept beside the text that replaces it. A failed final of the same
+            // segment retracts it too, and the failure surfaces as the segment's state.
+            if (!notice.IsFinal)
             {
                 if (notice.SegmentId >= _highestPublishedSegment)
                 {

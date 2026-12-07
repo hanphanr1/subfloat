@@ -206,6 +206,23 @@ public sealed class StreamingCaptionEngineTests
     }
 
     [Fact]
+    public void Sound_after_a_capture_gap_carries_no_pre_roll_from_before_the_gap()
+    {
+        var recognizer = new FakeStreamingRecognizer("HELLO", "THERE");
+        using var run = new EngineRun(recognizer);
+
+        run.Play(milliseconds: 640);
+        run.Silence(milliseconds: 2_000);
+        long accepted = recognizer.Accepted;
+
+        run.Skip(milliseconds: 500);
+        run.Play(milliseconds: 20);
+
+        Assert.True(run.Engine.Accepting);
+        Assert.Equal(accepted + Frame, recognizer.Accepted);
+    }
+
+    [Fact]
     public void End_of_input_flushes_and_publishes_a_sentence_final()
     {
         var recognizer = new FakeStreamingRecognizer("I", "THINK", "SO");

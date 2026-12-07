@@ -850,6 +850,8 @@ public sealed partial class CaptionEngine : IAsyncDisposable
                             TrimWindowLocked(segment, decode.SampleCount - MusicKeepSamples);
                         }
 
+                        // Also after a trim (which resets it to 0): the kept second was just decoded, so the next
+                        // partial waits for new audio instead of decoding that tail again at once.
                         segment.DecodedSamples = Math.Min(decode.SampleCount, segment.SampleCount);
                         segment.LastDecodeStart = startedAt;
                         segment.Step = CalculatePartialStep(elapsed);

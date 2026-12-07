@@ -64,6 +64,7 @@ internal sealed class AutoLanguageTranscriber(ITranscriber inner, TimeProvider t
     private bool provisional;
     private bool probePending;
     private long lastProvisionalProbe;
+    private bool hasProvisionalProbe;
     private TranscriptionOptions? cachedSource;
     private TranscriptionOptions? cachedPinned;
     private TranscriptionOptions? cachedFallbackSource;
@@ -146,11 +147,13 @@ internal sealed class AutoLanguageTranscriber(ITranscriber inner, TimeProvider t
             }
             else if (provisional)
             {
-                bool probe = probePending && (candidate is not null ||
+                // The first speech after music is probed at once; later probes wait for the interval.
+                bool probe = probePending && (candidate is not null || !hasProvisionalProbe ||
                     time.GetElapsedTime(lastProvisionalProbe) >= ProvisionalProbeInterval);
                 if (probe)
                 {
                     probePending = false;
+                    hasProvisionalProbe = true;
                     lastProvisionalProbe = time.GetTimestamp();
                 }
                 else

@@ -239,6 +239,47 @@ public sealed class SetupViewModelTests
     }
 
     [Fact]
+    public async Task Pausing_the_translation_pack_starts_source_captions_and_opens_the_listening_test()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        var translationStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        transfer.OnDownload("opus-mt-en-vi", async (entry, progress, ct) =>
+        {
+            progress.Report(new ModelDownloadProgress(entry.Id, ModelDownloadPhase.Downloading, entry.TotalBytes / 2, entry.TotalBytes, 8_000_000, TimeSpan.FromSeconds(4)));
+            translationStarted.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+        });
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+
+        using var vm = new SetupViewModel(
+            catalog,
+            transfer,
+            controller,
+            localizer,
+            new FakeModelLinkOpener(),
+            new InlineUiDispatcher(),
+            new ManualTimeProvider());
+
+        vm.ContinueFromLanguage();
+        vm.LicencesAccepted = true;
+        Task flow = vm.ConfirmAndStartDownloadAsync();
+        await translationStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.False(vm.CanContinueToListeningTest);
+
+        vm.PauseDownload();
+        await flow.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.Equal(SetupDownloadState.Paused, vm.DownloadState);
+        Assert.True(vm.IsSpeechReady);
+        Assert.True(vm.CaptionsStarted);
+        Assert.True(vm.CanContinueToListeningTest);
+        Assert.Equal(1, controller.StartCallCount);
+    }
+
+    [Fact]
     public async Task A_translation_pack_that_fails_to_download_starts_source_captions()
     {
         ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);

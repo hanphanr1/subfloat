@@ -65,6 +65,56 @@ public sealed class AppControllerRealtimeTests
         Assert.Equal(2, rig.Pipelines.Created.Count);
     }
 
+    [Fact]
+    public async Task Stopping_ends_the_english_lock_so_the_next_start_identifies_the_language_again()
+    {
+        await using var rig = await LockedToEnglishAsync();
+
+        await rig.Controller.StopAsync().WaitAsync(ControllerRig.Bound, TestContext.Current.CancellationToken);
+        await rig.StartListeningAsync();
+
+        Assert.Equal(3, rig.Pipelines.Created.Count);
+        Assert.Equal(["whisper-base", AsrModelAdvisor.StreamingEnglish, "whisper-base"], rig.Transcribers.Loads);
+        Assert.Null(rig.Pipeline.Options.SourceLanguage);
+
+        // The new run can lock again once it hears English.
+        rig.Pipeline.Emit(new CaptionPipelineState(CaptionPipelineStatus.Listening, DetectedLanguage: "en"));
+        await rig.WaitForAsync(_ => rig.Pipelines.Created.Count == 4 && rig.Pipeline.Starts == 1);
+        Assert.Equal("en", rig.Pipeline.Options.SourceLanguage);
+    }
+
+    [Fact]
+    public async Task Switching_the_audio_source_ends_the_english_lock()
+    {
+        await using var rig = await LockedToEnglishAsync();
+
+        await rig.Controller.UpdateSettingsAsync(s => s.Audio.Source = AudioSourceKind.Microphone)
+            .WaitAsync(ControllerRig.Bound, TestContext.Current.CancellationToken);
+        await rig.WaitForAsync(_ => rig.Pipelines.Created.Count == 3 && rig.Pipeline.Starts == 1);
+        await rig.WaitForAsync(s => s.Status == AppStatus.Silence);
+
+        Assert.Equal(["whisper-base", AsrModelAdvisor.StreamingEnglish, "whisper-base"], rig.Transcribers.Loads);
+        Assert.Null(rig.Pipeline.Options.SourceLanguage);
+        Assert.Equal(AudioSourceKind.Microphone, rig.Sources.Created[^1].Settings.Source);
+        Assert.Equal(LanguageSettings.AutoDetect, rig.Settings.Current.Languages.Source);
+    }
+
+    [Fact]
+    public async Task Pause_and_resume_keep_the_english_lock()
+    {
+        await using var rig = await LockedToEnglishAsync();
+        FakePipeline streaming = rig.Pipeline;
+
+        await rig.Controller.PauseAsync().WaitAsync(ControllerRig.Bound, TestContext.Current.CancellationToken);
+        await rig.Controller.ResumeAsync().WaitAsync(ControllerRig.Bound, TestContext.Current.CancellationToken);
+
+        Assert.Same(streaming, rig.Pipeline);
+        Assert.Equal(1, streaming.Pauses);
+        Assert.Equal(1, streaming.Resumes);
+        Assert.Equal(["whisper-base", AsrModelAdvisor.StreamingEnglish], rig.Transcribers.Loads);
+        Assert.Equal("en", rig.Pipeline.Options.SourceLanguage);
+    }
+
     [Theory]
     [InlineData("ja", true)]
     [InlineData("en", false)]
@@ -126,6 +176,20 @@ public sealed class AppControllerRealtimeTests
 
         Assert.True(other.Settings.Current.Languages.SourceExplicit);
         Assert.Equal(LanguageSettings.AutoDetect, other.Settings.Current.Languages.Source);
+    }
+
+    /// <summary>A running auto-detect session that heard English and now runs on the streaming English model.</summary>
+    private static async Task<ControllerRig> LockedToEnglishAsync()
+    {
+        var settings = new AppSettings();
+        settings.Asr.ModelId = "whisper-base";
+        var rig = new ControllerRig(settings);
+        await rig.StartListeningAsync();
+        rig.Pipeline.Emit(new CaptionPipelineState(CaptionPipelineStatus.Listening, DetectedLanguage: "en"));
+        await rig.WaitForAsync(_ => rig.Pipelines.Created.Count == 2 && rig.Pipeline.Starts == 1);
+        await rig.WaitForAsync(s => s.Status == AppStatus.Silence);
+        Assert.Equal("en", rig.Pipeline.Options.SourceLanguage);
+        return rig;
     }
 
     private sealed class ListLogger : ILogger<AppController>

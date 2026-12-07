@@ -1058,11 +1058,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
                 if (isSpeech)
                 {
                     bool more = nextIdx < queue.Count;
-                    DispatchToUi(() =>
-                    {
-                        IsSpeechReady = true;
-                        CanContinueToListeningTest = !more;
-                    });
+                    DispatchToUi(() => IsSpeechReady = true);
 
                     if (more)
                     {
@@ -1198,7 +1194,6 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         }
 
         await StartCaptionsOnceAsync().ConfigureAwait(false);
-        DispatchToUi(() => CanContinueToListeningTest = true);
     }
 
     private async Task StartCaptionsOnceAsync()
@@ -1211,13 +1206,26 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         try
         {
             await _controller.StartAsync().ConfigureAwait(false);
-            DispatchToUi(() => CaptionsStarted = true);
+            DispatchToUi(() =>
+            {
+                CaptionsStarted = true;
+                CanContinueToListeningTest = ListeningTestReady();
+            });
         }
         catch (ObjectDisposedException)
         {
             // Host is shutting down.
         }
     }
+
+    /// <summary>
+    /// The listening test needs captions running: they started, the whole queue is installed, or the speech model is
+    /// ready and the translation pack stopped (paused or failed), so source captions run while it is retried.
+    /// </summary>
+    private bool ListeningTestReady() =>
+        CaptionsStarted
+        || DownloadState == SetupDownloadState.Completed
+        || (IsSpeechReady && DownloadState is SetupDownloadState.Paused or SetupDownloadState.Failed);
 
     private void ApplyDownloadProgress(ModelCatalogEntry entry, ModelDownloadProgress snapshot, bool isSpeech)
     {
@@ -1430,7 +1438,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         ShowChooseSmallerModelAction = DownloadState == SetupDownloadState.Failed
             && _lastDownloadError?.Kind is ModelDownloadErrorKind.DiskFull or ModelDownloadErrorKind.InsufficientDiskSpace
             && !IsSpeechReady;
-        CanContinueToListeningTest = IsSpeechReady || DownloadState == SetupDownloadState.Completed;
+        CanContinueToListeningTest = ListeningTestReady();
 
         switch (DownloadState)
         {
