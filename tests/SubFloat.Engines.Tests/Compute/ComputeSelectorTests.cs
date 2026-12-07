@@ -599,6 +599,31 @@ public sealed class ComputeSelectorTests
         Assert.Equal(expectedTranslatorThreads, allocation.TranslatorThreads);
     }
 
+    [Theory]
+    [InlineData(8, 4, true, false, 4, 4)]
+    [InlineData(8, 4, false, false, 4, 4)]
+    [InlineData(4, 4, false, false, 4, 2)]
+    [InlineData(4, 4, true, false, 2, 2)]
+    [InlineData(4, 2, false, false, 2, 2)]
+    [InlineData(16, 8, true, false, 4, 8)]
+    [InlineData(12, 6, false, false, 4, 6)]
+    [InlineData(2, 1, true, false, 1, 2)]
+    [InlineData(8, 16, false, false, 4, 4)]
+    [InlineData(8, 4, true, true, 1, 4)]
+    public void Thread_budget_uses_one_asr_thread_per_physical_core(
+        int processorCount,
+        int physicalCores,
+        bool translatorActive,
+        bool asrUsesGpu,
+        int expectedAsrThreads,
+        int expectedTranslatorThreads)
+    {
+        ComputeThreadAllocation allocation =
+            ComputeThreadBudget.Calculate(processorCount, physicalCores, translatorActive, asrUsesGpu);
+        Assert.Equal(expectedAsrThreads, allocation.AsrThreads);
+        Assert.Equal(expectedTranslatorThreads, allocation.TranslatorThreads);
+    }
+
     private static ComputeSelector CreateSelector(
         IGpuProbe probe,
         string fingerprint,

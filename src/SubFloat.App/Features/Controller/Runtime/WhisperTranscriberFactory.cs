@@ -71,7 +71,7 @@ public sealed class WhisperTranscriberFactory : ITranscriberFactory
                 static tp => new ComputeSelector(timeProvider: tp));
 
             ComputeSelection selection = await compute.SelectAsync(computeSettings, cancellationToken: cancellationToken).ConfigureAwait(false);
-            ComputeThreadAllocation threads = ComputeThreadBudget.Calculate(Environment.ProcessorCount, translatorActive: true, selection.UseGpu);
+            ComputeThreadAllocation threads = ComputeThreadBudget.ForThisMachine(translatorActive: true, selection.UseGpu);
             WhisperComputeBinding binding = compute.BindWhisperOptions(
                 selection, new WhisperTranscriberOptions { ModelPath = owner.store.GetModelPath(entry), Threads = threads.AsrThreads });
 

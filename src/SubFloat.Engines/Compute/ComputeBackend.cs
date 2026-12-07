@@ -122,29 +122,37 @@ public readonly record struct ComputeThreadAllocation(int AsrThreads, int Transl
 
 /// <summary>
 /// Splits CPU threads between ASR and local translation per SPEC §4.6:
-/// translator gets <c>max(2, cores/2)</c> while generating, and ASR gets the remaining CPU budget (capped for low CPU load).
+/// translator gets <c>max(2, logical/2)</c> while generating, and ASR gets at most one thread per physical core of what is
+/// left (capped at four for low CPU load). whisper.cpp slows down when two decode threads share one core's SMT siblings,
+/// so a 4-core/8-thread CPU decodes with four threads and a 4-core/4-thread CPU with four (two while translating).
 /// </summary>
 public static class ComputeThreadBudget
 {
     private const int MaxAsrCpuThreads = 4;
 
+    /// <summary>Budget for this machine: <see cref="CpuTopology.PhysicalCoreCount"/> physical cores.</summary>
+    public static ComputeThreadAllocation ForThisMachine(bool translatorActive, bool asrUsesGpu)
+        => Calculate(CpuTopology.LogicalProcessorCount, CpuTopology.PhysicalCoreCount, translatorActive, asrUsesGpu);
+
+    /// <summary>Budget when only the logical processor count is known: assumes two hardware threads per core.</summary>
     public static ComputeThreadAllocation Calculate(int processorCount, bool translatorActive, bool asrUsesGpu)
+        => Calculate(processorCount, CpuTopology.EstimatePhysicalCores(processorCount), translatorActive, asrUsesGpu);
+
+    public static ComputeThreadAllocation Calculate(int processorCount, int physicalCores, bool translatorActive, bool asrUsesGpu)
     {
-        int cores = Math.Max(1, processorCount);
-        int translatorThreads = Math.Clamp(Math.Max(2, cores / 2), 1, cores);
+        int logical = Math.Max(1, processorCount);
+        int cores = Math.Clamp(physicalCores, 1, logical);
+        int translatorThreads = Math.Clamp(Math.Max(2, logical / 2), 1, logical);
 
         int asrThreads;
         if (asrUsesGpu)
         {
             asrThreads = 1;
         }
-        else if (translatorActive)
-        {
-            asrThreads = Math.Clamp(Math.Max(1, cores - translatorThreads), 1, MaxAsrCpuThreads);
-        }
         else
         {
-            asrThreads = Math.Clamp(cores / 2, 1, MaxAsrCpuThreads);
+            int available = translatorActive ? logical - translatorThreads : logical;
+            asrThreads = Math.Clamp(Math.Min(cores, available), 1, MaxAsrCpuThreads);
         }
 
         return new ComputeThreadAllocation(asrThreads, translatorThreads);

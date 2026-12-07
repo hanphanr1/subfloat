@@ -10,8 +10,9 @@ public sealed record WhisperTranscriberOptions
 
     /// <summary>
     /// CPU thread count for encoding and decoding.
-    /// Defaults to <c>Math.Clamp(Environment.ProcessorCount / 2, 1, 4)</c> to keep CPU load bounded
-    /// and leave cores available for translation and UI rendering (SPEC §4.6).
+    /// Defaults to one thread per physical core, at most four (<see cref="Compute.CpuTopology.PhysicalCoreCount"/>), to keep
+    /// CPU load bounded, avoid two decode threads sharing one core's SMT siblings, and leave cores for translation and
+    /// UI rendering (SPEC §4.6).
     /// </summary>
     public int? Threads { get; init; }
 
@@ -77,7 +78,7 @@ public sealed record WhisperTranscriberOptions
     public bool EnableTokenTimestamps { get; init; }
 
     public int ResolveEffectiveThreads()
-        => Threads ?? Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
+        => Threads ?? Math.Clamp(Compute.CpuTopology.PhysicalCoreCount, 1, 4);
 
     public void Validate()
     {

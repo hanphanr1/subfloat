@@ -27,7 +27,7 @@ public sealed class WhisperTranscriberUnitTests
         Assert.True(options.FilterNoSpeechSegments);
         Assert.True(options.SuppressNonSpeechAnnotations);
         Assert.Equal(
-            Math.Clamp(Environment.ProcessorCount / 2, 1, 4),
+            Math.Clamp(SubFloat.Engines.Compute.CpuTopology.PhysicalCoreCount, 1, 4),
             options.ResolveEffectiveThreads());
         Assert.Equal(
             [RuntimeLibrary.Cpu, RuntimeLibrary.CpuNoAvx],

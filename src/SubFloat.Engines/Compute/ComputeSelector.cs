@@ -322,10 +322,9 @@ public sealed class ComputeSelector
             fingerprint: fingerprint,
             updatedProbeRecord: failedRecord);
 
-        ComputeThreadAllocation cpuBudget = ComputeThreadBudget.Calculate(
-            processorCount ?? Environment.ProcessorCount,
-            translatorActive,
-            asrUsesGpu: false);
+        ComputeThreadAllocation cpuBudget = processorCount is { } logical
+            ? ComputeThreadBudget.Calculate(logical, translatorActive, asrUsesGpu: false)
+            : ComputeThreadBudget.ForThisMachine(translatorActive, asrUsesGpu: false);
 
         WhisperTranscriberOptions reconciledOptions = binding.Options with
         {
