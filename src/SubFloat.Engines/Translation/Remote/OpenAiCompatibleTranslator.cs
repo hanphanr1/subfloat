@@ -28,7 +28,7 @@ namespace SubFloat.Engines.Translation.Remote;
 /// <see cref="TestConnectionAsync"/> makes a single attempt (at most 8 s).
 /// </para>
 /// </remarks>
-public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
+public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposable
 {
     private const string ProbeSystemMessage = "Reply with OK.";
     private const string ProbeUserMessage = "ping";
@@ -145,6 +145,11 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
         TranslationRequest request,
         CancellationToken cancellationToken = default)
     {
+        if (_options.EnableStreaming)
+        {
+            return TranslateStreamingAsync(request, onDelta: null, cancellationToken);
+        }
+
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ArgumentNullException.ThrowIfNull(request);
 
@@ -163,7 +168,33 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
             return ValueTask.FromResult(TranslationResult.FailedValidation("Source text was empty."));
         }
 
-        return TranslateCoreAsync(request, cancellationToken);
+        return TranslateCoreAsync(request, stream: false, onDelta: null, cancellationToken);
+    }
+
+    public ValueTask<TranslationResult> TranslateStreamingAsync(
+        TranslationRequest request,
+        Action<TranslationStreamChunk>? onDelta,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return ValueTask.FromCanceled<TranslationResult>(cancellationToken);
+        }
+
+        if (IsSameLanguage(request))
+        {
+            return ValueTask.FromResult(TranslationResult.Skipped("Source and target languages are identical."));
+        }
+
+        if (string.IsNullOrWhiteSpace(request.SourceText))
+        {
+            return ValueTask.FromResult(TranslationResult.FailedValidation("Source text was empty."));
+        }
+
+        return TranslateCoreAsync(request, stream: true, onDelta, cancellationToken);
     }
 
     /// <summary>
@@ -180,8 +211,14 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
         try
         {
             // A UI probe makes exactly one attempt: retries would stretch a failing probe to ~34 s.
-            await SendChatCompletionsAsync(ProbeSystemMessage, ProbeUserMessage, isProbe: true, maxRetries: 0, cancellationToken)
-                .ConfigureAwait(false);
+            await SendChatCompletionsAsync(
+                ProbeSystemMessage,
+                ProbeUserMessage,
+                isProbe: true,
+                stream: false,
+                onDelta: null,
+                maxRetries: 0,
+                cancellationToken).ConfigureAwait(false);
             TimeSpan elapsed = _timeProvider.GetElapsedTime(started);
             EmitLog(
                 RemoteTranslatorLogLevel.Information,
@@ -236,6 +273,8 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
 
     private async ValueTask<TranslationResult> TranslateCoreAsync(
         TranslationRequest request,
+        bool stream,
+        Action<TranslationStreamChunk>? onDelta,
         CancellationToken cancellationToken)
     {
         TranslationPrompt prompt = _options.PromptBuilder.Build(request);
@@ -243,6 +282,8 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
             prompt.SystemMessage,
             prompt.UserMessage,
             isProbe: false,
+            stream,
+            onDelta,
             _options.MaxRetries,
             cancellationToken).ConfigureAwait(false);
 
@@ -259,14 +300,23 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
         string systemMessage,
         string userMessage,
         bool isProbe,
+        bool stream,
+        Action<TranslationStreamChunk>? onDelta,
         int maxRetries,
         CancellationToken cancellationToken)
     {
         AuthenticationHeaderValue? authorization = TryResolveAuthorizationHeader();
+        int? maxTokens = isProbe && _options.MaxTokens is int configuredMax
+            ? Math.Min(configuredMax, 32)
+            : _options.MaxTokens;
         byte[] payloadBytes = OpenAiChatCompletionsCodec.SerializeChatCompletionRequest(
             _options.Model,
             systemMessage,
-            userMessage);
+            userMessage,
+            temperature: _options.Temperature,
+            stream: stream,
+            maxTokens: maxTokens,
+            reasoningEffort: _options.ReasoningEffort);
 
         // The endpoint policy is enforced at connect time (ConnectCallback), on the same resolution the socket uses and
         // inside the per-attempt timeout; there is no separate pre-check lookup that could hang or disagree.
@@ -403,9 +453,13 @@ public sealed class OpenAiCompatibleTranslator : ITranslator, IDisposable
                     {
                         try
                         {
-                            (string content, int responseBytes) = await OpenAiChatCompletionsCodec
-                                .ReadAssistantContentAsync(response.Content, _options.MaxResponseBytes, attemptCts.Token)
-                                .ConfigureAwait(false);
+                            (string content, int responseBytes) = stream
+                                ? await OpenAiChatCompletionsCodec
+                                    .ReadStreamingAssistantContentAsync(response.Content, _options.MaxResponseBytes, onDelta, attemptCts.Token)
+                                    .ConfigureAwait(false)
+                                : await OpenAiChatCompletionsCodec
+                                    .ReadAssistantContentAsync(response.Content, _options.MaxResponseBytes, attemptCts.Token)
+                                    .ConfigureAwait(false);
                             EmitLog(
                                 RemoteTranslatorLogLevel.Debug,
                                 "translate.succeeded",

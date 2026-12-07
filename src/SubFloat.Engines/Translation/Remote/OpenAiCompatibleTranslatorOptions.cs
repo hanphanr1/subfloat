@@ -52,6 +52,12 @@ public sealed class OpenAiCompatibleTranslatorOptions
     /// <summary>Hard upper bound on response payload ceiling (256 KiB).</summary>
     public const int MaxAllowedResponseBytes = 262_144;
 
+    /// <summary>Minimum allowed <c>max_tokens</c> value when explicitly configured.</summary>
+    public const int MinMaxTokens = 16;
+
+    /// <summary>Maximum allowed <c>max_tokens</c> value when explicitly configured.</summary>
+    public const int MaxAllowedMaxTokens = 2_048;
+
     public OpenAiCompatibleTranslatorOptions(
         string baseUrl,
         string model,
@@ -65,8 +71,18 @@ public sealed class OpenAiCompatibleTranslatorOptions
         OutputSanitizer? outputSanitizer = null,
         IEndpointAddressResolver? addressResolver = null,
         Func<double>? jitterSample = null,
-        Action<RemoteTranslatorLogEntry>? log = null)
+        Action<RemoteTranslatorLogEntry>? log = null,
+        RemoteTranslationPreset preset = RemoteTranslationPreset.Custom,
+        double? temperature = null,
+        int? maxTokens = null,
+        string? reasoningEffort = null,
+        bool? enableStreaming = null)
     {
+        if (!Enum.IsDefined(preset))
+        {
+            throw new ArgumentOutOfRangeException(nameof(preset), preset, "Unsupported remote translation preset.");
+        }
+
         EndpointUri = EndpointAddressPolicy.BuildChatCompletionsUri(baseUrl);
         BaseUrl = baseUrl.Trim();
 
@@ -116,6 +132,51 @@ public sealed class OpenAiCompatibleTranslatorOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(maxResponseBytes, MinResponseBytes);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maxResponseBytes, MaxAllowedResponseBytes);
 
+        bool isMiniMax = RemoteTranslationPresets.IsMiniMaxEndpoint(preset, BaseUrl, trimmedModel);
+
+        double resolvedTemperature = temperature ?? (isMiniMax ? RemoteTranslationPresets.MiniMaxTemperature : 0.0);
+        if (!double.IsFinite(resolvedTemperature) || resolvedTemperature < 0.0 || resolvedTemperature > 2.0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(temperature), resolvedTemperature, "Temperature must be finite and in [0.0, 2.0].");
+        }
+
+        if (isMiniMax && resolvedTemperature <= 0.0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(temperature), resolvedTemperature, "MiniMax requires a positive temperature (for example 0.1).");
+        }
+
+        int? resolvedMaxTokens = maxTokens ?? (isMiniMax ? RemoteTranslationPresets.MiniMaxDefaultMaxTokens : null);
+        if (resolvedMaxTokens is int tokens)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(tokens, MinMaxTokens, nameof(maxTokens));
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(tokens, MaxAllowedMaxTokens, nameof(maxTokens));
+        }
+
+        string? resolvedReasoningEffort = reasoningEffort is null
+            ? (isMiniMax ? RemoteTranslationPresets.MiniMaxReasoningEffort : null)
+            : reasoningEffort.Trim();
+        if (resolvedReasoningEffort is { Length: 0 })
+        {
+            resolvedReasoningEffort = null;
+        }
+
+        if (resolvedReasoningEffort is not null && HasControlChars(resolvedReasoningEffort))
+        {
+            throw new ArgumentException("Reasoning effort must not contain control characters.", nameof(reasoningEffort));
+        }
+
+        if (isMiniMax
+            && resolvedReasoningEffort is not null
+            && (string.Equals(resolvedReasoningEffort, "none", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(resolvedReasoningEffort, "disabled", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new ArgumentException(
+                "MiniMax reasoning models reject 'none' and 'disabled' with HTTP 400; use 'low'.",
+                nameof(reasoningEffort));
+        }
+
+        Preset = preset;
+        IsMiniMaxProfile = isMiniMax;
         Model = trimmedModel;
         SecretName = secretName.Trim();
         RequestTimeout = timeout;
@@ -123,12 +184,79 @@ public sealed class OpenAiCompatibleTranslatorOptions
         BaseRetryDelay = baseDelay;
         MaxRetryAfterDelay = maxRetryAfter;
         MaxResponseBytes = maxResponseBytes;
-        PromptBuilder = promptBuilder ?? PromptBuilder.Default;
+        Temperature = resolvedTemperature;
+        MaxTokens = resolvedMaxTokens;
+        ReasoningEffort = resolvedReasoningEffort;
+        EnableStreaming = enableStreaming ?? isMiniMax;
+        PromptBuilder = promptBuilder ?? (isMiniMax ? PromptBuilder.SubtitleHighQuality : PromptBuilder.Default);
         OutputSanitizer = outputSanitizer ?? OutputSanitizer.Default;
         AddressResolver = addressResolver ?? SystemEndpointAddressResolver.Instance;
         JitterSample = jitterSample;
         Log = log;
     }
+
+    public static OpenAiCompatibleTranslatorOptions CreateMiniMax(
+        string? baseUrl = null,
+        string? model = null,
+        string secretName = SecretNames.TranslationApiKey,
+        TimeSpan? requestTimeout = null,
+        int maxRetries = DefaultMaxRetries,
+        int? maxTokens = null,
+        bool enableStreaming = true,
+        PromptBuilder? promptBuilder = null,
+        OutputSanitizer? outputSanitizer = null,
+        IEndpointAddressResolver? addressResolver = null,
+        Func<double>? jitterSample = null,
+        Action<RemoteTranslatorLogEntry>? log = null) =>
+        new(
+            baseUrl: string.IsNullOrWhiteSpace(baseUrl) ? RemoteTranslationPresets.MiniMaxDefaultBaseUrl : baseUrl,
+            model: string.IsNullOrWhiteSpace(model) ? RemoteTranslationPresets.MiniMaxDefaultModel : model,
+            secretName: secretName,
+            requestTimeout: requestTimeout,
+            maxRetries: maxRetries,
+            promptBuilder: promptBuilder ?? PromptBuilder.SubtitleHighQuality,
+            outputSanitizer: outputSanitizer,
+            addressResolver: addressResolver,
+            jitterSample: jitterSample,
+            log: log,
+            preset: RemoteTranslationPreset.MiniMax,
+            temperature: RemoteTranslationPresets.MiniMaxTemperature,
+            maxTokens: maxTokens ?? RemoteTranslationPresets.MiniMaxDefaultMaxTokens,
+            reasoningEffort: RemoteTranslationPresets.MiniMaxReasoningEffort,
+            enableStreaming: enableStreaming);
+
+    public static OpenAiCompatibleTranslatorOptions FromEndpoint(
+        TranslationEndpoint endpoint,
+        string secretName = SecretNames.TranslationApiKey,
+        TimeSpan? requestTimeout = null,
+        int maxRetries = DefaultMaxRetries,
+        Action<RemoteTranslatorLogEntry>? log = null)
+    {
+        ArgumentNullException.ThrowIfNull(endpoint);
+        if (endpoint.Preset == RemoteTranslationPreset.MiniMax)
+        {
+            return CreateMiniMax(
+                baseUrl: endpoint.BaseUrl,
+                model: endpoint.Model,
+                secretName: secretName,
+                requestTimeout: requestTimeout,
+                maxRetries: maxRetries,
+                log: log);
+        }
+
+        return new OpenAiCompatibleTranslatorOptions(
+            baseUrl: endpoint.BaseUrl,
+            model: endpoint.Model,
+            secretName: secretName,
+            requestTimeout: requestTimeout,
+            maxRetries: maxRetries,
+            log: log,
+            preset: endpoint.Preset);
+    }
+
+    public RemoteTranslationPreset Preset { get; }
+
+    public bool IsMiniMaxProfile { get; }
 
     public string BaseUrl { get; }
 
@@ -145,6 +273,14 @@ public sealed class OpenAiCompatibleTranslatorOptions
     public TimeSpan MaxRetryAfterDelay { get; }
 
     public int MaxResponseBytes { get; }
+
+    public double Temperature { get; }
+
+    public int? MaxTokens { get; }
+
+    public string? ReasoningEffort { get; }
+
+    public bool EnableStreaming { get; }
 
     public PromptBuilder PromptBuilder { get; }
 
