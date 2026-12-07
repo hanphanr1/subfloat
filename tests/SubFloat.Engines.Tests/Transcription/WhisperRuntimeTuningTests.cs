@@ -121,5 +121,11 @@ public sealed class WhisperRuntimeTuningIntegrationTests(WhisperModelFixture mod
             .First(static f => f.Language == "en").File);
         TranscriptionResult result = await transcriber.TranscribeAsync(samples, new TranscriptionOptions("en"), cts.Token);
         Assert.False(string.IsNullOrWhiteSpace(result.Text));
+
+        // After unload the diagnostics describe no model: nothing stale from the released one.
+        await transcriber.UnloadAsync(cts.Token);
+        WhisperRuntimeDiagnostics unloaded = transcriber.GetRuntimeDiagnostics();
+        Assert.Null(unloaded.Warmup);
+        Assert.False(unloaded.EnglishOnlyModel);
     }
 }
