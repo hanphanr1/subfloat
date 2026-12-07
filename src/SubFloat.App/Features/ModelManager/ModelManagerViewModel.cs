@@ -785,9 +785,16 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
         });
     }
 
+    /// <summary>
+    /// The speech model captions run on, by the controller's rule (<see cref="AsrModelAdvisor.ForSource"/>): the chosen
+    /// model, except that a chosen streaming English model gives way to Whisper for other source languages.
+    /// </summary>
+    private string ActiveSpeechModelId() => AsrModelAdvisor.ForSource(
+        _catalog, _currentSettings.Asr.ModelId, _currentSettings.Languages.Source, id => FindModel(id)?.IsInstalledOnDisk == true);
+
     private void ApplyActiveBadges()
     {
-        string activeAsr = _currentSettings.Asr.ModelId;
+        string activeAsr = ActiveSpeechModelId();
         string? source = string.Equals(_currentSettings.Languages.Source, LanguageSettings.AutoDetect, StringComparison.OrdinalIgnoreCase)
             ? null
             : _currentSettings.Languages.Source;
@@ -839,7 +846,7 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
             "Summary_DiskUsage",
             ModelSizeFormatter.FormatBytes(totalInstalledBytes, _localizer.CurrentCulture));
 
-        ModelItemViewModel? activeSpeech = FindModel(_currentSettings.Asr.ModelId);
+        ModelItemViewModel? activeSpeech = FindModel(ActiveSpeechModelId());
         IsActiveSpeechModelMissing = activeSpeech is null || !activeSpeech.IsInstalledOnDisk;
     }
 

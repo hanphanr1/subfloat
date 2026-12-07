@@ -76,9 +76,11 @@ public sealed class AsrModelAdvisorTests
     }
 
     [Theory]
-    // English with the pack installed streams, whatever Whisper model is configured.
-    [InlineData("whisper-small.en-q5_1", "en", new[] { AsrModelAdvisor.StreamingEnglish }, AsrModelAdvisor.StreamingEnglish)]
-    [InlineData("whisper-base", "en-GB", new[] { AsrModelAdvisor.StreamingEnglish }, AsrModelAdvisor.StreamingEnglish)]
+    // A chosen Whisper model is kept for English even with the pack installed: the user picked it on purpose.
+    [InlineData("whisper-small.en-q5_1", "en", new[] { AsrModelAdvisor.StreamingEnglish }, "whisper-small.en-q5_1")]
+    [InlineData("whisper-base", "en-GB", new[] { AsrModelAdvisor.StreamingEnglish }, "whisper-base")]
+    // The chosen pack streams English.
+    [InlineData(AsrModelAdvisor.StreamingEnglish, "en-GB", new[] { AsrModelAdvisor.StreamingEnglish }, AsrModelAdvisor.StreamingEnglish)]
     // English without the pack keeps the configured Whisper model, or downloads the configured pack.
     [InlineData("whisper-base.en-q5_1", "en", new string[0], "whisper-base.en-q5_1")]
     [InlineData(AsrModelAdvisor.StreamingEnglish, "en", new string[0], AsrModelAdvisor.StreamingEnglish)]

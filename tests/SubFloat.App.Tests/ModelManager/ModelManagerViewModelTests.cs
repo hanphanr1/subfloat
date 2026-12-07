@@ -404,6 +404,34 @@ public sealed class ModelManagerViewModelTests
     }
 
     [Fact]
+    public async Task The_active_badge_follows_the_model_captions_run_on()
+    {
+        var settings = new AppSettings();
+        settings.Asr.ModelId = AsrModelAdvisor.StreamingEnglish;
+        settings.Languages.Source = "vi";
+        var controller = new FakeShellController(settings);
+        var transfer = new FakeModelTransferService();
+        transfer.SetState(AsrModelAdvisor.StreamingEnglish, ModelInstallState.Verified);
+        transfer.SetState("whisper-tiny", ModelInstallState.Verified);
+        transfer.SetState("whisper-small.en-q5_1", ModelInstallState.Verified);
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+        using var vm = new ModelManagerViewModel(
+            ModelCatalog.LoadDefault(), transfer, controller, localizer, new FakeModelLinkOpener(), new InlineUiDispatcher(), new ManualTimeProvider());
+
+        // The chosen English pack cannot caption Vietnamese: the installed Whisper model does, and carries the badge.
+        Assert.Equal(["whisper-tiny"], vm.SpeechModels.Where(static m => m.IsActive).Select(static m => m.Id));
+        Assert.False(vm.IsActiveSpeechModelMissing);
+
+        await controller.UpdateSettingsAsync(static s => s.Languages.Source = "en");
+        Assert.Equal([AsrModelAdvisor.StreamingEnglish], vm.SpeechModels.Where(static m => m.IsActive).Select(static m => m.Id));
+
+        // A chosen Whisper model keeps the badge for English even with the pack installed.
+        await controller.UpdateSettingsAsync(static s => s.Asr.ModelId = "whisper-small.en-q5_1");
+        Assert.Equal(["whisper-small.en-q5_1"], vm.SpeechModels.Where(static m => m.IsActive).Select(static m => m.Id));
+    }
+
+    [Fact]
     public void Opening_invalid_or_failing_licence_link_surfaces_localized_error()
     {
         ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJsonWithUnpublished);

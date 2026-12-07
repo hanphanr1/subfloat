@@ -1688,9 +1688,9 @@ public sealed class AppController : IAsyncDisposable
     private static AppSettings Clone(AppSettings source) => SettingsJson.Deserialize(SettingsJson.Serialize(source));
 
     /// <summary>
-    /// The speech model captions run on for <paramref name="s"/>: the streaming English model for an English source
-    /// while it is installed (and did not fail to load in this run), otherwise a Whisper model for the source (see
-    /// <see cref="AsrModelAdvisor.ForSource"/>). Reads file sizes only.
+    /// The speech model captions run on for <paramref name="s"/>: the chosen model, except that a chosen streaming
+    /// English model gives way to a Whisper model for another source language or after it failed to load in this run
+    /// (see <see cref="AsrModelAdvisor.ForSource"/>). Reads file sizes only.
     /// </summary>
     private string SpeechModel(AppSettings s) =>
         AsrModelAdvisor.ForSource(catalog, s.Asr.ModelId, s.Languages.Source, IsReady, streamingUsable: !streamingFailed);

@@ -8,7 +8,10 @@ using Xunit;
 
 namespace SubFloat.App.Tests.Controller;
 
-/// <summary>LC-P0B-3: English captions run on the streaming model when it is installed, and fall back to Whisper.</summary>
+/// <summary>
+/// LC-P0B-3: the chosen streaming model captions English and gives way to Whisper for other sources or a failed load; a
+/// chosen Whisper model is never overridden.
+/// </summary>
 public sealed class AppControllerStreamingTests
 {
     private const string Streaming = AsrModelAdvisor.StreamingEnglish;
@@ -16,14 +19,29 @@ public sealed class AppControllerStreamingTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task An_english_source_streams_when_the_pack_is_installed()
+    public async Task The_chosen_pack_streams_an_english_source()
     {
-        await using var rig = new ControllerRig(English());
+        await using var rig = new ControllerRig(Streams());
 
         await rig.StartListeningAsync();
 
         Assert.Equal([Streaming], rig.Transcribers.Loads);
-        Assert.Equal("whisper-small-q5_1", rig.Settings.Current.Asr.ModelId);
+        Assert.Equal(Streaming, rig.Settings.Current.Asr.ModelId);
+    }
+
+    [Theory]
+    [InlineData("whisper-small-q5_1")]
+    [InlineData("whisper-small.en-q5_1")]
+    [InlineData("whisper-large-v3-turbo-q5")]
+    public async Task A_chosen_whisper_model_is_kept_for_english_with_the_pack_installed(string chosen)
+    {
+        var settings = English();
+        settings.Asr.ModelId = chosen;
+        await using var rig = new ControllerRig(settings);
+
+        await rig.StartListeningAsync();
+
+        Assert.Equal([chosen], rig.Transcribers.Loads);
     }
 
     [Theory]
@@ -41,38 +59,59 @@ public sealed class AppControllerStreamingTests
     }
 
     [Fact]
-    public async Task Without_the_pack_an_english_source_keeps_whisper()
+    public async Task A_chosen_pack_that_is_missing_is_the_model_to_download()
     {
-        await using var rig = new ControllerRig(English());
+        await using var rig = new ControllerRig(Streams());
         rig.Models.Set(Streaming, ModelReadiness.Missing);
 
-        await rig.StartListeningAsync();
+        await rig.Controller.StartAsync().WaitAsync(ControllerRig.Bound, Token);
+        AppState setup = await rig.WaitForAsync(s => s.Status == AppStatus.SetupRequired);
+        Assert.Equal(Streaming, setup.Issue!.ModelId);
 
-        Assert.Equal(["whisper-small-q5_1"], rig.Transcribers.Loads);
+        await rig.Controller.DownloadModelsAsync().WaitAsync(ControllerRig.Bound, Token);
+        await rig.WaitForAsync(s => s.Status == AppStatus.Silence);
+        Assert.Equal(Streaming, rig.Models.Downloads[0]);
+        Assert.Equal([Streaming], rig.Transcribers.Loads);
     }
 
     [Fact]
     public async Task A_pack_that_fails_to_load_falls_back_to_installed_whisper_for_the_rest_of_the_run()
     {
-        await using var rig = new ControllerRig(English());
+        await using var rig = new ControllerRig(Streams());
         rig.Transcribers.FailingModels.Add(Streaming);
 
         await rig.StartListeningAsync();
-        Assert.Equal([Streaming, "whisper-small-q5_1"], rig.Transcribers.Loads);
+        Assert.Equal([Streaming, "whisper-base.en-q5_1"], rig.Transcribers.Loads);
         Assert.Null(rig.Controller.State.Issue);
 
         // Stopping and starting again does not retry the failing pack.
         await rig.Controller.StopAsync().WaitAsync(ControllerRig.Bound, Token);
         await rig.StartListeningAsync();
-        Assert.Equal([Streaming, "whisper-small-q5_1", "whisper-small-q5_1"], rig.Transcribers.Loads);
+        Assert.Equal([Streaming, "whisper-base.en-q5_1", "whisper-base.en-q5_1"], rig.Transcribers.Loads);
+    }
+
+    [Fact]
+    public async Task Downloading_a_failed_pack_again_downloads_the_pack_not_whisper()
+    {
+        await using var rig = new ControllerRig(Streams(), modelsReady: false);
+        rig.Models.Set(Streaming, ModelReadiness.Ready);
+        rig.Transcribers.FailingModels.Add(Streaming);
+        await rig.Controller.StartAsync().WaitAsync(ControllerRig.Bound, Token);
+        await rig.WaitForAsync(s => s.Status == AppStatus.Error);
+
+        rig.Transcribers.FailingModels.Clear();
+        await rig.Controller.ExecuteFixAsync(AppFixAction.RedownloadModel).WaitAsync(ControllerRig.Bound, Token);
+        await rig.WaitForAsync(s => s.Status == AppStatus.Silence);
+
+        Assert.Equal([Streaming], rig.Models.Deletes);
+        Assert.Equal(Streaming, rig.Models.Downloads[0]);
+        Assert.Equal([Streaming, Streaming], rig.Transcribers.Loads);
     }
 
     [Fact]
     public async Task A_configured_pack_that_fails_without_whisper_installed_shows_the_error_and_retry_offers_whisper()
     {
-        var settings = English();
-        settings.Asr.ModelId = Streaming;
-        await using var rig = new ControllerRig(settings, modelsReady: false);
+        await using var rig = new ControllerRig(Streams(), modelsReady: false);
         rig.Models.Set(Streaming, ModelReadiness.Ready);
         rig.Transcribers.FailingModels.Add(Streaming);
 
@@ -110,24 +149,25 @@ public sealed class AppControllerStreamingTests
     [Fact]
     public async Task Switching_the_source_language_swaps_the_speech_model()
     {
-        await using var rig = new ControllerRig(English());
+        await using var rig = new ControllerRig(Streams());
         await rig.StartListeningAsync();
 
         await rig.Controller.UpdateSettingsAsync(s => s.Languages.Source = "vi").WaitAsync(ControllerRig.Bound, Token);
         await rig.WaitForAsync(s => s.Status == AppStatus.Silence && rig.Transcribers.Loads.Count == 2);
-        Assert.Equal([Streaming, "whisper-small-q5_1"], rig.Transcribers.Loads);
+        Assert.Equal([Streaming, "whisper-base"], rig.Transcribers.Loads);
         Assert.Equal(1, rig.Transcribers.Releases);
 
         await rig.Controller.UpdateSettingsAsync(s => s.Languages.Source = "en").WaitAsync(ControllerRig.Bound, Token);
         await rig.WaitForAsync(s => s.Status == AppStatus.Silence && rig.Transcribers.Loads.Count == 3);
-        Assert.Equal([Streaming, "whisper-small-q5_1", Streaming], rig.Transcribers.Loads);
+        Assert.Equal([Streaming, "whisper-base", Streaming], rig.Transcribers.Loads);
         Assert.Equal(2, rig.Transcribers.Releases);
+        Assert.Equal(Streaming, rig.Settings.Current.Asr.ModelId);
     }
 
     [Fact]
     public async Task A_streaming_session_never_switches_models_when_slow()
     {
-        await using var rig = new ControllerRig(English());
+        await using var rig = new ControllerRig(Streams());
         await rig.StartListeningAsync();
 
         rig.Pipeline.Metrics = new CaptionPipelineMetrics(
@@ -142,7 +182,14 @@ public sealed class AppControllerStreamingTests
 
         Assert.Equal([Streaming], rig.Transcribers.Loads);
         Assert.Equal(AppStatus.Slow, rig.Controller.State.Status);
-        Assert.Equal("whisper-small-q5_1", rig.Settings.Current.Asr.ModelId);
+        Assert.Equal(Streaming, rig.Settings.Current.Asr.ModelId);
+    }
+
+    private static AppSettings Streams()
+    {
+        var settings = English();
+        settings.Asr.ModelId = Streaming;
+        return settings;
     }
 
     private static AppSettings English()

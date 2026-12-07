@@ -27,6 +27,7 @@ public sealed class TranslationModeOverlayIntegrationTests : IDisposable
 {
     private const string English = "Getting started is simple.";
     private const string Vietnamese = "Sự khởi đầu đơn giản.";
+    private const string SpeechModel = "whisper-small.en-q5_1";
 
     private readonly string root = Path.Combine(Path.GetTempPath(), "subfloat-overlay-it", Guid.NewGuid().ToString("N"));
 
@@ -127,7 +128,7 @@ public sealed class TranslationModeOverlayIntegrationTests : IDisposable
         IReadOnlyList<string> lines = sink.Lines;
         string[] lifecycle =
         [
-            "Speech model loaded: whisper-small-q5_1",
+            $"Speech model loaded: {SpeechModel} on ",
             "Translator loaded: Local ",
             "Captions starting: source System, mode Translation, en to vi, translator Local",
             "Capture started: System, 16000 Hz, 1 channel(s).",
@@ -154,6 +155,9 @@ public sealed class TranslationModeOverlayIntegrationTests : IDisposable
     {
         var settings = new AppSettings();
         settings.Captions.Mode = mode;
+
+        // A chosen Whisper model: English stays on it even though the rig has the streaming pack installed.
+        settings.Asr.ModelId = SpeechModel;
         settings.Languages.Source = "en";
         settings.Languages.Target = "vi";
         settings.Translation.Provider = TranslationProvider.Local;

@@ -2,7 +2,6 @@ using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
 using SubFloat.App.Features.Controller;
 using SubFloat.Core.Captions.Engine;
-using SubFloat.Core.Catalog;
 using SubFloat.Core.Metrics;
 using SubFloat.Core.Pipeline;
 using SubFloat.Core.Settings;
@@ -98,7 +97,7 @@ public sealed class AppControllerSpeedTests
         var settings = new AppSettings();
         settings.Languages.Source = "en";
         await using var rig = new ControllerRig(settings, logger: log);
-        foreach (string id in new[] { "whisper-base", "whisper-tiny", "whisper-base.en-q5_1", "whisper-tiny.en-q5_1", AsrModelAdvisor.StreamingEnglish })
+        foreach (string id in new[] { "whisper-base", "whisper-tiny", "whisper-base.en-q5_1", "whisper-tiny.en-q5_1" })
         {
             rig.Models.Set(id, ModelReadiness.Missing);
         }
@@ -127,7 +126,6 @@ public sealed class AppControllerSpeedTests
         settings.Languages.Source = "en";
         await using var rig = new ControllerRig(settings);
         rig.Models.Set("whisper-base", ModelReadiness.Missing);
-        rig.Models.Set(AsrModelAdvisor.StreamingEnglish, ModelReadiness.Missing);
         await rig.StartListeningAsync();
 
         rig.Pipeline.Metrics = Metrics(recentFactor: 0.95);

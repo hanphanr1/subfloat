@@ -124,26 +124,25 @@ public static class AsrModelAdvisor
     }
 
     /// <summary>
-    /// The model to load for <paramref name="configured"/> and <paramref name="sourceLanguage"/>. An English source
-    /// uses <see cref="StreamingEnglish"/> whenever it is installed and <paramref name="streamingUsable"/> (it did not
-    /// fail to load in this run), and keeps it as the model to download while it is the configured one. A source the
-    /// streaming model cannot take (another language, auto-detect, or a failed load) runs a Whisper model instead: an
-    /// installed one suited to the source, fastest first, otherwise the one to download. Any other configured model is
-    /// used as is.
+    /// The model to load for <paramref name="configured"/> and <paramref name="sourceLanguage"/>. A configured Whisper
+    /// model is always used as chosen. The configured streaming English model runs for an English source while
+    /// <paramref name="streamingUsable"/> (it did not fail to load in this run), and stays the model to download while it
+    /// is missing. A source it cannot take (another language, auto-detect, or a failed load) runs a Whisper model
+    /// instead: an installed one suited to the source, fastest first, otherwise the one to download.
     /// </summary>
     public static string ForSource(
         ModelCatalog catalog, string configured, string? sourceLanguage, Func<string, bool> isInstalled, bool streamingUsable = true)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(isInstalled);
-        bool english = IsEnglishSource(sourceLanguage);
-        if (english && streamingUsable && IsPublishedAsr(catalog, StreamingEnglish) &&
-            (IsStreaming(configured) || isInstalled(StreamingEnglish)))
+        if (!IsStreaming(configured))
         {
-            return StreamingEnglish;
+            return configured;
         }
 
-        return IsStreaming(configured) ? WhisperFor(catalog, sourceLanguage, isInstalled) : configured;
+        return IsEnglishSource(sourceLanguage) && streamingUsable && IsPublishedAsr(catalog, StreamingEnglish)
+            ? StreamingEnglish
+            : WhisperFor(catalog, sourceLanguage, isInstalled);
     }
 
     /// <summary>
