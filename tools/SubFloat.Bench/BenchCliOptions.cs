@@ -24,6 +24,7 @@ internal sealed record BenchCliOptions
     public const int DefaultVadEndSilenceMs = 500;
     public const int DefaultMinAudioContextSize = 256;
     public const string DefaultTargetLanguage = "vi";
+    public const int DefaultLongSeconds = 35;
 
     public string ModelId { get; init; } = DefaultModelId;
 
@@ -40,6 +41,24 @@ internal sealed record BenchCliOptions
     public string? WavPath { get; init; }
 
     public bool IncludeLongFixture { get; init; }
+
+    /// <summary>Length of the synthesized continuous-speech fixture.</summary>
+    public int LongSeconds { get; init; } = DefaultLongSeconds;
+
+    /// <summary>Run only the synthesized long fixture.</summary>
+    public bool LongOnly { get; init; }
+
+    /// <summary>Replay through <c>CaptureReplaySource</c>: 10 ms packets on the wall clock, bursting after a stall.</summary>
+    public bool Loopback { get; init; }
+
+    /// <summary>Busy background threads competing for the CPU while the bench runs.</summary>
+    public int CpuLoadThreads { get; init; }
+
+    /// <summary>Fail (exit 4) when a fixture with known speech spans covers less than this fraction of them.</summary>
+    public double? MinCoverage { get; init; }
+
+    /// <summary>Size ASR threads like the app does (one per physical core, at most four) instead of <see cref="Threads"/>.</summary>
+    public bool AutoThreads { get; init; }
 
     public double Speed { get; init; } = 1.0;
 
@@ -88,8 +107,13 @@ internal sealed record BenchCliOptions
           --language <code>            Filter manifest fixtures by language (e.g. en, vi)
           --wav <path>                 Run a single WAV file instead of the fixture manifest
           --include-long               Also synthesize and run a >= 35 s continuous speech fixture
+          --long-seconds <int>         Length of the continuous speech fixture, 10..3600 (implies --include-long)
+          --long-only                  Run only the continuous speech fixture (implies --include-long)
+          --loopback                   Replay like a capture device: 10 ms packets on the wall clock (needs --speed 1)
+          --cpu-load <int>             Busy background threads competing for the CPU, 0..64 (default: 0)
+          --min-coverage <0..1>        Exit 4 when captions cover less of the known speech than this
           --speed <number|inf>         Playback speed multiplier (default: 1.0 = real-time)
-          --threads <int>              Whisper CPU threads (default: 2)
+          --threads <int|auto>         Whisper CPU threads, or 'auto' to size them like the app (default: 2)
           --auto-audio-ctx[=bool]      Enable Whisper audio_ctx window scaling (default: true)
           --min-audio-ctx <int>        Lower bound on scaled audio_ctx steps, 1..1500 (default: 256)
           --local-translator <mode>    Local translator: none (default), opus-mt-ct2, auto
@@ -119,6 +143,12 @@ internal sealed record BenchCliOptions
         string? languageFilter = null;
         string? wavPath = null;
         bool includeLong = false;
+        int longSeconds = DefaultLongSeconds;
+        bool longOnly = false;
+        bool loopback = false;
+        int cpuLoad = 0;
+        double? minCoverage = null;
+        bool autoThreads = false;
         double speed = 1.0;
         int threads = DefaultThreads;
         bool autoAudioCtx = true;
@@ -278,6 +308,69 @@ internal sealed record BenchCliOptions
 
                     break;
 
+                case "--long-seconds":
+                    string? longArg = TakeValue(key, out error);
+                    if (error is not null)
+                    {
+                        return false;
+                    }
+
+                    if (!int.TryParse(longArg, NumberStyles.Integer, CultureInfo.InvariantCulture, out longSeconds)
+                        || longSeconds < 10
+                        || longSeconds > 3600)
+                    {
+                        error = $"Invalid --long-seconds '{longArg}'. Expected an integer between 10 and 3600.";
+                        return false;
+                    }
+
+                    includeLong = true;
+                    break;
+
+                case "--long-only":
+                    longOnly = true;
+                    includeLong = true;
+                    break;
+
+                case "--loopback":
+                    loopback = true;
+                    break;
+
+                case "--cpu-load":
+                    string? loadArg = TakeValue(key, out error);
+                    if (error is not null)
+                    {
+                        return false;
+                    }
+
+                    if (!int.TryParse(loadArg, NumberStyles.Integer, CultureInfo.InvariantCulture, out cpuLoad)
+                        || cpuLoad < 0
+                        || cpuLoad > 64)
+                    {
+                        error = $"Invalid --cpu-load '{loadArg}'. Expected an integer between 0 and 64.";
+                        return false;
+                    }
+
+                    break;
+
+                case "--min-coverage":
+                    string? coverageArg = TakeValue(key, out error);
+                    if (error is not null)
+                    {
+                        return false;
+                    }
+
+                    if (!double.TryParse(coverageArg, NumberStyles.Float, CultureInfo.InvariantCulture, out double coverage)
+                        || double.IsNaN(coverage)
+                        || coverage < 0
+                        || coverage > 1)
+                    {
+                        error = $"Invalid --min-coverage '{coverageArg}'. Expected a number between 0 and 1.";
+                        return false;
+                    }
+
+                    minCoverage = coverage;
+                    break;
+
                 case "--speed":
                     string? speedArg = TakeValue(key, out error);
                     if (error is not null)
@@ -307,11 +400,15 @@ internal sealed record BenchCliOptions
                         return false;
                     }
 
-                    if (!int.TryParse(threadsArg, NumberStyles.Integer, CultureInfo.InvariantCulture, out threads)
+                    if (string.Equals(threadsArg, "auto", StringComparison.OrdinalIgnoreCase))
+                    {
+                        autoThreads = true;
+                    }
+                    else if (!int.TryParse(threadsArg, NumberStyles.Integer, CultureInfo.InvariantCulture, out threads)
                         || threads < 1
                         || threads > 64)
                     {
-                        error = $"Invalid --threads '{threadsArg}'. Expected an integer between 1 and 64.";
+                        error = $"Invalid --threads '{threadsArg}'. Expected 'auto' or an integer between 1 and 64.";
                         return false;
                     }
 
@@ -521,6 +618,18 @@ internal sealed record BenchCliOptions
             return false;
         }
 
+        if (!showHelp && loopback && speed != 1.0)
+        {
+            error = "--loopback replays in real time; it cannot be combined with --speed.";
+            return false;
+        }
+
+        if (!showHelp && longOnly && fixtureIds.Count > 0)
+        {
+            error = "Cannot combine --long-only with --fixture.";
+            return false;
+        }
+
         options = new BenchCliOptions
         {
             ModelId = modelId,
@@ -531,6 +640,12 @@ internal sealed record BenchCliOptions
             LanguageFilter = languageFilter,
             WavPath = wavPath,
             IncludeLongFixture = includeLong,
+            LongSeconds = longSeconds,
+            LongOnly = longOnly,
+            Loopback = loopback,
+            CpuLoadThreads = cpuLoad,
+            MinCoverage = minCoverage,
+            AutoThreads = autoThreads,
             Speed = speed,
             Threads = threads,
             AutoScaleAudioContext = autoAudioCtx,

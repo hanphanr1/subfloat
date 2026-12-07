@@ -51,6 +51,13 @@ internal static class BenchReportFormatter
             ? "unpaced (inf)"
             : string.Create(CultureInfo.InvariantCulture, $"{cfg.PlaybackSpeed:F2}x");
         sb.AppendLine(CultureInfo.InvariantCulture, $"| Playback speed | {speedText} (VAD end silence: {cfg.VadEndSilenceMs} ms) |");
+        if (cfg.AsrRuntime is { } runtime)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"| ASR runtime | `{EscapeCell(runtime)}` |");
+        }
+
+        string replayText = cfg.Loopback ? "capture-style (10 ms packets on the wall clock)" : "paced file blocks";
+        sb.AppendLine(CultureInfo.InvariantCulture, $"| Replay / CPU load | {replayText}; {cfg.CpuLoadThreads} busy background threads |");
         sb.AppendLine();
 
         sb.AppendLine("### Summary Metrics");
@@ -71,6 +78,18 @@ internal static class BenchReportFormatter
             $"- **Streaming real-time factor (total decode / total audio):** `{sum.StreamingRtf:F3}` ({sum.TotalDecodeSeconds:F2} s decode across {sum.TotalDecodeCalls} calls / {sum.TotalAudioSeconds:F2} s audio; wall {sum.TotalWallSeconds:F2} s)");
         sb.AppendLine(CultureInfo.InvariantCulture,
             $"- **Segments:** {sum.TotalFinalSegments} finals, {sum.TotalTranslatedSegments} translated; dropped frames: {sum.TotalDroppedAudioFrames}, dropped finals: {sum.TotalDroppedFinalSegments}, dropped notices: {sum.TotalDroppedNotices}; slow states: {sum.TotalSlowStateCount}, errors: {sum.TotalErrorCount}, drain timeouts: {sum.TotalDrainTimeouts}");
+        if (sum.MinSpeechCoverage is { } lowest)
+        {
+            string gate = sum.CoverageGatePassed switch
+            {
+                true => string.Create(CultureInfo.InvariantCulture, $" - gate PASSED (>= {cfg.MinCoverage:P0})"),
+                false => string.Create(CultureInfo.InvariantCulture, $" - gate FAILED (< {cfg.MinCoverage:P0})"),
+                null => string.Empty,
+            };
+            sb.AppendLine(CultureInfo.InvariantCulture,
+                $"- **Speech coverage (lowest fixture):** `{lowest:P1}`, longest caption gap {sum.LongestCoverageGapSeconds:F1} s{gate}");
+        }
+
         sb.AppendLine();
 
         sb.AppendLine("### Memory (RSS / Managed Heap)");
@@ -112,6 +131,28 @@ internal static class BenchReportFormatter
 
             sb.AppendLine(CultureInfo.InvariantCulture,
                 $"| `{f.Id}` | {f.Language} | {f.AudioSeconds:F2} | {segText} | {fpScript} | {vadFp} | {endFinal} | {trans} | {f.DecodeCalls} | {f.StreamingRtf:F3} | {rtfP50} | {dropped} | {f.SlowStateCount} | {errorCell} |");
+        }
+
+        bool anyCoverage = false;
+        foreach (FixtureBenchResult f in report.Fixtures)
+        {
+            if (f.SpeechCoverage is not { } coverage)
+            {
+                continue;
+            }
+
+            if (!anyCoverage)
+            {
+                anyCoverage = true;
+                sb.AppendLine();
+                sb.AppendLine("### Continuous Speech Coverage");
+                sb.AppendLine();
+                sb.AppendLine("| Fixture | Coverage | Longest gap (s) | Gap starts at (s) | Longest capture burst (ms) | Dropped frames | Dropped finals | Slow |");
+                sb.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|");
+            }
+
+            sb.AppendLine(CultureInfo.InvariantCulture,
+                $"| `{f.Id}` | {coverage:P1} | {FormatNullable(f.LongestCoverageGapSeconds, "F1")} | {FormatNullable(f.LongestCoverageGapStartSeconds, "F1")} | {FormatNullable(f.LongestCaptureBurstMs, "F0")} | {f.DroppedAudioFrames} | {f.DroppedFinalSegments} | {f.SlowStateCount} |");
         }
 
         return sb.ToString();

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using SubFloat.Core.Audio;
 using SubFloat.Core.Catalog;
+using SubFloat.Core.Pipeline;
 using SubFloat.Engines.Translation.Local;
 
 namespace SubFloat.Bench;
@@ -12,7 +13,8 @@ internal sealed record BenchFixtureSpec(
     double DurationSeconds,
     int? ExpectedSegments,
     int? SpeechOnsetMs,
-    bool IsTemporary = false);
+    bool IsTemporary = false,
+    IReadOnlyList<SpeechSpan>? SpeechSpans = null);
 
 internal sealed record ManifestFixtureEntry(
     string Id,
@@ -114,6 +116,11 @@ internal static class FixtureDiscovery
 
         foreach (ManifestFixtureEntry entry in manifest.Fixtures)
         {
+            if (options.LongOnly)
+            {
+                break;
+            }
+
             if (requestedIds is not null)
             {
                 if (!requestedIds.Contains(entry.Id))
@@ -160,7 +167,8 @@ internal static class FixtureDiscovery
 
         if (options.IncludeLongFixture)
         {
-            BenchFixtureSpec longSpec = BuildLongEnglishFixture(fixturesDir, manifest, tempDirectory, options.SourceLanguageOverride);
+            BenchFixtureSpec longSpec = BuildLongEnglishFixture(
+                fixturesDir, manifest, tempDirectory, options.SourceLanguageOverride, options.LongSeconds);
             selected.Add(longSpec);
         }
 
@@ -338,7 +346,8 @@ internal static class FixtureDiscovery
         string fixturesDir,
         ManifestDocument manifest,
         string tempDirectory,
-        string? sourceLangOverride)
+        string? sourceLangOverride,
+        int targetSeconds)
     {
         List<ManifestFixtureEntry> utterances = manifest.Fixtures
             .Where(static f => string.Equals(f.Language, "en", StringComparison.Ordinal)
@@ -360,7 +369,7 @@ internal static class FixtureDiscovery
         }
 
         int sampleRate = AudioFormat.CaptionSampleRate;
-        int targetSamples = 35 * sampleRate;
+        int targetSamples = checked(targetSeconds * sampleRate);
         int leadSamples = LeadingSilenceMs * sampleRate / 1000;
         int trailSamples = TrailingSilenceMs * sampleRate / 1000;
         int gapSamples = InterUtteranceGapMs * sampleRate / 1000;
@@ -382,6 +391,7 @@ internal static class FixtureDiscovery
         }
 
         var combined = new float[totalSamples];
+        var speechSpans = new List<SpeechSpan>(picks.Count);
         int writePos = leadSamples;
         for (int i = 0; i < picks.Count; i++)
         {
@@ -392,6 +402,7 @@ internal static class FixtureDiscovery
 
             (float[] samples, int start, int length) = trimmed[picks[i]];
             samples.AsSpan(start, length).CopyTo(combined.AsSpan(writePos, length));
+            speechSpans.Add(new SpeechSpan(SampleTime(writePos, sampleRate), SampleTime(writePos + length, sampleRate)));
             writePos += length;
         }
 
@@ -410,8 +421,12 @@ internal static class FixtureDiscovery
             DurationSeconds: durationSec,
             ExpectedSegments: null,
             SpeechOnsetMs: LeadingSilenceMs,
-            IsTemporary: true);
+            IsTemporary: true,
+            SpeechSpans: speechSpans);
     }
+
+    private static TimeSpan SampleTime(long sample, int sampleRate) =>
+        TimeSpan.FromTicks(sample * TimeSpan.TicksPerSecond / sampleRate);
 
     private static float[] ReadCaptionSamples(string path)
     {

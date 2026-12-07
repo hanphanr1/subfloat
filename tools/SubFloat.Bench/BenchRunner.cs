@@ -1,9 +1,11 @@
+using SubFloat.Core.Audio;
 using SubFloat.Core.Captions.Presentation;
 using SubFloat.Core.History;
 using SubFloat.Core.Metrics;
 using SubFloat.Core.Pipeline;
 using SubFloat.Core.Settings;
 using SubFloat.Core.Translation.Primitives;
+using SubFloat.Engines.Compute;
 using SubFloat.Engines.Transcription;
 using SubFloat.Engines.Translation.Local;
 
@@ -14,6 +16,9 @@ internal static class BenchRunner
     private static readonly TimeSpan DrainQuietWindow = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan DrainPollStep = TimeSpan.FromMilliseconds(40);
     private static readonly TimeSpan DrainMaxWait = TimeSpan.FromSeconds(30);
+
+    // Final spans include VAD pre-roll and end silence; this absorbs the remaining boundary differences.
+    private static readonly TimeSpan CoverageTolerance = TimeSpan.FromMilliseconds(200);
 
     public static async Task<BenchReport> RunAsync(BenchCliOptions options, CancellationToken cancellationToken)
     {
@@ -30,15 +35,22 @@ internal static class BenchRunner
 
             MemorySnapshot baselineMem = HardwareAndMemoryProbe.CaptureMemory(forceGc: true);
 
+            // 'auto' sizes threads the way the app's model loader does (translator budget reserved, CPU decoding).
+            int asrThreads = options.AutoThreads
+                ? ComputeThreadBudget.ForThisMachine(translatorActive: true, asrUsesGpu: false).AsrThreads
+                : options.Threads;
             await using var transcriber = new WhisperTranscriber(new WhisperTranscriberOptions
             {
                 ModelPath = asrModelPath,
-                Threads = options.Threads,
+                Threads = asrThreads,
                 AutoScaleAudioContext = options.AutoScaleAudioContext,
                 MinAudioContextSize = options.MinAudioContextSize,
                 LazyLoad = false,
             });
             await transcriber.LoadAsync(cancellationToken).ConfigureAwait(false);
+            TimeSpan warmup = await transcriber.WarmupAsync(cancellationToken).ConfigureAwait(false);
+            string asrRuntime = transcriber.GetRuntimeDiagnostics().ToString();
+            Console.Error.WriteLine($"ASR runtime: {asrRuntime}");
             MemorySnapshot asrLoadedMem = HardwareAndMemoryProbe.CaptureMemory(forceGc: false);
 
             OpusMtTranslator? localTranslator = null;
@@ -88,7 +100,10 @@ internal static class BenchRunner
                 double maxObservedPeakRssMb = Math.Max(
                     asrLoadedMem.PeakRssMb,
                     translatorLoadedMem?.PeakRssMb ?? 0);
+                double? minCoverage = null;
+                double? longestGap = null;
 
+                using CpuContention? contention = options.CpuLoadThreads > 0 ? CpuContention.Start(options.CpuLoadThreads) : null;
                 for (int i = 0; i < fixtures.Count; i++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -122,6 +137,14 @@ internal static class BenchRunner
                     }
 
                     maxObservedPeakRssMb = Math.Max(maxObservedPeakRssMb, run.Result.PeakRssMb);
+                    if (run.Result.SpeechCoverage is { } coverage)
+                    {
+                        minCoverage = Math.Min(minCoverage ?? 1.0, coverage);
+                        longestGap = Math.Max(longestGap ?? 0, run.Result.LongestCoverageGapSeconds ?? 0);
+                        Console.Error.WriteLine(string.Create(
+                            System.Globalization.CultureInfo.InvariantCulture,
+                            $"Coverage {run.Result.Id}: {coverage:P1}, longest gap {run.Result.LongestCoverageGapSeconds:F1} s at {run.Result.LongestCoverageGapStartSeconds:F1} s"));
+                    }
 
                     if (run.Result.FirstPartialAfterScriptOnsetMs is { } fpScript)
                     {
@@ -137,6 +160,7 @@ internal static class BenchRunner
                     allPerDecodeRtf.AddRange(run.PerDecodeRtfs);
                 }
 
+                contention?.Dispose();
                 MemorySnapshot activeEndMem = HardwareAndMemoryProbe.CaptureMemory(forceGc: false);
                 maxObservedPeakRssMb = Math.Max(maxObservedPeakRssMb, activeEndMem.PeakRssMb);
 
@@ -155,13 +179,18 @@ internal static class BenchRunner
                 var config = new BenchConfiguration(
                     AsrModelId: asrModelId,
                     TranslatorId: translatorId,
-                    AsrThreads: options.Threads,
+                    AsrThreads: asrThreads,
                     TranslatorThreads: localTranslator is null ? null : options.TranslatorThreads,
                     PlaybackSpeed: options.Speed,
                     AutoScaleAudioContext: options.AutoScaleAudioContext,
                     MinAudioContextSize: options.MinAudioContextSize,
                     VadEndSilenceMs: options.VadEndSilenceMs,
-                    TargetLanguage: options.TargetLanguage);
+                    TargetLanguage: options.TargetLanguage,
+                    AsrRuntime: asrRuntime,
+                    AsrWarmupMs: Math.Round(warmup.TotalMilliseconds, 1, MidpointRounding.AwayFromZero),
+                    Loopback: options.Loopback,
+                    CpuLoadThreads: options.CpuLoadThreads,
+                    MinCoverage: options.MinCoverage);
 
                 var summary = new BenchSummary(
                     FixtureCount: fixtureResults.Count,
@@ -185,7 +214,12 @@ internal static class BenchRunner
                     FinalToTranslationMs: PercentileMath.Compute(allFinalToTranslationMs, decimals: 1),
                     VadOnsetToTranslationMs: PercentileMath.Compute(allVadOnsetToTranslationMs, decimals: 1),
                     TranslationCallMs: PercentileMath.Compute(allTranslationCallMs, decimals: 1),
-                    PerDecodeRtf: PercentileMath.Compute(allPerDecodeRtf, decimals: 3));
+                    PerDecodeRtf: PercentileMath.Compute(allPerDecodeRtf, decimals: 3),
+                    MinSpeechCoverage: minCoverage is { } lowest ? Math.Round(lowest, 4, MidpointRounding.AwayFromZero) : null,
+                    LongestCoverageGapSeconds: longestGap is { } gap ? Math.Round(gap, 2, MidpointRounding.AwayFromZero) : null,
+                    CoverageGatePassed: options.MinCoverage is { } required
+                        ? minCoverage is { } measured && measured >= required
+                        : null);
 
                 var memoryReport = new BenchMemoryReport(
                     BaselineRssMb: baselineMem.RssMb,
@@ -277,7 +311,8 @@ internal static class BenchRunner
             Translator = useTranslation ? TranslatorKind.Local : null,
         };
 
-        await using var source = new FileAudioSource(fixture.WavPath, timeProvider, options.Speed);
+        CaptureReplaySource? replay = options.Loopback ? new CaptureReplaySource(fixture.WavPath, timeProvider) : null;
+        await using IAudioSource source = replay ?? (IAudioSource)new FileAudioSource(fixture.WavPath, timeProvider, options.Speed);
         await using var pipeline = new CaptionPipeline(
             transcriber,
             timeProvider,
@@ -359,6 +394,7 @@ internal static class BenchRunner
         await pipeline.WhenProviderCallsDrained().WaitAsync(cancellationToken).ConfigureAwait(false);
 
         var finals = new List<HistoryEntry>();
+        var captionSpans = new List<SpeechSpan>();
         var endOfSpeechToFinalMs = new List<double>();
         int translatedSegments = 0;
 
@@ -367,6 +403,10 @@ internal static class BenchRunner
             foreach (HistoryEntry entry in history.ReadEntries(session.Id))
             {
                 finals.Add(entry);
+                if (!string.IsNullOrWhiteSpace(entry.SourceText))
+                {
+                    captionSpans.Add(new SpeechSpan(entry.StartOffset, entry.EndOffset));
+                }
                 if (!string.IsNullOrWhiteSpace(entry.TranslationText))
                 {
                     translatedSegments++;
@@ -402,6 +442,10 @@ internal static class BenchRunner
             ? Math.Round(decodeSeconds / fixture.DurationSeconds, 4, MidpointRounding.AwayFromZero)
             : 0;
 
+        SpeechCoverageResult? coverage = fixture.SpeechSpans is { } spoken
+            ? SpeechCoverage.Measure([.. spoken], captionSpans, CoverageTolerance)
+            : null;
+
         var result = new FixtureBenchResult(
             Id: fixture.Id,
             Language: fixture.Language,
@@ -427,7 +471,11 @@ internal static class BenchRunner
             SlowStateCount: Volatile.Read(ref slowStateCount),
             ErrorCount: Volatile.Read(ref errorCount),
             DrainTimedOut: drainTimedOut,
-            PeakRssMb: memAfterFixture.PeakRssMb);
+            PeakRssMb: memAfterFixture.PeakRssMb,
+            SpeechCoverage: coverage is { } c ? Math.Round(c.Ratio, 4, MidpointRounding.AwayFromZero) : null,
+            LongestCoverageGapSeconds: coverage is { } g ? Math.Round(g.LongestGap.TotalSeconds, 2, MidpointRounding.AwayFromZero) : null,
+            LongestCoverageGapStartSeconds: coverage is { } gs ? Math.Round(gs.LongestGapStart.TotalSeconds, 2, MidpointRounding.AwayFromZero) : null,
+            LongestCaptureBurstMs: replay is null ? null : Math.Round(replay.LongestBurst.TotalMilliseconds, 1, MidpointRounding.AwayFromZero));
 
         return new FixtureRunAccumulator(
             result,

@@ -32,7 +32,12 @@ internal sealed record BenchConfiguration(
     bool AutoScaleAudioContext,
     int MinAudioContextSize,
     int VadEndSilenceMs,
-    string TargetLanguage);
+    string TargetLanguage,
+    string? AsrRuntime = null,
+    double? AsrWarmupMs = null,
+    bool Loopback = false,
+    int CpuLoadThreads = 0,
+    double? MinCoverage = null);
 
 /// <summary>
 /// Serializes finite playback speeds as JSON numbers and non-finite speeds as valid RFC 8259
@@ -125,7 +130,10 @@ internal sealed record BenchSummary(
     PercentileStats FinalToTranslationMs,
     PercentileStats VadOnsetToTranslationMs,
     PercentileStats TranslationCallMs,
-    PercentileStats PerDecodeRtf);
+    PercentileStats PerDecodeRtf,
+    double? MinSpeechCoverage = null,
+    double? LongestCoverageGapSeconds = null,
+    bool? CoverageGatePassed = null);
 
 internal sealed record FixtureBenchResult(
     string Id,
@@ -152,7 +160,11 @@ internal sealed record FixtureBenchResult(
     int SlowStateCount,
     int ErrorCount,
     bool DrainTimedOut,
-    double PeakRssMb);
+    double PeakRssMb,
+    double? SpeechCoverage = null,
+    double? LongestCoverageGapSeconds = null,
+    double? LongestCoverageGapStartSeconds = null,
+    double? LongestCaptureBurstMs = null);
 
 internal sealed record BenchReport(
     int SchemaVersion,

@@ -68,6 +68,14 @@ try
         return 3;
     }
 
+    if (report.Summary.CoverageGatePassed == false)
+    {
+        Console.Error.WriteLine(string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"Coverage gate failed: lowest speech coverage {report.Summary.MinSpeechCoverage:P1} < required {options.MinCoverage:P1}."));
+        return 4;
+    }
+
     return 0;
 }
 catch (OperationCanceledException) when (cts.IsCancellationRequested)
