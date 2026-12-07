@@ -1,0 +1,223 @@
+{
+  "schemaVersion": 1,
+  "name": "en-vi-tech-youtube-25",
+  "sourceLanguage": "en",
+  "targetLanguage": "vi",
+  "provenance": "Synthetic, original developer and tech-video English speech segments with reference Vietnamese subtitle translations authored for SubFloat evaluation.",
+  "glossary": [
+    { "source": "SubFloat", "target": "SubFloat" },
+    { "source": "T3 Code", "target": "T3 Code" },
+    { "source": "VS Code", "target": "VS Code" },
+    { "source": "Docker", "target": "Docker" },
+    { "source": "Kubernetes", "target": "Kubernetes" },
+    { "source": "PostgreSQL", "target": "PostgreSQL" },
+    { "source": "Redis", "target": "Redis" },
+    { "source": "Whisper", "target": "Whisper" },
+    { "source": "ONNX", "target": "ONNX" },
+    { "source": "PyTorch", "target": "PyTorch" },
+    { "source": "TypeScript", "target": "TypeScript" },
+    { "source": "WebAssembly", "target": "WebAssembly" }
+  ],
+  "segments": [
+    {
+      "id": 1,
+      "category": "tool-intro",
+      "contextGroup": "intro",
+      "source": "T3 Code? It's free open source software you can run right on your own machine.",
+      "referenceVi": "T3 Code à? Đó là phần mềm mã nguồn mở miễn phí, bạn có thể chạy ngay trên máy mình.",
+      "properNouns": ["T3 Code"]
+    },
+    {
+      "id": 2,
+      "category": "tool-intro",
+      "contextGroup": "intro",
+      "source": "I've been working with T3 Code all week, and it keeps every branch in its own clean Git worktree.",
+      "referenceVi": "Tôi làm việc với T3 Code cả tuần nay, và nó giữ mỗi nhánh trong một Git worktree riêng rất gọn.",
+      "properNouns": ["T3 Code", "Git"]
+    },
+    {
+      "id": 3,
+      "category": "tool-intro",
+      "contextGroup": "intro",
+      "source": "Before you open a pull request, it runs the whole test suite locally so nothing breaks on main.",
+      "referenceVi": "Trước khi bạn mở pull request, nó chạy toàn bộ bộ kiểm thử cục bộ để không làm hỏng nhánh main.",
+      "properNouns": []
+    },
+    {
+      "id": 4,
+      "category": "spoken-idiom",
+      "contextGroup": "standalone",
+      "source": "At the end of the day, developers just want what people are owed: fast builds and honest error messages.",
+      "referenceVi": "Suy cho cùng, lập trình viên chỉ muốn những gì họ xứng đáng có: bản build nhanh và thông báo lỗi rõ ràng.",
+      "properNouns": []
+    },
+    {
+      "id": 5,
+      "category": "short-fragment",
+      "contextGroup": "standalone",
+      "source": "what people are owed",
+      "referenceVi": "những gì mọi người xứng đáng được nhận",
+      "properNouns": []
+    },
+    {
+      "id": 6,
+      "category": "architecture",
+      "contextGroup": "workflow",
+      "source": "Let's take a look under the hood at how multi-agent orchestration actually schedules background jobs.",
+      "referenceVi": "Hãy xem bên dưới cách điều phối đa tác nhân thực sự lập lịch cho các tác vụ nền.",
+      "properNouns": []
+    },
+    {
+      "id": 7,
+      "category": "architecture",
+      "contextGroup": "workflow",
+      "source": "Instead of polling on a timer, each worker pushes events over a bounded channel so idle CPU stays near zero.",
+      "referenceVi": "Thay vì hỏi vòng theo bộ đếm giờ, mỗi worker đẩy sự kiện qua kênh có giới hạn nên CPU lúc rảnh gần như bằng không.",
+      "properNouns": ["CPU"]
+    },
+    {
+      "id": 8,
+      "category": "architecture",
+      "contextGroup": "workflow",
+      "source": "If a downstream service stalls for more than two and a half seconds, we cancel the stale request and fall back gracefully.",
+      "referenceVi": "Nếu dịch vụ phía sau treo quá hai giây rưỡi, ta hủy yêu cầu cũ và chuyển sang phương án dự phòng êm ái.",
+      "properNouns": []
+    },
+    {
+      "id": 9,
+      "category": "containers",
+      "contextGroup": "infra",
+      "source": "First, spin up PostgreSQL and Redis in Docker Compose so your local environment matches staging.",
+      "referenceVi": "Đầu tiên, khởi chạy PostgreSQL và Redis bằng Docker Compose để môi trường máy bạn khớp với staging.",
+      "properNouns": ["PostgreSQL", "Redis", "Docker"]
+    },
+    {
+      "id": 10,
+      "category": "containers",
+      "contextGroup": "infra",
+      "source": "Once the container image is under fifty megabytes, deploying it to Kubernetes takes only a few seconds.",
+      "referenceVi": "Khi ảnh container nhỏ hơn năm mươi megabyte, việc triển khai lên Kubernetes chỉ mất vài giây.",
+      "properNouns": ["Kubernetes"]
+    },
+    {
+      "id": 11,
+      "category": "containers",
+      "contextGroup": "infra",
+      "source": "Make sure Nginx forwards Server-Sent Events without buffering, otherwise streaming tokens show up all at once.",
+      "referenceVi": "Hãy đảm bảo Nginx chuyển tiếp Server-Sent Events mà không đệm, nếu không các token phát luồng sẽ hiện ra cùng một lúc.",
+      "properNouns": ["Nginx"]
+    },
+    {
+      "id": 12,
+      "category": "ml-inference",
+      "contextGroup": "ml",
+      "source": "Quantizing Whisper down to int8 cuts RAM usage almost in half while keeping English transcription super crisp.",
+      "referenceVi": "Lượng tử hóa Whisper xuống int8 giúp giảm gần một nửa RAM mà bản chép lời tiếng Anh vẫn rất sắc nét.",
+      "properNouns": ["Whisper", "RAM"]
+    },
+    {
+      "id": 13,
+      "category": "ml-inference",
+      "contextGroup": "ml",
+      "source": "You can export the checkpoint from PyTorch to ONNX and run it directly on Linux or Windows with Vulkan.",
+      "referenceVi": "Bạn có thể xuất checkpoint từ PyTorch sang ONNX rồi chạy trực tiếp trên Linux hoặc Windows bằng Vulkan.",
+      "properNouns": ["PyTorch", "ONNX", "Linux", "Windows", "Vulkan"]
+    },
+    {
+      "id": 14,
+      "category": "ml-inference",
+      "contextGroup": "ml",
+      "source": "Here's the catch though: if you don't unload the weights when captions pause, your tray app quietly eats two gigabytes.",
+      "referenceVi": "Nhưng có một điểm cần lưu ý: nếu bạn không giải phóng trọng số khi tạm dừng phụ đề, ứng dụng khay hệ thống sẽ âm thầm ngốn hai gigabyte.",
+      "properNouns": []
+    },
+    {
+      "id": 15,
+      "category": "systems",
+      "contextGroup": "perf",
+      "source": "We rewrote the audio resampler in Rust and then ported the same zero-allocation ring buffer idea to C#.",
+      "referenceVi": "Chúng tôi viết lại bộ lấy mẫu lại âm thanh bằng Rust rồi áp dụng ý tưởng bộ đệm vòng không cấp phát đó sang C#.",
+      "properNouns": ["Rust", "C#"]
+    },
+    {
+      "id": 16,
+      "category": "systems",
+      "contextGroup": "perf",
+      "source": "Look at the profiler trace: ninety percent of the latency spike came from allocating temporary UTF-8 strings inside the hot loop.",
+      "referenceVi": "Nhìn biểu đồ profiler này: chín mươi phần trăm độ trễ tăng vọt đến từ việc cấp phát chuỗi UTF-8 tạm trong vòng lặp nóng.",
+      "properNouns": ["UTF-8"]
+    },
+    {
+      "id": 17,
+      "category": "systems",
+      "contextGroup": "perf",
+      "source": "Switching that parser to spans and pooled byte arrays dropped p95 latency from forty milliseconds down to three.",
+      "referenceVi": "Chuyển trình phân tích đó sang span và mảng byte dùng lại giúp độ trễ p95 giảm từ bốn mươi xuống còn ba mili giây.",
+      "properNouns": []
+    },
+    {
+      "id": 18,
+      "category": "version-tokens",
+      "contextGroup": "standalone",
+      "source": "After the Windows 24H2 update, check your 1080p scaling settings in VS Code so crisp fonts don't look blurry.",
+      "referenceVi": "Sau bản cập nhật Windows 24H2, hãy kiểm tra tỉ lệ hiển thị 1080p trong VS Code để phông chữ sắc nét không bị mờ.",
+      "properNouns": ["Windows", "24H2", "1080p", "VS Code"]
+    },
+    {
+      "id": 19,
+      "category": "api-errors",
+      "contextGroup": "standalone",
+      "source": "When the upstream endpoint returns HTTP 429, respect the Retry-After header instead of hammering it in a tight loop.",
+      "referenceVi": "Khi máy chủ phía trên trả về HTTP 429, hãy tuân theo header Retry-After thay vì gửi dồn dập trong vòng lặp kín.",
+      "properNouns": ["HTTP 429", "Retry-After"]
+    },
+    {
+      "id": 20,
+      "category": "frontend",
+      "contextGroup": "web",
+      "source": "Compiling the decoder to WebAssembly lets our TypeScript frontend preview captions right inside the browser tab.",
+      "referenceVi": "Biên dịch bộ giải mã sang WebAssembly giúp giao diện TypeScript xem trước phụ đề ngay trong thẻ trình duyệt.",
+      "properNouns": ["WebAssembly", "TypeScript"]
+    },
+    {
+      "id": 21,
+      "category": "frontend",
+      "contextGroup": "web",
+      "source": "Never animate width or margin on every frame; stick to transform and opacity so the layout never jumps.",
+      "referenceVi": "Đừng tạo hoạt ảnh cho chiều rộng hay lề ở mỗi khung hình; hãy chỉ dùng transform và opacity để bố cục không bị giật.",
+      "properNouns": []
+    },
+    {
+      "id": 22,
+      "category": "database",
+      "contextGroup": "standalone",
+      "source": "Adding a composite index in SQLite turned a two-second full table scan into an instant lookup.",
+      "referenceVi": "Thêm chỉ mục kết hợp trong SQLite đã biến truy vấn quét toàn bảng mất hai giây thành tra cứu tức thì.",
+      "properNouns": ["SQLite"]
+    },
+    {
+      "id": 23,
+      "category": "cli-media",
+      "contextGroup": "standalone",
+      "source": "You can use FFmpeg to convert any stereo track to sixteen kilohertz mono PCM before feeding it into SubFloat.",
+      "referenceVi": "Bạn có thể dùng FFmpeg chuyển mọi bản âm thanh stereo sang PCM đơn kênh mười sáu kilohertz trước khi đưa vào SubFloat.",
+      "properNouns": ["FFmpeg", "PCM", "SubFloat"]
+    },
+    {
+      "id": 24,
+      "category": "networking",
+      "contextGroup": "standalone",
+      "source": "For internal microservices talking over gRPC, strict schema versioning saves you from painful midnight rollbacks.",
+      "referenceVi": "Với các microservice nội bộ giao tiếp qua gRPC, quản lý phiên bản lược đồ chặt chẽ giúp bạn tránh cảnh rollback khổ sở lúc nửa đêm.",
+      "properNouns": ["gRPC"]
+    },
+    {
+      "id": 25,
+      "category": "closing",
+      "contextGroup": "standalone",
+      "source": "Drop a comment if you hit any CMake quirks on Linux, and I'll see you in the next deep dive.",
+      "referenceVi": "Hãy để lại bình luận nếu bạn gặp trục trặc CMake nào trên Linux, hẹn gặp lại các bạn ở video phân tích sâu tiếp theo.",
+      "properNouns": ["CMake", "Linux"]
+    }
+  ]
+}
