@@ -18,11 +18,16 @@ namespace SubFloat.Core.Pipeline;
 /// Policy: until a language is pinned, every decode detects. A detection on a window of at least
 /// <see cref="ConfidentSamples"/> pins at once; shorter windows pin when two detections in a row agree. Once pinned,
 /// decodes run with the pinned language. A re-probe (one detecting decode on a window of at least
-/// <see cref="ConfidentSamples"/>) runs at most once per <see cref="ReprobeInterval"/>, and the pinned language changes
-/// only when two re-probes in a row agree on another language. Requests with an explicit language pass through untouched.
+/// <see cref="ConfidentSamples"/>) runs at most once per <see cref="ReprobeInterval"/> and never two at a time. When a
+/// re-probe hears another language, the next long window probes again at once to confirm it, so a real switch takes
+/// one interval and a single glitch changes nothing. Requests with an explicit language pass through untouched.
 /// </para>
 /// <para>
-/// Bounds: two language codes, one timestamp and one cached options pair; no timers; one small record per new source
+/// Only decodes that produced speech text count: Whisper still guesses a language for intro music or noise, and a run
+/// must not lock onto that guess. A cancelled, failed or empty re-probe does not spend the interval.
+/// </para>
+/// <para>
+/// Bounds: two language codes, one timestamp, two flags and one cached options pair; no timers; one small record per new source
 /// options instance (one per segment), never per decode. A new run creates a new instance, so state never outlives a run.
 /// </para>
 /// </remarks>
@@ -40,6 +45,8 @@ internal sealed class AutoLanguageTranscriber(ITranscriber inner, TimeProvider t
     private string? pinned;
     private string? candidate;
     private long lastProbe;
+    private bool reprobing;
+    private bool confirmPending;
     private TranscriptionOptions? cachedSource;
     private TranscriptionOptions? cachedPinned;
 
@@ -65,17 +72,26 @@ internal sealed class AutoLanguageTranscriber(ITranscriber inner, TimeProvider t
         }
 
         TranscriptionOptions? fixedOptions = null;
+        bool reprobe = false;
+        bool confirming = false;
         lock (gate)
         {
-            if (pinned is not null &&
-                (samples.Length < ConfidentSamples || time.GetElapsedTime(lastProbe) < ReprobeInterval))
+            if (pinned is not null)
             {
-                fixedOptions = PinnedOptionsLocked(options);
-            }
-            else if (pinned is not null)
-            {
-                // Claim this interval's re-probe before decoding so a concurrent caller does not probe as well.
-                lastProbe = time.GetTimestamp();
+                bool due = samples.Length >= ConfidentSamples
+                    && !reprobing
+                    && (confirmPending || time.GetElapsedTime(lastProbe) >= ReprobeInterval);
+                if (due)
+                {
+                    reprobing = true;
+                    reprobe = true;
+                    confirming = confirmPending;
+                    confirmPending = false;
+                }
+                else
+                {
+                    fixedOptions = PinnedOptionsLocked(options);
+                }
             }
         }
 
@@ -84,21 +100,47 @@ internal sealed class AutoLanguageTranscriber(ITranscriber inner, TimeProvider t
             return await inner.TranscribeAsync(samples, fixedOptions, cancellationToken).ConfigureAwait(false);
         }
 
-        TranscriptionResult result = await inner.TranscribeAsync(samples, options, cancellationToken).ConfigureAwait(false);
-        Observe(result.Language, samples.Length);
-        return result;
+        bool observed = false;
+        try
+        {
+            TranscriptionResult result = await inner.TranscribeAsync(samples, options, cancellationToken).ConfigureAwait(false);
+            observed = Observe(result, samples.Length, reprobe, confirming);
+            return result;
+        }
+        finally
+        {
+            if (reprobe)
+            {
+                lock (gate)
+                {
+                    reprobing = false;
+
+                    // A confirmation that heard nothing is kept for the next long window.
+                    if (!observed && confirming)
+                    {
+                        confirmPending = true;
+                    }
+                }
+            }
+        }
     }
 
-    private void Observe(string? detected, int sampleCount)
+    /// <summary>Records a detection; returns <see langword="false"/> when the decode heard no speech to judge by.</summary>
+    private bool Observe(TranscriptionResult result, int sampleCount, bool reprobe, bool confirming)
     {
-        if (string.IsNullOrWhiteSpace(detected))
+        if (string.IsNullOrWhiteSpace(result.Text) || string.IsNullOrWhiteSpace(result.Language))
         {
-            return;
+            return false;
         }
 
-        string language = detected.Trim();
+        string language = result.Language.Trim();
         lock (gate)
         {
+            if (reprobe)
+            {
+                lastProbe = time.GetTimestamp();
+            }
+
             if (pinned is null)
             {
                 if (sampleCount >= ConfidentSamples || string.Equals(candidate, language, StringComparison.OrdinalIgnoreCase))
@@ -113,6 +155,7 @@ internal sealed class AutoLanguageTranscriber(ITranscriber inner, TimeProvider t
             else if (string.Equals(pinned, language, StringComparison.OrdinalIgnoreCase))
             {
                 candidate = null;
+                confirmPending = false;
             }
             else if (string.Equals(candidate, language, StringComparison.OrdinalIgnoreCase))
             {
@@ -121,14 +164,20 @@ internal sealed class AutoLanguageTranscriber(ITranscriber inner, TimeProvider t
             else
             {
                 candidate = language;
+
+                // Only a scheduled re-probe earns an immediate confirmation, so noisy guesses cannot chain probes.
+                confirmPending = reprobe && !confirming;
             }
         }
+
+        return true;
     }
 
     private void Pin(string language)
     {
         pinned = language;
         candidate = null;
+        confirmPending = false;
         cachedSource = null;
         cachedPinned = null;
         lastProbe = time.GetTimestamp();

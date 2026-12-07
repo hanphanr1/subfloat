@@ -72,7 +72,7 @@ public sealed class AutoLanguageTranscriberTests
     }
 
     [Fact]
-    public async Task ReprobesOncePerIntervalAndSwitchesOnlyAfterTwoAgreeingProbes()
+    public async Task ReprobesOncePerIntervalAndADisagreementIsConfirmedOnTheNextLongWindow()
     {
         var clock = new PipelineClock();
         var inner = new RecordingTranscriber("en", "ja", "ja");
@@ -87,14 +87,108 @@ public sealed class AutoLanguageTranscriberTests
         await sut.TranscribeAsync(Samples(1.0), auto, token);           // too short to probe
         await sut.TranscribeAsync(Samples(3.0), auto, token);           // probe -> "ja" candidate
         Assert.Equal("en", sut.PinnedLanguage);
-        await sut.TranscribeAsync(Samples(3.0), auto, token);           // pinned again until next interval
-        clock.Advance(AutoLanguageTranscriber.ReprobeInterval);
-        await sut.TranscribeAsync(Samples(3.0), auto, token);           // probe -> "ja" agrees -> switch
+        await sut.TranscribeAsync(Samples(1.0), auto, token);           // short: stays pinned
+        await sut.TranscribeAsync(Samples(3.0), auto, token);           // confirming probe -> "ja" agrees -> switch
 
         Assert.Equal("ja", sut.PinnedLanguage);
+        await sut.TranscribeAsync(Samples(3.0), auto, token);           // pinned to ja until the next interval
         Assert.Equal(
-            [null, "en", "en", null, "en", null],
+            [null, "en", "en", null, "en", null, "ja"],
             inner.Requests.Select(request => request.Language).ToArray());
+    }
+
+    [Fact]
+    public async Task A_single_glitch_is_ignored_and_the_confirmation_is_spent_once()
+    {
+        var clock = new PipelineClock();
+        var inner = new RecordingTranscriber("en", "ja", "en", "vi", "en");
+        var sut = new AutoLanguageTranscriber(inner, clock);
+        var auto = new TranscriptionOptions();
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await sut.TranscribeAsync(Samples(3.0), auto, token);           // pin en
+        clock.Advance(AutoLanguageTranscriber.ReprobeInterval);
+        await sut.TranscribeAsync(Samples(3.0), auto, token);           // probe -> "ja" (glitch)
+        await sut.TranscribeAsync(Samples(3.0), auto, token);           // confirming probe -> "en": stays en
+        await sut.TranscribeAsync(Samples(3.0), auto, token);           // no more probes this interval
+        clock.Advance(AutoLanguageTranscriber.ReprobeInterval);
+        await sut.TranscribeAsync(Samples(3.0), auto, token);           // probe -> "vi"
+        await sut.TranscribeAsync(Samples(3.0), auto, token);           // confirming probe -> "en"
+
+        Assert.Equal("en", sut.PinnedLanguage);
+        Assert.Equal(
+            [null, null, null, "en", null, null],
+            inner.Requests.Select(request => request.Language).ToArray());
+    }
+
+    [Fact]
+    public async Task Decodes_without_speech_text_never_pin_or_seed_a_candidate()
+    {
+        var inner = new RecordingTranscriber("cy", "cy", "ja", "ja", "en")
+        {
+            Texts = ["", "  ", "", "words", "words"],
+        };
+        var sut = new AutoLanguageTranscriber(inner, new PipelineClock());
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await sut.TranscribeAsync(Samples(3.0), new TranscriptionOptions(), token);   // intro music, long window
+        await sut.TranscribeAsync(Samples(3.0), new TranscriptionOptions(), token);
+        Assert.Null(sut.PinnedLanguage);
+
+        await sut.TranscribeAsync(Samples(0.6), new TranscriptionOptions(), token);   // empty "ja": no candidate
+        await sut.TranscribeAsync(Samples(0.6), new TranscriptionOptions(), token);   // first real "ja": candidate only
+        Assert.Null(sut.PinnedLanguage);
+
+        await sut.TranscribeAsync(Samples(3.0), new TranscriptionOptions(), token);
+        Assert.Equal("en", sut.PinnedLanguage);
+    }
+
+    [Fact]
+    public async Task A_cancelled_failed_or_empty_reprobe_does_not_spend_the_interval()
+    {
+        var clock = new PipelineClock();
+        var inner = new RecordingTranscriber("en", "ja", "ja", "ja", "ja")
+        {
+            Texts = ["text", "text", "", "text", "text"],
+            FailAt = { [1] = new OperationCanceledException(), [3] = new InvalidOperationException("decoder") },
+        };
+        var sut = new AutoLanguageTranscriber(inner, clock);
+        var auto = new TranscriptionOptions();
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await sut.TranscribeAsync(Samples(3.0), auto, token);                                       // pin en
+        clock.Advance(AutoLanguageTranscriber.ReprobeInterval);
+        await Assert.ThrowsAsync<OperationCanceledException>(() => sut.TranscribeAsync(Samples(3.0), auto, token));
+        await sut.TranscribeAsync(Samples(3.0), auto, token);                                       // empty probe
+        await Assert.ThrowsAsync<InvalidOperationException>(() => sut.TranscribeAsync(Samples(3.0), auto, token));
+        await sut.TranscribeAsync(Samples(3.0), auto, token);                                       // real probe: "ja"
+
+        Assert.Equal("en", sut.PinnedLanguage);
+        Assert.All(inner.Requests.Skip(1), request => Assert.Null(request.Language));
+        Assert.Equal(5, inner.Requests.Count);
+    }
+
+    [Fact]
+    public async Task Only_one_reprobe_runs_at_a_time()
+    {
+        var clock = new PipelineClock();
+        var inner = new RecordingTranscriber("en", "en");
+        var sut = new AutoLanguageTranscriber(inner, clock);
+        var auto = new TranscriptionOptions();
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await sut.TranscribeAsync(Samples(3.0), auto, token);
+        clock.Advance(AutoLanguageTranscriber.ReprobeInterval);
+        inner.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<TranscriptionResult> probe = sut.TranscribeAsync(Samples(3.0), auto, token);
+        inner.Hold = null;
+        await sut.TranscribeAsync(Samples(3.0), auto, token);                                       // probe in flight: pinned
+
+        Assert.Equal([null, null, "en"], inner.Requests.Select(request => request.Language).ToArray());
+        inner.Release();
+        await probe.WaitAsync(TimeSpan.FromSeconds(10), token);
+        await sut.TranscribeAsync(Samples(3.0), auto, token);                                       // probe agreed: interval restarts
+        Assert.Equal("en", inner.Requests[^1].Language);
     }
 
     [Fact]
@@ -128,28 +222,53 @@ public sealed class AutoLanguageTranscriberTests
 
     private sealed class RecordingTranscriber(params string?[] languages) : ITranscriber
     {
+        private TaskCompletionSource? held;
         private int index;
 
         public List<TranscriptionOptions> Requests { get; } = [];
 
         public Exception? Failure { get; init; }
 
-        public Task<TranscriptionResult> TranscribeAsync(
+        /// <summary>Text returned by each detecting call, by index; "text" when absent.</summary>
+        public string[] Texts { get; init; } = [];
+
+        /// <summary>Failures thrown by detecting calls, by index.</summary>
+        public Dictionary<int, Exception> FailAt { get; } = [];
+
+        /// <summary>When set, the next detecting call waits until <see cref="Release"/>.</summary>
+        public TaskCompletionSource? Hold { get; set; }
+
+        public void Release() => held?.TrySetResult();
+
+        public async Task<TranscriptionResult> TranscribeAsync(
             ReadOnlyMemory<float> samples, TranscriptionOptions options, CancellationToken cancellationToken)
         {
             Requests.Add(options);
             if (Failure is not null)
             {
-                return Task.FromException<TranscriptionResult>(Failure);
+                throw Failure;
             }
 
-            string? detected = options.Language ?? languages[Math.Min(index, languages.Length - 1)];
-            if (options.Language is null)
+            if (options.Language is not null)
             {
-                index++;
+                return new TranscriptionResult("text", options.Language);
             }
 
-            return Task.FromResult(new TranscriptionResult("text", detected));
+            int call = index++;
+            if (Hold is { } hold)
+            {
+                held = hold;
+                await hold.Task.WaitAsync(cancellationToken);
+            }
+
+            if (FailAt.TryGetValue(call, out Exception? failure))
+            {
+                throw failure;
+            }
+
+            string? detected = languages[Math.Min(call, languages.Length - 1)];
+            string text = call < Texts.Length ? Texts[call] : "text";
+            return new TranscriptionResult(text, detected);
         }
     }
 }
