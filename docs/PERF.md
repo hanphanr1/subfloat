@@ -396,3 +396,54 @@ Mapped image size reflects virtual address mappings (mostly shared read-only OS,
 > **Methodology honesty note:** An earlier CI Debug reading (`139.55 MB` Working Set / `61.39 MB` Private Memory from run `47687617105`) had no ASR model configured, so the first-run Setup window auto-opened (loading WPF-UI and rendering a visible window). The measurements above reflect the true tray-only idle state (`visibleWindowCount = 0`) after deferring WPF-UI theme/control dictionaries, tray context menu resources, and speech-runtime construction until first use. Because the earlier reading included a visible Setup window, the `-54.6 MB` Working Set difference reflects both the measurement scenario fix and lazy-loading changes rather than code changes alone.
 
 > **Scope note:** These CI Windows values verify true tray-only idle RAM in both Release self-contained and Debug builds, `0.00%` idle CPU, zero continuous WPF render loops, and deferred loading of WPF-UI and speech/audio modules on the hosted runner (where software WARP rendering is active). Physical Windows desktop idle RAM on real GPU hardware (Release target ~30–60 MB), active streaming Release benchmarks, and Vulkan GPU decode latency have **not yet been measured** on physical hardware (tracked in [`docs/MANUAL-TEST.md`](MANUAL-TEST.md)).
+
+---
+
+## 6. Translation Streaming, Local Q4 LLM Feasibility & 25-Segment Tech-Speech Evaluation
+
+### 6.1 Simultaneous Prefix Translation Streaming (Architecture & Simulated Lag)
+
+For streaming-capable remote translators (`IStreamingTranslator` with `SupportsStreaming == true`, preserved end-to-end through `GatedTranslator` and `FallbackTranslator`), `TranslationScheduler` uses `SimultaneousPrefixPolicy` to translate stable partial prefixes while speech is still in progress rather than waiting for utterance end-of-speech (`OnFinal`):
+
+- **Commit boundaries (zero-allocation span evaluation on the partial hot path):**
+  1. **Clause/sentence punctuation boundary** (`.`, `?`, `!`, `,`, `;`, `:`, `—`, or CJK equivalents; ignoring mid-token separators like `v2.5`, `Node.js`, `1,000`, `10:30`) once at least `3` new words (or `>= 12` new non-whitespace characters) precede the mark -> dispatches with **0 ms** extra debounce.
+  2. **Word-count cadence:** every `>= 6` new stable words (`>= 8` character units for `ja`/`zh`), excluding any trailing partial word still being edited when a preceding word boundary exists -> dispatches with **0 ms** extra debounce.
+  3. **Pause/dwell boundary:** `500 ms` unchanged dwell via the scheduler's single one-shot `TimeProvider` timer (zero polling timers, `0%` idle CPU) when `>= 3` new words have accumulated.
+- **Cancellation & clean replacement:** Advancing to a newer stable prefix, receiving `OnFinal`, or starting a newer segment immediately cancels any stale in-flight prefix request. Streamed tokens publish incrementally as provisional updates (`IsFinal: false`), and `OnFinal` cleanly replaces the provisional line in both `Dual` and `Translation` modes (or retracts it off screen if `OnFinal` fails without fallback). Non-streaming local translators (such as Opus-MT) remain on the existing `700 ms` / 3-word partial policy with zero behaviour change.
+- **Lag status (simulated vs live):** Product target is translated lag `<= 2.0 s` behind speech. Deterministic fake-clock integration tests (`TranslationSchedulerStreamingTests`) verify `0 ms` commit delay on punctuation/cadence and `500 ms` on pause/dwell (delivering the first provisional target token at `350 ms` under simulated `350 ms` remote TTFT, well within `<= 2.0 s`). Live remote LLM API TTFT and end-to-end network lag depend on the user's configured provider/API key and have **not yet been measured** on live remote endpoints.
+
+### 6.2 Offline Local Small Q4 LLM Feasibility Benchmark (`llama.cpp` CPU)
+
+Evaluated one permissive-license (`Apache-2.0`) small Q4 local LLM (`Qwen2.5-1.5B-Instruct-Q4_K_M.gguf`, `1.78B` parameters, `1065.6 MiB` / `1.04 GiB` on disk) via `llama.cpp` `b13043` on the Linux VPS CPU (Intel Xeon Skylake, 4 logical / 2 physical cores, AVX-512 / AVX2, Ubuntu 26.04.1 LTS x64; `4` CPU threads, `ctx=1024`, `temperature=0.1`, `max_tokens=64`, streaming SSE on `127.0.0.1`) across the first **12 segments** (after 1 warmup call) of `tests/fixtures/eval/en-vi-tech-youtube-eval.json`:
+
+- **Raw `llama-bench` (`t=4`, 3 runs):** prompt eval `pp64 = 74.18 ± 7.05 tok/s`, generation `tg32 = 13.56 ± 0.61 tok/s`.
+
+| Metric | Measured Value (Linux VPS CPU) | Ship Gate | Result |
+|---|---:|---:|---|
+| Segments evaluated (warm) | 12 (`en-vi-tech-youtube-eval.json` #1–#12) | `>= 10` | Met |
+| TTFT `p50` / `p95` | `0.504 s` / `0.742 s` | - | - |
+| Segment latency `p50` / `p95` (min / max) | **`2.370 s` / `2.888 s`** (`0.773 s` / `2.888 s`) | `p50 <= 1.500 s` | **FAILED** |
+| Loaded process RSS (`VmRSS` before requests) | `1765.0 MiB` (`RssAnon 684.9` + `RssFile 1080.1`) | - | - |
+| Active peak RSS (`VmHWM`, process RAM delta) | **`1796.6 MiB` (`+1.75 GiB`)** (`RssAnon 719.5` + `RssFile 1077.1`) | `<= +1.2 GB` | **FAILED** |
+| Vietnamese output script hygiene | `4/12` (`33.3%`) segments leaked Chinese characters mid-sentence | `0%` | **FAILED** |
+
+**Verdict: Not shipped — exceeds latency and RAM budgets on CPU.** Neither `llama.cpp`, `LLamaSharp`, nor GGUF weights are bundled in the app. On a typical 4C/8T AVX2 Windows laptop (more physical cores, without AVX-512), CPU token generation would scale to roughly `~18–25 tok/s` (`~1.3–1.8 s/segment` idle, and slower when sharing CPU cores with local Whisper ASR), while the `~1.75 GiB` active RSS footprint remains unchanged and still exceeds the `+1.2 GB` RAM ceiling — alongside the observed 33% Chinese script-switching leakage on `en -> vi` at 1.5B Q4 scale.
+
+### 6.3 25-Segment English-to-Vietnamese Tech-Speech Evaluation (`Opus-MT CTranslate2 int8`)
+
+Measured on the real local `opus-mt-en-vi` CTranslate2 `int8` pack (~92 MB RAM delta, greedy decoding, 2 intra-op / 1 inter-op threads) in Release configuration through `TranslationEvalHarness` on all 25 synthetic developer/tech-speech segments of `tests/fixtures/eval/en-vi-tech-youtube-eval.json` (same Linux VPS Skylake Xeon 4 logical / 2 physical cores):
+
+| Metric | Opus-MT CTranslate2 `int8` (Measured) | Remote OpenAI-Compatible LLM (Streaming) |
+|---|---:|---|
+| Segments evaluated | 25 | *Requires user API key (not measured live)* |
+| Succeeded | `20/25` (`80.0%`) | *To be measured on hardware* |
+| Rejected by `OpusMtDegenerationGuard` (`ValidationFailed`) | `5/25` (`20.0%`) | - |
+| Unavailable | `0/25` (`0.0%`) | - |
+| Untranslated passthrough rate (on succeeded) | **`0/20` (`0.0%`)** | - |
+| Degeneration rate (on succeeded) | **`0/20` (`0.0%`)** | - |
+| Vietnamese diacritics (on succeeded) | `20/20` (`100.0%`) | - |
+| Proper-noun preservation (on succeeded / all 25) | `8/27` (`29.6%`) / `8/34` (`23.5%`) | - |
+| Latency `p50` / `p95` (max) | **`792.1 ms` / `1192.8 ms`** (`2643.7 ms`) | *To be measured on hardware* |
+| Active RAM delta | `~92 MB` (see §3) | Negligible local RAM (remote inference) |
+
+**Takeaway:** Local Opus-MT `int8` stays light (`~92 MB` RAM), fast (`p50 = 792.1 ms`), and prevents untranslated English passthrough or repetition garbage from reaching the overlay (`0.0%` leaked passthrough/degeneration; `5/25` weak outputs cleanly rejected by `OpusMtDegenerationGuard`), but struggles with domain-specific proper nouns (`29.6%` preserved on succeeded segments; e.g., `PostgreSQL`, `Kubernetes`, `ONNX`, `FFmpeg`, `CMake` are often corrupted). This validates SubFloat's two-tier design: **local Opus-MT `int8` as the zero-config offline fallback** and **streaming remote OpenAI-compatible LLMs** (with simultaneous prefix streaming and automatic fallback to Opus-MT) as the recommended high-accuracy translation tier for technical speech. Live remote LLM API latency and quality require a user-configured API key and will be validated on hardware.
