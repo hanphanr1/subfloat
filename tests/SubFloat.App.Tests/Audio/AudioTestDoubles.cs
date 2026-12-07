@@ -161,7 +161,11 @@ internal sealed class ManualAudioClock : TimeProvider
 }
 
 /// <summary>Fake capture client allowing synchronous packet pushes, error injection, and disposal checks.</summary>
-internal sealed class FakeCaptureClient(string deviceId, CaptureWaveFormat format, bool usePollingSync = false) : IAudioCaptureClient
+internal sealed class FakeCaptureClient(
+    string deviceId,
+    CaptureWaveFormat format,
+    bool usePollingSync = false,
+    bool usesConvertedFormat = false) : IAudioCaptureClient, IFormatConversionAwareCaptureClient
 {
     private readonly TaskCompletionSource startedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int startCalls;
@@ -173,6 +177,8 @@ internal sealed class FakeCaptureClient(string deviceId, CaptureWaveFormat forma
     public CaptureWaveFormat Format { get; } = format;
 
     public bool UsePollingSync { get; } = usePollingSync;
+
+    public bool UsesConvertedFormat { get; } = usesConvertedFormat;
 
     public event AudioPacketHandler? DataAvailable;
 
@@ -261,7 +267,7 @@ internal sealed class FakeDeviceNotificationSource : IAudioDeviceNotificationSou
 }
 
 /// <summary>Controllable in-memory capture backend modeling endpoints, defaults, errors, and COM disposal.</summary>
-internal sealed class FakeCaptureBackend : IAudioCaptureBackend, IPollingFallbackCaptureBackend
+internal sealed class FakeCaptureBackend : IAudioCaptureBackend, IPollingFallbackCaptureBackend, INativeFormatFallbackCaptureBackend
 {
     private readonly Lock gate = new();
     private readonly Dictionary<string, FakeEndpoint> endpoints = new(StringComparer.OrdinalIgnoreCase);
@@ -273,8 +279,13 @@ internal sealed class FakeCaptureBackend : IAudioCaptureBackend, IPollingFallbac
     private string? defaultRenderId;
     private string? defaultCaptureId;
     private int pollingOpenCalls;
+    private int nativeFallbackOpenCalls;
 
     public int PollingOpenCalls => Volatile.Read(ref pollingOpenCalls);
+
+    public int NativeFallbackOpenCalls => Volatile.Read(ref nativeFallbackOpenCalls);
+
+    public Exception? PollingOpenException { get; set; }
 
     public Exception? OpenException { get; set; }
 
@@ -360,11 +371,13 @@ internal sealed class FakeCaptureBackend : IAudioCaptureBackend, IPollingFallbac
         AudioDeviceFlow flow,
         CaptureWaveFormat format,
         bool isDefault = false,
-        Exception? startException = null)
+        Exception? startException = null,
+        CaptureWaveFormat? convertedFormat = null,
+        Exception? convertedStartException = null)
     {
         lock (gate)
         {
-            endpoints[id] = new FakeEndpoint(id, name, flow, format, startException);
+            endpoints[id] = new FakeEndpoint(id, name, flow, format, startException, convertedFormat, convertedStartException);
             if (isDefault || (flow == AudioDeviceFlow.Render && defaultRenderId is null)
                 || (flow == AudioDeviceFlow.Capture && defaultCaptureId is null))
             {
@@ -462,16 +475,33 @@ internal sealed class FakeCaptureBackend : IAudioCaptureBackend, IPollingFallbac
     }
 
     public IAudioCaptureClient OpenLoopback(string? deviceId = null) =>
-        Open(AudioDeviceFlow.Render, deviceId, usePollingSync: false);
+        Open(AudioDeviceFlow.Render, deviceId, usePollingSync: false, allowFormatConversion: true);
 
     public IAudioCaptureClient OpenLoopbackPolling(string? deviceId = null)
     {
         Interlocked.Increment(ref pollingOpenCalls);
-        return Open(AudioDeviceFlow.Render, deviceId, usePollingSync: true);
+        if (PollingOpenException is { } failure)
+        {
+            throw WindowsAudioErrorMapper.Map(failure, "Open polling test endpoint");
+        }
+
+        return Open(AudioDeviceFlow.Render, deviceId, usePollingSync: true, allowFormatConversion: true);
+    }
+
+    public IAudioCaptureClient OpenLoopbackNativeFormat(string? deviceId = null, bool usePollingSync = false)
+    {
+        Interlocked.Increment(ref nativeFallbackOpenCalls);
+        return Open(AudioDeviceFlow.Render, deviceId, usePollingSync, allowFormatConversion: false);
     }
 
     public IAudioCaptureClient OpenMicrophone(string? deviceId = null) =>
-        Open(AudioDeviceFlow.Capture, deviceId, usePollingSync: false);
+        Open(AudioDeviceFlow.Capture, deviceId, usePollingSync: false, allowFormatConversion: true);
+
+    public IAudioCaptureClient OpenMicrophoneNativeFormat(string? deviceId = null)
+    {
+        Interlocked.Increment(ref nativeFallbackOpenCalls);
+        return Open(AudioDeviceFlow.Capture, deviceId, usePollingSync: false, allowFormatConversion: false);
+    }
 
     public IAudioDeviceNotificationSource CreateNotificationSource()
     {
@@ -485,7 +515,7 @@ internal sealed class FakeCaptureBackend : IAudioCaptureBackend, IPollingFallbac
         return notifications;
     }
 
-    private FakeCaptureClient Open(AudioDeviceFlow flow, string? deviceId, bool usePollingSync)
+    private FakeCaptureClient Open(AudioDeviceFlow flow, string? deviceId, bool usePollingSync, bool allowFormatConversion)
     {
         lock (gate)
         {
@@ -515,9 +545,13 @@ internal sealed class FakeCaptureBackend : IAudioCaptureBackend, IPollingFallbac
                 throw new AudioNoDeviceException($"No active {flow} endpoint '{deviceId ?? "<default>"}'.");
             }
 
-            var client = new FakeCaptureClient(endpoint.Id, endpoint.Format, usePollingSync)
+            bool useConverted = allowFormatConversion && endpoint.ConvertedFormat is not null;
+            CaptureWaveFormat format = useConverted ? endpoint.ConvertedFormat! : endpoint.Format;
+            Exception? startFailure = useConverted ? endpoint.ConvertedStartException : endpoint.StartException;
+
+            var client = new FakeCaptureClient(endpoint.Id, format, usePollingSync, useConverted)
             {
-                StartException = endpoint.StartException,
+                StartException = startFailure,
             };
             createdClients.Add(client);
             return client;
@@ -529,7 +563,9 @@ internal sealed class FakeCaptureBackend : IAudioCaptureBackend, IPollingFallbac
         string Name,
         AudioDeviceFlow Flow,
         CaptureWaveFormat Format,
-        Exception? StartException);
+        Exception? StartException,
+        CaptureWaveFormat? ConvertedFormat,
+        Exception? ConvertedStartException);
 }
 
 /// <summary>Synthetic signal generators and raw byte encoders for Windows audio format tests.</summary>

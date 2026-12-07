@@ -37,6 +37,9 @@ public enum CaptureDiagnosticsKind
     /// <summary>Event-sync loopback switched to polling sync after sustained discontinuities.</summary>
     PollingFallbackActivated,
 
+    /// <summary>Reopening in polling sync failed; capture recovered cleanly on event-sync mode.</summary>
+    PollingFallbackFailed,
+
     /// <summary>Capture session ended (stopped, cancelled, or failed).</summary>
     SessionStopped,
 }

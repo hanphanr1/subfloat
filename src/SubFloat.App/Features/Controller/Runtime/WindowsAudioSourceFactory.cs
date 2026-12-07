@@ -52,11 +52,11 @@ public sealed class WindowsAudioSourceFactory : IAudioSourceFactory
         }
 
         int runNumber = Interlocked.Increment(ref dumpRunSequence);
-        string runPath = FormatDumpPath(dumpAsrWavPath, runNumber);
         return new WavTapAudioSource(
             inner,
-            runPath,
-            onWarning: logger is null ? null : message => logger.LogWarning("{Message}", message));
+            dumpAsrWavPath,
+            onWarning: logger is null ? null : message => logger.LogWarning("{Message}", message),
+            startSequence: runNumber);
     }
 
     public AppIssueCode Classify(Exception failure) => failure switch
@@ -69,19 +69,8 @@ public sealed class WindowsAudioSourceFactory : IAudioSourceFactory
         _ => AudioFailures.Classify(failure),
     };
 
-    internal static string FormatDumpPath(string basePath, int runNumber)
-    {
-        if (runNumber <= 1)
-        {
-            return basePath;
-        }
-
-        string directory = Path.GetDirectoryName(basePath) ?? string.Empty;
-        string stem = Path.GetFileNameWithoutExtension(basePath);
-        string extension = Path.GetExtension(basePath);
-        string fileName = $"{stem}.{runNumber}{extension}";
-        return string.IsNullOrEmpty(directory) ? fileName : Path.Combine(directory, fileName);
-    }
+    internal static string FormatDumpPath(string basePath, int runNumber) =>
+        WavTapAudioSource.FormatSuffixedPath(basePath, runNumber);
 
     private IAudioSource CreateInner(AudioSettings audio)
     {
@@ -168,6 +157,14 @@ public sealed class WindowsAudioSourceFactory : IAudioSourceFactory
             case CaptureDiagnosticsKind.PollingFallbackActivated:
                 logger.LogWarning(
                     "WASAPI {CaptureKind} event-sync saw sustained discontinuities; switched to polling sync (40 ms buffer): raw={RawFormat}, discontinuities={DiscontinuityPackets}",
+                    kindLabel,
+                    rawSummary,
+                    evt.DiscontinuityPackets);
+                break;
+
+            case CaptureDiagnosticsKind.PollingFallbackFailed:
+                logger.LogWarning(
+                    "WASAPI {CaptureKind} polling-sync fallback failed; continuing with event-sync capture: raw={RawFormat}, discontinuities={DiscontinuityPackets}",
                     kindLabel,
                     rawSummary,
                     evt.DiscontinuityPackets);

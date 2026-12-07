@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using SubFloat.Core.Audio;
 
@@ -29,6 +30,7 @@ public abstract class WindowsAudioSourceBase : IAudioSource
 {
     private const int PollingFallbackDiscontinuityThreshold = 4;
     private const long PollingFallbackMinIntervalTicks = TimeSpan.TicksPerMillisecond * 250;
+    private const long PollingFallbackMaxIntervalTicks = TimeSpan.TicksPerSecond;
     private const int MinDiscontinuityGapSamples = AudioFormat.CaptionSampleRate / 200; // 5 ms
 
     private static readonly float[] SilenceFrame = new float[AudioFormat.CaptionFrameSize];
@@ -568,9 +570,57 @@ public abstract class WindowsAudioSourceBase : IAudioSource
                             }
                         }
 
-                        session = await OpenSwitchSessionWithRetryAsync(
-                            currentDeviceId, wakeSignal, clockOrigin, linkedToken, usePollingSync: true).ConfigureAwait(false);
-                        Volatile.Write(ref usingPollingFallback, 1);
+                        CaptureSession? pollingSession = null;
+                        try
+                        {
+                            pollingSession = OpenAndStartSession(
+                                currentDeviceId,
+                                wakeSignal,
+                                clockOrigin,
+                                isSwitch: true,
+                                usePollingSync: true,
+                                linkedToken);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
+                        }
+                        catch (AudioAccessDeniedException)
+                        {
+                            SetState(WindowsAudioSourceState.AccessDenied);
+                            throw;
+                        }
+                        catch
+                        {
+                            // Reopening in polling sync failed; fall back cleanly to event sync once on this
+                            // endpoint instead of hard-failing capture.
+                        }
+
+                        if (pollingSession is not null)
+                        {
+                            session = pollingSession;
+                            Volatile.Write(ref usingPollingFallback, 1);
+                            Volatile.Write(ref activeSession, session);
+                            Volatile.Write(ref activeDeviceId, session.DeviceId);
+                            lastSessionFormat = session.Format;
+                            Volatile.Write(ref rawFormat, session.Format);
+                            hasUndrainedAudio = false;
+                            queuedZeroSamples = 0;
+                            zerosToSkip = 0;
+                            SetState(WindowsAudioSourceState.Running);
+                            RaiseDiagnostics(CaptureDiagnosticsKind.PollingFallbackActivated, session.Format);
+                            continue;
+                        }
+
+                        session = OpenAndStartSession(
+                            currentDeviceId,
+                            wakeSignal,
+                            clockOrigin,
+                            isSwitch: false,
+                            usePollingSync: false,
+                            linkedToken,
+                            disablePollingFallbackDetection: true);
+                        Volatile.Write(ref usingPollingFallback, 0);
                         Volatile.Write(ref activeSession, session);
                         Volatile.Write(ref activeDeviceId, session.DeviceId);
                         lastSessionFormat = session.Format;
@@ -579,7 +629,7 @@ public abstract class WindowsAudioSourceBase : IAudioSource
                         queuedZeroSamples = 0;
                         zerosToSkip = 0;
                         SetState(WindowsAudioSourceState.Running);
-                        RaiseDiagnostics(CaptureDiagnosticsKind.PollingFallbackActivated, session.Format);
+                        RaiseDiagnostics(CaptureDiagnosticsKind.PollingFallbackFailed, session.Format);
                         continue;
                     }
 
@@ -926,6 +976,77 @@ public abstract class WindowsAudioSourceBase : IAudioSource
         long clockOrigin,
         bool isSwitch,
         bool usePollingSync,
+        CancellationToken linkedToken,
+        bool disablePollingFallbackDetection = false)
+    {
+        if (Volatile.Read(ref disposed) != 0 || linkedToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(linkedToken);
+        }
+
+        try
+        {
+            return OpenAndStartClientOnce(
+                deviceId,
+                wakeSignal,
+                clockOrigin,
+                usePollingSync,
+                forceNativeFormat: false,
+                disablePollingFallbackDetection,
+                linkedToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (ConvertedFormatRejectedException)
+        {
+            // NAudio's WasapiRecorder defers IAudioClient::Initialize until StartRecording() (StartCapture()).
+            // When a driver/APO rejects our converted stereo float32 request at start time, retry at most once
+            // using the endpoint's native MixFormat (with BS.775 downmix in AudioResampler).
+            try
+            {
+                return OpenAndStartClientOnce(
+                    deviceId,
+                    wakeSignal,
+                    clockOrigin,
+                    usePollingSync,
+                    forceNativeFormat: true,
+                    disablePollingFallbackDetection,
+                    linkedToken);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception nativeEx)
+            {
+                if (isSwitch)
+                {
+                    throw WindowsAudioErrorMapper.Map(nativeEx, $"Switch Windows {Flow} audio device");
+                }
+
+                throw HandleFatalFailure(nativeEx, $"Open Windows {Flow} audio device");
+            }
+        }
+        catch (Exception ex)
+        {
+            if (isSwitch)
+            {
+                throw WindowsAudioErrorMapper.Map(ex, $"Switch Windows {Flow} audio device");
+            }
+
+            throw HandleFatalFailure(ex, $"Open Windows {Flow} audio device");
+        }
+    }
+
+    private CaptureSession OpenAndStartClientOnce(
+        string? deviceId,
+        Channel<byte> wakeSignal,
+        long clockOrigin,
+        bool usePollingSync,
+        bool forceNativeFormat,
+        bool disablePollingFallbackDetection,
         CancellationToken linkedToken)
     {
         if (Volatile.Read(ref disposed) != 0 || linkedToken.IsCancellationRequested)
@@ -935,14 +1056,24 @@ public abstract class WindowsAudioSourceBase : IAudioSource
 
         IAudioCaptureClient? client = null;
         CaptureSession? session = null;
+        bool usedConvertedFormat = false;
         try
         {
             client = RunWithoutSynchronizationContext(() =>
-                Flow == AudioDeviceFlow.Render
-                    ? (usePollingSync && Backend is IPollingFallbackCaptureBackend pollingBackend
-                        ? pollingBackend.OpenLoopbackPolling(deviceId)
-                        : Backend.OpenLoopback(deviceId))
-                    : Backend.OpenMicrophone(deviceId));
+                forceNativeFormat && Backend is INativeFormatFallbackCaptureBackend nativeBackend
+                    ? (Flow == AudioDeviceFlow.Render
+                        ? nativeBackend.OpenLoopbackNativeFormat(deviceId, usePollingSync)
+                        : nativeBackend.OpenMicrophoneNativeFormat(deviceId))
+                    : (Flow == AudioDeviceFlow.Render
+                        ? (usePollingSync && Backend is IPollingFallbackCaptureBackend pollingBackend
+                            ? pollingBackend.OpenLoopbackPolling(deviceId)
+                            : Backend.OpenLoopback(deviceId))
+                        : Backend.OpenMicrophone(deviceId)));
+
+            usedConvertedFormat = !forceNativeFormat
+                && Backend is INativeFormatFallbackCaptureBackend
+                && client is IFormatConversionAwareCaptureClient aware
+                && aware.UsesConvertedFormat;
 
             if (Volatile.Read(ref disposed) != 0 || linkedToken.IsCancellationRequested)
             {
@@ -958,7 +1089,8 @@ public abstract class WindowsAudioSourceBase : IAudioSource
                 TimeProvider,
                 clockOrigin,
                 Options.PacketQueueCapacity,
-                usePollingSync);
+                usePollingSync,
+                disablePollingFallbackDetection);
             client = null; // Ownership transferred to session.
 
             session.Start();
@@ -972,25 +1104,27 @@ public abstract class WindowsAudioSourceBase : IAudioSource
 
             return session;
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (usedConvertedFormat && IsFormatNotSupportedFailure(ex))
+        {
+            session?.Dispose();
+            client?.Dispose();
+            throw new ConvertedFormatRejectedException(ex);
+        }
+        catch
         {
             session?.Dispose();
             client?.Dispose();
             throw;
         }
-        catch (Exception ex)
-        {
-            session?.Dispose();
-            client?.Dispose();
-
-            if (isSwitch)
-            {
-                throw WindowsAudioErrorMapper.Map(ex, $"Switch Windows {Flow} audio device");
-            }
-
-            throw HandleFatalFailure(ex, $"Open Windows {Flow} audio device");
-        }
     }
+
+    private static bool IsFormatNotSupportedFailure(Exception ex) =>
+        ex is AudioFormatNotSupportedException
+        || (ex is COMException com && com.HResult == WindowsAudioErrorMapper.AudclntEUnsupportedFormat)
+        || (ex.InnerException is COMException innerCom && innerCom.HResult == WindowsAudioErrorMapper.AudclntEUnsupportedFormat);
+
+    private sealed class ConvertedFormatRejectedException(Exception inner)
+        : Exception(inner.Message, inner);
 
     private WindowsAudioException HandleFatalFailure(Exception ex, string context)
     {
@@ -1335,7 +1469,8 @@ public abstract class WindowsAudioSourceBase : IAudioSource
             TimeProvider timeProvider,
             long clockOrigin,
             int queueCapacity,
-            bool isPollingFallback)
+            bool isPollingFallback,
+            bool disablePollingFallbackDetection = false)
         {
             this.owner = owner;
             this.client = client;
@@ -1343,6 +1478,7 @@ public abstract class WindowsAudioSourceBase : IAudioSource
             this.timeProvider = timeProvider;
             this.clockOrigin = clockOrigin;
             IsPollingFallback = isPollingFallback;
+            pollingFallbackSignaled = disablePollingFallbackDetection;
             Format = client.Format;
             blockAlign = Format.BlockAlign;
             ticksPerInputFrame100Ns = (double)TimeSpan.TicksPerSecond / Format.SampleRate;
@@ -1464,15 +1600,20 @@ public abstract class WindowsAudioSourceBase : IAudioSource
                         consecutiveTimedDiscontinuities = 1;
                         lastDiscontinuityArrivalTicks = nowRelativeTicks;
                     }
-                    else if (nowRelativeTicks - lastDiscontinuityArrivalTicks >= PollingFallbackMinIntervalTicks)
-                    {
-                        consecutiveTimedDiscontinuities++;
-                        lastDiscontinuityArrivalTicks = nowRelativeTicks;
-                    }
                     else
                     {
-                        consecutiveTimedDiscontinuities = 1;
-                        lastDiscontinuityArrivalTicks = nowRelativeTicks;
+                        long intervalTicks = nowRelativeTicks - lastDiscontinuityArrivalTicks;
+                        if (intervalTicks >= PollingFallbackMinIntervalTicks
+                            && intervalTicks <= PollingFallbackMaxIntervalTicks)
+                        {
+                            consecutiveTimedDiscontinuities++;
+                            lastDiscontinuityArrivalTicks = nowRelativeTicks;
+                        }
+                        else
+                        {
+                            consecutiveTimedDiscontinuities = 1;
+                            lastDiscontinuityArrivalTicks = nowRelativeTicks;
+                        }
                     }
 
                     if (consecutiveTimedDiscontinuities >= PollingFallbackDiscontinuityThreshold)

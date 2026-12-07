@@ -92,6 +92,18 @@ public sealed class WindowsAudioSourceFactoryTests
             logger,
             "loopback",
             new CaptureDiagnosticsEvent(
+                CaptureDiagnosticsKind.PollingFallbackFailed,
+                rawFormat,
+                DroppedPackets: 1,
+                SynthesizedSilenceFrames: 2,
+                DiscontinuityPackets: 4,
+                DeviceSwitchCount: 0,
+                UsingPollingFallback: false));
+
+        WindowsAudioSourceFactory.LogDiagnostics(
+            logger,
+            "loopback",
+            new CaptureDiagnosticsEvent(
                 CaptureDiagnosticsKind.SessionStopped,
                 rawFormat,
                 DroppedPackets: 3,
@@ -100,18 +112,21 @@ public sealed class WindowsAudioSourceFactoryTests
                 DeviceSwitchCount: 1,
                 UsingPollingFallback: true));
 
-        Assert.Equal(3, logger.Entries.Count);
+        Assert.Equal(4, logger.Entries.Count);
         Assert.Equal(LogLevel.Information, logger.Entries[0].Level);
         Assert.Contains("48000 Hz, 2 ch, mask 0x3, IeeeFloat32", logger.Entries[0].Message, StringComparison.Ordinal);
 
         Assert.Equal(LogLevel.Warning, logger.Entries[1].Level);
         Assert.Contains("polling sync", logger.Entries[1].Message, StringComparison.OrdinalIgnoreCase);
 
-        Assert.Equal(LogLevel.Information, logger.Entries[2].Level);
-        Assert.Contains("dropped=3", logger.Entries[2].Message, StringComparison.Ordinal);
-        Assert.Contains("silenceFrames=5", logger.Entries[2].Message, StringComparison.Ordinal);
-        Assert.Contains("discontinuities=4", logger.Entries[2].Message, StringComparison.Ordinal);
-        Assert.Contains("switches=1", logger.Entries[2].Message, StringComparison.Ordinal);
+        Assert.Equal(LogLevel.Warning, logger.Entries[2].Level);
+        Assert.Contains("event-sync", logger.Entries[2].Message, StringComparison.OrdinalIgnoreCase);
+
+        Assert.Equal(LogLevel.Information, logger.Entries[3].Level);
+        Assert.Contains("dropped=3", logger.Entries[3].Message, StringComparison.Ordinal);
+        Assert.Contains("silenceFrames=5", logger.Entries[3].Message, StringComparison.Ordinal);
+        Assert.Contains("discontinuities=4", logger.Entries[3].Message, StringComparison.Ordinal);
+        Assert.Contains("switches=1", logger.Entries[3].Message, StringComparison.Ordinal);
     }
 
     private sealed class RecordingLogger : ILogger<WindowsAudioSourceFactory>

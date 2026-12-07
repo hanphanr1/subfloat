@@ -1680,6 +1680,274 @@ public sealed class LoopbackAudioSourceTests
         });
     }
 
+    [Theory]
+    [InlineData(6, 0x3fu)]
+    [InlineData(8, 0x63fu)]
+    public async Task StartCapture_unsupported_format_on_converted_stereo_falls_back_once_to_native_surround_and_keeps_level(
+        int channels,
+        uint mask)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var stereoFormat = new CaptureWaveFormat(48_000, 2, CaptureSampleEncoding.IeeeFloat32, 0x3);
+        var nativeSurround = new CaptureWaveFormat(48_000, channels, CaptureSampleEncoding.IeeeFloat32, mask);
+
+        float referenceStereoRms = await CaptureStereoToneRmsAsync(stereoFormat, token);
+
+        var clock = new ManualAudioClock();
+        var backend = new FakeCaptureBackend();
+        backend.AddEndpoint(
+            "avr-surround",
+            "Surround AVR",
+            AudioDeviceFlow.Render,
+            nativeSurround,
+            isDefault: true,
+            convertedFormat: stereoFormat,
+            convertedStartException: new COMException("Unsupported format", WindowsAudioErrorMapper.AudclntEUnsupportedFormat));
+
+        await using var source = new LoopbackAudioSource(backend, timeProvider: clock);
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await using var enumerator = source.ReadFramesAsync(runCts.Token).GetAsyncEnumerator(runCts.Token);
+
+        var firstMove = enumerator.MoveNextAsync().AsTask();
+        Assert.Equal(2, backend.CreatedClients.Count);
+        Assert.Equal(1, backend.NativeFallbackOpenCalls);
+        Assert.True(backend.CreatedClients[0].UsesConvertedFormat);
+        Assert.True(backend.CreatedClients[0].IsDisposed);
+
+        var nativeClient = backend.CreatedClients[1];
+        Assert.False(nativeClient.UsesConvertedFormat);
+        Assert.Equal(nativeSurround, nativeClient.Format);
+        await nativeClient.Started.WaitAsync(TestTimeout, token);
+
+        Assert.Equal(WindowsAudioSourceState.Running, source.State);
+        Assert.Equal(nativeSurround, source.RawFormat);
+
+        const int totalInputFrames = 9_600;
+        float[] interleaved = new float[totalInputFrames * channels];
+        double omega = 2.0 * Math.PI * 1_000.0 / nativeSurround.SampleRate;
+        for (int frame = 0; frame < totalInputFrames; frame++)
+        {
+            float sample = (float)(Math.Sin(omega * frame) * 0.4);
+            interleaved[frame * channels] = sample;
+            interleaved[frame * channels + 1] = sample;
+        }
+
+        clock.AdvanceMs(200);
+        nativeClient.Push(SyntheticAudioPackets.Encode(nativeSurround, interleaved));
+
+        List<float> collected = [];
+        Assert.True(await firstMove.WaitAsync(TestTimeout, token));
+        collected.AddRange(enumerator.Current.Samples.ToArray());
+        for (int i = 1; i < 9; i++)
+        {
+            Assert.True(await enumerator.MoveNextAsync().AsTask().WaitAsync(TestTimeout, token));
+            collected.AddRange(enumerator.Current.Samples.ToArray());
+        }
+
+        float surroundRms = SyntheticAudioPackets.Rms(collected.ToArray().AsSpan(320, collected.Count - 640));
+        double relativeDb = 20.0 * Math.Log10(surroundRms / referenceStereoRms);
+        Assert.InRange(relativeDb, -1.0, 1.0);
+        runCts.Cancel();
+    }
+
+    [Fact]
+    public async Task Default_device_switch_falls_back_to_native_surround_when_StartCapture_rejects_converted_format()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var clock = new ManualAudioClock();
+        var backend = new FakeCaptureBackend();
+        var stereoFormat = new CaptureWaveFormat(48_000, 2, CaptureSampleEncoding.IeeeFloat32, 0x3);
+        var surround71 = new CaptureWaveFormat(48_000, 8, CaptureSampleEncoding.IeeeFloat32, 0x63f);
+        backend.AddEndpoint("speakers-a", "Stereo Speakers", AudioDeviceFlow.Render, stereoFormat, isDefault: true);
+        backend.AddEndpoint(
+            "headset-71",
+            "7.1 Headset",
+            AudioDeviceFlow.Render,
+            surround71,
+            isDefault: false,
+            convertedFormat: stereoFormat,
+            convertedStartException: new COMException("Unsupported format", WindowsAudioErrorMapper.AudclntEUnsupportedFormat));
+
+        await using var source = new LoopbackAudioSource(backend, timeProvider: clock);
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await using var enumerator = source.ReadFramesAsync(runCts.Token).GetAsyncEnumerator(runCts.Token);
+
+        var firstMove = enumerator.MoveNextAsync().AsTask();
+        var clientA = backend.LatestClient!;
+        await clientA.Started.WaitAsync(TestTimeout, token);
+
+        clock.AdvanceMs(100);
+        clientA.Push(SyntheticAudioPackets.Sine(stereoFormat, durationMs: 100, amplitude: 0.3f));
+        Assert.True(await firstMove.WaitAsync(TestTimeout, token));
+        for (int i = 1; i < 4; i++)
+        {
+            Assert.True(await enumerator.MoveNextAsync().AsTask().WaitAsync(TestTimeout, token));
+        }
+
+        var switchMove = enumerator.MoveNextAsync().AsTask();
+        backend.SetDefault(AudioDeviceFlow.Render, "headset-71");
+        backend.LatestNotificationSource!.RaiseDefaultDeviceChanged(AudioDeviceFlow.Render, "headset-71");
+        Assert.True(await switchMove.WaitAsync(TestTimeout, token));
+
+        var nextMove = enumerator.MoveNextAsync().AsTask();
+        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        waitCts.CancelAfter(TestTimeout);
+        while (backend.CreatedClients.Count < 3)
+        {
+            await Task.Delay(5, waitCts.Token);
+        }
+
+        Assert.Equal(1, backend.NativeFallbackOpenCalls);
+        Assert.True(backend.CreatedClients[0].IsDisposed);
+        Assert.True(backend.CreatedClients[1].IsDisposed);
+        var nativeClientB = backend.CreatedClients[2];
+        await nativeClientB.Started.WaitAsync(TestTimeout, token);
+        Assert.Equal(surround71, nativeClientB.Format);
+        Assert.Equal(surround71, source.RawFormat);
+        Assert.Equal(1, source.DeviceSwitchCount);
+        Assert.Equal(WindowsAudioSourceState.Running, source.State);
+
+        clock.AdvanceMs(100);
+        nativeClientB.Push(SyntheticAudioPackets.Sine(surround71, durationMs: 100, amplitude: 0.4f));
+        Assert.True(await nextMove.WaitAsync(TestTimeout, token));
+        runCts.Cancel();
+    }
+
+    [Fact]
+    public async Task StartCapture_unsupported_format_on_both_converted_and_native_fails_after_single_retry()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var clock = new ManualAudioClock();
+        var backend = new FakeCaptureBackend();
+        var stereoFormat = new CaptureWaveFormat(48_000, 2, CaptureSampleEncoding.IeeeFloat32, 0x3);
+        var surroundFormat = new CaptureWaveFormat(48_000, 6, CaptureSampleEncoding.IeeeFloat32, 0x3f);
+        backend.AddEndpoint(
+            "broken-ep",
+            "Broken Endpoint",
+            AudioDeviceFlow.Render,
+            surroundFormat,
+            isDefault: true,
+            startException: new COMException("Native also unsupported", WindowsAudioErrorMapper.AudclntEUnsupportedFormat),
+            convertedFormat: stereoFormat,
+            convertedStartException: new COMException("Converted unsupported", WindowsAudioErrorMapper.AudclntEUnsupportedFormat));
+
+        await using var source = new LoopbackAudioSource(backend, timeProvider: clock);
+
+        await Assert.ThrowsAsync<AudioFormatNotSupportedException>(async () =>
+        {
+            await foreach (var _ in source.ReadFramesAsync(token))
+            {
+            }
+        });
+
+        Assert.Equal(2, backend.CreatedClients.Count);
+        Assert.Equal(1, backend.NativeFallbackOpenCalls);
+        Assert.All(backend.CreatedClients, c => Assert.True(c.IsDisposed));
+        Assert.Equal(WindowsAudioSourceState.Error, source.State);
+    }
+
+    [Fact]
+    public async Task Isolated_discontinuities_spaced_over_one_second_apart_do_not_trigger_polling_fallback()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var clock = new ManualAudioClock();
+        var backend = new FakeCaptureBackend();
+        var format = new CaptureWaveFormat(48_000, 2, CaptureSampleEncoding.IeeeFloat32);
+        backend.AddEndpoint("speakers-1", "Speakers", AudioDeviceFlow.Render, format, isDefault: true);
+
+        await using var source = new LoopbackAudioSource(backend, timeProvider: clock);
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await using var enumerator = source.ReadFramesAsync(runCts.Token).GetAsyncEnumerator(runCts.Token);
+
+        var moveTask = enumerator.MoveNextAsync().AsTask();
+        var client = backend.LatestClient!;
+        await client.Started.WaitAsync(TestTimeout, token);
+
+        byte[] packet = SyntheticAudioPackets.Sine(format, durationMs: 40, frequencyHz: 1_000, amplitude: 0.5f);
+
+        // 6 isolated DataDiscontinuity blips spaced 2 seconds apart (> 1 s upper bound) -> must NOT trigger polling fallback.
+        for (int i = 0; i < 6; i++)
+        {
+            clock.AdvanceMs(2_000);
+            client.Push(packet, AudioPacketFlags.DataDiscontinuity);
+        }
+
+        Assert.True(await moveTask.WaitAsync(TestTimeout, token));
+        Assert.Equal(6, source.DiscontinuityPackets);
+        Assert.Equal(0, backend.PollingOpenCalls);
+        Assert.False(source.UsingPollingFallback);
+        Assert.Single(backend.CreatedClients);
+        runCts.Cancel();
+    }
+
+    [Fact]
+    public async Task Polling_fallback_reopen_failure_recovers_cleanly_to_event_sync_with_diagnostic_event()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var clock = new ManualAudioClock();
+        var backend = new FakeCaptureBackend
+        {
+            PollingOpenException = new COMException("Polling unsupported", WindowsAudioErrorMapper.AudclntEDeviceInUse),
+        };
+        var format = new CaptureWaveFormat(48_000, 2, CaptureSampleEncoding.IeeeFloat32);
+        backend.AddEndpoint("speakers-1", "Speakers", AudioDeviceFlow.Render, format, isDefault: true);
+
+        List<CaptureDiagnosticsEvent> diagnostics = [];
+        await using var source = new LoopbackAudioSource(backend, timeProvider: clock);
+        source.DiagnosticsUpdated += diagnostics.Add;
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await using var enumerator = source.ReadFramesAsync(runCts.Token).GetAsyncEnumerator(runCts.Token);
+
+        var moveTask = enumerator.MoveNextAsync().AsTask();
+        var client1 = backend.LatestClient!;
+        await client1.Started.WaitAsync(TestTimeout, token);
+
+        byte[] packet = SyntheticAudioPackets.Sine(format, durationMs: 40, frequencyHz: 1_000, amplitude: 0.5f);
+        for (int i = 0; i < 4; i++)
+        {
+            clock.AdvanceMs(300);
+            client1.Push(packet, AudioPacketFlags.DataDiscontinuity);
+        }
+
+        Assert.True(await moveTask.WaitAsync(TestTimeout, token));
+        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        waitCts.CancelAfter(TestTimeout);
+        Task<bool>? pendingMove = null;
+        while (backend.CreatedClients.Count < 2)
+        {
+            pendingMove ??= enumerator.MoveNextAsync().AsTask();
+            Task completed = await Task.WhenAny(pendingMove, Task.Delay(10, waitCts.Token));
+            if (completed == pendingMove)
+            {
+                Assert.True(await pendingMove);
+                pendingMove = null;
+            }
+        }
+
+        var client2 = backend.CreatedClients[1];
+        await client2.Started.WaitAsync(TestTimeout, token);
+
+        Assert.True(client1.IsDisposed);
+        Assert.False(client2.UsePollingSync);
+        Assert.Equal(1, backend.PollingOpenCalls);
+        Assert.False(source.UsingPollingFallback);
+        Assert.Equal(WindowsAudioSourceState.Running, source.State);
+        Assert.Contains(diagnostics, d => d.Kind == CaptureDiagnosticsKind.PollingFallbackFailed && !d.UsingPollingFallback);
+
+        // Additional spaced discontinuities on the recovered event-sync session must not thrash back into polling.
+        for (int i = 0; i < 5; i++)
+        {
+            clock.AdvanceMs(300);
+            client2.Push(packet, AudioPacketFlags.DataDiscontinuity);
+        }
+
+        Task<bool> recoveredMove = pendingMove ?? enumerator.MoveNextAsync().AsTask();
+        Assert.True(await recoveredMove.WaitAsync(TestTimeout, token));
+        Assert.Equal(1, backend.PollingOpenCalls);
+        Assert.Equal(2, backend.CreatedClients.Count);
+        runCts.Cancel();
+    }
+
     private static async Task<float> CaptureStereoToneRmsAsync(CaptureWaveFormat format, CancellationToken token)
     {
         var clock = new ManualAudioClock();

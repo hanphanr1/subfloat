@@ -14,12 +14,33 @@ internal interface IPollingFallbackCaptureBackend
 }
 
 /// <summary>
+/// Optional capture backend capability allowing <see cref="WindowsAudioSourceBase"/> to retry once with
+/// the endpoint's native <c>MixFormat</c> when <c>IAudioClient::Initialize</c> (invoked during
+/// <see cref="IAudioCaptureClient.StartCapture"/>) rejects a converted stereo float32 format request.
+/// </summary>
+internal interface INativeFormatFallbackCaptureBackend
+{
+    IAudioCaptureClient OpenLoopbackNativeFormat(string? deviceId = null, bool usePollingSync = false);
+
+    IAudioCaptureClient OpenMicrophoneNativeFormat(string? deviceId = null);
+}
+
+/// <summary>
+/// Optional metadata interface exposed by capture clients so <see cref="WindowsAudioSourceBase"/> knows
+/// whether a client requested WASAPI format conversion (<c>AUTOCONVERTPCM</c>) rather than native <c>MixFormat</c>.
+/// </summary>
+internal interface IFormatConversionAwareCaptureClient
+{
+    bool UsesConvertedFormat { get; }
+}
+
+/// <summary>
 /// Production NAudio WASAPI backend using <see cref="WasapiRecorder"/>. Every <see cref="MMDeviceEnumerator"/>,
 /// <see cref="MMDeviceCollection"/>, <see cref="MMDevice"/>, <see cref="WasapiRecorder"/> and
 /// <see cref="MMDeviceNotificationClient"/> COM wrapper is deterministically disposed on normal exit, error,
 /// device removal and source disposal.
 /// </summary>
-internal sealed class NaudioCaptureBackend : IAudioCaptureBackend, IPollingFallbackCaptureBackend
+internal sealed class NaudioCaptureBackend : IAudioCaptureBackend, IPollingFallbackCaptureBackend, INativeFormatFallbackCaptureBackend
 {
     internal const int LoopbackBufferMilliseconds = 100;
     internal const int LoopbackPollingBufferMilliseconds = 40;
@@ -149,13 +170,19 @@ internal sealed class NaudioCaptureBackend : IAudioCaptureBackend, IPollingFallb
     }
 
     public IAudioCaptureClient OpenLoopback(string? deviceId = null) =>
-        OpenCapture(AudioDeviceFlow.Render, deviceId, usePollingSync: false);
+        OpenCapture(AudioDeviceFlow.Render, deviceId, usePollingSync: false, allowFormatConversion: true);
 
     public IAudioCaptureClient OpenLoopbackPolling(string? deviceId = null) =>
-        OpenCapture(AudioDeviceFlow.Render, deviceId, usePollingSync: true);
+        OpenCapture(AudioDeviceFlow.Render, deviceId, usePollingSync: true, allowFormatConversion: true);
+
+    public IAudioCaptureClient OpenLoopbackNativeFormat(string? deviceId = null, bool usePollingSync = false) =>
+        OpenCapture(AudioDeviceFlow.Render, deviceId, usePollingSync, allowFormatConversion: false);
 
     public IAudioCaptureClient OpenMicrophone(string? deviceId = null) =>
-        OpenCapture(AudioDeviceFlow.Capture, deviceId, usePollingSync: false);
+        OpenCapture(AudioDeviceFlow.Capture, deviceId, usePollingSync: false, allowFormatConversion: true);
+
+    public IAudioCaptureClient OpenMicrophoneNativeFormat(string? deviceId = null) =>
+        OpenCapture(AudioDeviceFlow.Capture, deviceId, usePollingSync: false, allowFormatConversion: false);
 
     public IAudioDeviceNotificationSource CreateNotificationSource()
     {
@@ -204,18 +231,37 @@ internal sealed class NaudioCaptureBackend : IAudioCaptureBackend, IPollingFallb
         Func<WaveFormat?, TClient> openWithFormat,
         Func<TClient, WaveFormat> getFormat,
         Action<TClient> disposeClient,
-        out CaptureWaveFormat resolvedFormat)
+        out CaptureWaveFormat resolvedFormat) =>
+        OpenWithFormatFallback(
+            flow,
+            mixFormat,
+            openWithFormat,
+            getFormat,
+            disposeClient,
+            out resolvedFormat,
+            out _);
+
+    internal static TClient OpenWithFormatFallback<TClient>(
+        AudioDeviceFlow flow,
+        WaveFormat? mixFormat,
+        Func<WaveFormat?, TClient> openWithFormat,
+        Func<TClient, WaveFormat> getFormat,
+        Action<TClient> disposeClient,
+        out CaptureWaveFormat resolvedFormat,
+        out bool usedConvertedFormat)
     {
         WaveFormat? preferredFormat = mixFormat is not null
             ? SelectPreferredCaptureFormat(flow, mixFormat)
             : null;
 
         TClient client;
+        usedConvertedFormat = false;
         if (preferredFormat is not null)
         {
             try
             {
                 client = openWithFormat(preferredFormat);
+                usedConvertedFormat = true;
             }
             catch (Exception ex) when (ex is COMException or ArgumentException or NotSupportedException)
             {
@@ -234,6 +280,7 @@ internal sealed class NaudioCaptureBackend : IAudioCaptureBackend, IPollingFallb
                     TClient converted = openWithFormat(fallbackFormat);
                     disposeClient(client);
                     client = converted;
+                    usedConvertedFormat = true;
                 }
                 catch (Exception ex) when (ex is COMException or ArgumentException or NotSupportedException)
                 {
@@ -254,7 +301,11 @@ internal sealed class NaudioCaptureBackend : IAudioCaptureBackend, IPollingFallb
         }
     }
 
-    private static IAudioCaptureClient OpenCapture(AudioDeviceFlow flow, string? deviceId, bool usePollingSync)
+    private static IAudioCaptureClient OpenCapture(
+        AudioDeviceFlow flow,
+        string? deviceId,
+        bool usePollingSync,
+        bool allowFormatConversion)
     {
         DataFlow naudioFlow = ToNaudioFlow(flow);
         Role role = DefaultRoleFor(flow);
@@ -295,16 +346,28 @@ internal sealed class NaudioCaptureBackend : IAudioCaptureBackend, IPollingFallb
             }
 
             string resolvedId = device.ID;
-            WaveFormat? mixFormat = TryReadMixFormat(device);
-            recorder = OpenWithFormatFallback(
-                flow,
-                mixFormat,
-                requestedFormat => BuildRecorder(device, flow, usePollingSync, requestedFormat),
-                static r => r.WaveFormat,
-                static r => r.Dispose(),
-                out CaptureWaveFormat format);
+            CaptureWaveFormat format;
+            bool usedConvertedFormat;
+            if (allowFormatConversion)
+            {
+                WaveFormat? mixFormat = TryReadMixFormat(device);
+                recorder = OpenWithFormatFallback(
+                    flow,
+                    mixFormat,
+                    requestedFormat => BuildRecorder(device, flow, usePollingSync, requestedFormat),
+                    static r => r.WaveFormat,
+                    static r => r.Dispose(),
+                    out format,
+                    out usedConvertedFormat);
+            }
+            else
+            {
+                recorder = BuildRecorder(device, flow, usePollingSync, requestedFormat: null);
+                format = WaveFormatMapper.FromNaudio(recorder.WaveFormat);
+                usedConvertedFormat = false;
+            }
 
-            var client = new NaudioCaptureClient(device, recorder, resolvedId, format);
+            var client = new NaudioCaptureClient(device, recorder, resolvedId, format, usedConvertedFormat);
             device = null;
             recorder = null;
             return client;
@@ -417,7 +480,7 @@ internal sealed class NaudioCaptureBackend : IAudioCaptureBackend, IPollingFallb
         }
     }
 
-    private sealed class NaudioCaptureClient : IAudioCaptureClient
+    private sealed class NaudioCaptureClient : IAudioCaptureClient, IFormatConversionAwareCaptureClient
     {
         private readonly MMDevice device;
         private readonly WasapiRecorder recorder;
@@ -427,12 +490,14 @@ internal sealed class NaudioCaptureBackend : IAudioCaptureBackend, IPollingFallb
             MMDevice device,
             WasapiRecorder recorder,
             string deviceId,
-            CaptureWaveFormat format)
+            CaptureWaveFormat format,
+            bool usesConvertedFormat)
         {
             this.device = device;
             this.recorder = recorder;
             DeviceId = deviceId;
             Format = format;
+            UsesConvertedFormat = usesConvertedFormat;
 
             recorder.DataAvailable += OnDataAvailable;
             recorder.RecordingStopped += OnRecordingStopped;
@@ -441,6 +506,8 @@ internal sealed class NaudioCaptureBackend : IAudioCaptureBackend, IPollingFallb
         public string DeviceId { get; }
 
         public CaptureWaveFormat Format { get; }
+
+        public bool UsesConvertedFormat { get; }
 
         public event AudioPacketHandler? DataAvailable;
 
