@@ -10,6 +10,7 @@ public sealed class RealSpeechFixtureManifestTests
     private const long MaxSingleFileBytes = 1_000_000;
     private const long MaxTotalWavBytes = 2_000_000;
     private const string PinnedFleursRevision = "70bb2e84b976b7e960aa89f1c648e09c59f894dd";
+    private const string PinnedTsvSha256 = "74c046239374deeb60fa63f258f907388093a32bcaa3140965f70ef05c79f7ca";
     private const string PinnedArchiveSha256 = "d9c2e37b41aacd41bc283554a0a82b5476b36887049774ecb2819dcaaa55a356";
 
     private static readonly string[] ExpectedFiles =
@@ -114,6 +115,7 @@ public sealed class RealSpeechFixtureManifestTests
         Assert.Contains("Conneau", content, StringComparison.Ordinal);
         Assert.Contains("CC BY 4.0", content, StringComparison.Ordinal);
         Assert.Contains(PinnedFleursRevision, content, StringComparison.Ordinal);
+        Assert.Contains(PinnedTsvSha256, content, StringComparison.Ordinal);
         Assert.Contains(PinnedArchiveSha256, content, StringComparison.Ordinal);
         Assert.Contains("tools/fixtures/fetch-real-speech-fixtures.sh", content, StringComparison.Ordinal);
 

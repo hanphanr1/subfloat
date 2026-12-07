@@ -461,7 +461,7 @@ public static class ContinuousMusicBedGenerator
                 $"Continuous speech invariant violated: longest low-RMS (< {ContinuousMusicBedStream.SpeechLowRmsThreshold}) run was {maxSilenceRunMs} ms (> {ContinuousMusicBedStream.MaxAllowedSpeechSilenceRunMs} ms).");
         }
 
-        float speechRms = ComputeRms(speech16k);
+        float speechRms = ComputeActiveSpeechRms(speech16k);
         return FinalizeStream(
             speech16k,
             intro,

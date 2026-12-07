@@ -12,10 +12,12 @@ REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd -P)"
 FLEURS_REPO="https://huggingface.co/datasets/google/fleurs"
 FLEURS_REVISION="70bb2e84b976b7e960aa89f1c648e09c59f894dd"
 FLEURS_TSV_URL="${FLEURS_REPO}/resolve/${FLEURS_REVISION}/data/en_us/test.tsv"
+FLEURS_TSV_SHA256="74c046239374deeb60fa63f258f907388093a32bcaa3140965f70ef05c79f7ca"
 FLEURS_ARCHIVE_URL="${FLEURS_REPO}/resolve/${FLEURS_REVISION}/data/en_us/audio/test.tar.gz"
 FLEURS_ARCHIVE_SHA256="d9c2e37b41aacd41bc283554a0a82b5476b36887049774ecb2819dcaaa55a356"
 
 OUT_DIR="${REPO_ROOT}/tests/fixtures/real-speech"
+OUT_DIR_SPECIFIED=0
 MANIFEST_REF="${REPO_ROOT}/tests/fixtures/real-speech/scripts.json"
 UPDATE_MANIFEST=0
 VERIFY_ONLY=0
@@ -37,6 +39,7 @@ while (( $# > 0 )); do
     case "$1" in
         --out-dir)
             OUT_DIR="$2"
+            OUT_DIR_SPECIFIED=1
             shift 2
             ;;
         --manifest)
@@ -76,6 +79,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Plain --verify never overwrites committed fixtures when --out-dir was not explicitly requested.
+if (( VERIFY_ONLY == 1 && UPDATE_MANIFEST == 0 && OUT_DIR_SPECIFIED == 0 )); then
+    OUT_DIR="$WORK_TMP/verify-out"
+fi
+
 mkdir -p -- "$OUT_DIR"
 
 TSV_PATH="$WORK_TMP/test.tsv"
@@ -83,6 +91,14 @@ ARCHIVE_PATH="$WORK_TMP/test.tar.gz"
 
 printf 'Downloading FLEURS en_us test.tsv @ %s...\n' "${FLEURS_REVISION:0:12}"
 curl -sSfL --retry 3 --retry-delay 2 -o "$TSV_PATH" "$FLEURS_TSV_URL"
+
+ACTUAL_TSV_SHA="$(sha256sum -- "$TSV_PATH" | awk '{print $1}')"
+if [[ "$ACTUAL_TSV_SHA" != "$FLEURS_TSV_SHA256" ]]; then
+    printf 'SHA-256 mismatch for test.tsv:\n  expected: %s\n  actual:   %s\n' \
+        "$FLEURS_TSV_SHA256" "$ACTUAL_TSV_SHA" >&2
+    exit 1
+fi
+printf 'Verified test.tsv SHA-256: %s\n' "$ACTUAL_TSV_SHA"
 
 printf 'Downloading FLEURS en_us audio/test.tar.gz @ %s...\n' "${FLEURS_REVISION:0:12}"
 curl -sSfL --retry 3 --retry-delay 2 -o "$ARCHIVE_PATH" "$FLEURS_ARCHIVE_URL"

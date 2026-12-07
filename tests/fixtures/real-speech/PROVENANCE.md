@@ -8,7 +8,7 @@ All WAV files in this directory are **real (non-synthetic) human English speech*
 - **Licence:** Creative Commons Attribution 4.0 International (**CC BY 4.0**, <https://creativecommons.org/licenses/by/4.0/>).
 - **Pinned revision:** `70bb2e84b976b7e960aa89f1c648e09c59f894dd`
 - **Verified upstream URLs:**
-  - Transcripts TSV: `https://huggingface.co/datasets/google/fleurs/resolve/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/en_us/test.tsv`
+  - Transcripts TSV (SHA-256 `74c046239374deeb60fa63f258f907388093a32bcaa3140965f70ef05c79f7ca`): `https://huggingface.co/datasets/google/fleurs/resolve/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/en_us/test.tsv`
   - Audio archive (`289,851,356` bytes, SHA-256 `d9c2e37b41aacd41bc283554a0a82b5476b36887049774ecb2819dcaaa55a356`): `https://huggingface.co/datasets/google/fleurs/resolve/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/en_us/audio/test.tar.gz`
 - **Changes made (per CC BY 4.0):** Three technology/science utterances were extracted from the `en_us/test` archive without altering content, sample rate (16,000 Hz mono), or duration. Because upstream FLEURS WAVs are stored as unnormalized 32-bit IEEE Float32 (including quiet recordings at `-45 dBFS` peak), each clip was deterministically peak-normalized to `-3 dBFS` (uniform scalar gain preserving waveform dynamics) and converted to canonical 16-bit signed PCM (`PCM16`) RIFF/WAVE so every file stays under 1 MB and matches SubFloat's canonical 16 kHz mono PCM16 test format.
 
@@ -16,12 +16,10 @@ All WAV files in this directory are **real (non-synthetic) human English speech*
 
 Script: `tools/fixtures/fetch-real-speech-fixtures.sh`
 
-Verify bit-exact reproducibility against `scripts.json` into a clean temporary directory without modifying the working tree:
+Verify bit-exact reproducibility against `scripts.json` without modifying the working tree (defaults to an ephemeral temp directory when `--out-dir` is omitted):
 
 ```bash
-TMP_OUT="$(mktemp -d)"
-./tools/fixtures/fetch-real-speech-fixtures.sh --out-dir "$TMP_OUT" --verify
-rm -rf "$TMP_OUT"
+./tools/fixtures/fetch-real-speech-fixtures.sh --verify
 ```
 
 Refresh files and `scripts.json` in place:

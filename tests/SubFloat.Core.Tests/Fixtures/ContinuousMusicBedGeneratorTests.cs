@@ -83,6 +83,30 @@ public sealed class ContinuousMusicBedGeneratorTests
     }
 
     [Fact]
+    public void Four_minute_continuous_talk_monologue_stream_satisfies_all_gate_invariants()
+    {
+        ContinuousMusicBedStream stream = ContinuousMusicBedGenerator.CreateFourMinuteContinuousTalkMusicBed();
+
+        Assert.True(
+            stream.SpeechDuration >= TimeSpan.FromMinutes(4),
+            $"Monologue speech duration {stream.SpeechDuration.TotalSeconds:F2} s is shorter than 240 s.");
+        Assert.Equal(TimeSpan.FromSeconds(2), stream.IntroDuration);
+        Assert.True(
+            stream.MaxSpeechBodySilenceRunMs <= ContinuousMusicBedStream.MaxAllowedSpeechSilenceRunMs,
+            $"Monologue speech body contained a {stream.MaxSpeechBodySilenceRunMs} ms low-RMS gap (> 300 ms).");
+        Assert.InRange(stream.MeasuredBedRelativeDb, -16.5, -15.5);
+        Assert.InRange(stream.MeasuredPeak, 0.88f, 0.90f);
+        Assert.True(stream.SpeechSpans.Count >= 20);
+        Assert.False(string.IsNullOrWhiteSpace(stream.Transcript));
+
+        ContinuousMusicBedStream a = ContinuousMusicBedGenerator.CreateFourMinuteContinuousTalkMusicBed(
+            minimumSpeechDuration: TimeSpan.FromSeconds(15));
+        ContinuousMusicBedStream b = ContinuousMusicBedGenerator.CreateFourMinuteContinuousTalkMusicBed(
+            minimumSpeechDuration: TimeSpan.FromSeconds(15));
+        Assert.Equal(HashStreamPackets(a, channels: 2), HashStreamPackets(b, channels: 2));
+    }
+
+    [Fact]
     public void Generator_output_is_bit_exact_deterministic_and_supports_7_1_surround_packets()
     {
         ContinuousMusicBedStream a = ContinuousMusicBedGenerator.CreateRealSpeechFourMinuteMusicBed(
