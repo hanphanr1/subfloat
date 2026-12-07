@@ -1,0 +1,20 @@
+<Project>
+  <!-- org.k2fsa.sherpa.onnx depends on nine RID runtime packages (Android, macOS, Linux and Windows on several CPUs).
+       SubFloat runs on win-x64 and is built and tested on linux-x64, so copy only those natives: win-x64 for Windows
+       builds (IncludeWindowsRuntimes or a Windows host), linux-x64 for projects built on and for Linux. A RID-specific
+       build or publish resolves its own RID only and is left alone. -->
+  <Target Name="KeepSupportedSherpaOnnxRuntimes"
+          AfterTargets="ResolvePackageAssets"
+          Condition="'$(RuntimeIdentifier)' == ''">
+    <PropertyGroup>
+      <_SubFloatKeepWinX64 Condition="'$(IncludeWindowsRuntimes)' == 'true' or $([MSBuild]::IsOSPlatform('Windows'))">true</_SubFloatKeepWinX64>
+      <_SubFloatKeepLinuxX64 Condition="$([MSBuild]::IsOSPlatform('Linux')) and '$(TargetPlatformIdentifier)' != 'windows'">true</_SubFloatKeepLinuxX64>
+    </PropertyGroup>
+    <ItemGroup>
+      <RuntimeTargetsCopyLocalItems Remove="@(RuntimeTargetsCopyLocalItems)"
+          Condition="$([System.String]::Copy('%(RuntimeTargetsCopyLocalItems.NuGetPackageId)').StartsWith('org.k2fsa.sherpa.onnx.runtime.', System.StringComparison.OrdinalIgnoreCase))
+                     and !('%(RuntimeTargetsCopyLocalItems.RuntimeIdentifier)' == 'win-x64' and '$(_SubFloatKeepWinX64)' == 'true')
+                     and !('%(RuntimeTargetsCopyLocalItems.RuntimeIdentifier)' == 'linux-x64' and '$(_SubFloatKeepLinuxX64)' == 'true')" />
+    </ItemGroup>
+  </Target>
+</Project>

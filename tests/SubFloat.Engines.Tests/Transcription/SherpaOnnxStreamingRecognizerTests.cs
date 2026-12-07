@@ -1,0 +1,364 @@
+using SubFloat.Core.Pipeline;
+using SubFloat.Core.Transcription;
+using SubFloat.Engines.Tests.EndToEnd;
+using SubFloat.Engines.Transcription;
+using Xunit;
+
+namespace SubFloat.Engines.Tests.Transcription;
+
+/// <summary>Lifecycle, error recovery and hot-path behaviour of the streaming recognizer over a fake native API.</summary>
+public sealed class SherpaOnnxStreamingRecognizerTests : IDisposable
+{
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+
+    private readonly TempDirectory pack = CreatePack();
+
+    public void Dispose() => pack.Dispose();
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task Construction_loads_nothing_and_load_is_idempotent()
+    {
+        var native = new FakeSherpaOnnxNative();
+        await using var recognizer = Create(native);
+
+        Assert.False(recognizer.IsLoaded);
+        Assert.Equal(0, native.CreatedRecognizers);
+
+        await recognizer.LoadAsync(Ct).WaitAsync(Bound, Ct);
+        await recognizer.LoadAsync(Ct).WaitAsync(Bound, Ct);
+
+        Assert.True(recognizer.IsLoaded);
+        Assert.Equal(1, native.CreatedRecognizers);
+        Assert.Equal(1, native.LastThreads);
+        Assert.EndsWith("tokens.txt", native.LastFiles!.Tokens, StringComparison.Ordinal);
+        Assert.Contains("encoder-epoch-99", native.LastFiles.Encoder, StringComparison.Ordinal);
+        Assert.Equal("en", recognizer.Language);
+    }
+
+    [Fact]
+    public async Task Unload_frees_the_model_and_a_later_load_brings_it_back()
+    {
+        var native = new FakeSherpaOnnxNative();
+        await using var recognizer = Create(native);
+        await recognizer.LoadAsync(Ct);
+
+        await recognizer.UnloadAsync(Ct);
+        Assert.False(recognizer.IsLoaded);
+        Assert.Equal(0, native.LiveRecognizers);
+        await recognizer.UnloadAsync(Ct);
+
+        await recognizer.LoadAsync(Ct);
+        Assert.True(recognizer.IsLoaded);
+        Assert.Equal(2, native.CreatedRecognizers);
+        Assert.Equal(1, native.DestroyedRecognizers);
+        Assert.Equal(0, native.Violations);
+    }
+
+    [Fact]
+    public async Task Sessions_need_a_loaded_model()
+    {
+        var native = new FakeSherpaOnnxNative();
+        await using var recognizer = Create(native);
+
+        var error = Assert.Throws<StreamingRecognizerException>(recognizer.CreateSession);
+        Assert.Equal(StreamingRecognizerErrorKind.ModelNotLoaded, error.ErrorKind);
+    }
+
+    [Fact]
+    public async Task Release_waits_for_the_last_open_session()
+    {
+        var native = new FakeSherpaOnnxNative();
+        await using var recognizer = Create(native);
+        await recognizer.LoadAsync(Ct);
+        IStreamingRecognizerSession session = recognizer.CreateSession();
+
+        await recognizer.UnloadAsync(Ct);
+
+        // The model stays while the session can still decode, but no new session opens on it.
+        Assert.False(recognizer.IsLoaded);
+        Assert.Equal(1, native.LiveRecognizers);
+        Assert.True(session.Accept(new float[FakeSherpaOnnxNative.ChunkSamples]));
+        Assert.Throws<StreamingRecognizerException>(recognizer.CreateSession);
+
+        session.Dispose();
+        session.Dispose();
+        Assert.Equal(0, native.LiveRecognizers);
+        Assert.Equal(0, native.LiveStreams);
+        Assert.Equal(0, native.Violations);
+    }
+
+    [Fact]
+    public async Task Loading_again_before_the_last_session_closes_keeps_the_model()
+    {
+        var native = new FakeSherpaOnnxNative();
+        await using var recognizer = Create(native);
+        await recognizer.LoadAsync(Ct);
+        IStreamingRecognizerSession session = recognizer.CreateSession();
+        await recognizer.UnloadAsync(Ct);
+
+        await recognizer.LoadAsync(Ct);
+        session.Dispose();
+
+        Assert.True(recognizer.IsLoaded);
+        Assert.Equal(1, native.CreatedRecognizers);
+        Assert.Equal(0, native.DestroyedRecognizers);
+        using IStreamingRecognizerSession next = recognizer.CreateSession();
+        Assert.Equal(0, native.Violations);
+    }
+
+    [Fact]
+    public async Task Dispose_frees_everything_once_and_rejects_later_use()
+    {
+        var native = new FakeSherpaOnnxNative();
+        var recognizer = Create(native);
+        await recognizer.LoadAsync(Ct);
+        IStreamingRecognizerSession session = recognizer.CreateSession();
+
+        await recognizer.DisposeAsync().AsTask().WaitAsync(Bound, Ct);
+        Assert.Equal(1, native.LiveRecognizers);
+        session.Dispose();
+        await recognizer.DisposeAsync();
+
+        Assert.Equal(1, native.DestroyedRecognizers);
+        Assert.Equal(0, native.LiveRecognizers);
+        Assert.Equal(0, native.Violations);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => recognizer.LoadAsync(Ct));
+        Assert.Throws<ObjectDisposedException>(recognizer.CreateSession);
+    }
+
+    [Fact]
+    public async Task Missing_or_ambiguous_files_are_typed_failures_and_the_recognizer_recovers()
+    {
+        var native = new FakeSherpaOnnxNative();
+        File.Delete(pack.Combine("tokens.txt"));
+        await using var recognizer = Create(native);
+
+        var missing = await Assert.ThrowsAsync<StreamingRecognizerException>(() => recognizer.LoadAsync(Ct));
+        Assert.Equal(StreamingRecognizerErrorKind.ModelNotFound, missing.ErrorKind);
+        Assert.Equal(0, native.CreatedRecognizers);
+
+        File.WriteAllText(pack.Combine("tokens.txt"), "<blk> 0\n");
+        File.WriteAllText(pack.Combine("encoder-other.onnx"), "x");
+        var ambiguous = await Assert.ThrowsAsync<StreamingRecognizerException>(() => recognizer.LoadAsync(Ct));
+        Assert.Equal(StreamingRecognizerErrorKind.ModelLoadFailed, ambiguous.ErrorKind);
+
+        File.Delete(pack.Combine("encoder-other.onnx"));
+        await recognizer.LoadAsync(Ct);
+        Assert.True(recognizer.IsLoaded);
+
+        await using var absent = new SherpaOnnxStreamingRecognizer(
+            new SherpaOnnxStreamingOptions { ModelDirectory = pack.Combine("absent") }, native);
+        var noDirectory = await Assert.ThrowsAsync<StreamingRecognizerException>(() => absent.LoadAsync(Ct));
+        Assert.Equal(StreamingRecognizerErrorKind.ModelNotFound, noDirectory.ErrorKind);
+    }
+
+    [Fact]
+    public async Task Native_failures_are_typed_and_leave_nothing_loaded()
+    {
+        var native = new FakeSherpaOnnxNative { RejectModel = true };
+        await using var recognizer = Create(native);
+
+        var rejected = await Assert.ThrowsAsync<StreamingRecognizerException>(() => recognizer.LoadAsync(Ct));
+        Assert.Equal(StreamingRecognizerErrorKind.ModelLoadFailed, rejected.ErrorKind);
+
+        native.RejectModel = false;
+        native.CreateFailure = new DllNotFoundException("sherpa-onnx-c-api");
+        var noLibrary = await Assert.ThrowsAsync<StreamingRecognizerException>(() => recognizer.LoadAsync(Ct));
+        Assert.Equal(StreamingRecognizerErrorKind.NativeLibraryUnavailable, noLibrary.ErrorKind);
+        Assert.IsType<DllNotFoundException>(noLibrary.InnerException);
+        Assert.False(recognizer.IsLoaded);
+
+        native.CreateFailure = null;
+        await recognizer.LoadAsync(Ct);
+        Assert.True(recognizer.IsLoaded);
+    }
+
+    [Fact]
+    public async Task Cancelling_during_the_native_load_frees_the_model_when_it_returns()
+    {
+        using var release = new ManualResetEventSlim();
+        var native = new FakeSherpaOnnxNative { CreateGate = release };
+        await using var recognizer = Create(native);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        Task load = recognizer.LoadAsync(cts.Token);
+        Assert.True(await native.CreateEntered.WaitAsync(Bound, Ct));
+        cts.Cancel();
+        release.Set();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => load.WaitAsync(Bound, Ct));
+        Assert.False(recognizer.IsLoaded);
+        Assert.Equal(1, native.DestroyedRecognizers);
+        Assert.Equal(0, native.LiveRecognizers);
+    }
+
+    [Fact]
+    public async Task Disposing_during_a_load_waits_for_it_and_frees_its_model()
+    {
+        using var release = new ManualResetEventSlim();
+        var native = new FakeSherpaOnnxNative { CreateGate = release };
+        var recognizer = Create(native);
+
+        Task load = recognizer.LoadAsync(Ct);
+        Assert.True(await native.CreateEntered.WaitAsync(Bound, Ct));
+        Task dispose = recognizer.DisposeAsync().AsTask();
+        Assert.False(dispose.IsCompleted);
+        release.Set();
+
+        await dispose.WaitAsync(Bound, Ct);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => load.WaitAsync(Bound, Ct));
+        Assert.Equal(0, native.LiveRecognizers);
+        Assert.Equal(0, native.Violations);
+    }
+
+    [Fact]
+    public async Task Accept_decodes_whole_chunks_and_text_is_read_only_after_a_decode()
+    {
+        var native = new FakeSherpaOnnxNative("HELLO", "THERE");
+        await using var recognizer = Create(native);
+        await recognizer.LoadAsync(Ct);
+        using IStreamingRecognizerSession session = recognizer.CreateSession();
+
+        Assert.False(session.Accept(new float[FakeSherpaOnnxNative.ChunkSamples - 1]));
+        Assert.Equal(string.Empty, session.ReadText());
+        Assert.Equal(0, native.TextReads);
+
+        Assert.True(session.Accept(new float[1]));
+        Assert.Equal("HELLO", session.ReadText());
+        Assert.Equal("HELLO", session.ReadText());
+        Assert.Equal(1, native.TextReads);
+
+        // 0.66 s of padding completes two more 320 ms chunks.
+        session.Flush();
+        Assert.Equal(SherpaOnnxStreamingRecognizer.TailPaddingSamples, native.LastAccepted);
+        Assert.Equal("HELLO THERE HELLO", session.ReadText());
+
+        session.Reset();
+        Assert.Equal(string.Empty, session.ReadText());
+        Assert.True(session.Accept(new float[FakeSherpaOnnxNative.ChunkSamples]));
+        Assert.Equal("HELLO", session.ReadText());
+    }
+
+    [Fact]
+    public async Task Accept_does_not_allocate()
+    {
+        var native = new FakeSherpaOnnxNative();
+        await using var recognizer = Create(native);
+        await recognizer.LoadAsync(Ct);
+        using IStreamingRecognizerSession session = recognizer.CreateSession();
+        float[] chunk = new float[320];
+        for (int i = 0; i < 64; i++)
+        {
+            session.Accept(chunk);
+            session.Flush();
+        }
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1_000; i++)
+        {
+            session.Accept(chunk);
+        }
+
+        session.Flush();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
+    public async Task A_closed_session_rejects_use()
+    {
+        var native = new FakeSherpaOnnxNative();
+        await using var recognizer = Create(native);
+        await recognizer.LoadAsync(Ct);
+        IStreamingRecognizerSession session = recognizer.CreateSession();
+        session.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => session.Accept(new float[1]));
+        Assert.Throws<ObjectDisposedException>(session.ReadText);
+        Assert.Throws<ObjectDisposedException>(session.Reset);
+        Assert.Equal(0, recognizer.OpenSessions);
+    }
+
+    [Fact]
+    public async Task Transcribe_decodes_a_snapshot_through_its_own_session()
+    {
+        var native = new FakeSherpaOnnxNative("I", "THINK", "SO", "TOO");
+        await using var recognizer = Create(native);
+        await recognizer.LoadAsync(Ct);
+
+        TranscriptionResult result = await recognizer.TranscribeAsync(
+            new float[FakeSherpaOnnxNative.ChunkSamples * 2], new TranscriptionOptions("en"), Ct).WaitAsync(Bound, Ct);
+
+        // Two audio chunks and two padding chunks, formatted as a sentence.
+        Assert.Equal("I think so too.", result.Text);
+        Assert.Equal("en", result.Language);
+        Assert.Equal(TimeSpan.FromMilliseconds(640), result.Duration);
+        Assert.Equal(0, recognizer.OpenSessions);
+        Assert.Equal(0, native.LiveStreams);
+
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => recognizer.TranscribeAsync(new float[16_000], new TranscriptionOptions("en"), cancelled.Token));
+        Assert.Equal(0, recognizer.OpenSessions);
+    }
+
+    [Fact]
+    public async Task Concurrent_session_close_and_release_free_each_model_exactly_once()
+    {
+        var native = new FakeSherpaOnnxNative();
+        var random = new Random(4242);
+        for (int round = 0; round < 200; round++)
+        {
+            var recognizer = Create(native);
+            await recognizer.LoadAsync(Ct);
+            var sessions = new IStreamingRecognizerSession[1 + random.Next(3)];
+            for (int i = 0; i < sessions.Length; i++)
+            {
+                sessions[i] = recognizer.CreateSession();
+            }
+
+            Task[] closing = [.. sessions.Select(session => Task.Run(session.Dispose, Ct))];
+            Task release = round % 2 == 0 ? recognizer.UnloadAsync(Ct) : recognizer.DisposeAsync().AsTask();
+            await Task.WhenAll([.. closing, release]).WaitAsync(Bound, Ct);
+            await recognizer.DisposeAsync();
+        }
+
+        Assert.Equal(200, native.CreatedRecognizers);
+        Assert.Equal(200, native.DestroyedRecognizers);
+        Assert.Equal(0, native.LiveStreams);
+        Assert.Equal(0, native.Violations);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(9)]
+    public void Invalid_options_are_rejected(int threads)
+    {
+        var error = Assert.Throws<StreamingRecognizerException>(() => new SherpaOnnxStreamingRecognizer(
+            new SherpaOnnxStreamingOptions { ModelDirectory = "x", Threads = threads }, new FakeSherpaOnnxNative()));
+        Assert.Equal(StreamingRecognizerErrorKind.InvalidConfiguration, error.ErrorKind);
+    }
+
+    private SherpaOnnxStreamingRecognizer Create(FakeSherpaOnnxNative native) =>
+        new(new SherpaOnnxStreamingOptions { ModelDirectory = pack.Path }, native);
+
+    private static TempDirectory CreatePack()
+    {
+        var directory = new TempDirectory("subfloat-sherpa-");
+        foreach (string name in new[]
+        {
+            "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+            "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+            "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+            "tokens.txt",
+        })
+        {
+            File.WriteAllText(directory.Combine(name), "x");
+        }
+
+        return directory;
+    }
+}

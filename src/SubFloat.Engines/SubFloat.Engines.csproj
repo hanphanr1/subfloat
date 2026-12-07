@@ -8,6 +8,9 @@
     <ProjectReference Include="../SubFloat.Core/SubFloat.Core.csproj" />
     <PackageReference Include="Whisper.net" />
     <PackageReference Include="Whisper.net.Runtime" />
+    <!-- Streaming English recognizer: sherpa-onnx C API + ONNX Runtime (Apache-2.0 / MIT). Only the linux-x64 and
+         win-x64 natives are kept, see Directory.Build.targets. -->
+    <PackageReference Include="org.k2fsa.sherpa.onnx" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(IncludeWindowsRuntimes)' == 'true'">
