@@ -261,6 +261,9 @@
   <data name="ModelDesc_Qwen4B" xml:space="preserve">
     <value>Mô hình cục bộ 4B tùy chọn cho máy tính có nhiều RAM.</value>
   </data>
+  <data name="ModelDesc_StreamingEnglish" xml:space="preserve">
+    <value>Chỉ tiếng Anh. Phụ đề trực tiếp từng từ, tải CPU nhẹ nhất.</value>
+  </data>
   <data name="ModelDesc_GenericAsr" xml:space="preserve">
     <value>Mô hình nhận dạng giọng nói chạy trên máy.</value>
   </data>

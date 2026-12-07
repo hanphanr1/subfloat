@@ -47,14 +47,25 @@ public sealed class SetupModelRecommendationTests
     }
 
     [Fact]
-    public void English_source_recommends_and_selects_the_english_only_model()
+    public void English_source_recommends_and_selects_the_streaming_model_on_a_cpu()
     {
         var settings = new AppSettings();
         settings.Languages.Source = "en";
         using var vm = Create(new HardwareProfile(16 * GiB, GpuProbeResult.Unknown), settings);
 
-        Assert.Equal("whisper-base.en-q5_1", vm.SelectedSpeechModelId);
-        Assert.Equal("whisper-base.en-q5_1", Assert.Single(vm.SpeechOptions, option => option.IsRecommended).Id);
+        Assert.Equal(AsrModelAdvisor.StreamingEnglish, vm.SelectedSpeechModelId);
+        Assert.Equal(AsrModelAdvisor.StreamingEnglish, Assert.Single(vm.SpeechOptions, option => option.IsRecommended).Id);
+    }
+
+    [Fact]
+    public void English_source_with_a_verified_gpu_keeps_the_accurate_english_only_whisper_model()
+    {
+        var settings = new AppSettings();
+        settings.Languages.Source = "en";
+        using var vm = Create(new HardwareProfile(32 * GiB, GpuProbeResult.Passed), settings);
+
+        Assert.Equal("whisper-small.en-q5_1", vm.SelectedSpeechModelId);
+        Assert.Contains(vm.SpeechOptions, option => option.Id == AsrModelAdvisor.StreamingEnglish);
     }
 
     [Fact]
@@ -64,8 +75,8 @@ public sealed class SetupModelRecommendationTests
         Assert.Equal("whisper-base", vm.SelectedSpeechModelId);
 
         vm.SelectedSourceLanguage = "en";
-        Assert.Equal("whisper-base.en-q5_1", vm.SelectedSpeechModelId);
-        Assert.Equal("whisper-base.en-q5_1", Assert.Single(vm.SpeechOptions, option => option.IsRecommended).Id);
+        Assert.Equal(AsrModelAdvisor.StreamingEnglish, vm.SelectedSpeechModelId);
+        Assert.Equal(AsrModelAdvisor.StreamingEnglish, Assert.Single(vm.SpeechOptions, option => option.IsRecommended).Id);
 
         vm.SelectedSourceLanguage = "vi";
         Assert.Equal("whisper-base", vm.SelectedSpeechModelId);
@@ -74,7 +85,7 @@ public sealed class SetupModelRecommendationTests
         vm.SelectSpeechModel("whisper-tiny");
         vm.SelectedSourceLanguage = "en";
         Assert.Equal("whisper-tiny", vm.SelectedSpeechModelId);
-        Assert.Equal("whisper-base.en-q5_1", Assert.Single(vm.SpeechOptions, option => option.IsRecommended).Id);
+        Assert.Equal(AsrModelAdvisor.StreamingEnglish, Assert.Single(vm.SpeechOptions, option => option.IsRecommended).Id);
     }
 
     [Fact]

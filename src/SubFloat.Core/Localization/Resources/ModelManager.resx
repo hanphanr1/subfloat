@@ -261,6 +261,9 @@
   <data name="ModelDesc_Qwen4B" xml:space="preserve">
     <value>Optional 4B local model for desktop systems with ample memory.</value>
   </data>
+  <data name="ModelDesc_StreamingEnglish" xml:space="preserve">
+    <value>English only. Live captions word by word with the lightest CPU load.</value>
+  </data>
   <data name="ModelDesc_GenericAsr" xml:space="preserve">
     <value>On-device speech recognition model.</value>
   </data>

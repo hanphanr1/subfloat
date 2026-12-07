@@ -48,6 +48,8 @@ public static class IdleModuleClassifier
 
         if (lower.Contains("whisper", StringComparison.Ordinal)
             || lower.Contains("ggml", StringComparison.Ordinal)
+            || lower.Contains("sherpa-onnx", StringComparison.Ordinal)
+            || lower.Contains("onnxruntime", StringComparison.Ordinal)
             || lower.Contains("subfloat_ct2", StringComparison.Ordinal)
             || lower.Contains("ctranslate2", StringComparison.Ordinal)
             || lower.Contains("llama", StringComparison.Ordinal)

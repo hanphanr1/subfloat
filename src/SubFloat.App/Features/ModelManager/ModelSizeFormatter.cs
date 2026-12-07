@@ -164,6 +164,7 @@ public static class ModelSizeFormatter
             "whisper-small-q8_0" => "ModelDesc_WhisperSmallQ8",
             "whisper-small" => "ModelDesc_WhisperSmall",
             "whisper-large-v3-turbo-q5" => "ModelDesc_WhisperLargeTurbo",
+            AsrModelAdvisor.StreamingEnglish => "ModelDesc_StreamingEnglish",
             "opus-mt-en-vi" => "ModelDesc_OpusEnVi",
             "opus-mt-vi-en" => "ModelDesc_OpusViEn",
             "opus-mt-ja-en" => "ModelDesc_OpusJaEn",

@@ -7,8 +7,10 @@ using SubFloat.Engines.Transcription;
 namespace SubFloat.App.Features.Controller.Runtime;
 
 /// <summary>
-/// Loads the Whisper model with the compute backend the <see cref="ComputeSelector"/> allows: the GPU only after a
-/// clean child-process probe for this runtime, and reconciled against the library that actually loaded.
+/// Loads the speech model. The streaming English pack (<see cref="AsrModelAdvisor.StreamingEnglish"/>) becomes a
+/// <see cref="SherpaOnnxStreamingRecognizer"/> on the CPU. A Whisper model loads with the compute backend the
+/// <see cref="ComputeSelector"/> allows: the GPU only after a clean child-process probe for this runtime, and
+/// reconciled against the library that actually loaded.
 /// Defers constructing <see cref="ComputeSelector"/> (and loading <c>Whisper.net.dll</c>) until the first
 /// <see cref="LoadAsync"/> call so tray-only idle never loads ASR assemblies (SPEC §4.9).
 /// </summary>
@@ -37,7 +39,9 @@ public sealed class WhisperTranscriberFactory : ITranscriberFactory
             ? found
             : throw new ControllerIssueException(AppIssueCode.ModelMissing, "The speech model is not in the catalog.");
 
-        return WhisperRuntimeLoader.LoadAsync(this, entry, computeSettings, cancellationToken);
+        return AsrModelAdvisor.IsStreaming(entry.Id)
+            ? StreamingRuntimeLoader.LoadAsync(store.GetModelPath(entry), cancellationToken)
+            : WhisperRuntimeLoader.LoadAsync(this, entry, computeSettings, cancellationToken);
     }
 
     private object GetOrCreateComputeSelector(Func<TimeProvider?, object> factory)
@@ -51,6 +55,41 @@ public sealed class WhisperTranscriberFactory : ITranscriberFactory
         lock (computeGate)
         {
             return compute ??= factory(timeProvider);
+        }
+    }
+
+    /// <summary>
+    /// Loads the streaming English recognizer (CPU only, one ONNX Runtime thread). Isolated like the Whisper loader so
+    /// <c>sherpa-onnx.dll</c> and its natives load only when an English session starts on it.
+    /// </summary>
+    private static class StreamingRuntimeLoader
+    {
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static async Task<LoadedTranscriber> LoadAsync(string modelDirectory, CancellationToken cancellationToken)
+        {
+            var recognizer = new SherpaOnnxStreamingRecognizer(new SherpaOnnxStreamingOptions { ModelDirectory = modelDirectory });
+            try
+            {
+                await recognizer.LoadAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                await recognizer.DisposeAsync().ConfigureAwait(false);
+                if (ex is StreamingRecognizerException typed)
+                {
+                    AppIssueCode code = typed.ErrorKind switch
+                    {
+                        StreamingRecognizerErrorKind.ModelNotFound => AppIssueCode.ModelMissing,
+                        StreamingRecognizerErrorKind.ModelLoadFailed => AppIssueCode.ModelCorrupt,
+                        _ => AppIssueCode.ModelLoadFailed,
+                    };
+                    throw new ControllerIssueException(code, "The streaming speech model could not be loaded.", ex);
+                }
+
+                throw;
+            }
+
+            return new LoadedTranscriber(recognizer, () => recognizer.DisposeAsync(), backend: recognizer.Describe());
         }
     }
 

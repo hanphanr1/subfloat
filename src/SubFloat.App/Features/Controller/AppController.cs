@@ -89,6 +89,9 @@ public sealed class AppController : IAsyncDisposable
     private readonly HashSet<string> autoDowngradedFrom = new(StringComparer.Ordinal);
     private long? lastAutoDowngrade;
 
+    // The streaming English model failed to load in this run: English captions use Whisper until it is downloaded again.
+    private bool streamingFailed;
+
     // The operation of the command holding `gate`: cancelled by a later stop or dispose, and when the controller ends.
     private CancellationToken operationToken;
     private long operationTicket;
@@ -303,13 +306,19 @@ public sealed class AppController : IAsyncDisposable
                     break;
                 case AppFixAction.RedownloadModel:
                     handled = true;
-                    string id = State.Issue?.ModelId ?? settings.Asr.ModelId;
+                    string id = State.Issue?.ModelId ?? SpeechModel(settings);
                     await StopCoreAsync().ConfigureAwait(false);
                     TryDelete(id);
+                    if (AsrModelAdvisor.IsStreaming(id))
+                    {
+                        // A fresh copy gets a fresh chance.
+                        streamingFailed = false;
+                    }
+
                     await DownloadCoreAsync().ConfigureAwait(false);
                     break;
                 case AppFixAction.UseSmallerModel:
-                    handled = SuggestSmallerModel(settings.Asr.ModelId) is not null;
+                    handled = SuggestSmallerModel(CurrentSpeechModel()) is not null;
                     await UseSmallerModelCoreAsync().ConfigureAwait(false);
                     break;
             }
@@ -500,7 +509,7 @@ public sealed class AppController : IAsyncDisposable
     /// </summary>
     private void PublishIdle(bool clearDownload = false)
     {
-        string asrId = settings.Asr.ModelId;
+        string asrId = SpeechModel(settings);
         bool ready = IsReady(asrId);
         Publish(s =>
         {
@@ -538,7 +547,7 @@ public sealed class AppController : IAsyncDisposable
             return;
         }
 
-        string asrId = settings.Asr.ModelId;
+        string asrId = SpeechModel(settings);
         switch (Readiness(asrId))
         {
             case ModelReadiness.Ready:
@@ -554,24 +563,43 @@ public sealed class AppController : IAsyncDisposable
         Publish(s => s with { Status = AppStatus.Loading, Issue = null, TranslationIssue = null });
         CancellationToken token = operationToken;
         LoadedTranscriber asr;
-        long loadStarted = time.GetTimestamp();
-        try
+        while (true)
         {
-            asr = await transcribers.LoadAsync(asrId, Clone(settings).Compute, token).ConfigureAwait(false);
-            logger.LogInformation("Speech model loaded: {ModelId} on {Backend} in {ElapsedMs} ms.",
-                asrId, asr.Backend, ElapsedMs(loadStarted));
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
-            PublishIdle();
-            return;
-        }
-        catch (Exception ex)
-        {
-            AppIssueCode code = ex is ControllerIssueException typed ? typed.Code : AppIssueCode.ModelLoadFailed;
-            logger.LogWarning("Speech model load failed: {Code} ({Error}).", code, ex.GetType().Name);
-            PublishError(AppIssue.For(code, asrId));
-            return;
+            long loadStarted = time.GetTimestamp();
+            try
+            {
+                asr = await transcribers.LoadAsync(asrId, Clone(settings).Compute, token).ConfigureAwait(false);
+                logger.LogInformation("Speech model loaded: {ModelId} on {Backend} in {ElapsedMs} ms.",
+                    asrId, asr.Backend, ElapsedMs(loadStarted));
+                break;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                PublishIdle();
+                return;
+            }
+            catch (Exception ex)
+            {
+                AppIssueCode code = ex is ControllerIssueException typed ? typed.Code : AppIssueCode.ModelLoadFailed;
+                if (AsrModelAdvisor.IsStreaming(asrId) && !streamingFailed)
+                {
+                    // Once per run: an installed Whisper model takes over at once. Without one, the error stays and its
+                    // fix (retry, or download again) leads to a Whisper download or a fresh copy of the streaming model.
+                    streamingFailed = true;
+                    string fallback = SpeechModel(settings);
+                    if (!AsrModelAdvisor.IsStreaming(fallback) && IsReady(fallback))
+                    {
+                        logger.LogWarning("Streaming speech model {ModelId} failed to load: {Code} ({Error}); using {FallbackModelId}.",
+                            asrId, code, ex.GetType().Name, fallback);
+                        asrId = fallback;
+                        continue;
+                    }
+                }
+
+                logger.LogWarning("Speech model load failed: {Code} ({Error}).", code, ex.GetType().Name);
+                PublishError(AppIssue.For(code, asrId));
+                return;
+            }
         }
 
         if (asr.UpdatedProbe is { } probe)
@@ -881,7 +909,7 @@ public sealed class AppController : IAsyncDisposable
 
             await EndSessionAsync().ConfigureAwait(false);
             PublishIdle();
-            if (IsReady(next.Asr.ModelId))
+            if (IsReady(SpeechModel(next)))
             {
                 await StartCoreAsync().ConfigureAwait(false);
             }
@@ -966,7 +994,7 @@ public sealed class AppController : IAsyncDisposable
             return;
         }
 
-        string asrId = settings.Asr.ModelId;
+        string asrId = SpeechModel(settings);
         bool speechMissing = !IsReady(asrId);
         if (speechMissing && !LicenceAccepted(asrId))
         {
@@ -1145,7 +1173,7 @@ public sealed class AppController : IAsyncDisposable
 
     private async Task UseSmallerModelCoreAsync()
     {
-        if (SuggestSmallerModel(settings.Asr.ModelId) is not { } smaller)
+        if (SuggestSmallerModel(CurrentSpeechModel()) is not { } smaller)
         {
             return;
         }
@@ -1659,7 +1687,18 @@ public sealed class AppController : IAsyncDisposable
 
     private static AppSettings Clone(AppSettings source) => SettingsJson.Deserialize(SettingsJson.Serialize(source));
 
-    private static string AsrKey(AppSettings s) => $"{s.Asr.ModelId}|{s.Compute.Mode}";
+    /// <summary>
+    /// The speech model captions run on for <paramref name="s"/>: the streaming English model for an English source
+    /// while it is installed (and did not fail to load in this run), otherwise a Whisper model for the source (see
+    /// <see cref="AsrModelAdvisor.ForSource"/>). Reads file sizes only.
+    /// </summary>
+    private string SpeechModel(AppSettings s) =>
+        AsrModelAdvisor.ForSource(catalog, s.Asr.ModelId, s.Languages.Source, IsReady, streamingUsable: !streamingFailed);
+
+    /// <summary>The model of the running session, or the one the next start would load.</summary>
+    private string CurrentSpeechModel() => session?.AsrModelId ?? SpeechModel(settings);
+
+    private string AsrKey(AppSettings s) => $"{SpeechModel(s)}|{s.Compute.Mode}";
 
     private static string TranslationKey(AppSettings s)
     {
