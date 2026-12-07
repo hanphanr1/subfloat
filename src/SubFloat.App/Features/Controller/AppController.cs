@@ -583,7 +583,7 @@ public sealed class AppController : IAsyncDisposable
         string? fasterInstalled = autoDowngradedFrom.Contains(asrId)
             ? null
             : AsrModelAdvisor.Faster(catalog, asrId, IsReady, installedOnly: true, settings.Languages.Source);
-        var created = new Session(asr, AsrKey(settings), SuggestSmallerModel(asrId), fasterInstalled);
+        var created = new Session(asr, asrId, AsrKey(settings), SuggestSmallerModel(asrId), fasterInstalled);
         session = created;
         try
         {
@@ -1178,10 +1178,11 @@ public sealed class AppController : IAsyncDisposable
             if (s.FasterInstalled is null && s.SmallerModel is { } offered && s.TryNoteDownloadOffer())
             {
                 // Nothing faster is on disk, so nothing switches silently: the Slow state carries the
-                // "use a smaller model" fix, which downloads this model when the user accepts it.
+                // "use a smaller model" fix. Taking it downloads this model, or opens Setup first when its licence
+                // has not been accepted yet. The model id comes from the session: settings belong to the controller gate.
                 logger.LogInformation(
                     "Decoding is slower than real time on {ModelId} and no faster model is installed; offering {OfferedModelId}.",
-                    settings.Asr.ModelId, offered);
+                    s.AsrModelId, offered);
             }
 
             return;
@@ -1676,13 +1677,17 @@ public sealed class AppController : IAsyncDisposable
     }
 
     /// <summary>One "subtitles on" session: the loaded engines and the pipeline built on them.</summary>
-    private sealed class Session(LoadedTranscriber asr, string asrKey, string? smallerModel, string? fasterInstalled)
+    private sealed class Session(
+        LoadedTranscriber asr, string asrModelId, string asrKey, string? smallerModel, string? fasterInstalled)
     {
         private int autoDowngradeQueued;
         private int downloadOfferNoted;
         private ITimer? cooldown;
 
         public LoadedTranscriber Asr { get; } = asr;
+
+        /// <summary>The speech model this session loaded.</summary>
+        public string AsrModelId { get; } = asrModelId;
 
         public string AsrKey { get; } = asrKey;
 
