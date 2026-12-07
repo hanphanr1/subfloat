@@ -35,18 +35,115 @@ public sealed class AsrModelAdvisorTests
     }
 
     [Theory]
-    [InlineData(4, GpuProbeResult.Unknown, false, "whisper-tiny.en-q5_1")]
-    [InlineData(16, GpuProbeResult.Failed, false, "whisper-base.en-q5_1")]
-    [InlineData(16, GpuProbeResult.Unknown, false, "whisper-base.en-q5_1")]
-    [InlineData(32, GpuProbeResult.Passed, true, "whisper-base.en-q5_1")]
+    // Anything that decodes on the CPU gets the streaming English model: lighter and faster than any Whisper model.
+    [InlineData(4, GpuProbeResult.Unknown, false, AsrModelAdvisor.StreamingEnglish)]
+    [InlineData(16, GpuProbeResult.Failed, false, AsrModelAdvisor.StreamingEnglish)]
+    [InlineData(16, GpuProbeResult.Unknown, false, AsrModelAdvisor.StreamingEnglish)]
+    [InlineData(32, GpuProbeResult.Passed, true, AsrModelAdvisor.StreamingEnglish)]
+    [InlineData(12, GpuProbeResult.Passed, false, AsrModelAdvisor.StreamingEnglish)]
+    // A verified GPU with plenty of memory keeps the accurate English-only Whisper model.
     [InlineData(16, GpuProbeResult.Passed, false, "whisper-small.en-q5_1")]
-    public void English_source_prefers_the_english_only_model_of_the_same_size(
+    public void English_source_prefers_the_streaming_model_on_a_cpu(
         long memoryGiB, GpuProbeResult gpu, bool cpuOnly, string expected)
     {
         long reported = Math.Max(0, memoryGiB * GiB - 300L * 1024 * 1024);
         var profile = new HardwareProfile(reported, gpu, cpuOnly);
         Assert.Equal(expected, AsrModelAdvisor.Recommend(Catalog, profile, "en"));
         Assert.Equal(expected, AsrModelAdvisor.Recommend(Catalog, profile, "EN-us"));
+    }
+
+    [Fact]
+    public void English_source_falls_back_to_the_english_only_whisper_model_without_the_streaming_pack()
+    {
+        ModelCatalog withoutStreaming = WithoutStreaming();
+        var profile = new HardwareProfile(16 * GiB, GpuProbeResult.Unknown);
+        Assert.Equal("whisper-base.en-q5_1", AsrModelAdvisor.Recommend(withoutStreaming, profile, "en"));
+        Assert.Equal("whisper-tiny.en-q5_1", AsrModelAdvisor.Recommend(withoutStreaming, new HardwareProfile(4 * GiB, GpuProbeResult.Unknown), "en"));
+    }
+
+    [Fact]
+    public void The_streaming_pack_is_a_published_english_only_asr_model()
+    {
+        ModelCatalogEntry entry = Catalog.GetRequired(AsrModelAdvisor.StreamingEnglish);
+        Assert.Equal(ModelRole.Asr, entry.Role);
+        Assert.True(entry.IsPublished);
+        Assert.True(entry.IsMultiFile);
+        Assert.False(entry.IsDefault);
+        Assert.True(AsrModelAdvisor.IsEnglishOnly(entry.Id));
+        Assert.True(AsrModelAdvisor.IsStreaming(entry.Id));
+        Assert.False(AsrModelAdvisor.IsStreaming("whisper-base.en-q5_1"));
+        Assert.False(AsrModelAdvisor.IsStreaming(null));
+    }
+
+    [Theory]
+    // English with the pack installed streams, whatever Whisper model is configured.
+    [InlineData("whisper-small.en-q5_1", "en", new[] { AsrModelAdvisor.StreamingEnglish }, AsrModelAdvisor.StreamingEnglish)]
+    [InlineData("whisper-base", "en-GB", new[] { AsrModelAdvisor.StreamingEnglish }, AsrModelAdvisor.StreamingEnglish)]
+    // English without the pack keeps the configured Whisper model, or downloads the configured pack.
+    [InlineData("whisper-base.en-q5_1", "en", new string[0], "whisper-base.en-q5_1")]
+    [InlineData(AsrModelAdvisor.StreamingEnglish, "en", new string[0], AsrModelAdvisor.StreamingEnglish)]
+    // Other sources and auto-detect never stream: the configured Whisper model, or an installed one for the source.
+    [InlineData("whisper-base", "vi", new[] { AsrModelAdvisor.StreamingEnglish }, "whisper-base")]
+    [InlineData("whisper-base", null, new[] { AsrModelAdvisor.StreamingEnglish }, "whisper-base")]
+    [InlineData(AsrModelAdvisor.StreamingEnglish, "vi", new[] { AsrModelAdvisor.StreamingEnglish, "whisper-tiny" }, "whisper-tiny")]
+    [InlineData(AsrModelAdvisor.StreamingEnglish, null, new[] { AsrModelAdvisor.StreamingEnglish, "whisper-base.en-q5_1" }, "whisper-base")]
+    [InlineData(AsrModelAdvisor.StreamingEnglish, "ja", new[] { "whisper-small-q5_1" }, "whisper-small-q5_1")]
+    public void Resolves_the_model_to_load_for_the_source(string configured, string? source, string[] installed, string expected)
+        => Assert.Equal(expected, AsrModelAdvisor.ForSource(Catalog, configured, source, installed.Contains));
+
+    [Theory]
+    // A pack that failed to load this run is skipped for an installed Whisper model, else the one to download.
+    [InlineData(AsrModelAdvisor.StreamingEnglish, new[] { AsrModelAdvisor.StreamingEnglish, "whisper-tiny.en-q5_1" }, "whisper-tiny.en-q5_1")]
+    [InlineData(AsrModelAdvisor.StreamingEnglish, new[] { AsrModelAdvisor.StreamingEnglish, "whisper-small-q5_1" }, "whisper-small-q5_1")]
+    [InlineData(AsrModelAdvisor.StreamingEnglish, new[] { AsrModelAdvisor.StreamingEnglish }, "whisper-base.en-q5_1")]
+    [InlineData("whisper-small.en-q5_1", new[] { AsrModelAdvisor.StreamingEnglish, "whisper-small.en-q5_1" }, "whisper-small.en-q5_1")]
+    public void A_failed_streaming_load_falls_back_to_whisper(string configured, string[] installed, string expected)
+        => Assert.Equal(expected, AsrModelAdvisor.ForSource(Catalog, configured, "en", installed.Contains, streamingUsable: false));
+
+    [Fact]
+    public void Whisper_fallback_never_picks_an_english_only_model_for_other_sources()
+    {
+        string[] englishOnly = ["whisper-base.en-q5_1", "whisper-tiny.en-q5_1", AsrModelAdvisor.StreamingEnglish];
+        Assert.Equal("whisper-base", AsrModelAdvisor.WhisperFor(Catalog, "vi", englishOnly.Contains));
+        Assert.Equal("whisper-base.en-q5_1", AsrModelAdvisor.WhisperFor(Catalog, "en", englishOnly.Contains));
+        Assert.Equal("whisper-base.en-q5_1", AsrModelAdvisor.WhisperFor(Catalog, "en", static _ => false));
+        Assert.Equal("whisper-base", AsrModelAdvisor.WhisperFor(Catalog, null, static _ => false));
+    }
+
+    [Fact]
+    public void The_streaming_model_is_never_a_step_on_the_whisper_ladder()
+    {
+        string[] everything = [.. Catalog.GetByRole(ModelRole.Asr).Select(static e => e.Id)];
+        Assert.Null(AsrModelAdvisor.Faster(Catalog, AsrModelAdvisor.StreamingEnglish, everything.Contains, false, "en"));
+        foreach (string current in everything)
+        {
+            foreach (string? source in new[] { "en", "vi", null })
+            {
+                Assert.NotEqual(AsrModelAdvisor.StreamingEnglish, AsrModelAdvisor.Faster(Catalog, current, everything.Contains, false, source));
+                Assert.NotEqual(AsrModelAdvisor.StreamingEnglish, AsrModelAdvisor.Faster(Catalog, current, everything.Contains, true, source));
+            }
+        }
+    }
+
+    private static ModelCatalog WithoutStreaming()
+    {
+        string json = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            entries = Catalog.Entries.Where(static e => e.Role == ModelRole.Asr && !e.IsMultiFile).Select(static e => new
+            {
+                id = e.Id,
+                role = e.Role.ToString(),
+                fileName = e.FileName,
+                downloadUrl = e.DownloadUrl,
+                bytes = e.Bytes,
+                sha256 = e.Sha256,
+                licence = e.Licence,
+                licenceUrl = e.LicenceUrl,
+                attribution = e.Attribution,
+                isDefault = e.IsDefault,
+            }),
+        });
+        return ModelCatalog.LoadFromJson(json);
     }
 
     [Theory]
@@ -81,6 +178,7 @@ public sealed class AsrModelAdvisorTests
     [InlineData("whisper-tiny.en-q5_1", true)]
     [InlineData("whisper-base.en-q5_1", true)]
     [InlineData("whisper-small.en-q5_1", true)]
+    [InlineData(AsrModelAdvisor.StreamingEnglish, true)]
     [InlineData("whisper-base", false)]
     [InlineData("whisper-small-q5_1", false)]
     public void Recognises_english_only_models(string id, bool expected)

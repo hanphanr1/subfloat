@@ -33,9 +33,16 @@ public readonly record struct HardwareProfile(long TotalMemoryBytes, GpuProbeRes
 /// Pure policy over the catalog: no I/O, no allocation beyond the returned id.
 /// </summary>
 /// <remarks>
+/// <para>
 /// English-only (<c>.en</c>) models are quantised, need no language detection and are more accurate on English, so an
 /// English source gets the English-only model of the chosen size. Any other source, including auto-detect, never gets
 /// one: those models cannot transcribe other languages.
+/// </para>
+/// <para>
+/// <see cref="StreamingEnglish"/> is a streaming transducer: it decodes each 320 ms chunk once instead of re-decoding a
+/// growing window, so on a CPU it captions English at a fraction of Whisper's cost (bench RTF 0.14 against 0.82 for
+/// <see cref="BaseEnglish"/>). It is English-only, and it is not a step on the Whisper size ladder.
+/// </para>
 /// </remarks>
 public static class AsrModelAdvisor
 {
@@ -44,6 +51,9 @@ public static class AsrModelAdvisor
     public const string TinyEnglish = "whisper-tiny.en-q5_1";
     public const string BaseEnglish = "whisper-base.en-q5_1";
     public const string SmallEnglish = "whisper-small.en-q5_1";
+
+    /// <summary>The streaming English recognizer pack (sherpa-onnx Zipformer transducer).</summary>
+    public const string StreamingEnglish = "sherpa-zipformer-en-int8";
 
     /// <summary>At or below this much memory (8 GiB) the lightest model is recommended.</summary>
     public const long LowMemoryBytes = 8L * 1024 * 1024 * 1024;
@@ -54,9 +64,17 @@ public static class AsrModelAdvisor
     // Physical memory reports a little under the installed size (firmware and GPU reservations).
     private const long ReportingSlackBytes = 512L * 1024 * 1024;
 
-    /// <summary>True for an English-only Whisper model id (the <c>.en</c> variants).</summary>
+    // Whisper fallbacks for a source the streaming model cannot take, fastest first.
+    private static readonly string[] EnglishWhisperOrder = [BaseEnglish, TinyEnglish, Base, Tiny, SmallEnglish];
+    private static readonly string[] OtherWhisperOrder = [Base, Tiny];
+
+    /// <summary>True for an English-only model id: the Whisper <c>.en</c> variants and the streaming English pack.</summary>
     public static bool IsEnglishOnly(string modelId)
-        => modelId is not null && modelId.Contains(".en", StringComparison.OrdinalIgnoreCase);
+        => modelId is not null && (modelId.Contains(".en", StringComparison.OrdinalIgnoreCase) || IsStreaming(modelId));
+
+    /// <summary>True for a streaming recognizer pack (decoded incrementally, not by Whisper).</summary>
+    public static bool IsStreaming(string? modelId)
+        => string.Equals(modelId, StreamingEnglish, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>True when <paramref name="sourceLanguage"/> is English (<c>en</c> or a regional form such as <c>en-US</c>).</summary>
     public static bool IsEnglishSource(string? sourceLanguage)
@@ -76,8 +94,9 @@ public static class AsrModelAdvisor
     /// decodes on the CPU gets <see cref="Base"/>: CPU forced, a failed GPU probe, or a GPU probe that has not passed yet
     /// (a GPU is trusted only after a clean probe). A verified GPU with 16 GiB or more gets the catalog default
     /// (whisper-small-q5_1); anything else gets <see cref="Base"/>. Unknown memory counts as low. With an English
-    /// <paramref name="sourceLanguage"/> the English-only model of that size is suggested. Falls back to the catalog
-    /// default when the choice is not published.
+    /// <paramref name="sourceLanguage"/>, every choice short of the GPU default becomes <see cref="StreamingEnglish"/>
+    /// (lighter and faster than any Whisper model on a CPU), and the GPU default its English-only variant. Falls back to
+    /// the English-only Whisper model of the same size, then the catalog default, when the choice is not published.
     /// </summary>
     public static string? Recommend(ModelCatalog catalog, HardwareProfile hardware, string? sourceLanguage = null)
     {
@@ -88,32 +107,99 @@ public static class AsrModelAdvisor
             : hardware.CpuOnly || hardware.Gpu != GpuProbeResult.Passed ? Base
             : memory + ReportingSlackBytes >= HighMemoryBytes ? fallback
             : Base;
-        if (IsEnglishSource(sourceLanguage) && EnglishVariant(choice) is { } english && IsPublishedAsr(catalog, english))
+        if (IsEnglishSource(sourceLanguage))
         {
-            return english;
+            if (choice is Tiny or Base && IsPublishedAsr(catalog, StreamingEnglish))
+            {
+                return StreamingEnglish;
+            }
+
+            if (EnglishVariant(choice) is { } english && IsPublishedAsr(catalog, english))
+            {
+                return english;
+            }
         }
 
         return choice is not null && IsPublishedAsr(catalog, choice) ? choice : fallback;
     }
 
     /// <summary>
-    /// The next faster speech model than <paramref name="current"/>: a published model that is smaller. English-only
-    /// models rank first for an English <paramref name="sourceLanguage"/> and are excluded for any other source; within
-    /// a rank the largest wins. With <paramref name="installedOnly"/>, only models <paramref name="isInstalled"/> reports
-    /// count; otherwise an installed one is preferred and the best smaller one is the fallback. Null at the bottom of the ladder.
+    /// The model to load for <paramref name="configured"/> and <paramref name="sourceLanguage"/>. An English source
+    /// uses <see cref="StreamingEnglish"/> whenever it is installed and <paramref name="streamingUsable"/> (it did not
+    /// fail to load in this run), and keeps it as the model to download while it is the configured one. A source the
+    /// streaming model cannot take (another language, auto-detect, or a failed load) runs a Whisper model instead: an
+    /// installed one suited to the source, fastest first, otherwise the one to download. Any other configured model is
+    /// used as is.
+    /// </summary>
+    public static string ForSource(
+        ModelCatalog catalog, string configured, string? sourceLanguage, Func<string, bool> isInstalled, bool streamingUsable = true)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentNullException.ThrowIfNull(isInstalled);
+        bool english = IsEnglishSource(sourceLanguage);
+        if (english && streamingUsable && IsPublishedAsr(catalog, StreamingEnglish) &&
+            (IsStreaming(configured) || isInstalled(StreamingEnglish)))
+        {
+            return StreamingEnglish;
+        }
+
+        return IsStreaming(configured) ? WhisperFor(catalog, sourceLanguage, isInstalled) : configured;
+    }
+
+    /// <summary>
+    /// A Whisper model for <paramref name="sourceLanguage"/>: the installed one that keeps up best on a CPU (English-only
+    /// first for English, never English-only otherwise), any other installed one that suits the source, or else the
+    /// base model to download.
+    /// </summary>
+    public static string WhisperFor(ModelCatalog catalog, string? sourceLanguage, Func<string, bool> isInstalled)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentNullException.ThrowIfNull(isInstalled);
+        bool english = IsEnglishSource(sourceLanguage);
+        foreach (string id in english ? EnglishWhisperOrder : OtherWhisperOrder)
+        {
+            if (IsPublishedAsr(catalog, id) && isInstalled(id))
+            {
+                return id;
+            }
+        }
+
+        foreach (ModelCatalogEntry entry in catalog.GetByRole(ModelRole.Asr))
+        {
+            if (entry.IsPublished && !IsStreaming(entry.Id) && (english || !IsEnglishOnly(entry.Id)) && isInstalled(entry.Id))
+            {
+                return entry.Id;
+            }
+        }
+
+        return english && IsPublishedAsr(catalog, BaseEnglish) ? BaseEnglish : Base;
+    }
+
+    /// <summary>
+    /// The next faster speech model than <paramref name="current"/>: a published Whisper model that is smaller.
+    /// English-only models rank first for an English <paramref name="sourceLanguage"/> and are excluded for any other
+    /// source; within a rank the largest wins. With <paramref name="installedOnly"/>, only models
+    /// <paramref name="isInstalled"/> reports count; otherwise an installed one is preferred and the best smaller one
+    /// is the fallback. Null at the bottom of the ladder, and for the streaming model, which no Whisper model outpaces.
     /// </summary>
     public static string? Faster(
         ModelCatalog catalog, string current, Func<string, bool> isInstalled, bool installedOnly, string? sourceLanguage = null)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(isInstalled);
+        if (IsStreaming(current))
+        {
+            return null;
+        }
+
         bool english = IsEnglishSource(sourceLanguage);
         long currentBytes = catalog.FindById(current)?.TotalBytes ?? long.MaxValue;
         ModelCatalogEntry? installed = null;
         ModelCatalogEntry? any = null;
         foreach (ModelCatalogEntry entry in catalog.GetByRole(ModelRole.Asr))
         {
-            if (!entry.IsPublished || entry.TotalBytes >= currentBytes || (!english && IsEnglishOnly(entry.Id)))
+            if (!entry.IsPublished || IsStreaming(entry.Id) || entry.TotalBytes >= currentBytes ||
+                (!english && IsEnglishOnly(entry.Id)))
             {
                 continue;
             }

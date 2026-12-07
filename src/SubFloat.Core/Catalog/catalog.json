@@ -109,6 +109,43 @@
       "isDefault": false
     },
     {
+      "id": "sherpa-zipformer-en-int8",
+      "role": "Asr",
+      "publicationState": "Published",
+      "files": [
+        {
+          "name": "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+          "downloadUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+          "bytes": 71083163,
+          "sha256": "563fde436d16cf7607cf408cd6b30909819d03162652ef389c2450ced3f45ac1"
+        },
+        {
+          "name": "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+          "downloadUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+          "bytes": 1307236,
+          "sha256": "98da299f471e38bb4e1a8df579b8cc9122d6039576a77e357b3c60f17dd83b02"
+        },
+        {
+          "name": "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+          "downloadUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+          "bytes": 259335,
+          "sha256": "d944208d660d67c8d72cd2acaeac971fa5ceb8c80e76c1968148846fedd6e297"
+        },
+        {
+          "name": "tokens.txt",
+          "downloadUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/tokens.txt",
+          "bytes": 5048,
+          "sha256": "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb"
+        }
+      ],
+      "upstreamSource": "csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26@672fbf1b30579d6585301139bb363f42a0ad4a24",
+      "conversionNote": "Streaming Zipformer transducer (k2-fsa/icefall, trained on LibriSpeech) exported to ONNX and int8-quantized by the sherpa-onnx project; the four files are downloaded unchanged from the pinned Hugging Face revision (chunk 16, left context 128).",
+      "licence": "Apache-2.0",
+      "licenceUrl": "https://spdx.org/licenses/Apache-2.0.html",
+      "attribution": "Streaming Zipformer English (Apache-2.0) by the Next-gen Kaldi team (k2-fsa/icefall, sherpa-onnx)",
+      "isDefault": false
+    },
+    {
       "id": "opus-mt-en-vi",
       "role": "Translation",
       "publicationState": "Published",

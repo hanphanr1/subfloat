@@ -50,6 +50,16 @@ Direct and transitive packages resolved across `src/SubFloat.App`, `src/SubFloat
 | `NAudio.Midi` | 3.3.0 | MIT | Copyright (c) 2026 Mark Heath | https://naudio.github.io/NAudio/ |
 | `NAudio.Wasapi` | 3.3.0 | MIT | Copyright (c) 2026 Mark Heath | https://naudio.github.io/NAudio/ |
 | `NAudio.WinMM` | 3.3.0 | MIT | Copyright (c) 2026 Mark Heath | https://naudio.github.io/NAudio/ |
+| `org.k2fsa.sherpa.onnx` | 1.13.8 | Apache-2.0 | Copyright 2019-2023 Xiaomi Corporation (The Next-gen Kaldi development team) | https://github.com/k2-fsa/sherpa-onnx |
+| `org.k2fsa.sherpa.onnx.runtime.android-arm64` | 1.13.8 | Apache-2.0 | Copyright 2019-2023 Xiaomi Corporation (The Next-gen Kaldi development team) | https://github.com/k2-fsa/sherpa-onnx |
+| `org.k2fsa.sherpa.onnx.runtime.android-x64` | 1.13.8 | Apache-2.0 | Copyright 2019-2023 Xiaomi Corporation (The Next-gen Kaldi development team) | https://github.com/k2-fsa/sherpa-onnx |
+| `org.k2fsa.sherpa.onnx.runtime.linux-arm64` | 1.13.8 | Apache-2.0 | Copyright 2019-2023 Xiaomi Corporation (The Next-gen Kaldi development team) | https://github.com/k2-fsa/sherpa-onnx |
+| `org.k2fsa.sherpa.onnx.runtime.linux-x64` | 1.13.8 | Apache-2.0 | Copyright 2019-2023 Xiaomi Corporation (The Next-gen Kaldi development team) | https://github.com/k2-fsa/sherpa-onnx |
+| `org.k2fsa.sherpa.onnx.runtime.osx-arm64` | 1.13.8 | Apache-2.0 | Copyright 2019-2023 Xiaomi Corporation (The Next-gen Kaldi development team) | https://github.com/k2-fsa/sherpa-onnx |
+| `org.k2fsa.sherpa.onnx.runtime.osx-x64` | 1.13.8 | Apache-2.0 | Copyright 2019-2023 Xiaomi Corporation (The Next-gen Kaldi development team) | https://github.com/k2-fsa/sherpa-onnx |
+| `org.k2fsa.sherpa.onnx.runtime.win-arm64` | 1.13.8 | Apache-2.0 | Copyright 2019-2023 Xiaomi Corporation (The Next-gen Kaldi development team) | https://github.com/k2-fsa/sherpa-onnx |
+| `org.k2fsa.sherpa.onnx.runtime.win-x64` | 1.13.8 | Apache-2.0 | Copyright 2019-2023 Xiaomi Corporation (The Next-gen Kaldi development team) | https://github.com/k2-fsa/sherpa-onnx |
+| `org.k2fsa.sherpa.onnx.runtime.win-x86` | 1.13.8 | Apache-2.0 | Copyright 2019-2023 Xiaomi Corporation (The Next-gen Kaldi development team) | https://github.com/k2-fsa/sherpa-onnx |
 | `System.Diagnostics.EventLog` | 10.0.15 | MIT | Copyright (c) Microsoft Corporation | https://dot.net/ |
 | `System.Drawing.Common` | 10.0.0 | MIT | Copyright (c) Microsoft Corporation | https://github.com/dotnet/winforms |
 | `System.Numerics.Tensors` | 9.0.0 | MIT | Copyright (c) Microsoft Corporation | https://dot.net/ |
@@ -114,6 +124,18 @@ into the library:
 The full licence texts ship in the `LICENSE` files of each upstream source tree at the pinned revision and in the
 **Full licence texts** section below.
 
+## Native library `sherpa-onnx` and ONNX Runtime
+
+The `org.k2fsa.sherpa.onnx.runtime.*` packages ship prebuilt native libraries. SubFloat copies only the `win-x64`
+(`sherpa-onnx-c-api.dll`, `onnxruntime.dll`, 22.4 MB) and `linux-x64` builds; they load only when English captions
+start on the streaming speech model.
+
+| Project | Version | Licence | Copyright |
+|---|---|---|---|
+| [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (`sherpa-onnx-c-api`) | v1.13.8 | Apache-2.0 | Copyright (c) 2022-2026 Xiaomi Corporation and the sherpa-onnx contributors |
+| [ONNX Runtime](https://github.com/microsoft/onnxruntime) (`onnxruntime`), as built for sherpa-onnx v1.13.8 | as bundled in sherpa-onnx v1.13.8 | MIT | Copyright (c) Microsoft Corporation |
+| [kaldi-native-fbank](https://github.com/csukuangfj/kaldi-native-fbank) (compiled into `sherpa-onnx-c-api`) | as pinned by sherpa-onnx v1.13.8 | Apache-2.0 | Copyright (c) 2022 Xiaomi Corporation |
+
 ## Bundled fonts
 
 | Font | Version | Licence | Copyright / Provenance | Source |
@@ -145,6 +167,15 @@ Converted to ggml format by `ggml-org/whisper.cpp` (`ggerganov/whisper.cpp` @ `5
 | `whisper-tiny.en-q5_1` | `ggerganov/whisper.cpp` @ `5359861c739e955e79d9a303bcbc70fb988958b1` | MIT | Whisper model weights (MIT) converted by ggml-org/whisper.cpp | https://spdx.org/licenses/MIT.html |
 | `whisper-base.en-q5_1` | `ggerganov/whisper.cpp` @ `5359861c739e955e79d9a303bcbc70fb988958b1` | MIT | Whisper model weights (MIT) converted by ggml-org/whisper.cpp | https://spdx.org/licenses/MIT.html |
 | `whisper-small.en-q5_1` | `ggerganov/whisper.cpp` @ `5359861c739e955e79d9a303bcbc70fb988958b1` | MIT | Whisper model weights (MIT) converted by ggml-org/whisper.cpp | https://spdx.org/licenses/MIT.html |
+
+### Speech recognition models: streaming Zipformer (English)
+
+A streaming Zipformer transducer trained with [k2-fsa/icefall](https://github.com/k2-fsa/icefall) on LibriSpeech and
+exported to int8 ONNX by the sherpa-onnx project (The Next-gen Kaldi team). The four files are downloaded unchanged.
+
+| Model | Upstream revision | Licence | Attribution | Source |
+|---|---|---|---|---|
+| `sherpa-zipformer-en-int8` | `csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26` @ `672fbf1b30579d6585301139bb363f42a0ad4a24` | Apache-2.0 | Streaming Zipformer English by the Next-gen Kaldi team (k2-fsa/icefall, sherpa-onnx) | https://spdx.org/licenses/Apache-2.0.html |
 
 ### Translation models: OPUS-MT
 

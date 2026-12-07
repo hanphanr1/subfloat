@@ -14,7 +14,7 @@ public sealed partial class ModelCatalogTests
         ModelCatalog catalog = ModelCatalog.LoadDefault();
 
         Assert.NotEmpty(catalog.Entries);
-        Assert.Equal(16, catalog.Entries.Count);
+        Assert.Equal(17, catalog.Entries.Count);
 
         ModelCatalogEntry? defaultAsr = catalog.GetDefault(ModelRole.Asr);
         Assert.NotNull(defaultAsr);
@@ -35,6 +35,7 @@ public sealed partial class ModelCatalogTests
         Assert.NotNull(catalog.FindById("whisper-tiny.en-q5_1"));
         Assert.NotNull(catalog.FindById("whisper-base.en-q5_1"));
         Assert.NotNull(catalog.FindById("whisper-small.en-q5_1"));
+        Assert.NotNull(catalog.FindById("sherpa-zipformer-en-int8"));
         Assert.NotNull(catalog.FindById("opus-mt-en-vi"));
         Assert.NotNull(catalog.FindById("opus-mt-vi-en"));
         Assert.NotNull(catalog.FindById("opus-mt-ja-en"));
@@ -295,5 +296,29 @@ public sealed partial class ModelCatalogTests
         Assert.Equal(
             "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/" + fileName,
             entry.DownloadUrl);
+    }
+
+    [Theory]
+    // Sizes and SHA-256 read from the Hugging Face LFS metadata at the pinned revision and re-verified against the files.
+    [InlineData("encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx", 71_083_163L, "563fde436d16cf7607cf408cd6b30909819d03162652ef389c2450ced3f45ac1")]
+    [InlineData("decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx", 1_307_236L, "98da299f471e38bb4e1a8df579b8cc9122d6039576a77e357b3c60f17dd83b02")]
+    [InlineData("joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx", 259_335L, "d944208d660d67c8d72cd2acaeac971fa5ceb8c80e76c1968148846fedd6e297")]
+    [InlineData("tokens.txt", 5_048L, "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb")]
+    public void Streaming_english_pack_files_are_pinned_to_the_verified_revision(string name, long bytes, string sha256)
+    {
+        ModelCatalogEntry entry = ModelCatalog.LoadDefault().GetRequired(AsrModelAdvisor.StreamingEnglish);
+
+        Assert.Equal(ModelRole.Asr, entry.Role);
+        Assert.True(entry.IsMultiFile);
+        Assert.False(entry.IsDefault);
+        Assert.Equal("Apache-2.0", entry.Licence);
+        Assert.Equal(4, entry.GetFiles().Count);
+        Assert.Equal(72_654_782L, entry.TotalBytes);
+        ModelCatalogFile file = Assert.Single(entry.GetFiles(), f => f.Name == name);
+        Assert.Equal(bytes, file.Bytes);
+        Assert.Equal(sha256, file.Sha256);
+        Assert.Equal(
+            "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/" + name,
+            file.DownloadUrl);
     }
 }
