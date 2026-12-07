@@ -105,6 +105,102 @@ public sealed class StreamingCaptionEngineTests
     }
 
     [Fact]
+    public void Long_continuous_speech_rolls_the_session_over_and_keeps_every_word_once()
+    {
+        string[] words = [.. Enumerable.Range(0, 600).Select(static i => "W" + i.ToString(System.Globalization.CultureInfo.InvariantCulture))];
+        var recognizer = new FakeStreamingRecognizer(words);
+        using var run = new EngineRun(recognizer, cellsPerLine: 200);
+
+        // 150 s without a pause: the pipeline never ends this VAD segment.
+        run.Start(1);
+        run.Speak(milliseconds: 150_000);
+
+        // Commits fall every 8 s; the first one due after 30 s in a session rolls it over (at 32, 64, 96 and 128 s).
+        Assert.Equal(4, recognizer.Resets);
+        Assert.Equal(4, recognizer.Flushes);
+        Assert.True(recognizer.MaxTextLength <= 100 * "W599 ".Length, $"text grew to {recognizer.MaxTextLength} chars");
+
+        run.End();
+        Assert.Equal(5, recognizer.Resets);
+        Assert.Equal(AudioFormat.CaptionSampleRate * 150L, recognizer.Accepted);
+
+        // 468 whole chunks plus the flushed remainder: every word published exactly once, in order.
+        string[] published = [.. run.Finals.SelectMany(static f => f.Text.TrimEnd('.').Split(' '))];
+        Assert.Equal(words.Take(469).Select(static w => w.ToLowerInvariant()), published.Select(static w => w.ToLowerInvariant()));
+        Assert.Equal(1, run.Finals[0].SegmentId);
+        Assert.All(run.Finals.Skip(1), static f => Assert.True(f.SegmentId < 0));
+        Assert.Equal(run.Finals.Count, run.Finals.Select(static f => f.SegmentId).Distinct().Count());
+        for (int i = 1; i < run.Finals.Count; i++)
+        {
+            Assert.Equal(run.Finals[i - 1].End, run.Finals[i].Start);
+            Assert.True(char.IsLower(run.Finals[i].Text[0]), "A rollover continues the sentence.");
+        }
+
+        Assert.EndsWith(".", run.Finals[^1].Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Text_without_word_boundaries_is_cut_by_a_rollover()
+    {
+        var recognizer = new FakeStreamingRecognizer("AB") { NoSpaces = true };
+        using var run = new EngineRun(recognizer, cellsPerLine: 10);
+
+        run.Start(1);
+        run.Speak(milliseconds: 320 * 33);
+
+        // Two lines hold 20 cells: the eleventh chunk makes 22 letters with no space to cut at, so all of it is final.
+        Assert.Equal(3, recognizer.Resets);
+        Assert.Equal(3, run.Finals.Count);
+        Assert.All(run.Finals, static f => Assert.Equal(22, f.Text.Length));
+        Assert.Equal("Ababababababababababab", run.Finals[0].Text);
+        Assert.True(recognizer.MaxTextLength <= 22);
+    }
+
+    [Fact]
+    public void Text_that_stops_changing_still_rolls_over_at_the_hard_cap()
+    {
+        var recognizer = new FakeStreamingRecognizer(string.Empty) { NoSpaces = true };
+        using var run = new EngineRun(recognizer);
+
+        run.Start(1);
+        run.Speak(milliseconds: 100_000);
+
+        Assert.Equal(2, recognizer.Resets);
+        Assert.Empty(run.Finals);
+        Assert.Empty(run.Partials);
+    }
+
+    [Fact]
+    public void Feature_extraction_between_decodes_counts_in_the_decode_time()
+    {
+        var clock = new PipelineClock();
+        var recognizer = new FakeStreamingRecognizer("A") { Clock = clock, DecodeCost = 0.1, AcceptCost = TimeSpan.FromMilliseconds(1) };
+        using var run = new EngineRun(recognizer, clock);
+
+        run.Start(1);
+        run.Speak(milliseconds: 3_200);
+
+        // 10 decodes of 32 ms plus 160 accepts of 1 ms each.
+        CaptionDecodeStats stats = run.Engine.DecodeStats;
+        Assert.Equal(TimeSpan.FromMilliseconds(320 + 160), stats.DecodeTime);
+        Assert.Equal(TimeSpan.FromMilliseconds(3_200), stats.Audio);
+    }
+
+    [Fact]
+    public void A_failed_chunk_is_not_counted_in_the_next_segment()
+    {
+        var recognizer = new FakeStreamingRecognizer("A") { AcceptFailure = new InvalidOperationException("native") };
+        using var run = new EngineRun(recognizer);
+
+        run.Start(1);
+        run.Speak(milliseconds: 100);
+        run.Start(2);
+        run.Speak(milliseconds: 320);
+
+        Assert.Equal(TimeSpan.FromMilliseconds(320), run.Engine.DecodeStats.Audio);
+    }
+
+    [Fact]
     public void Text_that_fills_two_lines_is_committed_early()
     {
         var recognizer = new FakeStreamingRecognizer("ALPHA", "BRAVO", "CHARLIE");
@@ -301,8 +397,8 @@ public sealed class StreamingCaptionEngineTests
 
         public void Speak(int milliseconds)
         {
-            int frames = milliseconds * AudioFormat.CaptionSampleRate / 1_000 / Frame;
-            for (int i = 0; i < frames; i++)
+            long frames = milliseconds * (long)AudioFormat.CaptionSampleRate / 1_000 / Frame;
+            for (long i = 0; i < frames; i++)
             {
                 var chunk = new SpeechChunkEvent(segment, sample, Time(sample), frame);
                 sample += Frame;

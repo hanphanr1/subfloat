@@ -22,18 +22,31 @@ public static class StreamingCaptionText
         ArgumentNullException.ThrowIfNull(raw);
         ArgumentOutOfRangeException.ThrowIfNegative(start);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(start, raw.Length);
-        ReadOnlySpan<char> text = raw.AsSpan(start).Trim();
+        return Format(raw, start, raw.Length - start, sentenceStart, endSentence);
+    }
+
+    /// <summary>
+    /// Formats the <paramref name="length"/> characters of <paramref name="raw"/> from <paramref name="start"/>, without
+    /// copying the rest; empty when they hold no visible text.
+    /// </summary>
+    public static string Format(string raw, int start, int length, bool sentenceStart, bool endSentence)
+    {
+        ArgumentNullException.ThrowIfNull(raw);
+        ArgumentOutOfRangeException.ThrowIfNegative(start);
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(length, raw.Length - start);
+        ReadOnlySpan<char> text = raw.AsSpan(start, length).Trim();
         if (text.IsEmpty)
         {
             return string.Empty;
         }
 
         bool lower = !HasLowerCase(text);
-        int length = CollapsedLength(text);
+        int collapsed = CollapsedLength(text);
         bool period = endSentence && !char.IsPunctuation(text[^1]);
-        return string.Create(length + (period ? 1 : 0), (raw, start, lower, sentenceStart, period), static (span, state) =>
+        return string.Create(collapsed + (period ? 1 : 0), (raw, start, length, lower, sentenceStart, period), static (span, state) =>
         {
-            Write(state.raw.AsSpan(state.start).Trim(), span, state.lower, state.sentenceStart);
+            Write(state.raw.AsSpan(state.start, state.length).Trim(), span, state.lower, state.sentenceStart);
             if (state.period)
             {
                 span[^1] = '.';

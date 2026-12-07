@@ -25,6 +25,17 @@ public sealed class StreamingCaptionTextTests
         Assert.Throws<ArgumentOutOfRangeException>(() => StreamingCaptionText.Format("A", 2, true, true));
     }
 
+    [Fact]
+    public void Formats_a_range_without_copying_the_text_around_it()
+    {
+        const string raw = "THE WEATHER TODAY IS FINE";
+        Assert.Equal("weather today", StreamingCaptionText.Format(raw, 4, 13, sentenceStart: false, endSentence: false));
+        Assert.Equal("The.", StreamingCaptionText.Format(raw, 0, 3, sentenceStart: true, endSentence: true));
+        Assert.Equal(string.Empty, StreamingCaptionText.Format(raw, 3, 1, sentenceStart: true, endSentence: true));
+        Assert.Throws<ArgumentOutOfRangeException>(() => StreamingCaptionText.Format(raw, 20, 6, true, true));
+        Assert.Throws<ArgumentOutOfRangeException>(() => StreamingCaptionText.Format(raw, 0, -1, true, true));
+    }
+
     [Theory]
     [InlineData("Good evening every", "Good evening", "every")]
     [InlineData("Good", "", "Good")]

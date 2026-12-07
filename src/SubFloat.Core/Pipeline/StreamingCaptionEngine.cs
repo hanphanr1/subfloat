@@ -25,20 +25,34 @@ namespace SubFloat.Core.Pipeline;
 /// resets the utterance. Empty finals are not published.
 /// </para>
 /// <para>
+/// Rollover: the pipeline keeps a VAD segment open through continuous speech, so the engine bounds the native stream
+/// itself. Once <see cref="MaxUtteranceSamples"/> of audio went into the session, the next due commit flushes the
+/// model instead, publishes all text not yet shown as a final, and resets the session; the speech continues under a new
+/// continuation id. A due commit that finds no word boundary, or <see cref="HardCapSamples"/> of audio, rolls over at
+/// once. Every word is published exactly once; a word spoken across a rollover may be split in two.
+/// </para>
+/// <para>
 /// Errors: a failing session reports <see cref="CaptionEngineState.Error"/>, is disposed, and a new one is opened at the
 /// next segment, so the engine recovers by itself. Slow is reported when the recent decode time exceeds 0.8 of the
 /// audio it covered and clears below 0.7, like <see cref="CaptionEngine"/>.
 /// </para>
 /// <para>
-/// Bounds: one native session per run; a few counters and one ring of <see cref="RecentDecodes"/> decode records; the
-/// last model text (bounded by the VAD segment cap of 30 seconds). Each decoded model chunk reads the text once and
-/// a partial allocates its strings only when the text changed. No timers, no worker, no queue.
+/// Bounds: one native session per run, holding at most <see cref="HardCapSamples"/> (45 s) of audio state; a few
+/// counters and one ring of <see cref="RecentDecodes"/> decode records; the last model text (the words of at most 45 s).
+/// Each decoded model chunk reads the text once and a partial allocates its strings only when the text changed. No
+/// timers, no worker, no queue.
 /// </para>
 /// </remarks>
 internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 {
     /// <summary>Continuous speech is committed as a final at least every eight seconds.</summary>
     public const int SoftCommitSamples = 8 * AudioFormat.CaptionSampleRate;
+
+    /// <summary>After 30 s of audio in one session, the next due commit rolls the session over.</summary>
+    public const int MaxUtteranceSamples = 30 * AudioFormat.CaptionSampleRate;
+
+    /// <summary>The session rolls over after 45 s of audio whatever its text.</summary>
+    public const int HardCapSamples = 45 * AudioFormat.CaptionSampleRate;
 
     /// <summary>Decode records in the recent real-time factor.</summary>
     public const int RecentDecodes = 16;
@@ -63,10 +77,13 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private TimeSpan commitStart;
     private TimeSpan audioEnd;
     private long samplesSinceCommit;
+    private long samplesSinceReset;
+    private bool midSentence;
     private int committedLength;
     private string lastRaw = string.Empty;
     private string lastPartial = string.Empty;
     private long pendingSamples;
+    private long pendingTicks;
 
     private readonly Lock statsGate = new();
     private readonly long[] recentTicks = new long[RecentDecodes];
@@ -151,7 +168,11 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         commitStart = value.StartTime;
         audioEnd = value.StartTime;
         samplesSinceCommit = 0;
+        samplesSinceReset = 0;
+        midSentence = false;
         committedLength = 0;
+        pendingSamples = 0;
+        pendingTicks = 0;
         lastRaw = string.Empty;
         lastPartial = string.Empty;
     }
@@ -166,6 +187,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         int count = value.Samples.Length;
         audioEnd = value.StartTime + SampleTime(count);
         samplesSinceCommit += count;
+        samplesSinceReset += count;
         pendingSamples += count;
         bool decoded;
         long started = time.GetTimestamp();
@@ -179,12 +201,21 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             return;
         }
 
+        // Feature extraction between model chunks costs CPU too: it counts towards the next decode.
+        pendingTicks += time.GetElapsedTime(started).Ticks;
         if (!decoded)
         {
             return;
         }
 
-        RecordDecode(time.GetElapsedTime(started).Ticks, recent: true);
+        RecordDecode(recent: true);
+        if (samplesSinceReset >= HardCapSamples)
+        {
+            // Also when the text stopped changing (noise the model hears as nothing), so the stream stays bounded.
+            Rollover();
+            return;
+        }
+
         Publish();
     }
 
@@ -208,7 +239,8 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         }
 
         // The flush decodes look-ahead padding, not live audio: it counts in the totals but not in the speed check.
-        RecordDecode(time.GetElapsedTime(started).Ticks, recent: false);
+        pendingTicks += time.GetElapsedTime(started).Ticks;
+        RecordDecode(recent: false);
         EndSegment(value.EndTime, endSentence: !value.MaxLengthReached);
     }
 
@@ -266,14 +298,28 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             committedLength = 0;
         }
 
-        string text = StreamingCaptionText.Format(raw, committedLength, committedLength == 0, endSentence: false);
+        string text = StreamingCaptionText.Format(raw, committedLength, sentenceStart: !midSentence, endSentence: false);
         if (text.Length == 0)
         {
             return;
         }
 
-        if ((text.Length > commitCells || samplesSinceCommit >= SoftCommitSamples) && SoftCommit(raw))
+        bool due = text.Length > commitCells || samplesSinceCommit >= SoftCommitSamples;
+        if (due && samplesSinceReset >= MaxUtteranceSamples)
         {
+            Rollover();
+            return;
+        }
+
+        if (due)
+        {
+            if (!SoftCommit(raw))
+            {
+                // No word boundary to cut at: publish everything rather than let the line grow without bound.
+                Rollover();
+                return;
+            }
+
             text = StreamingCaptionText.Format(raw, committedLength, sentenceStart: false, endSentence: false);
             if (text.Length == 0)
             {
@@ -302,17 +348,64 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             return false;
         }
 
-        string text = StreamingCaptionText.Format(raw[..cut], committedLength, committedLength == 0, endSentence: false);
-        var final = new FinalizedEvent(publishId, text, commitStart, audioEnd, language);
+        string text = StreamingCaptionText.Format(raw, committedLength, cut - committedLength, !midSentence, endSentence: false);
         committedLength = cut + 1;
+        PublishCommit(text);
+        return true;
+    }
+
+    /// <summary>
+    /// Flushes the model, publishes every word not yet shown as a final, and resets the session so its native state
+    /// never covers more than <see cref="HardCapSamples"/> of audio. The speech continues under a continuation id.
+    /// </summary>
+    private void Rollover()
+    {
+        long started = time.GetTimestamp();
+        string raw;
+        try
+        {
+            session!.Flush();
+            raw = session.ReadText();
+            session.Reset();
+        }
+        catch (Exception error)
+        {
+            Fail(error);
+            return;
+        }
+
+        pendingTicks += time.GetElapsedTime(started).Ticks;
+        RecordDecode(recent: false);
+        if (committedLength > raw.Length)
+        {
+            committedLength = 0;
+        }
+
+        string text = StreamingCaptionText.Format(raw, committedLength, !midSentence, endSentence: false);
+        committedLength = 0;
+        samplesSinceReset = 0;
+        lastRaw = string.Empty;
+        if (text.Length == 0)
+        {
+            lastPartial = string.Empty;
+            return;
+        }
+
+        PublishCommit(text);
+    }
+
+    /// <summary>Publishes committed text as a final and continues the segment under the next continuation id.</summary>
+    private void PublishCommit(string text)
+    {
+        var final = new FinalizedEvent(publishId, text, commitStart, audioEnd, language);
         commitStart = audioEnd;
         samplesSinceCommit = 0;
+        midSentence = true;
         publishId = nextContinuation;
         nextContinuation = nextContinuation == int.MinValue ? -1 : nextContinuation - 1;
         lastPartial = string.Empty;
         ClearFailure();
         Raise(Finalized, final);
-        return true;
     }
 
     private void EndSegment(TimeSpan end, bool endSentence)
@@ -337,8 +430,10 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             committedLength = 0;
         }
 
-        string text = StreamingCaptionText.Format(raw, committedLength, committedLength == 0, endSentence);
+        string text = StreamingCaptionText.Format(raw, committedLength, !midSentence, endSentence);
         committedLength = 0;
+        samplesSinceReset = 0;
+        midSentence = false;
         if (text.Length == 0)
         {
             return;
@@ -356,6 +451,10 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         lastRaw = string.Empty;
         lastPartial = string.Empty;
         committedLength = 0;
+        samplesSinceReset = 0;
+        midSentence = false;
+        pendingSamples = 0;
+        pendingTicks = 0;
         CloseSession();
         ReportError(segment, error);
     }
@@ -389,11 +488,13 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         }
     }
 
-    /// <summary>Counts one decode: its wall time against the audio fed since the previous decode.</summary>
-    private void RecordDecode(long ticks, bool recent)
+    /// <summary>Counts one decode: the time spent since the previous one against the audio fed since then.</summary>
+    private void RecordDecode(bool recent)
     {
         long samples = pendingSamples;
+        long ticks = pendingTicks;
         pendingSamples = 0;
+        pendingTicks = 0;
         CaptionEngineState? change = null;
         lock (statsGate)
         {

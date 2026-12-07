@@ -22,6 +22,7 @@ internal sealed class FakeStreamingRecognizer : IStreamingRecognizer, ITranscrib
     private int flushes;
     private int resets;
     private int transcribeCalls;
+    private int maxTextLength;
 
     public FakeStreamingRecognizer(params string[] words) => this.words = words.Length == 0 ? ["WORD"] : words;
 
@@ -31,6 +32,15 @@ internal sealed class FakeStreamingRecognizer : IStreamingRecognizer, ITranscrib
     public PipelineClock? Clock { get; set; }
 
     public double DecodeCost { get; set; }
+
+    /// <summary>Clock advance on every accept, decoded or not (feature extraction).</summary>
+    public TimeSpan AcceptCost { get; init; }
+
+    /// <summary>Emits words back to back without spaces (a model text with no word boundary).</summary>
+    public bool NoSpaces { get; init; }
+
+    /// <summary>The longest text a session held before a reset.</summary>
+    public int MaxTextLength => Volatile.Read(ref maxTextLength);
 
     /// <summary>Thrown by <see cref="CreateSession"/> while set.</summary>
     public Exception? CreateFailure { get; set; }
@@ -72,7 +82,7 @@ internal sealed class FakeStreamingRecognizer : IStreamingRecognizer, ITranscrib
     private sealed class Session(FakeStreamingRecognizer owner) : IStreamingRecognizerSession
     {
         // Word boundaries are kept as offsets into one preallocated buffer so Accept never allocates.
-        private readonly char[] text = new char[4_096];
+        private readonly char[] text = new char[16_384];
         private int length;
         private int buffered;
         private int nextWord;
@@ -88,6 +98,11 @@ internal sealed class FakeStreamingRecognizer : IStreamingRecognizer, ITranscrib
             }
 
             Interlocked.Add(ref owner.accepted, samples.Length);
+            if (owner.AcceptCost > TimeSpan.Zero)
+            {
+                owner.Clock?.Advance(owner.AcceptCost);
+            }
+
             buffered += samples.Length;
             bool decoded = false;
             while (buffered >= ChunkSamples)
@@ -138,13 +153,17 @@ internal sealed class FakeStreamingRecognizer : IStreamingRecognizer, ITranscrib
                 return;
             }
 
-            if (length > 0)
+            if (length > 0 && !owner.NoSpaces)
             {
                 text[length++] = ' ';
             }
 
             word.CopyTo(text.AsSpan(length));
             length += word.Length;
+            if (length > owner.maxTextLength)
+            {
+                Volatile.Write(ref owner.maxTextLength, length);
+            }
         }
     }
 }
