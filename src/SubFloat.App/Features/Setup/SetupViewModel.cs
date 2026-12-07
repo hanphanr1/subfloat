@@ -38,6 +38,8 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
     private readonly Action? _openMainWindow;
     private readonly Action? _handoffBackgroundDownload;
     private readonly Lock _gate = new();
+    private readonly HardwareProfile? _hardware;
+    private bool _followRecommendation;
 
     private readonly List<ModelCatalogEntry> _downloadQueue = [];
     private int _currentQueueIndex;
@@ -96,10 +98,17 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
             TargetLanguages.Add(new SetupLanguageOptionViewModel(lang.Code, ResolveLanguageDisplay(lang)));
         }
 
+        _selectedSourceLanguage = string.IsNullOrWhiteSpace(initial.Languages.Source)
+            ? LanguageSettings.AutoDetect
+            : initial.Languages.Source;
+        _selectedTargetLanguage = string.IsNullOrWhiteSpace(initial.Languages.Target)
+            ? LanguageCatalog.DefaultTargetCode
+            : initial.Languages.Target;
+
         // A budget CPU-only or 8 GiB machine cannot run the accurate default in real time: recommend what it can.
-        string? recommendedSpeechId = hardware is { } profile
-            ? AsrModelAdvisor.Recommend(_catalog, profile)
-            : _catalog.GetDefault(ModelRole.Asr)?.Id;
+        // The GPU only counts once its probe has passed, so a first run (probe not run yet) is sized for the CPU.
+        _hardware = hardware;
+        string? recommendedSpeechId = RecommendSpeechModel(_selectedSourceLanguage);
         SpeechOptions = [];
         foreach (ModelCatalogEntry entry in _catalog.GetByRole(ModelRole.Asr))
         {
@@ -116,13 +125,6 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         RequiredTranslationPacks = [];
         LicenceEntries = [];
 
-        _selectedSourceLanguage = string.IsNullOrWhiteSpace(initial.Languages.Source)
-            ? LanguageSettings.AutoDetect
-            : initial.Languages.Source;
-        _selectedTargetLanguage = string.IsNullOrWhiteSpace(initial.Languages.Target)
-            ? LanguageCatalog.DefaultTargetCode
-            : initial.Languages.Target;
-
         string defaultSpeechId = initial.Asr.ModelId;
         SetupSpeechOptionViewModel? configured = SpeechOptions.FirstOrDefault(o => string.Equals(o.Id, defaultSpeechId, StringComparison.OrdinalIgnoreCase));
         bool untouchedDefault = configured is { IsInstalled: false } &&
@@ -130,8 +132,10 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         if ((configured is null || untouchedDefault) && recommendedSpeechId is not null &&
             SpeechOptions.Any(o => string.Equals(o.Id, recommendedSpeechId, StringComparison.Ordinal)))
         {
-            // First run (or the factory model never installed): start from the model sized for this machine.
+            // First run (or the factory model never installed): start from the model sized for this machine and keep
+            // following the recommendation (for example to the English-only model) until the user picks a model.
             defaultSpeechId = recommendedSpeechId;
+            _followRecommendation = true;
         }
         else if (configured is null)
         {
@@ -602,7 +606,36 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
 
         if (SpeechOptions.Any(o => string.Equals(o.Id, modelId, StringComparison.OrdinalIgnoreCase)))
         {
+            // An explicit pick is kept when the source language changes later.
+            _followRecommendation = false;
             SelectedSpeechModelId = modelId;
+        }
+    }
+
+    /// <summary>The model the advisor sizes for this machine and <paramref name="sourceLanguage"/> (catalog default without a hardware profile).</summary>
+    private string? RecommendSpeechModel(string? sourceLanguage)
+        => _hardware is { } profile
+            ? AsrModelAdvisor.Recommend(_catalog, profile, sourceLanguage)
+            : _catalog.GetDefault(ModelRole.Asr)?.Id;
+
+    /// <summary>Moves the badge (and, until the user picks a model, the selection) to the model for the new source language.</summary>
+    private void RefreshSpeechRecommendation()
+    {
+        if (_hardware is null)
+        {
+            return;
+        }
+
+        string? recommended = RecommendSpeechModel(SelectedSourceLanguage);
+        foreach (SetupSpeechOptionViewModel option in SpeechOptions)
+        {
+            option.IsRecommended = string.Equals(option.Id, recommended, StringComparison.Ordinal);
+        }
+
+        if (_followRecommendation && recommended is not null &&
+            SpeechOptions.Any(o => string.Equals(o.Id, recommended, StringComparison.Ordinal)))
+        {
+            SelectedSpeechModelId = recommended;
         }
     }
 
@@ -917,6 +950,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
     {
         if (!_disposed)
         {
+            RefreshSpeechRecommendation();
             RebuildModelPlan();
             UpdateDoneSummary();
         }

@@ -582,7 +582,7 @@ public sealed class AppController : IAsyncDisposable
 
         string? fasterInstalled = autoDowngradedFrom.Contains(asrId)
             ? null
-            : AsrModelAdvisor.Faster(catalog, asrId, IsReady, installedOnly: true);
+            : AsrModelAdvisor.Faster(catalog, asrId, IsReady, installedOnly: true, settings.Languages.Source);
         var created = new Session(asr, AsrKey(settings), SuggestSmallerModel(asrId), fasterInstalled);
         session = created;
         try
@@ -1160,9 +1160,12 @@ public sealed class AppController : IAsyncDisposable
         }
     }
 
-    /// <summary>The largest published speech model smaller than <paramref name="current"/>, preferring one on disk.</summary>
+    /// <summary>
+    /// The next faster published speech model than <paramref name="current"/> for the configured source language
+    /// (English-only first for English, never English-only for other sources), preferring one on disk.
+    /// </summary>
     private string? SuggestSmallerModel(string current) =>
-        AsrModelAdvisor.Faster(catalog, current, IsReady, installedOnly: false);
+        AsrModelAdvisor.Faster(catalog, current, IsReady, installedOnly: false, settings.Languages.Source);
 
     /// <summary>
     /// Runs on the pipeline worker when it reports Slow: if decoding is sustained above
@@ -1172,6 +1175,15 @@ public sealed class AppController : IAsyncDisposable
     {
         if (s.FasterInstalled is not { } faster || s.Pipeline is not { } pipeline)
         {
+            if (s.FasterInstalled is null && s.SmallerModel is { } offered && s.TryNoteDownloadOffer())
+            {
+                // Nothing faster is on disk, so nothing switches silently: the Slow state carries the
+                // "use a smaller model" fix, which downloads this model when the user accepts it.
+                logger.LogInformation(
+                    "Decoding is slower than real time on {ModelId} and no faster model is installed; offering {OfferedModelId}.",
+                    settings.Asr.ModelId, offered);
+            }
+
             return;
         }
 
@@ -1667,6 +1679,7 @@ public sealed class AppController : IAsyncDisposable
     private sealed class Session(LoadedTranscriber asr, string asrKey, string? smallerModel, string? fasterInstalled)
     {
         private int autoDowngradeQueued;
+        private int downloadOfferNoted;
         private ITimer? cooldown;
 
         public LoadedTranscriber Asr { get; } = asr;
@@ -1685,6 +1698,9 @@ public sealed class AppController : IAsyncDisposable
         public bool TryQueueAutoDowngrade() => Interlocked.Exchange(ref autoDowngradeQueued, 1) == 0;
 
         public void ReleaseAutoDowngrade() => Interlocked.Exchange(ref autoDowngradeQueued, 0);
+
+        /// <summary>True for the first call only: the download offer is logged once per session.</summary>
+        public bool TryNoteDownloadOffer() => Interlocked.Exchange(ref downloadOfferNoted, 1) == 0;
 
         /// <summary>Keeps one pending cooldown re-check; a newer one replaces (and disposes) an older one.</summary>
         public void ArmCooldown(ITimer timer) => Interlocked.Exchange(ref cooldown, timer)?.Dispose();

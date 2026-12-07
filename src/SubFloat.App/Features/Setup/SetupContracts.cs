@@ -68,7 +68,7 @@ public sealed partial class SetupSpeechOptionViewModel : ObservableObject
     {
         Entry = entry ?? throw new ArgumentNullException(nameof(entry));
         _isInstalled = isInstalled;
-        IsRecommended = isRecommended ?? entry.IsDefault;
+        _isRecommended = isRecommended ?? entry.IsDefault;
         RefreshLocalizedText(localizer);
     }
 
@@ -84,8 +84,12 @@ public sealed partial class SetupSpeechOptionViewModel : ObservableObject
 
     public string Attribution => Entry.Attribution;
 
-    /// <summary>The model sized for this machine (see <see cref="AsrModelAdvisor"/>), not just the catalog default.</summary>
-    public bool IsRecommended { get; }
+    /// <summary>
+    /// The model sized for this machine and source language (see <see cref="AsrModelAdvisor"/>), not just the catalog
+    /// default. Changes when the source language changes.
+    /// </summary>
+    [ObservableProperty]
+    private bool _isRecommended;
 
     [ObservableProperty]
     private bool _isInstalled;

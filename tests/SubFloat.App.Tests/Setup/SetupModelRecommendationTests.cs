@@ -16,6 +16,9 @@ public sealed class SetupModelRecommendationTests
     [InlineData(8, GpuProbeResult.Failed, "whisper-tiny")]
     [InlineData(8, GpuProbeResult.Unknown, "whisper-tiny")]
     [InlineData(16, GpuProbeResult.Failed, "whisper-base")]
+    // The GPU probe has not run yet on a first run: the machine decodes on the CPU until it passes.
+    [InlineData(16, GpuProbeResult.Unknown, "whisper-base")]
+    [InlineData(64, GpuProbeResult.Unknown, "whisper-base")]
     [InlineData(16, GpuProbeResult.Passed, "whisper-small-q5_1")]
     [InlineData(32, GpuProbeResult.Passed, "whisper-small-q5_1")]
     public void First_run_selects_and_badges_the_model_the_machine_can_run(long memoryGiB, GpuProbeResult gpu, string expected)
@@ -41,6 +44,49 @@ public sealed class SetupModelRecommendationTests
         chosen.Asr.ModelId = "whisper-large-v3-turbo-q5";
         using var explicitChoice = Create(new HardwareProfile(8 * GiB, GpuProbeResult.Failed), chosen);
         Assert.Equal("whisper-large-v3-turbo-q5", explicitChoice.SelectedSpeechModelId);
+    }
+
+    [Fact]
+    public void English_source_recommends_and_selects_the_english_only_model()
+    {
+        var settings = new AppSettings();
+        settings.Languages.Source = "en";
+        using var vm = Create(new HardwareProfile(16 * GiB, GpuProbeResult.Unknown), settings);
+
+        Assert.Equal("whisper-base.en-q5_1", vm.SelectedSpeechModelId);
+        Assert.Equal("whisper-base.en-q5_1", Assert.Single(vm.SpeechOptions, option => option.IsRecommended).Id);
+    }
+
+    [Fact]
+    public void Changing_the_source_language_follows_the_recommendation_until_the_user_picks_a_model()
+    {
+        using var vm = Create(new HardwareProfile(16 * GiB, GpuProbeResult.Unknown));
+        Assert.Equal("whisper-base", vm.SelectedSpeechModelId);
+
+        vm.SelectedSourceLanguage = "en";
+        Assert.Equal("whisper-base.en-q5_1", vm.SelectedSpeechModelId);
+        Assert.Equal("whisper-base.en-q5_1", Assert.Single(vm.SpeechOptions, option => option.IsRecommended).Id);
+
+        vm.SelectedSourceLanguage = "vi";
+        Assert.Equal("whisper-base", vm.SelectedSpeechModelId);
+        Assert.Equal("whisper-base", Assert.Single(vm.SpeechOptions, option => option.IsRecommended).Id);
+
+        vm.SelectSpeechModel("whisper-tiny");
+        vm.SelectedSourceLanguage = "en";
+        Assert.Equal("whisper-tiny", vm.SelectedSpeechModelId);
+        Assert.Equal("whisper-base.en-q5_1", Assert.Single(vm.SpeechOptions, option => option.IsRecommended).Id);
+    }
+
+    [Fact]
+    public void A_configured_model_is_not_replaced_when_the_source_language_changes()
+    {
+        var transfer = new FakeModelTransferService();
+        transfer.SetState("whisper-small-q5_1", ModelInstallState.Verified);
+        using var vm = Create(new HardwareProfile(16 * GiB, GpuProbeResult.Unknown), transfer: transfer);
+
+        vm.SelectedSourceLanguage = "en";
+
+        Assert.Equal("whisper-small-q5_1", vm.SelectedSpeechModelId);
     }
 
     private static SetupViewModel Create(HardwareProfile hardware, AppSettings? settings = null, FakeModelTransferService? transfer = null)

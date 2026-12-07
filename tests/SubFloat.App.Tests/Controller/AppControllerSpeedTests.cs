@@ -4,6 +4,7 @@ using SubFloat.App.Features.Controller;
 using SubFloat.Core.Captions.Engine;
 using SubFloat.Core.Metrics;
 using SubFloat.Core.Pipeline;
+using SubFloat.Core.Settings;
 using Xunit;
 
 namespace SubFloat.App.Tests.Controller;
@@ -87,6 +88,52 @@ public sealed class AppControllerSpeedTests
         Assert.Equal(new AppIssue(AppIssueCode.SlowDecoding, AppFixAction.UseSmallerModel, "whisper-base"), state.Issue);
         Assert.Equal(["whisper-small-q5_1"], rig.Transcribers.Loads);
         Assert.Empty(rig.Models.Downloads);
+    }
+
+    [Fact]
+    public async Task English_source_offers_the_english_only_model_and_logs_the_offer_once()
+    {
+        var log = new ListLogger();
+        var settings = new AppSettings();
+        settings.Languages.Source = "en";
+        await using var rig = new ControllerRig(settings, logger: log);
+        foreach (string id in new[] { "whisper-base", "whisper-tiny", "whisper-base.en-q5_1", "whisper-tiny.en-q5_1" })
+        {
+            rig.Models.Set(id, ModelReadiness.Missing);
+        }
+
+        await rig.StartListeningAsync();
+        for (int report = 0; report < 2; report++)
+        {
+            rig.Pipeline.Metrics = Metrics(recentFactor: 0.95);
+            rig.Pipeline.Emit(new CaptionPipelineState(CaptionPipelineStatus.Slow));
+            await rig.Controller.GetSettingsAsync().WaitAsync(ControllerRig.Bound, Token);
+        }
+
+        Assert.Equal(new AppIssue(AppIssueCode.SlowDecoding, AppFixAction.UseSmallerModel, "whisper-base.en-q5_1"),
+            rig.Controller.State.Issue);
+        Assert.Equal(["whisper-small-q5_1"], rig.Transcribers.Loads);
+        var offer = Assert.Single(log.Entries, e => e.Message.Contains("no faster model is installed", StringComparison.Ordinal));
+        Assert.Equal(
+            "Decoding is slower than real time on whisper-small-q5_1 and no faster model is installed; offering whisper-base.en-q5_1.",
+            offer.Message);
+    }
+
+    [Fact]
+    public async Task English_source_switches_to_an_installed_english_only_model()
+    {
+        var settings = new AppSettings();
+        settings.Languages.Source = "en";
+        await using var rig = new ControllerRig(settings);
+        rig.Models.Set("whisper-base", ModelReadiness.Missing);
+        await rig.StartListeningAsync();
+
+        rig.Pipeline.Metrics = Metrics(recentFactor: 0.95);
+        rig.Pipeline.Emit(new CaptionPipelineState(CaptionPipelineStatus.Slow));
+        await rig.WaitForAsync(s => s.Status == AppStatus.Silence && rig.Transcribers.Loads.Count == 2);
+
+        Assert.Equal(["whisper-small-q5_1", "whisper-base.en-q5_1"], rig.Transcribers.Loads);
+        Assert.Equal("whisper-base.en-q5_1", rig.Settings.Current.Asr.ModelId);
     }
 
     [Fact]
