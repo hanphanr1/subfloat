@@ -169,6 +169,11 @@ public sealed class OpusMtDegenerationGuardTests
     [InlineData("Open source software", "Open source software!", "en", "vi")]
     [InlineData("This is open source software for developers", "This is open source software for dev", "en", "vi")]
     [InlineData("T3 code", "T3 code", "en", "vi")]
+    [InlineData("Okay.", "Okay.", "en", "vi")]
+    [InlineData("Thanks.", "Thanks.", "en", "vi")]
+    [InlineData("Hello.", "Hello.", "en", "vi")]
+    [InlineData("Make sure you save the file.", "Make sure you save the file.", "en", "vi")]
+    [InlineData("Python is a great language.", "Python is a great language.", "en", "vi")]
     public void Detects_untranslated_source_passthrough_across_different_languages(
         string source,
         string output,
@@ -186,6 +191,12 @@ public sealed class OpusMtDegenerationGuardTests
     [InlineData("Docker Compose", "Docker Compose", "en", "vi")]
     [InlineData("Kubernetes, Docker, Rust.", "Kubernetes, Docker, Rust.", "en", "vi")]
     [InlineData("git push origin main", "git push origin main", "en", "vi")]
+    [InlineData("Git push origin main.", "Git push origin main.", "en", "vi")]
+    [InlineData("Docker compose up.", "Docker compose up.", "en", "vi")]
+    [InlineData("OK", "OK", "en", "vi")]
+    [InlineData("T3", "T3", "en", "vi")]
+    [InlineData("GitHub", "GitHub", "en", "vi")]
+    [InlineData("Okay.", "Được rồi.", "en", "vi")]
     [InlineData("Hello world", "Hello world", "en", "en")]
     [InlineData("100%", "100%", "en", "vi")]
     [InlineData("Xin chào mọi người.", "Hello everyone.", "vi", "en")]

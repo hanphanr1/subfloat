@@ -1074,7 +1074,7 @@ internal static class OpusMtDegenerationGuard
             return false;
         }
 
-        if (srcCount < 2 || outCount < 2)
+        if (srcCount == 0 || outCount == 0)
         {
             return false;
         }
@@ -1086,12 +1086,34 @@ internal static class OpusMtDegenerationGuard
             return false;
         }
 
-        // Exempt proper-noun lists ("Docker Compose", "Kubernetes, Docker, Rust.") and CLI commands ("git push origin main")
+        // Exempt proper-noun lists ("Docker Compose", "Kubernetes, Docker, Rust."), identifiers/acronyms
+        // ("T3", "OK", "GitHub"), and CLI commands ("git push origin main", "Git push origin main.")
         // that legitimately remain verbatim across languages.
         if (IsAllProperNounOrIdentifier(source, sourceTokens, srcCount)
             || IsCliCommandOrCode(source, sourceTokens, srcCount))
         {
             return false;
+        }
+
+        if (srcCount == 1 || outCount == 1)
+        {
+            if (srcCount != 1 || outCount != 1)
+            {
+                return false;
+            }
+
+            ReadOnlySpan<char> single = source[sourceTokens[0]];
+            if (single.Length < 2)
+            {
+                return false;
+            }
+
+            if (tgtLang.Equals("vi", StringComparison.OrdinalIgnoreCase) && HasVietnameseDiacritic(output[outputTokens[0]]))
+            {
+                return false;
+            }
+
+            return TokenSequencesEqual(source, sourceTokens, output, outputTokens, 1);
         }
 
         if (srcCount == outCount && TokenSequencesEqual(source, sourceTokens, output, outputTokens, srcCount))
@@ -1151,6 +1173,13 @@ internal static class OpusMtDegenerationGuard
             return false;
         }
 
+        if (count == 1)
+        {
+            // Whisper routinely capitalizes single-word utterances ("Okay.", "Thanks.", "Hello.").
+            // Only exempt unambiguous single-token identifiers/acronyms (digits, ALL-CAPS >= 2, or CamelCase).
+            return IsSingleTokenIdentifierOrAcronym(source[tokens[0]]);
+        }
+
         bool sawLetterToken = false;
         for (int i = 0; i < count; i++)
         {
@@ -1184,9 +1213,48 @@ internal static class OpusMtDegenerationGuard
         return sawLetterToken;
     }
 
+    private static bool IsSingleTokenIdentifierOrAcronym(ReadOnlySpan<char> token)
+    {
+        if (token.IsEmpty)
+        {
+            return false;
+        }
+
+        bool hasLetter = false;
+        bool hasDigit = false;
+        bool allUpper = true;
+        for (int i = 0; i < token.Length; i++)
+        {
+            char c = token[i];
+            if (char.IsLetter(c))
+            {
+                hasLetter = true;
+                if (!char.IsUpper(c))
+                {
+                    allUpper = false;
+                }
+            }
+            else if (char.IsAsciiDigit(c))
+            {
+                hasDigit = true;
+            }
+        }
+
+        if (!hasLetter)
+        {
+            return true;
+        }
+
+        return hasDigit || (allUpper && token.Length >= 2) || HasInternalUpper(token);
+    }
+
     private static bool IsCliCommandOrCode(ReadOnlySpan<char> source, ReadOnlySpan<Range> tokens, int count)
     {
-        if (count < 2 || source.IndexOf('?') >= 0 || source.IndexOf('!') >= 0)
+        if (count is < 2 or > 6
+            || source.IndexOf('?') >= 0
+            || source.IndexOf('!') >= 0
+            || source.IndexOf(',') >= 0
+            || source.IndexOf(';') >= 0)
         {
             return false;
         }
@@ -1197,31 +1265,82 @@ internal static class OpusMtDegenerationGuard
             return false;
         }
 
-        // CLI invocations don't end with prose sentence punctuation (except paths/flags) and keep short command arguments.
-        return source[^1] != '.';
+        // Tolerate Whisper's sentence-initial capitalization and optional trailing period ("Git push origin main."),
+        // while rejecting English prose sentences that start with an executable name ("Make sure you save the file.").
+        for (int i = 1; i < count; i++)
+        {
+            if (IsEnglishProseStopword(source[tokens[i]]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool IsKnownCliExecutable(ReadOnlySpan<char> token) =>
-        token.Equals("git", StringComparison.Ordinal)
-        || token.Equals("docker", StringComparison.Ordinal)
-        || token.Equals("kubectl", StringComparison.Ordinal)
-        || token.Equals("npm", StringComparison.Ordinal)
-        || token.Equals("pnpm", StringComparison.Ordinal)
-        || token.Equals("yarn", StringComparison.Ordinal)
-        || token.Equals("cargo", StringComparison.Ordinal)
-        || token.Equals("dotnet", StringComparison.Ordinal)
-        || token.Equals("python", StringComparison.Ordinal)
-        || token.Equals("python3", StringComparison.Ordinal)
-        || token.Equals("pip", StringComparison.Ordinal)
-        || token.Equals("uv", StringComparison.Ordinal)
-        || token.Equals("uvx", StringComparison.Ordinal)
-        || token.Equals("make", StringComparison.Ordinal)
-        || token.Equals("cmake", StringComparison.Ordinal)
-        || token.Equals("curl", StringComparison.Ordinal)
-        || token.Equals("ssh", StringComparison.Ordinal)
-        || token.Equals("ffmpeg", StringComparison.Ordinal)
-        || token.Equals("psql", StringComparison.Ordinal)
-        || token.Equals("sqlite3", StringComparison.Ordinal);
+        token.Equals("git", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("docker", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("kubectl", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("npm", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("pnpm", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("yarn", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("cargo", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("dotnet", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("python", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("python3", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("pip", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("uv", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("uvx", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("make", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("cmake", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("curl", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("ssh", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("ffmpeg", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("psql", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("sqlite3", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsEnglishProseStopword(ReadOnlySpan<char> token) =>
+        token.Equals("is", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("are", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("was", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("were", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("be", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("been", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("has", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("have", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("had", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("can", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("could", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("will", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("would", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("should", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("the", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("a", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("an", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("this", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("that", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("it", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("its", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("you", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("your", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("we", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("our", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("they", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("their", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("sure", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("very", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("really", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("just", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("not", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("and", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("or", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("but", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("for", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("of", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("with", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("because", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("when", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsExemptProperNounOrCodeToken(ReadOnlySpan<char> token, bool isSentenceStart)
     {
