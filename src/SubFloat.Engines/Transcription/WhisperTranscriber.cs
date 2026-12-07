@@ -57,6 +57,8 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
     private int _pendingUnloadCancels;
     private WhisperFactory? _factory;
     private string? _loadedModelPath;
+    private volatile bool _englishOnly;
+    private long _warmupTicks = -1;
     private int _disposed;
 
     public WhisperTranscriber(WhisperTranscriberOptions? options = null)
@@ -70,6 +72,99 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
     public bool IsLoaded => Volatile.Read(ref _factory) is not null;
 
     public string? LoadedModelPath => Volatile.Read(ref _loadedModelPath);
+
+    /// <summary>
+    /// True when the loaded model is English-only (a <c>.en</c> model). Such a model has no language tokens, so every
+    /// decode runs as English and never pays for language detection.
+    /// </summary>
+    public bool IsEnglishOnly => _englishOnly;
+
+    /// <summary>What the ASR runs on (native runtime, threads, cores, SIMD), for the startup log.</summary>
+    public WhisperRuntimeDiagnostics GetRuntimeDiagnostics()
+    {
+        long warmup = Interlocked.Read(ref _warmupTicks);
+        return WhisperRuntimeDiagnostics.Capture(
+            _options.ResolveEffectiveThreads(), _englishOnly, warmup >= 0 ? TimeSpan.FromTicks(warmup) : null);
+    }
+
+    /// <summary>
+    /// Runs one short deterministic decode (one second of fixed low-level noise, at most four tokens) so the first real
+    /// segment does not pay for first-touch weight paging and compute-buffer allocation. Loads the model first if needed.
+    /// Returns the warmup decode time.
+    /// </summary>
+    public async Task<TimeSpan> WarmupAsync(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        using CancellationTokenSource linkedCts = CreateLinkedCtsOrThrowDisposed(cancellationToken);
+        await AcquireGateAsync(cancellationToken, linkedCts.Token).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            if (_factory is null)
+            {
+                if (string.IsNullOrWhiteSpace(_options.ModelPath))
+                {
+                    throw new WhisperTranscriptionException(
+                        WhisperTranscriptionErrorKind.ModelNotLoaded,
+                        "Whisper model is not loaded. Call LoadAsync before warming up.");
+                }
+
+                await LoadModelLockedAsync(Path.GetFullPath(_options.ModelPath.Trim()), linkedCts.Token).ConfigureAwait(false);
+            }
+
+            float[] noise = WarmupSignal();
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
+            WhisperProcessor processor = _factory!.CreateBuilder()
+                .WithThreads(_options.ResolveEffectiveThreads())
+                .WithNoContext()
+                .WithLanguage("en")
+                .WithSingleSegment()
+                .WithMaxTokensPerSegment(4)
+                .WithAudioContextSize(Math.Clamp(_options.MinAudioContextSize, 1, WhisperAudioContext.MaxSteps - 1))
+                .Build();
+            try
+            {
+                await foreach (SegmentData _ in processor.ProcessAsync(noise, linkedCts.Token).ConfigureAwait(false))
+                {
+                    // Output is discarded.
+                }
+            }
+            catch (WhisperProcessingException ex)
+            {
+                throw new WhisperTranscriptionException(
+                    WhisperTranscriptionErrorKind.ProcessingFailed,
+                    $"Whisper warmup decoding failed with error code {ex.ErrorCode}.",
+                    _loadedModelPath,
+                    ex);
+            }
+            finally
+            {
+                await processor.DisposeAsync().ConfigureAwait(false);
+            }
+
+            TimeSpan elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+            Interlocked.Exchange(ref _warmupTicks, elapsed.Ticks);
+            return elapsed;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>One second of fixed pseudo-random noise at about -50 dBFS (same values every call).</summary>
+    internal static float[] WarmupSignal()
+    {
+        var samples = new float[AudioFormat.CaptionSampleRate];
+        uint state = 0x9E3779B9;
+        for (int i = 0; i < samples.Length; i++)
+        {
+            state = (state * 1_664_525) + 1_013_904_223;
+            samples[i] = ((state >> 8) / (float)(1 << 24) - 0.5f) * 0.006f;
+        }
+
+        return samples;
+    }
 
     private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
@@ -291,7 +386,7 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
                 _factory!,
                 samples,
                 options,
-                normalizedLanguage,
+                _englishOnly ? "en" : normalizedLanguage,
                 cancellationToken,
                 linkedCts.Token).ConfigureAwait(false);
         }
@@ -470,13 +565,14 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
         UnloadModelLocked();
 
         WhisperFactory? factory = null;
+        int vocabularySize = WhisperGgmlValidator.MultilingualVocabSize;
         try
         {
             factory = await Task.Run(
                 () =>
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    WhisperGgmlValidator.ValidateFile(fullPath);
+                    vocabularySize = WhisperGgmlValidator.ValidateFile(fullPath);
 
                     WhisperFactory created = WhisperFactory.FromPath(fullPath, factoryOptions);
                     try
@@ -565,6 +661,8 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
                 ex);
         }
 
+        _englishOnly = vocabularySize < WhisperGgmlValidator.MultilingualVocabSize;
+        Interlocked.Exchange(ref _warmupTicks, -1);
         Volatile.Write(ref _factory, factory);
         Volatile.Write(ref _loadedModelPath, fullPath);
     }
@@ -695,6 +793,11 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
             .WithNoSpeechThreshold(_options.NoSpeechThreshold);
 
         builder.WithGreedySamplingStrategy();
+
+        if (_options.SingleSegment)
+        {
+            builder.WithSingleSegment();
+        }
 
         if (_options.MaxTokensPerSegment > 0)
         {

@@ -84,10 +84,37 @@ public sealed class WhisperTranscriberFactory : ITranscriberFactory
                 transcriber = await LoadOrThrowAsync(reconciled.Options, cancellationToken).ConfigureAwait(false);
             }
 
+            await WarmupAsync(transcriber, cancellationToken).ConfigureAwait(false);
             GpuProbeRecord? probe = reconciled.Selection.UpdatedProbeRecord ?? selection.UpdatedProbeRecord;
             WhisperTranscriber owned = transcriber;
             ComputeSelection used = reconciled.Selection;
-            return new LoadedTranscriber(owned, () => owned.DisposeAsync(), probe, $"{used.EffectiveBackend} ({used.Reason})");
+            return new LoadedTranscriber(owned, () => owned.DisposeAsync(), probe,
+                $"{used.EffectiveBackend} ({used.Reason}); {owned.GetRuntimeDiagnostics()}");
+        }
+
+        /// <summary>
+        /// One short decode right after load so the first speech segment does not pay for first-touch paging and buffer
+        /// allocation. A failed warmup is not fatal: the real decodes report their own errors.
+        /// </summary>
+        private static async Task WarmupAsync(WhisperTranscriber transcriber, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await transcriber.WarmupAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (WhisperTranscriptionException)
+            {
+                // Reported as "warmup=skipped" in the startup diagnostics.
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Same as above.
+            }
+            catch
+            {
+                await transcriber.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
         }
 
         private static async Task<WhisperTranscriber> LoadOrThrowAsync(WhisperTranscriberOptions options, CancellationToken cancellationToken)

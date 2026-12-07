@@ -74,6 +74,12 @@ public sealed record WhisperTranscriberOptions
     /// </summary>
     public bool SuppressNonSpeechAnnotations { get; init; } = true;
 
+    /// <summary>
+    /// Decodes each window as one segment (whisper.cpp <c>single_segment</c>, as its streaming example does). Caption
+    /// windows are at most 20 s, so splitting them into timed segments only adds decoder work. Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool SingleSegment { get; init; } = true;
+
     /// <summary>Enables token-level timestamps in Whisper.net (disabled by default).</summary>
     public bool EnableTokenTimestamps { get; init; }
 

@@ -38,7 +38,11 @@ internal static class WhisperGgmlValidator
     private const int MaxTensorDimension = 1 << 20;
     private const long MaxTensorElements = 256L * 1024 * 1024;
 
-    public static void ValidateFile(string fullPath)
+    /// <summary>Whisper's multilingual vocabulary has 51,865 or more tokens; English-only (<c>.en</c>) models have 51,864.</summary>
+    public const int MultilingualVocabSize = 51_865;
+
+    /// <summary>Validates the file and returns its header <c>n_vocab</c>.</summary>
+    public static int ValidateFile(string fullPath)
     {
         if (!File.Exists(fullPath))
         {
@@ -51,7 +55,7 @@ internal static class WhisperGgmlValidator
         try
         {
             using var fileStream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 8192);
-            ValidateStream(fileStream, fullPath);
+            return ValidateStream(fileStream, fullPath);
         }
         catch (WhisperTranscriptionException)
         {
@@ -75,7 +79,7 @@ internal static class WhisperGgmlValidator
         }
     }
 
-    private static void ValidateStream(FileStream stream, string fullPath)
+    private static int ValidateStream(FileStream stream, string fullPath)
     {
         long fileLength = stream.Length;
         if (fileLength < HeaderBytes)
@@ -122,6 +126,7 @@ internal static class WhisperGgmlValidator
         ValidateMelFilterBank(stream, fullPath, fileLength, nMels);
         ValidateVocabularyTable(stream, fullPath, fileLength, nVocab);
         ValidateAllTensors(stream, fullPath, fileLength);
+        return nVocab;
     }
 
     private static void ValidateHyperparameters(
