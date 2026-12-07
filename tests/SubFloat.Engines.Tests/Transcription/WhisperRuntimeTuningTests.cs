@@ -13,6 +13,30 @@ public sealed class WhisperRuntimeTuningTests
         => Assert.True(new WhisperTranscriberOptions().SingleSegment);
 
     [Fact]
+    public void Language_guesses_from_filtered_non_speech_segments_are_not_reported()
+    {
+        var options = new WhisperTranscriberOptions { FilterNoSpeechSegments = true, NoSpeechThreshold = 0.6f };
+
+        // Intro music: Whisper guesses a language, but every segment is filtered, so the caller sees the requested one.
+        var music = new WhisperSegmentCollector(options, requestedLanguage: null);
+        Assert.False(music.Add("[Music]", "cy", 0.1f));
+        Assert.False(music.Add(" some words", "nn", 0.9f));
+        Assert.Equal(string.Empty, music.Text);
+        Assert.Null(music.Language);
+
+        // Speech after a filtered segment reports the language of the kept segment only.
+        var speech = new WhisperSegmentCollector(options, requestedLanguage: null);
+        Assert.False(speech.Add("(applause)", "ja", 0.1f));
+        Assert.True(speech.Add(" Good evening", "en", 0.1f));
+        Assert.Equal("Good evening", speech.Text);
+        Assert.Equal("en", speech.Language);
+
+        var pinned = new WhisperSegmentCollector(options, requestedLanguage: "vi");
+        Assert.False(pinned.Add("[BLANK_AUDIO]", "en", 0.1f));
+        Assert.Equal("vi", pinned.Language);
+    }
+
+    [Fact]
     public void Warmup_signal_is_deterministic_quiet_and_one_second_long()
     {
         float[] first = WhisperTranscriber.WarmupSignal();

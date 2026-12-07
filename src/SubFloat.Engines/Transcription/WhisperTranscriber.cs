@@ -474,7 +474,7 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
         return normalized;
     }
 
-    private static string? TryNormalizeKnownLanguageCode(string trimmed)
+    internal static string? TryNormalizeKnownLanguageCode(string trimmed)
     {
         LanguageInfo? known = LanguageCatalog.FindByCode(trimmed);
         if (known is not null)
@@ -672,6 +672,8 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
         WhisperFactory? factory = Volatile.Read(ref _factory);
         Volatile.Write(ref _factory, null);
         Volatile.Write(ref _loadedModelPath, null);
+        _englishOnly = false;
+        Interlocked.Exchange(ref _warmupTicks, -1);
         if (factory is not null)
         {
             factory.Dispose();
@@ -704,39 +706,16 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
             decodeCts.Token.ThrowIfCancellationRequested();
             processor = BuildProcessor(factory, samples.Length, options, normalizedLanguage);
 
-            var textBuilder = new StringBuilder();
-            string? detectedLanguage = normalizedLanguage;
+            var collector = new WhisperSegmentCollector(_options, normalizedLanguage);
 
             await foreach (SegmentData segment in processor.ProcessAsync(samples, decodeCts.Token).ConfigureAwait(false))
             {
                 decodeCts.Token.ThrowIfCancellationRequested();
-
-                if (!string.IsNullOrWhiteSpace(segment.Language))
-                {
-                    detectedLanguage = TryNormalizeKnownLanguageCode(segment.Language.Trim()) ?? detectedLanguage;
-                }
-
-                if (_options.FilterNoSpeechSegments
-                    && _options.NoSpeechThreshold < 1.0f
-                    && segment.NoSpeechProbability >= _options.NoSpeechThreshold)
-                {
-                    continue;
-                }
-
-                if (_options.SuppressNonSpeechAnnotations
-                    && IsStandaloneNonSpeechAnnotation(segment.Text.AsSpan()))
-                {
-                    continue;
-                }
-
-                if (!string.IsNullOrWhiteSpace(segment.Text))
-                {
-                    AppendSegmentText(textBuilder, segment.Text);
-                }
+                collector.Add(segment.Text, segment.Language, segment.NoSpeechProbability);
             }
 
             TimeSpan duration = TimeSpan.FromTicks(samples.Length * TimeSpan.TicksPerSecond / AudioFormat.CaptionSampleRate);
-            return new TranscriptionResult(textBuilder.ToString().Trim(), detectedLanguage, duration);
+            return new TranscriptionResult(collector.Text, collector.Language, duration);
         }
         catch (OperationCanceledException) when (IsDisposed && !callerToken.IsCancellationRequested)
         {
@@ -928,7 +907,7 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
         return depth == 0;
     }
 
-    private static void AppendSegmentText(StringBuilder builder, string rawSegmentText)
+    internal static void AppendSegmentText(StringBuilder builder, string rawSegmentText)
     {
         ReadOnlySpan<char> trimmed = rawSegmentText.AsSpan().Trim();
         if (trimmed.IsEmpty)
@@ -975,5 +954,39 @@ public sealed class WhisperTranscriber : ITranscriber, IDisposable, IAsyncDispos
         catch (ObjectDisposedException)
         {
         }
+    }
+}
+
+/// <summary>
+/// Joins the text of decoded segments, dropping no-speech segments and standalone annotations such as
+/// <c>[Music]</c>. The reported language comes only from kept segments: Whisper still guesses a language for intro
+/// music or noise, and an auto-detect run must not lock onto that guess.
+/// </summary>
+internal sealed class WhisperSegmentCollector(WhisperTranscriberOptions options, string? requestedLanguage)
+{
+    private readonly StringBuilder text = new();
+
+    public string Text => text.ToString().Trim();
+
+    /// <summary>The language of the last kept segment, or the requested language when nothing was kept.</summary>
+    public string? Language { get; private set; } = requestedLanguage;
+
+    /// <summary>Adds one decoded segment; returns whether it was kept as speech.</summary>
+    public bool Add(string? segmentText, string? segmentLanguage, float noSpeechProbability)
+    {
+        if (string.IsNullOrWhiteSpace(segmentText)
+            || (options.FilterNoSpeechSegments && options.NoSpeechThreshold < 1.0f && noSpeechProbability >= options.NoSpeechThreshold)
+            || (options.SuppressNonSpeechAnnotations && WhisperTranscriber.IsStandaloneNonSpeechAnnotation(segmentText.AsSpan())))
+        {
+            return false;
+        }
+
+        WhisperTranscriber.AppendSegmentText(text, segmentText);
+        if (!string.IsNullOrWhiteSpace(segmentLanguage))
+        {
+            Language = WhisperTranscriber.TryNormalizeKnownLanguageCode(segmentLanguage.Trim()) ?? Language;
+        }
+
+        return true;
     }
 }
