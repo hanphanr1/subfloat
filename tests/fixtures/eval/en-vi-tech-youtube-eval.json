@@ -32,7 +32,7 @@
       "category": "tool-intro",
       "contextGroup": "intro",
       "source": "I've been working with T3 Code all week, and it keeps every branch in its own clean Git worktree.",
-      "referenceVi": "Tôi làm việc với T3 Code cả tuần nay, và nó giữ mỗi nhánh trong một Git worktree riêng rất gọn.",
+      "referenceVi": "Cả tuần nay tôi dùng T3 Code, và nó để mỗi nhánh trong một Git worktree riêng, rất gọn gàng.",
       "properNouns": ["T3 Code", "Git"]
     },
     {
@@ -40,7 +40,7 @@
       "category": "tool-intro",
       "contextGroup": "intro",
       "source": "Before you open a pull request, it runs the whole test suite locally so nothing breaks on main.",
-      "referenceVi": "Trước khi bạn mở pull request, nó chạy toàn bộ bộ kiểm thử cục bộ để không làm hỏng nhánh main.",
+      "referenceVi": "Trước khi mở pull request, nó chạy hết bộ test ngay trên máy để nhánh main không bị hỏng.",
       "properNouns": []
     },
     {
@@ -64,7 +64,7 @@
       "category": "architecture",
       "contextGroup": "workflow",
       "source": "Let's take a look under the hood at how multi-agent orchestration actually schedules background jobs.",
-      "referenceVi": "Hãy xem bên dưới cách điều phối đa tác nhân thực sự lập lịch cho các tác vụ nền.",
+      "referenceVi": "Cùng xem bên trong cơ chế điều phối đa tác nhân thực sự lên lịch cho các tác vụ chạy nền như thế nào.",
       "properNouns": []
     },
     {
@@ -72,7 +72,7 @@
       "category": "architecture",
       "contextGroup": "workflow",
       "source": "Instead of polling on a timer, each worker pushes events over a bounded channel so idle CPU stays near zero.",
-      "referenceVi": "Thay vì hỏi vòng theo bộ đếm giờ, mỗi worker đẩy sự kiện qua kênh có giới hạn nên CPU lúc rảnh gần như bằng không.",
+      "referenceVi": "Thay vì polling theo timer, mỗi worker đẩy sự kiện qua kênh có giới hạn nên CPU lúc rảnh gần như bằng không.",
       "properNouns": ["CPU"]
     },
     {
@@ -89,14 +89,14 @@
       "contextGroup": "infra",
       "source": "First, spin up PostgreSQL and Redis in Docker Compose so your local environment matches staging.",
       "referenceVi": "Đầu tiên, khởi chạy PostgreSQL và Redis bằng Docker Compose để môi trường máy bạn khớp với staging.",
-      "properNouns": ["PostgreSQL", "Redis", "Docker"]
+      "properNouns": ["PostgreSQL", "Redis", "Docker Compose"]
     },
     {
       "id": 10,
       "category": "containers",
       "contextGroup": "infra",
       "source": "Once the container image is under fifty megabytes, deploying it to Kubernetes takes only a few seconds.",
-      "referenceVi": "Khi ảnh container nhỏ hơn năm mươi megabyte, việc triển khai lên Kubernetes chỉ mất vài giây.",
+      "referenceVi": "Khi image container dưới năm mươi megabyte, việc triển khai lên Kubernetes chỉ mất vài giây.",
       "properNouns": ["Kubernetes"]
     },
     {
@@ -104,7 +104,7 @@
       "category": "containers",
       "contextGroup": "infra",
       "source": "Make sure Nginx forwards Server-Sent Events without buffering, otherwise streaming tokens show up all at once.",
-      "referenceVi": "Hãy đảm bảo Nginx chuyển tiếp Server-Sent Events mà không đệm, nếu không các token phát luồng sẽ hiện ra cùng một lúc.",
+      "referenceVi": "Hãy đảm bảo Nginx chuyển tiếp Server-Sent Events mà không bật buffering, nếu không các token stream về sẽ hiện ra cùng một lúc.",
       "properNouns": ["Nginx"]
     },
     {
@@ -112,7 +112,7 @@
       "category": "ml-inference",
       "contextGroup": "ml",
       "source": "Quantizing Whisper down to int8 cuts RAM usage almost in half while keeping English transcription super crisp.",
-      "referenceVi": "Lượng tử hóa Whisper xuống int8 giúp giảm gần một nửa RAM mà bản chép lời tiếng Anh vẫn rất sắc nét.",
+      "referenceVi": "Lượng tử hóa Whisper xuống int8 giúp giảm gần một nửa lượng RAM mà bản chép lời tiếng Anh vẫn rất chuẩn.",
       "properNouns": ["Whisper", "RAM"]
     },
     {
@@ -144,7 +144,7 @@
       "category": "systems",
       "contextGroup": "perf",
       "source": "Look at the profiler trace: ninety percent of the latency spike came from allocating temporary UTF-8 strings inside the hot loop.",
-      "referenceVi": "Nhìn biểu đồ profiler này: chín mươi phần trăm độ trễ tăng vọt đến từ việc cấp phát chuỗi UTF-8 tạm trong vòng lặp nóng.",
+      "referenceVi": "Nhìn trace của profiler này: chín mươi phần trăm đợt tăng vọt độ trễ là do cấp phát chuỗi UTF-8 tạm trong vòng lặp nóng.",
       "properNouns": ["UTF-8"]
     },
     {
@@ -152,7 +152,7 @@
       "category": "systems",
       "contextGroup": "perf",
       "source": "Switching that parser to spans and pooled byte arrays dropped p95 latency from forty milliseconds down to three.",
-      "referenceVi": "Chuyển trình phân tích đó sang span và mảng byte dùng lại giúp độ trễ p95 giảm từ bốn mươi xuống còn ba mili giây.",
+      "referenceVi": "Chuyển trình phân tích đó sang span và mảng byte lấy từ pool giúp độ trễ p95 giảm từ bốn mươi xuống còn ba mili giây.",
       "properNouns": []
     },
     {
@@ -176,7 +176,7 @@
       "category": "frontend",
       "contextGroup": "web",
       "source": "Compiling the decoder to WebAssembly lets our TypeScript frontend preview captions right inside the browser tab.",
-      "referenceVi": "Biên dịch bộ giải mã sang WebAssembly giúp giao diện TypeScript xem trước phụ đề ngay trong thẻ trình duyệt.",
+      "referenceVi": "Biên dịch bộ giải mã sang WebAssembly giúp frontend TypeScript xem trước phụ đề ngay trong tab trình duyệt.",
       "properNouns": ["WebAssembly", "TypeScript"]
     },
     {
@@ -184,7 +184,7 @@
       "category": "frontend",
       "contextGroup": "web",
       "source": "Never animate width or margin on every frame; stick to transform and opacity so the layout never jumps.",
-      "referenceVi": "Đừng tạo hoạt ảnh cho chiều rộng hay lề ở mỗi khung hình; hãy chỉ dùng transform và opacity để bố cục không bị giật.",
+      "referenceVi": "Đừng tạo hoạt ảnh cho chiều rộng hay lề ở mỗi khung hình; hãy chỉ dùng transform và opacity để bố cục không bị xô lệch.",
       "properNouns": []
     },
     {
