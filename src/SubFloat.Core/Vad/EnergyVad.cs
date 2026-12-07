@@ -3,16 +3,21 @@ namespace SubFloat.Core.Vad;
 /// <summary>Per-frame RMS energy detector with adaptive noise floor and start/end hysteresis.</summary>
 /// <remarks>
 /// <para>
-/// Idle (not in speech): non-speech frames move the floor toward the frame RMS with
-/// <see cref="VadOptions.NoiseFloorAttackRate"/> (up) or <see cref="VadOptions.NoiseFloorReleaseRate"/> (down).
+/// Frame energy is averaged into short blocks of about <see cref="NoiseFloorBlockMs"/> ms, and both states follow the
+/// minimum block RMS over the last <see cref="VadOptions.NoiseFloorWindowMs"/> ms (the background between syllables),
+/// not the mean, so speech or a beat over a music bed does not lift the floor above the bed.
 /// </para>
 /// <para>
-/// In speech: frame energy is averaged into short blocks of about <see cref="NoiseFloorBlockMs"/> ms, and the floor
-/// follows the minimum block RMS over the last <see cref="VadOptions.NoiseFloorWindowMs"/> ms. A lower minimum
-/// releases the floor with <see cref="VadOptions.NoiseFloorReleaseRate"/>; a higher minimum raises it by at most
-/// <see cref="VadOptions.InSpeechNoiseFloorAttackDbPerSec"/>, never above the minimum. Speech has frequent short
-/// dips (syllable gaps), so its windowed minimum stays near the background and long continuous speech is not cut,
-/// while a stationary noise step lifts the minimum and the segment ends once the floor catches up.
+/// Idle (not in speech): non-speech frames move the floor toward that minimum (toward the frame RMS until the window
+/// has filled) with <see cref="VadOptions.NoiseFloorAttackRate"/> (up) or <see cref="VadOptions.NoiseFloorReleaseRate"/>
+/// (down).
+/// </para>
+/// <para>
+/// In speech: a lower minimum releases the floor with <see cref="VadOptions.NoiseFloorReleaseRate"/>; a higher minimum
+/// raises it by at most <see cref="VadOptions.InSpeechNoiseFloorAttackDbPerSec"/>, never above the minimum and never
+/// above the quietest second of the last <see cref="LongWindowSeconds"/> seconds. Speech has frequent short dips
+/// (syllable gaps), so its windowed minimum stays near the background and long continuous speech is not cut, while a
+/// stationary noise step lifts the minimum and the segment ends once the floor catches up.
 /// </para>
 /// <para>Memory is fixed at construction; <see cref="IsSpeechFrame"/> does not allocate.</para>
 /// </remarks>
@@ -21,15 +26,24 @@ public sealed class EnergyVad
     /// <summary>Length of the energy blocks fed into the sliding minimum (local smoothing).</summary>
     public const int NoiseFloorBlockMs = 40;
 
+    /// <summary>The in-speech floor never rises above the quietest second of this many seconds.</summary>
+    public const int LongWindowSeconds = 10;
+
     private readonly VadOptions options;
     private readonly int blockFrames;
+    private readonly int blocksPerSecond;
     private readonly float[] blockRmsWindow;
+    private readonly float[] secondMinima = new float[LongWindowSeconds];
     private int windowHead;
     private int windowCount;
     private float windowMin;
     private double blockSumSquares;
     private long blockSampleCount;
     private int blockFrameCount;
+    private int secondHead;
+    private int secondCount;
+    private int secondBlocks;
+    private float secondMin;
 
     public EnergyVad(VadOptions? options = null)
     {
@@ -39,6 +53,7 @@ public sealed class EnergyVad
         double frameMs = this.options.FrameSize * 1000.0 / this.options.SampleRate;
         blockFrames = Math.Max(1, (int)Math.Round(NoiseFloorBlockMs / frameMs));
         double blockMs = blockFrames * frameMs;
+        blocksPerSecond = Math.Max(1, (int)Math.Round(1000.0 / blockMs));
         blockRmsWindow = new float[Math.Max(1, (int)Math.Ceiling(this.options.NoiseFloorWindowMs / blockMs))];
         Reset();
     }
@@ -69,15 +84,17 @@ public sealed class EnergyVad
         float threshold = currentlyInSpeech ? EndThresholdRms : StartThresholdRms;
         bool isSpeech = rms >= threshold;
 
+        bool windowFull = windowCount == blockRmsWindow.Length;
         if (!currentlyInSpeech)
         {
             if (!isSpeech)
             {
-                float rate = rms > NoiseFloorRms ? options.NoiseFloorAttackRate : options.NoiseFloorReleaseRate;
-                SetNoiseFloor(NoiseFloorRms + ((rms - NoiseFloorRms) * rate));
+                float target = windowFull ? windowMin : rms;
+                float rate = target > NoiseFloorRms ? options.NoiseFloorAttackRate : options.NoiseFloorReleaseRate;
+                SetNoiseFloor(NoiseFloorRms + ((target - NoiseFloorRms) * rate));
             }
         }
-        else if (windowCount == blockRmsWindow.Length)
+        else if (windowFull)
         {
             if (windowMin < NoiseFloorRms)
             {
@@ -87,11 +104,24 @@ public sealed class EnergyVad
             {
                 double frameDurationSec = (double)frame.Length / options.SampleRate;
                 double factor = Math.Pow(10.0, options.InSpeechNoiseFloorAttackDbPerSec * frameDurationSec / 20.0);
-                SetNoiseFloor(Math.Min(windowMin, (float)(NoiseFloorRms * factor)));
+                float raised = Math.Min(windowMin, (float)(NoiseFloorRms * factor));
+                SetNoiseFloor(Math.Max(NoiseFloorRms, Math.Min(raised, LongWindowMin())));
             }
         }
 
         return isSpeech;
+    }
+
+    /// <summary>The quietest block of the last <see cref="LongWindowSeconds"/> seconds (the current one included).</summary>
+    private float LongWindowMin()
+    {
+        float min = secondBlocks > 0 ? secondMin : float.MaxValue;
+        for (int i = 0; i < secondCount; i++)
+        {
+            min = Math.Min(min, secondMinima[i]);
+        }
+
+        return min;
     }
 
     public void Reset()
@@ -104,6 +134,11 @@ public sealed class EnergyVad
         blockSumSquares = 0;
         blockSampleCount = 0;
         blockFrameCount = 0;
+        Array.Clear(secondMinima);
+        secondHead = 0;
+        secondCount = 0;
+        secondBlocks = 0;
+        secondMin = float.MaxValue;
     }
 
     private static double SumFiniteSquares(ReadOnlySpan<float> frame, out int finiteCount)
@@ -153,5 +188,15 @@ public sealed class EnergyVad
         }
 
         windowMin = min;
+
+        secondMin = Math.Min(secondMin, blockRms);
+        if (++secondBlocks == blocksPerSecond)
+        {
+            secondMinima[secondHead] = secondMin;
+            secondHead = (secondHead + 1) % secondMinima.Length;
+            secondCount = Math.Min(secondCount + 1, secondMinima.Length);
+            secondBlocks = 0;
+            secondMin = float.MaxValue;
+        }
     }
 }

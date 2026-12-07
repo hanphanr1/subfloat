@@ -1,36 +1,65 @@
-using System.Text;
-using SubFloat.Core.Text;
 using SubFloat.Core.Translation.Primitives;
 
 namespace SubFloat.Core.Translation.Scheduling;
 
 /// <summary>
-/// Schedules translations for one caption stream. Thread-safe input accepts up to 128 pending
-/// items, including at most one partial. Overflow discards the pending partial first, then
-/// the oldest queued final. Provider calls never exceed the translator's slots (one for a local
-/// translator, two for a remote translator advertising concurrency of at least two), and there is
-/// one one-shot timer armed for the earliest pending debounce, backoff, or per-request deadline
-/// (disarmed when idle). Each request uses up to two preceding source finals, the LRU holds up to
-/// 512 entries (2,048 UTF-16 code units per source key and 4,096 per result), and throughput uses eight samples.
-/// Every provider call is bounded by a per-request deadline (default <see cref="DefaultRequestDeadline"/>):
-/// on expiry the request is cancelled, abandoned (its late result is never published or cached), and
-/// reported as <see cref="TranslationUnavailableReason.Timeout"/> using standard failure backoff.
-/// An abandoned call keeps its slot until the provider returns, so at most one abandoned call per slot
-/// can be outstanding. While every slot is held by an abandoned call the provider is stalled: each queued
-/// or new uncached final is published at once as <see cref="TranslationUnavailableReason.Stalled"/>
-/// (<see cref="TranslationUnavailableEvent.IsFinal"/> set) instead of starting a call, and partials are skipped.
-/// Work resumes when an abandoned call returns.
-/// Source text retained by pending requests and context is the caller's original string.
-/// The caller owns the translator. Target language and glossary apply for the scheduler's lifetime.
+/// Schedules translations for one caption stream: committed prefixes of the live utterance as they arrive, and finals.
+/// One path serves local (Opus-MT) and remote (OpenAI-compatible, streaming or not) translators.
 /// </summary>
 /// <remarks>
+/// <para>
+/// Prefixes: <see cref="OnPartial"/> submits the stable prefix the caption engine committed (every few words, at a
+/// pause or punctuation). There is one pending slot and the newest prefix wins it; there is no debounce and no
+/// throughput gate. At most one prefix call runs at a time:
+/// </para>
+/// <list type="bullet">
+/// <item>
+/// Local: a running call is never cancelled (inference cannot be interrupted, so cancelling only wastes the CPU it
+/// spent). When it completes, the newest pending prefix starts, no sooner than <see cref="MinimumLocalPrefixInterval"/>
+/// or 1.25 times the moving average call time after the previous prefix call started, whichever is longer, so local
+/// translation never takes more than its share of the CPU and adapts live to the machine.
+/// </item>
+/// <item>
+/// Remote: tokens stream into the provisional translation as they arrive. A newer prefix cancels the running prefix
+/// call only while that call has produced no output and is younger than <see cref="RemoteCancelWindow"/>; otherwise it
+/// finishes and the newer prefix waits (latest wins). With two remote slots, the second one is kept for finals.
+/// </item>
+/// </list>
+/// <para>
+/// Finals: <see cref="OnFinal"/> queues a final; finals start oldest first (FIFO) ahead of any prefix. A final whose
+/// text the last translated prefix of its segment already covers publishes that translation at no cost. When two or
+/// more finals are waiting, consecutive ones in the same language are coalesced into one request of at most
+/// <see cref="MaxCoalescedCharacters"/> characters, published under the newest of them, so translation catches up in
+/// one call. A final never cancels a prefix call of its segment that has started producing output.
+/// </para>
+/// <para>
+/// Publication: a prefix translation is published while no final translation of its segment or a later one has been
+/// published, so a provisional line never replaces a final one. Results publish as observed by the notification
+/// worker, in order, outside scheduler locks.
+/// </para>
+/// <para>
+/// Bounds: at most one pending prefix and 128 queued finals (overflow drops the oldest final); provider calls never
+/// exceed the translator's slots (one for a local translator, two for a remote translator advertising concurrency of
+/// at least two), and there is one one-shot timer armed for the earliest pending pacing, backoff, or per-request
+/// deadline (disarmed when idle). Each request uses up to two preceding source finals; the LRU holds up to 512 entries
+/// (2,048 UTF-16 code units per source key and 4,096 per result). Every provider call is bounded by a per-request
+/// deadline (default <see cref="DefaultRequestDeadline"/>): on expiry the request is cancelled, abandoned (its late
+/// result is never published or cached), and reported as <see cref="TranslationUnavailableReason.Timeout"/> using
+/// standard failure backoff. An abandoned call keeps its slot until the provider returns, so at most one abandoned call
+/// per slot can be outstanding. While every slot is held by an abandoned call the provider is stalled: each queued or
+/// new uncached final is published at once as <see cref="TranslationUnavailableReason.Stalled"/>
+/// (<see cref="TranslationUnavailableEvent.IsFinal"/> set) instead of starting a call, and prefixes are skipped.
+/// Work resumes when an abandoned call returns. Failures back off exponentially (250 ms to 2 s) and suspend prefixes
+/// until a final succeeds again.
+/// </para>
+/// <para>
 /// <see cref="ITranslator"/> implementations own output sanitisation (<see cref="OutputSanitizer"/>) and report
 /// rejected outputs via <see cref="TranslationStatus.ValidationFailed"/>, which this scheduler surfaces as
 /// <see cref="TranslationUnavailableReason.InvalidOutput"/> (along with empty or whitespace-only
 /// <see cref="TranslationStatus.Success"/> results). Callers should pass the detected source language rather than
-/// <c>"auto"</c> whenever known so <c>ja</c>/<c>zh</c> character-unit partial thresholds and same-language skipping
-/// apply accurately. Submitting a final via <see cref="OnFinal"/> cancels any in-flight partial and clears any
-/// queued partial so an unpublished partial for a higher segment ID cannot publish before that final.
+/// <c>"auto"</c> whenever known so same-language skipping applies accurately. The caller owns the translator. Target
+/// language and glossary apply for the scheduler's lifetime.
+/// </para>
 /// <para>
 /// <see cref="ITranslator.TranslateAsync"/> must return its task promptly and must not block synchronously
 /// (offload blocking native inference). The scheduler starts calls on its notification worker and can only
@@ -43,26 +72,34 @@ public sealed class TranslationScheduler : IAsyncDisposable
     /// <summary>Default maximum duration allowed for a single provider call before it times out.</summary>
     public static readonly TimeSpan DefaultRequestDeadline = TimeSpan.FromSeconds(10);
 
+    /// <summary>The shortest time between the starts of two local prefix calls.</summary>
+    public static readonly TimeSpan MinimumLocalPrefixInterval = TimeSpan.FromMilliseconds(1_500);
+
+    /// <summary>A remote prefix call younger than this that has produced no output yet may be replaced by a newer one.</summary>
+    public static readonly TimeSpan RemoteCancelWindow = TimeSpan.FromMilliseconds(400);
+
+    /// <summary>The longest request that coalesced finals form.</summary>
+    public const int MaxCoalescedCharacters = 400;
+
     private const int QueueCapacity = 128;
-    private const int MinimumNewWords = 3;
-    private const int ThroughputWindow = 8;
     private const int DefaultMaxContextFinals = 2;
     private const int MaxSupportedContextFinals = 3;
-    private const double PartialTokensPerSecond = 20;
-    private static readonly TimeSpan Debounce = TimeSpan.FromMilliseconds(700);
+    private const double LocalIntervalFactor = 1.25;
+    private const double CallTimeSmoothing = 0.3;
 
     [ThreadStatic]
     private static TranslationScheduler? s_publishing;
 
     private readonly Lock _gate = new();
     private readonly ITranslator _translator;
-    private readonly TranslatorCapabilities _capabilities;
+    private readonly bool _local;
     private readonly bool _supportsStreaming;
     private readonly string _target;
     private readonly Glossary? _glossary;
     private readonly TimeProvider _time;
     private readonly TimeSpan _requestDeadline;
     private readonly int _maxContextFinals;
+    private readonly bool _coalesceFinals;
     private readonly Flight[] _flights;
 
     private Work[]? _finals;
@@ -73,26 +110,24 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private string? _earliestFinal;
 
     private Work? _partial;
-    private bool _pendingPartialNeedsDwell;
-    private string _committedPrefix = string.Empty;
-    private int _committedPrefixUnits;
-    private int _pendingPrefixUnits;
-    private string? _lastPartialRawText;
-    private string? _lastPartialSourceLanguage;
+    private Notice? _heldPrefix;
     private long _liveSegment = (long)int.MinValue - 1;
     private long _latestFinalSegment = (long)int.MinValue - 1;
+    private long _finalPublishedSegment = (long)int.MinValue - 1;
     private long _highestPublishedSegment = (long)int.MinValue - 1;
     private bool _hasActiveStreamingSegment;
     private int _activeStreamingSegment;
     private int _activeStreamingPreviewLength;
-    private long _partialChangedAt;
-    private int _pendingWords;
-    private int _startedWords;
+
+    private long _lastPrefixStart;
+    private bool _prefixStarted;
+    private double _callTicks;
+    private bool _hasCallTime;
+    private int _lastPrefixSegment;
+    private string? _lastPrefixSource;
+    private string? _lastPrefixTranslation;
 
     private TranslationCache? _cache;
-    private Sample[]? _samples;
-    private int _sampleIndex;
-    private double? _measuredTokensPerSecond;
     private int _failures;
     private long _failureVersion;
     private long _failedAt;
@@ -105,8 +140,13 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private bool _dispatching;
     private TaskCompletionSource? _stop;
 
+    /// <param name="coalesceFinals">
+    /// Join a backlog of two or more queued finals into one request (see remarks). The joined translation is published
+    /// under the newest final's ID only, so the earlier ones get no translation of their own.
+    /// </param>
     public TranslationScheduler(ITranslator translator, string targetLanguage, Glossary? glossary = null,
-        TimeProvider? timeProvider = null, TimeSpan? requestDeadline = null, int maxContextFinals = DefaultMaxContextFinals)
+        TimeProvider? timeProvider = null, TimeSpan? requestDeadline = null, int maxContextFinals = DefaultMaxContextFinals,
+        bool coalesceFinals = true)
     {
         ArgumentNullException.ThrowIfNull(translator);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetLanguage);
@@ -126,25 +166,25 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 "Request deadline must be positive and fit within a timer interval.");
         }
 
+        TranslatorCapabilities capabilities = translator.Capabilities;
         _translator = translator;
-        _capabilities = translator.Capabilities;
+        _local = capabilities.Kind == TranslatorKind.Local;
         _supportsStreaming = translator is IStreamingTranslator { SupportsStreaming: true };
         _target = target;
         _glossary = glossary;
         _time = timeProvider ?? TimeProvider.System;
         _requestDeadline = deadline;
         _maxContextFinals = maxContextFinals;
-        _flights = _capabilities.Kind == TranslatorKind.Remote && _capabilities.MaxConcurrency >= 2
+        _coalesceFinals = coalesceFinals;
+        _flights = capabilities.Kind == TranslatorKind.Remote && capabilities.MaxConcurrency >= 2
             ? [new Flight(), new Flight()]
             : [new Flight()];
     }
 
     /// <summary>
-    /// Notifications are serialized on a worker, outside scheduler locks. Queued finals start
-    /// newest first by submission order. Results publish as observed by the worker, so final
-    /// segment IDs can arrive out of order and consumers use the ID to update display or history.
-    /// The worker selects partials for publication only while the segment is live and has no
-    /// accepted final. A partial notification for a segment cannot follow its final notification.
+    /// Notifications are serialized on a worker, outside scheduler locks, in the order results are observed. Finals
+    /// publish in submission order (coalesced finals under the newest of their IDs). A prefix translation of a segment
+    /// never publishes after a final translation of that segment or a later one.
     /// </summary>
     public event Action<TranslationUpdatedEvent>? TranslationUpdated;
 
@@ -152,14 +192,46 @@ public sealed class TranslationScheduler : IAsyncDisposable
     public event Action<TranslationUnavailableEvent>? TranslationUnavailable;
 
     /// <summary>
-    /// Submits committed text. Live segment IDs must increase when the stream starts a new segment.
-    /// Revisions of that segment can replace its pending partial.
+    /// Whether the dispatch loop is queued or running. It starts provider calls synchronously, so once it is idle every
+    /// call it decided on has reached the translator (for deterministic tests).
+    /// </summary>
+    internal bool IsDispatching
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _dispatching;
+            }
+        }
+    }
+
+    /// <summary>The current minimum interval between local prefix calls (for diagnostics and tests).</summary>
+    public TimeSpan LocalPrefixInterval
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return LocalPrefixIntervalLocked();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Submits a committed prefix of the live utterance to translate. Live segment IDs must increase when the stream
+    /// starts a new segment. The newest prefix replaces any pending one; prefixes of a segment whose final was already
+    /// submitted are ignored.
     /// </summary>
     public void OnPartial(int segmentId, string committedText, string? language)
     {
         ArgumentNullException.ThrowIfNull(committedText);
-        string sourceLanguage = SourceLanguage(language);
+        if (string.IsNullOrWhiteSpace(committedText))
+        {
+            return;
+        }
 
+        string sourceLanguage = SourceLanguage(language);
         lock (_gate)
         {
             if (_stop is not null || segmentId <= _latestFinalSegment || segmentId < _liveSegment)
@@ -167,78 +239,69 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 return;
             }
 
-            bool segmentChanged = segmentId > _liveSegment;
-            if (segmentChanged)
+            _liveSegment = segmentId;
+            if ((_partial is { } pending && pending.SegmentId == segmentId &&
+                    pending.Text == committedText && pending.SourceLanguage == sourceLanguage) ||
+                (segmentId == _lastPrefixSegment && committedText == _lastPrefixSource))
             {
-                _liveSegment = segmentId;
-                _startedWords = 0;
-                _partial = null;
-                _pendingPartialNeedsDwell = false;
-                _committedPrefix = string.Empty;
-                _committedPrefixUnits = 0;
-                _pendingPrefixUnits = 0;
-                _lastPartialRawText = null;
-                _lastPartialSourceLanguage = null;
-                foreach (Flight flight in _flights)
-                {
-                    if (flight.Cancellation is not null && !flight.Work.IsFinal &&
-                        flight.Work.SegmentId < _liveSegment)
-                    {
-                        CancelLocked(flight);
-                    }
-                }
-            }
-
-            if (_supportsStreaming)
-            {
-                HandleStreamingPartialLocked(segmentId, committedText, sourceLanguage, segmentChanged);
+                // Already pending, or already translated and shown.
                 return;
             }
 
-            if (_finalCount == QueueCapacity ||
-                (_partial is { } pending && pending.Text == committedText && pending.SourceLanguage == sourceLanguage))
+            foreach (Flight flight in _flights)
             {
-                if (segmentChanged && _finalCount == 0 && !HasInFlightFinalLocked())
+                if (flight.Cancellation is not null && !flight.Work.IsFinal && !flight.Suppressed &&
+                    flight.Work.SegmentId == segmentId && flight.Work.Text == committedText)
                 {
-                    RearmTimerLocked();
+                    // Already translating exactly this prefix.
+                    _partial = null;
+                    return;
                 }
-
-                return;
-            }
-
-            int words = CountWords(committedText, sourceLanguage);
-            if (words - _startedWords < MinimumNewWords || (_partial.HasValue && words < _pendingWords))
-            {
-                if (segmentChanged && _finalCount == 0 && !HasInFlightFinalLocked())
-                {
-                    RearmTimerLocked();
-                }
-
-                return;
             }
 
             _partial = new Work(segmentId, committedText, sourceLanguage, IsFinal: false);
-            _pendingWords = words;
-            _partialChangedAt = _time.GetTimestamp();
-            if (_finalCount == 0 && !HasInFlightFinalLocked())
-            {
-                if (CanTranslatePartialLocked())
-                {
-                    RearmTimerLocked(Debounce);
-                }
-                else if (segmentChanged)
-                {
-                    RearmTimerLocked();
-                }
-            }
+            CancelReplaceablePrefixesLocked(segmentId);
+            WakeForPrefixLocked();
         }
     }
 
     /// <summary>
-    /// Submits a final, including finals whose live caption has moved on. Timing belongs to the
-    /// source caption and stays with its owner. Identical language pairs require no translation.
-    /// Any in-flight or queued partial is cancelled or cleared so an unpublished partial for a
-    /// higher segment ID cannot publish ahead of this final.
+    /// Starts the dispatcher only when the pending prefix can start now. Otherwise whatever blocks it (a running call,
+    /// a queued final, the pacing timer) wakes the dispatcher when it ends, so prefix ingress allocates nothing.
+    /// </summary>
+    private void WakeForPrefixLocked()
+    {
+        if (_finalCount > 0 || !CanTranslatePartialLocked())
+        {
+            return;
+        }
+
+        foreach (Flight flight in _flights)
+        {
+            if (flight.Cancellation is not null)
+            {
+                return;
+            }
+        }
+
+        if (_abandonedFlights >= _flights.Length)
+        {
+            return;
+        }
+
+        if (_local && _prefixStarted && RemainingWaitLocked(_lastPrefixStart, LocalPrefixIntervalLocked()) is { } wait)
+        {
+            RearmTimerLocked(wait);
+            return;
+        }
+
+        WakeLocked();
+    }
+
+    /// <summary>
+    /// Submits a final, including finals whose live caption has moved on. Timing belongs to the source caption and
+    /// stays with its owner. Identical language pairs require no translation. A pending prefix of this or an earlier
+    /// segment is dropped; a running prefix call is only cancelled while a newer one could replace it (see remarks).
     /// </summary>
     public void OnFinal(int segmentId, string text, TimeSpan start, TimeSpan end, string? language)
     {
@@ -253,29 +316,12 @@ public sealed class TranslationScheduler : IAsyncDisposable
             }
 
             _latestFinalSegment = Math.Max(_latestFinalSegment, segmentId);
-            _partial = null;
-            _pendingPartialNeedsDwell = false;
-            _lastPartialRawText = null;
-            _lastPartialSourceLanguage = null;
-            if (segmentId >= _liveSegment)
+            if (_partial is { } pending && pending.SegmentId <= segmentId)
             {
-                _committedPrefix = string.Empty;
-                _committedPrefixUnits = 0;
-                _pendingPrefixUnits = 0;
+                _partial = null;
             }
 
-            foreach (Flight flight in _flights)
-            {
-                if (flight.Cancellation is not null && !flight.Work.IsFinal)
-                {
-                    if (flight.Work.SegmentId == _liveSegment)
-                    {
-                        _startedWords = 0;
-                    }
-
-                    CancelLocked(flight);
-                }
-            }
+            CancelReplaceablePrefixesLocked(segmentId);
 
             _finals ??= new Work[QueueCapacity];
             if (_finalCount == QueueCapacity)
@@ -314,17 +360,12 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 _finals = null;
                 _finalCount = 0;
                 _partial = null;
-                _pendingPartialNeedsDwell = false;
-                _committedPrefix = string.Empty;
-                _committedPrefixUnits = 0;
-                _pendingPrefixUnits = 0;
-                _lastPartialRawText = null;
-                _lastPartialSourceLanguage = null;
+                _heldPrefix = null;
                 _hasActiveStreamingSegment = false;
                 _activeStreamingPreviewLength = 0;
                 _earliestFinal = _earlierFinal = _previousFinal = null;
+                _lastPrefixSource = _lastPrefixTranslation = null;
                 _cache = null;
-                _samples = null;
 
                 for (int index = 0; index < _flights.Length; index++)
                 {
@@ -365,6 +406,35 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
     private int FinalIndex(int offset) => (_oldestFinal + offset) % QueueCapacity;
 
+    private TimeSpan LocalPrefixIntervalLocked()
+    {
+        var scaled = TimeSpan.FromTicks((long)Math.Min(TimeSpan.MaxValue.Ticks / 2.0, _callTicks * LocalIntervalFactor));
+        return scaled > MinimumLocalPrefixInterval ? scaled : MinimumLocalPrefixInterval;
+    }
+
+    /// <summary>
+    /// Cancels running remote prefix calls of segments up to <paramref name="throughSegment"/> (superseded by a newer
+    /// prefix or a final) that produced no output and are younger than <see cref="RemoteCancelWindow"/>. Local calls
+    /// are never cancelled.
+    /// </summary>
+    private void CancelReplaceablePrefixesLocked(long throughSegment)
+    {
+        if (_local)
+        {
+            return;
+        }
+
+        foreach (Flight flight in _flights)
+        {
+            if (flight.Cancellation is not null && !flight.Work.IsFinal && !flight.Suppressed && !flight.ProducedOutput &&
+                flight.Work.SegmentId <= throughSegment &&
+                _time.GetElapsedTime(flight.StartedAt) < RemoteCancelWindow)
+            {
+                CancelLocked(flight);
+            }
+        }
+    }
+
     private void WakeLocked()
     {
         if (!_dispatching)
@@ -394,6 +464,10 @@ public sealed class TranslationScheduler : IAsyncDisposable
                     {
                         RearmTimerLocked();
                     }
+                }
+                else if (_stop is null && TryTakeHeldPrefixLocked(out notice))
+                {
+                    RearmTimerLocked();
                 }
                 else if (_stop is null && TryExpireFlightsLocked(out notice))
                 {
@@ -459,8 +533,6 @@ public sealed class TranslationScheduler : IAsyncDisposable
         notice = default;
         waitDue = null;
         Flight? free = null;
-        Flight? translatingPartial = null;
-        bool translatingFinal = false;
         int activeFlights = 0;
         foreach (Flight flight in _flights)
         {
@@ -471,14 +543,6 @@ public sealed class TranslationScheduler : IAsyncDisposable
             else
             {
                 activeFlights++;
-                if (flight.Work.IsFinal)
-                {
-                    translatingFinal = true;
-                }
-                else
-                {
-                    translatingPartial = flight;
-                }
             }
         }
 
@@ -491,10 +555,33 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 return false;
             }
 
-            for (int offset = _finalCount - 1; offset >= 0; offset--)
+            Work oldest = _finals![_oldestFinal];
+            if (TryCoveredByPrefixLocked(oldest, out notice))
             {
-                Work candidate = _finals![FinalIndex(offset)];
-                if (TryPrepareWorkLocked(candidate, free!, out launch, out notice,
+                RemoveFinalLocked(0);
+                return true;
+            }
+
+            if (_coalesceFinals && _finalCount >= 2)
+            {
+                Work joined = CoalesceFinalsLocked(out int taken);
+                if (TryPrepareWorkLocked(joined, free!, out launch, out notice, out _, out waitDue))
+                {
+                    for (int i = 0; i < taken; i++)
+                    {
+                        RemoveFinalLocked(0);
+                    }
+
+                    return true;
+                }
+
+                return false;
+            }
+
+            // Oldest first; a final whose identical text is being translated waits for the cache, and the next one starts.
+            for (int offset = 0; offset < _finalCount; offset++)
+            {
+                if (TryPrepareWorkLocked(_finals[FinalIndex(offset)], free!, out launch, out notice,
                     out bool blockedByDuplicate, out waitDue))
                 {
                     RemoveFinalLocked(offset);
@@ -510,91 +597,137 @@ public sealed class TranslationScheduler : IAsyncDisposable
             return false;
         }
 
-        if (!translatingFinal && _partial is { } pending && CanTranslatePartialLocked())
+        if (_partial is not { } pending || !CanTranslatePartialLocked())
         {
-            if (_supportsStreaming)
-            {
-                Work streamWork = pending with { Earliest = _earliestFinal, Earlier = _earlierFinal, Previous = _previousFinal };
-                int commitUnits = _pendingPrefixUnits;
-                if (_pendingPartialNeedsDwell)
-                {
-                    waitDue = RemainingWaitLocked(_partialChangedAt, SimultaneousPrefixPolicy.DwellDuration);
-                    if (waitDue.HasValue)
-                    {
-                        return false;
-                    }
+            return false;
+        }
 
-                    PrefixCommitDecision dwellDecision = SimultaneousPrefixPolicy.Evaluate(
-                        pending.Text.AsSpan(),
-                        _committedPrefix.AsSpan(),
-                        _committedPrefixUnits,
-                        pending.SourceLanguage,
-                        dwellElapsed: true);
-                    if (!dwellDecision.ShouldCommit)
-                    {
-                        _partial = null;
-                        _pendingPartialNeedsDwell = false;
-                        return false;
-                    }
+        if (pending.SegmentId <= _latestFinalSegment)
+        {
+            _partial = null;
+            return false;
+        }
 
-                    streamWork = streamWork with { Text = SimultaneousPrefixPolicy.SlicePrefix(pending.Text, dwellDecision) };
-                    commitUnits = dwellDecision.PrefixUnits;
-                }
+        // One prefix call at a time and only while no other call runs: a newer prefix waits for the running one
+        // (latest wins), finals keep priority, and the second remote slot stays free for a final.
+        if (activeFlights > 0 || !slotAvailable)
+        {
+            return false;
+        }
 
-                foreach (Flight flight in _flights)
-                {
-                    if (flight.Cancellation is not null && !flight.Work.IsFinal && !flight.Suppressed)
-                    {
-                        CancelLocked(flight);
-                    }
-                }
-
-                if (!slotAvailable)
-                {
-                    return false;
-                }
-
-                if (TryPrepareWorkLocked(streamWork, free!, out launch, out notice, out _, out waitDue))
-                {
-                    _partial = null;
-                    _pendingPartialNeedsDwell = false;
-                    _committedPrefix = streamWork.Text;
-                    _committedPrefixUnits = commitUnits;
-                    return true;
-                }
-
-                return false;
-            }
-
-            Work work = pending with { Earliest = _earliestFinal, Earlier = _earlierFinal, Previous = _previousFinal };
-            waitDue = RemainingWaitLocked(_partialChangedAt, Debounce);
+        if (_local && _prefixStarted)
+        {
+            waitDue = RemainingWaitLocked(_lastPrefixStart, LocalPrefixIntervalLocked());
             if (waitDue.HasValue)
             {
                 return false;
             }
+        }
 
-            if (translatingPartial is not null)
+        Work prefix = pending with { Earliest = _earliestFinal, Earlier = _earlierFinal, Previous = _previousFinal };
+        if (TryPrepareWorkLocked(prefix, free!, out launch, out notice, out _, out waitDue))
+        {
+            _partial = null;
+            if (launch is not null)
             {
-                CancelLocked(translatingPartial);
-                return false;
+                _lastPrefixStart = launch.StartedAt;
+                _prefixStarted = true;
+            }
+            else if (notice.Text is not null && HasEarlierFinalPendingLocked(prefix.SegmentId))
+            {
+                // A cached translation also waits for the earlier final, so segments reach the overlay in order.
+                _heldPrefix = notice;
+                notice = default;
             }
 
-            if (!slotAvailable)
-            {
-                return false;
-            }
-
-            if (TryPrepareWorkLocked(work, free!, out launch, out notice, out _, out waitDue))
-            {
-                _partial = null;
-                _startedWords = _pendingWords;
-                return true;
-            }
-
-            return false;
+            return true;
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// A final whose text the last translated prefix of its segment already covers (the same words, give or take the
+    /// closing punctuation the engine adds) publishes that translation without a call.
+    /// </summary>
+    private bool TryCoveredByPrefixLocked(Work final, out Notice notice)
+    {
+        notice = default;
+        if (_lastPrefixTranslation is not { } translation || _lastPrefixSource is not { } source ||
+            final.SegmentId != _lastPrefixSegment || !SameWords(final.Text, source))
+        {
+            return false;
+        }
+
+        notice = new Notice(final.SegmentId, IsFinal: true, translation);
+        (_cache ??= new TranslationCache()).Set(
+            TranslationCacheKey.Create(final.Text, final.SourceLanguage, _target, _glossary), translation);
+        return true;
+    }
+
+    private static bool SameWords(string final, string prefix)
+    {
+        ReadOnlySpan<char> a = final.AsSpan().Trim().TrimEnd(".!?。！？");
+        ReadOnlySpan<char> b = prefix.AsSpan().Trim().TrimEnd(".!?。！？");
+        return a.Equals(b, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The oldest queued final, or (under a backlog of two or more) the oldest finals in one language joined into one
+    /// request of at most <see cref="MaxCoalescedCharacters"/> characters, under the newest included ID.
+    /// </summary>
+    private Work CoalesceFinalsLocked(out int taken)
+    {
+        Work first = _finals![_oldestFinal];
+        taken = 1;
+        if (_finalCount < 2)
+        {
+            return first;
+        }
+
+        int length = first.Text.Length;
+        while (taken < _finalCount)
+        {
+            Work next = _finals[FinalIndex(taken)];
+            if (next.SourceLanguage != first.SourceLanguage || length + 1 + next.Text.Length > MaxCoalescedCharacters)
+            {
+                break;
+            }
+
+            length += 1 + next.Text.Length;
+            taken++;
+        }
+
+        if (taken == 1)
+        {
+            return first;
+        }
+
+        string[] parts = new string[taken];
+        for (int i = 0; i < taken; i++)
+        {
+            parts[i] = _finals[FinalIndex(i)].Text;
+        }
+
+        return first with { SegmentId = _finals[FinalIndex(taken - 1)].SegmentId, Text = string.Join(' ', parts) };
+    }
+
+    private void RemoveFinalLocked(int offset)
+    {
+        if (offset == 0)
+        {
+            _finals![_oldestFinal] = default;
+            _oldestFinal = (_oldestFinal + 1) % QueueCapacity;
+            _finalCount--;
+            return;
+        }
+
+        for (int index = offset; index < _finalCount - 1; index++)
+        {
+            _finals![FinalIndex(index)] = _finals[FinalIndex(index + 1)];
+        }
+
+        _finals![FinalIndex(--_finalCount)] = default;
     }
 
     private bool TryPrepareWorkLocked(Work work, Flight free, out Flight? launch, out Notice notice,
@@ -656,37 +789,6 @@ public sealed class TranslationScheduler : IAsyncDisposable
     }
 
     private bool IsStalledLocked() => _abandonedFlights >= _flights.Length;
-
-    private void RemoveFinalLocked(int offset)
-    {
-        if (offset == 0)
-        {
-            _finals![_oldestFinal] = default;
-            _oldestFinal = (_oldestFinal + 1) % QueueCapacity;
-            _finalCount--;
-            return;
-        }
-
-        for (int index = offset; index < _finalCount - 1; index++)
-        {
-            _finals![FinalIndex(index)] = _finals[FinalIndex(index + 1)];
-        }
-
-        _finals![FinalIndex(--_finalCount)] = default;
-    }
-
-    private bool HasInFlightFinalLocked()
-    {
-        foreach (Flight flight in _flights)
-        {
-            if (flight.Cancellation is not null && flight.Work.IsFinal)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
 
     private TranslationRequest CreateRequest(Work work)
     {
@@ -814,6 +916,9 @@ public sealed class TranslationScheduler : IAsyncDisposable
         }
     }
 
+    /// <summary>Whether a result for <paramref name="work"/> may still change what the user sees.</summary>
+    private bool IsLiveLocked(in Work work) => work.IsFinal || work.SegmentId > _finalPublishedSegment;
+
     private bool TryExpireFlightsLocked(out Notice notice)
     {
         notice = default;
@@ -831,8 +936,8 @@ public sealed class TranslationScheduler : IAsyncDisposable
             bool hadStreaming = flight.PublishedStreamingText || (_hasActiveStreamingSegment && _activeStreamingSegment == work.SegmentId);
             AbandonLocked(index);
 
-            bool live = work.IsFinal || (work.SegmentId == _liveSegment && work.SegmentId > _latestFinalSegment);
-            if (!wasSuppressed && live)
+            // A prefix of a segment the speech has moved on from is superseded: its timeout does not back off.
+            if (!wasSuppressed && (work.IsFinal || work.SegmentId == _liveSegment) && IsLiveLocked(work))
             {
                 _failureVersion++;
                 _failures = Math.Min(_failures + 1, 4);
@@ -895,6 +1000,12 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
         lock (_gate)
         {
+            if (!string.IsNullOrWhiteSpace(chunk.AccumulatedText))
+            {
+                // Once tokens stream, a newer prefix lets this call finish instead of cancelling it.
+                flight.ProducedOutput = true;
+            }
+
             if (_stop is not null || flight.Suppressed || flight.Abandoned || flight.Ready || flight.ProviderDone || flight.StreamingSuperseded)
             {
                 return;
@@ -935,16 +1046,16 @@ public sealed class TranslationScheduler : IAsyncDisposable
             }
 
             Work work = flight.Work;
-            if (work.SegmentId < _highestPublishedSegment)
+            if (work.SegmentId < _highestPublishedSegment || work.SegmentId <= _finalPublishedSegment)
             {
                 continue;
             }
 
-            bool live = work.IsFinal
-                ? work.SegmentId >= _latestFinalSegment
-                : (work.SegmentId == _liveSegment && work.SegmentId > _latestFinalSegment);
-            if (!live)
+            if (!work.IsFinal && HasEarlierFinalPendingLocked(work.SegmentId))
             {
+                // Keep the newest preview for when the earlier final has published.
+                flight.PendingStreamingRetraction = retract;
+                flight.PendingStreamingText = text;
                 continue;
             }
 
@@ -983,15 +1094,64 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 continue;
             }
 
-            Work work = flight.Work;
-            bool live = work.IsFinal || (work.SegmentId == _liveSegment && work.SegmentId > _latestFinalSegment);
-            if (_stop is null && !flight.Suppressed && live)
+            if (_stop is null && !flight.Suppressed && IsLiveLocked(flight.Work))
             {
                 notice = AcceptResultLocked(flight);
+                if (!flight.Work.IsFinal && notice.Text is not null && HasEarlierFinalPendingLocked(flight.Work.SegmentId))
+                {
+                    // Translations reach the overlay in segment order: this one waits for the earlier final.
+                    _heldPrefix = notice;
+                    notice = default;
+                }
+            }
+            else if (_stop is null && flight.Result is { IsSuccess: true } late && !string.IsNullOrWhiteSpace(late.Text))
+            {
+                // A prefix overtaken by its final still teaches the pacing and the cache.
+                RecordCallLocked(flight, late.Text);
             }
 
             flight.Clear();
             return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Publishes a held prefix translation once no earlier final is pending, unless a final superseded it.</summary>
+    private bool TryTakeHeldPrefixLocked(out Notice notice)
+    {
+        notice = default;
+        if (_heldPrefix is not { } held || HasEarlierFinalPendingLocked(held.SegmentId))
+        {
+            return false;
+        }
+
+        _heldPrefix = null;
+        if (held.SegmentId > _finalPublishedSegment)
+        {
+            notice = held;
+        }
+
+        return true;
+    }
+
+    /// <summary>Whether a final of a segment before <paramref name="segmentId"/> is queued or being translated.</summary>
+    private bool HasEarlierFinalPendingLocked(int segmentId)
+    {
+        for (int i = 0; i < _finalCount; i++)
+        {
+            if (_finals![FinalIndex(i)].SegmentId < segmentId)
+            {
+                return true;
+            }
+        }
+
+        foreach (Flight flight in _flights)
+        {
+            if (flight.Cancellation is not null && !flight.Ready && flight.Work.IsFinal && flight.Work.SegmentId < segmentId)
+            {
+                return true;
+            }
         }
 
         return false;
@@ -1008,8 +1168,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 _failures = 0;
             }
 
-            RecordThroughputLocked(result.Text, flight.Elapsed);
-            (_cache ??= new TranslationCache()).Set(flight.Key, result.Text);
+            RecordCallLocked(flight, result.Text);
             return new Notice(work.SegmentId, work.IsFinal, result.Text);
         }
 
@@ -1031,32 +1190,24 @@ public sealed class TranslationScheduler : IAsyncDisposable
         }
     }
 
-    private bool CanTranslatePartialLocked() =>
-        _failures == 0 && !IsStalledLocked() &&
-        (_capabilities.Kind == TranslatorKind.Remote || _capabilities.CanAffordPartials ||
-            (_measuredTokensPerSecond ?? _capabilities.MeasuredTokensPerSecond) > PartialTokensPerSecond);
-
-    private void RecordThroughputLocked(string text, TimeSpan elapsed)
+    /// <summary>Caches a successful call, remembers a prefix translation, and updates the moving call time.</summary>
+    private void RecordCallLocked(Flight flight, string translation)
     {
-        if (elapsed <= TimeSpan.Zero)
+        Work work = flight.Work;
+        (_cache ??= new TranslationCache()).Set(flight.Key, translation);
+        if (!work.IsFinal && work.SegmentId >= _lastPrefixSegment)
         {
-            return;
+            _lastPrefixSegment = work.SegmentId;
+            _lastPrefixSource = work.Text;
+            _lastPrefixTranslation = translation;
         }
 
-        _samples ??= new Sample[ThroughputWindow];
-        _samples[_sampleIndex] = new Sample(PromptBuilder.EstimateTokens(text), elapsed.TotalSeconds);
-        _sampleIndex = (_sampleIndex + 1) % ThroughputWindow;
-
-        long tokens = 0;
-        double seconds = 0;
-        foreach (Sample sample in _samples)
-        {
-            tokens += sample.Tokens;
-            seconds += sample.Seconds;
-        }
-
-        _measuredTokensPerSecond = tokens / seconds;
+        double ticks = Math.Max(0, flight.Elapsed.Ticks);
+        _callTicks = _hasCallTime ? (CallTimeSmoothing * ticks) + ((1 - CallTimeSmoothing) * _callTicks) : ticks;
+        _hasCallTime = true;
     }
+
+    private bool CanTranslatePartialLocked() => _failures == 0 && !IsStalledLocked();
 
     private TimeSpan? RemainingWaitLocked(long since, TimeSpan interval)
     {
@@ -1137,6 +1288,11 @@ public sealed class TranslationScheduler : IAsyncDisposable
         if (!notice.RetractStreaming && notice.Text is null && !notice.Reason.HasValue)
         {
             return false;
+        }
+
+        if (notice.IsFinal && notice.SegmentId > _finalPublishedSegment)
+        {
+            _finalPublishedSegment = notice.SegmentId;
         }
 
         // Explicit streaming retraction emitted by TryTakeStreamingDeltaLocked (Text == "", IsFinal == false).
@@ -1263,130 +1419,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
         }
     }
 
-    private void HandleStreamingPartialLocked(int segmentId, string committedText, string sourceLanguage, bool segmentChanged)
-    {
-        if (_finalCount == QueueCapacity
-            || (!segmentChanged
-                && _lastPartialRawText == committedText
-                && _lastPartialSourceLanguage == sourceLanguage))
-        {
-            if (segmentChanged && _finalCount == 0 && !HasInFlightFinalLocked())
-            {
-                RearmTimerLocked();
-            }
-
-            return;
-        }
-
-        _lastPartialRawText = committedText;
-        _lastPartialSourceLanguage = sourceLanguage;
-
-        PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
-            committedText.AsSpan(),
-            _committedPrefix.AsSpan(),
-            _committedPrefixUnits,
-            sourceLanguage,
-            dwellElapsed: false);
-
-        if (decision.ShouldCommit)
-        {
-            string prefix = SimultaneousPrefixPolicy.SlicePrefix(committedText, decision);
-            _partial = new Work(segmentId, prefix, sourceLanguage, IsFinal: false);
-            _pendingPrefixUnits = decision.PrefixUnits;
-            _pendingPartialNeedsDwell = false;
-            _partialChangedAt = _time.GetTimestamp();
-
-            if (_finalCount == 0 && !HasInFlightFinalLocked() && CanTranslatePartialLocked())
-            {
-                // Immediately cancel any stale in-flight prefix translation when a newer stable prefix supersedes it.
-                foreach (Flight flight in _flights)
-                {
-                    if (flight.Cancellation is not null && !flight.Work.IsFinal && !flight.Suppressed)
-                    {
-                        CancelLocked(flight);
-                    }
-                }
-
-                WakeLocked();
-            }
-            else if (segmentChanged && _finalCount == 0 && !HasInFlightFinalLocked())
-            {
-                RearmTimerLocked();
-            }
-
-            return;
-        }
-
-        // Keep an already-committed prefix queued if it is still awaiting dispatch (e.g., behind an in-flight final).
-        if (_partial.HasValue && !_pendingPartialNeedsDwell)
-        {
-            if (segmentChanged && _finalCount == 0 && !HasInFlightFinalLocked())
-            {
-                RearmTimerLocked();
-            }
-
-            return;
-        }
-
-        if (decision.ShouldArmDwell)
-        {
-            _partial = new Work(segmentId, committedText, sourceLanguage, IsFinal: false);
-            _pendingPrefixUnits = decision.PrefixUnits;
-            _pendingPartialNeedsDwell = true;
-            _partialChangedAt = _time.GetTimestamp();
-
-            if (_finalCount == 0 && !HasInFlightFinalLocked())
-            {
-                if (CanTranslatePartialLocked())
-                {
-                    RearmTimerLocked(SimultaneousPrefixPolicy.DwellDuration);
-                }
-                else if (segmentChanged)
-                {
-                    RearmTimerLocked();
-                }
-            }
-
-            return;
-        }
-
-        if (_pendingPartialNeedsDwell)
-        {
-            _partial = null;
-            _pendingPartialNeedsDwell = false;
-            if (_finalCount == 0 && !HasInFlightFinalLocked())
-            {
-                RearmTimerLocked();
-            }
-        }
-        else if (segmentChanged && _finalCount == 0 && !HasInFlightFinalLocked())
-        {
-            RearmTimerLocked();
-        }
-    }
-
     private static string SourceLanguage(string? language) => string.IsNullOrWhiteSpace(language) ? "auto" : language.Trim();
-
-    private static int CountWords(string text, string language)
-    {
-        bool characterBoundaries = TextUnits.IsCharacterLanguage(language);
-        int words = 0;
-        bool inside = false;
-        foreach (Rune rune in text.EnumerateRunes())
-        {
-            if (Rune.IsWhiteSpace(rune))
-            {
-                inside = false;
-            }
-            else if ((characterBoundaries || !inside) && Rune.IsLetterOrDigit(rune))
-            {
-                words++;
-                inside = true;
-            }
-        }
-
-        return words;
-    }
 
     private readonly record struct Work(int SegmentId, string Text, string SourceLanguage, bool IsFinal,
         string? Earliest = null, string? Earlier = null, string? Previous = null);
@@ -1398,7 +1431,6 @@ public sealed class TranslationScheduler : IAsyncDisposable
         TranslationUnavailableReason? Reason = null,
         bool RetractStreaming = false,
         bool FromStreamingPreview = false);
-    private readonly record struct Sample(int Tokens, double Seconds);
 
     private sealed class Flight
     {
@@ -1412,6 +1444,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
         public bool Abandoned;
         public bool ProviderDone;
         public bool Ready;
+        public bool ProducedOutput;
         public bool PublishedStreamingText;
         public bool PendingStreamingRetraction;
         public bool StreamingSuperseded;
@@ -1427,7 +1460,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             Work = default;
             Key = default;
             StartedAt = 0;
-            Suppressed = Abandoned = ProviderDone = Ready = PublishedStreamingText = PendingStreamingRetraction = StreamingSuperseded = false;
+            Suppressed = Abandoned = ProviderDone = Ready = ProducedOutput = PublishedStreamingText = PendingStreamingRetraction = StreamingSuperseded = false;
             PendingStreamingText = null;
             Result = null;
         }

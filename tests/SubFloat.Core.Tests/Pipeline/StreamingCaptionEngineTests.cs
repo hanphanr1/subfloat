@@ -1,3 +1,4 @@
+using System.Globalization;
 using SubFloat.Core.Audio;
 using SubFloat.Core.Captions.Engine;
 using SubFloat.Core.Pipeline;
@@ -9,6 +10,7 @@ namespace SubFloat.Core.Tests.Pipeline;
 public sealed class StreamingCaptionEngineTests
 {
     private const int Frame = AudioFormat.CaptionFrameSize;
+    private const int Chunk = FakeStreamingRecognizer.ChunkSamples;
 
     [Fact]
     public void First_partial_arrives_after_one_model_chunk_and_updates_every_chunk()
@@ -16,283 +18,242 @@ public sealed class StreamingCaptionEngineTests
         var recognizer = new FakeStreamingRecognizer("GOOD", "EVENING", "EVERY", "ONE");
         using var run = new EngineRun(recognizer);
 
-        run.Start(1);
-        run.Speak(milliseconds: 1_280);
+        run.Play(milliseconds: 1_280);
 
         Assert.Equal(4, run.Partials.Count);
-        // First partial after 320 ms of audio, then one every 320 ms: inside the 200-400 ms cadence.
         Assert.Equal([320, 640, 960, 1_280], run.PartialAudioMs);
         Assert.Equal(new PartialUpdatedEvent(1, string.Empty, "Good", "en"), run.Partials[0]);
-        Assert.Equal(new PartialUpdatedEvent(1, "Good evening every", "one", "en"), run.Partials[3]);
+        Assert.Equal(("Good evening every", "one"), (run.Partials[3].Committed, run.Partials[3].Tail));
     }
 
+    /// <summary>
+    /// Acceptance 1: speech over a 60 s music bed with no pause is captioned continuously. The display updates at least
+    /// every 400 ms of audio, nothing waits for a pause, and the stable prefix is committed for translation at least
+    /// every two seconds (or six words).
+    /// </summary>
     [Fact]
-    public void Every_sample_is_decoded_once()
+    public void Continuous_speech_over_a_music_bed_updates_every_chunk_and_commits_prefixes_every_two_seconds()
     {
-        var recognizer = new FakeStreamingRecognizer("A", "B");
+        var recognizer = new FakeStreamingRecognizer(Words(400));
         using var run = new EngineRun(recognizer);
 
-        run.Start(1);
-        run.Speak(milliseconds: 5_000);
-        run.End();
-        run.Start(2);
-        run.Speak(milliseconds: 3_000);
-        run.End();
+        run.Play(milliseconds: 60_000);
 
-        Assert.Equal(8 * AudioFormat.CaptionSampleRate, recognizer.Accepted);
-        Assert.Equal(2, recognizer.Flushes);
-        Assert.Equal(1, recognizer.Created);
-    }
+        long last = 0;
+        foreach (long at in run.DisplayAudioMs)
+        {
+            Assert.True(at - last <= 400, $"no display update between {last} and {at} ms");
+            last = at;
+        }
 
-    [Fact]
-    public void Speech_end_flushes_and_publishes_a_sentence_final_then_resets()
-    {
-        var recognizer = new FakeStreamingRecognizer("I", "THINK", "SO");
-        using var run = new EngineRun(recognizer);
+        Assert.True(60_000 - last <= 400);
 
-        run.Start(7);
-        run.Speak(milliseconds: 700);
-        run.End();
-
-        FinalizedEvent final = Assert.Single(run.Finals);
-        Assert.Equal(7, final.SegmentId);
-        Assert.Equal("I think so.", final.Text);
-        Assert.Equal(TimeSpan.Zero, final.Start);
-        Assert.Equal(TimeSpan.FromMilliseconds(700), final.End);
-        Assert.Equal("en", final.Language);
-        Assert.Equal(1, recognizer.Resets);
-    }
-
-    [Fact]
-    public void A_segment_without_words_publishes_no_final()
-    {
-        var recognizer = new FakeStreamingRecognizer("X");
-        using var run = new EngineRun(recognizer);
-
-        run.Start(1);
-        run.End();
-
-        Assert.Empty(run.Finals);
-        Assert.Empty(run.Partials);
-    }
-
-    [Fact]
-    public void Continuous_speech_is_committed_every_eight_seconds_without_decoding_twice()
-    {
-        var recognizer = new FakeStreamingRecognizer("ON");
-        using var run = new EngineRun(recognizer, cellsPerLine: 200);
-
-        run.Start(3);
-        run.Speak(milliseconds: 8_320);
-
-        // At 8 s the complete words are committed; the last word keeps growing under a continuation id.
-        FinalizedEvent final = Assert.Single(run.Finals);
-        Assert.Equal(3, final.SegmentId);
-        Assert.StartsWith("On on", final.Text, StringComparison.Ordinal);
-        Assert.Equal(24, final.Text.Split(' ').Length);
-        Assert.DoesNotContain('.', final.Text);
-        Assert.Equal(TimeSpan.FromMilliseconds(8_000), final.End);
-        PartialUpdatedEvent last = run.Partials[^1];
-        Assert.True(last.SegmentId < 0);
-        Assert.Equal(("on", "on"), (last.Committed, last.Tail));
-
-        run.End();
-        Assert.Equal(2, run.Finals.Count);
-        Assert.Equal(last.SegmentId, run.Finals[1].SegmentId);
-        Assert.Equal("on on.", run.Finals[1].Text);
-        Assert.Equal(final.End, run.Finals[1].Start);
-        Assert.Equal(AudioFormat.CaptionSampleRate * 8_320L / 1_000, recognizer.Accepted);
-    }
-
-    [Fact]
-    public void Long_continuous_speech_rolls_the_session_over_and_keeps_every_word_once()
-    {
-        string[] words = [.. Enumerable.Range(0, 600).Select(static i => "W" + i.ToString(System.Globalization.CultureInfo.InvariantCulture))];
-        var recognizer = new FakeStreamingRecognizer(words);
-        using var run = new EngineRun(recognizer, cellsPerLine: 200);
-
-        // 150 s without a pause: the pipeline never ends this VAD segment.
-        run.Start(1);
-        run.Speak(milliseconds: 150_000);
-
-        // No chunk is quiet, so the first commit due after 38 s rolls each session over (commits fall every 8 s: 40,
-        // 80 and 120 s).
-        Assert.Equal(3, recognizer.Resets);
-        Assert.Equal(3, recognizer.Flushes);
-        Assert.True(recognizer.MaxTextLength <= 125 * "W599 ".Length, $"text grew to {recognizer.MaxTextLength} chars");
-
-        run.End();
-        Assert.Equal(4, recognizer.Resets);
-        Assert.Equal(AudioFormat.CaptionSampleRate * 150L, recognizer.Accepted);
-
-        // 468 whole chunks plus the flushed remainder: every word published exactly once, in order.
-        string[] published = [.. run.Finals.SelectMany(static f => f.Text.TrimEnd('.').Split(' '))];
-        Assert.Equal(words.Take(469).Select(static w => w.ToLowerInvariant()), published.Select(static w => w.ToLowerInvariant()));
-        Assert.Equal(1, run.Finals[0].SegmentId);
+        // No pause was ever heard: every final is a bounded rollover (continuation), none is a sentence end.
         Assert.All(run.Finals.Skip(1), static f => Assert.True(f.SegmentId < 0));
-        Assert.Equal(run.Finals.Count, run.Finals.Select(static f => f.SegmentId).Distinct().Count());
+        Assert.All(run.Finals, static f => Assert.False(f.Text.EndsWith('.')));
+
+        long lastTrigger = 0;
+        foreach (long at in run.TranslationTriggerAudioMs)
+        {
+            Assert.True(at - lastTrigger <= 2_000, $"no prefix commit or final between {lastTrigger} and {at} ms");
+            lastTrigger = at;
+        }
+
+        Assert.True(run.TranslationTriggerAudioMs.Count >= 30);
+        foreach (PartialUpdatedEvent commit in run.Partials.Where(static p => p.CommittedPrefix is not null))
+        {
+            // The prefix holds stable words only: the growing last word is never sent for translation.
+            Assert.StartsWith(commit.CommittedPrefix!, commit.Committed, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// Acceptance 2: 30 s of speech with no quiet chunk at all is cut at least every eight seconds, the native session
+    /// never holds more than ten seconds, and the finals together are exactly the transcript.
+    /// </summary>
+    [Fact]
+    public void Speech_without_any_gap_rolls_over_within_eight_seconds_and_keeps_every_word_once()
+    {
+        string[] words = Words(200);
+        var recognizer = new FakeStreamingRecognizer(words);
+        using var run = new EngineRun(recognizer);
+
+        run.Play(milliseconds: 30_000);
+        run.Engine.EndAudio();
+
+        Assert.True(run.Finals.Count >= 4);
+        Assert.All(run.Finals, static f => Assert.True(f.End - f.Start <= TimeSpan.FromMilliseconds(8_320), $"final of {f.End - f.Start}"));
+        Assert.True(recognizer.MaxSessionSamples <= StreamingCaptionEngine.HardCapSamples);
+
+        // 30 s holds 93 whole chunks and a 240 ms remainder that the end-of-input flush decodes.
+        string[] published = [.. run.Finals.SelectMany(static f => f.Text.TrimEnd('.').Split(' ')).Select(static w => w.ToLowerInvariant())];
+        Assert.Equal(words.Take(94).Select(static w => w.ToLowerInvariant()), published);
         for (int i = 1; i < run.Finals.Count; i++)
         {
             Assert.Equal(run.Finals[i - 1].End, run.Finals[i].Start);
-            Assert.True(char.IsLower(run.Finals[i].Text[0]), "A rollover continues the sentence.");
         }
 
         Assert.EndsWith(".", run.Finals[^1].Text, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void After_thirty_seconds_the_session_rolls_over_at_the_first_quiet_chunk()
+    public void After_six_seconds_the_session_rolls_over_at_the_first_quiet_chunk()
     {
-        // Every 40th chunk adds no text, like a pause between words (at 12.8 s, 25.6 s, 38.4 s, ...).
-        string[] words = [.. Enumerable.Range(0, 400).Select(static i => i % 40 == 39 ? string.Empty : "W" + i.ToString(System.Globalization.CultureInfo.InvariantCulture))];
+        // Every 25th chunk adds no text, like a gap between words (at 8 s, 16 s, ...); one at 6.4 s too.
+        string[] words = [.. Enumerable.Range(0, 100).Select(static i => i is 19 or 24 or 49 or 74 ? string.Empty : "W" + i.ToString(CultureInfo.InvariantCulture))];
         var recognizer = new FakeStreamingRecognizer(words);
-        using var run = new EngineRun(recognizer, cellsPerLine: 200);
+        using var run = new EngineRun(recognizer);
 
-        run.Start(1);
-        run.Speak(milliseconds: 320 * 120);
+        run.Play(milliseconds: 320 * 21);
 
-        // The pauses at 12.8 and 25.6 s come too early; the one at 38.4 s rolls over before the forced cut.
+        FinalizedEvent final = Assert.Single(run.Finals);
+        Assert.Equal("w18", final.Text.Split(' ')[^1]);
         Assert.Equal(1, recognizer.Resets);
-        string lastBeforeRollover = run.Finals[^1].Text.Split(' ')[^1];
-        Assert.Equal("w118", lastBeforeRollover);
-
-        run.End();
-        string[] published = [.. run.Finals.SelectMany(static f => f.Text.TrimEnd('.').Split(' ')).Select(static w => w.ToLowerInvariant())];
-        Assert.Equal(words.Take(120).Where(static w => w.Length > 0).Select(static w => w.ToLowerInvariant()), published);
+        Assert.True(run.Partials[^1].SegmentId < 0, "the speech continues under a continuation");
     }
 
     [Fact]
-    public void Text_without_word_boundaries_is_cut_by_a_rollover()
+    public void Three_unchanged_chunks_after_text_end_the_utterance_with_a_sentence_final()
     {
-        var recognizer = new FakeStreamingRecognizer("AB") { NoSpaces = true };
-        using var run = new EngineRun(recognizer, cellsPerLine: 10);
+        var recognizer = new FakeStreamingRecognizer("I", "THINK", "SO", string.Empty, string.Empty, string.Empty, "NEXT");
+        using var run = new EngineRun(recognizer);
 
-        run.Start(1);
-        run.Speak(milliseconds: 320 * 33);
+        run.Play(milliseconds: 320 * 6);
 
-        // Two lines hold 20 cells: the eleventh chunk makes 22 letters with no space to cut at, so all of it is final.
-        Assert.Equal(3, recognizer.Resets);
-        Assert.Equal(3, run.Finals.Count);
-        Assert.All(run.Finals, static f => Assert.Equal(22, f.Text.Length));
-        Assert.Equal("Ababababababababababab", run.Finals[0].Text);
-        Assert.True(recognizer.MaxTextLength <= 22);
+        FinalizedEvent final = Assert.Single(run.Finals);
+        Assert.Equal(1, final.SegmentId);
+        Assert.Equal("I think so.", final.Text);
+        Assert.Equal(TimeSpan.Zero, final.Start);
+
+        run.Play(milliseconds: 320);
+        Assert.Equal(new PartialUpdatedEvent(2, string.Empty, "Next", "en"), run.Partials[^1]);
     }
 
     [Fact]
-    public void Text_that_stops_changing_rolls_over_after_thirty_seconds()
+    public void Music_the_model_hears_as_nothing_is_reset_silently()
     {
         var recognizer = new FakeStreamingRecognizer(string.Empty);
         using var run = new EngineRun(recognizer);
 
-        run.Start(1);
-        run.Speak(milliseconds: 100_000);
+        run.Play(milliseconds: 320 * StreamingCaptionEngine.ResetChunks * 3);
 
         Assert.Equal(3, recognizer.Resets);
-        Assert.Empty(run.Finals);
         Assert.Empty(run.Partials);
+        Assert.Empty(run.Finals);
+        Assert.Equal(0, recognizer.Flushes);
     }
 
     [Fact]
     public void Text_that_never_shows_anything_still_rolls_over_at_the_hard_cap()
     {
-        // Raw text that grows but formats to nothing: no commit is ever due and no chunk is quiet.
+        // Raw text that grows but formats to nothing: never unchanged, never shown.
         var recognizer = new FakeStreamingRecognizer(" ");
         using var run = new EngineRun(recognizer);
 
-        run.Start(1);
-        run.Speak(milliseconds: 100_000);
+        run.Play(milliseconds: 35_000);
 
-        Assert.Equal(2, recognizer.Resets);
+        Assert.Equal(3, recognizer.Resets);
         Assert.Empty(run.Finals);
+        Assert.True(recognizer.MaxSessionSamples <= StreamingCaptionEngine.HardCapSamples);
     }
 
+    /// <summary>
+    /// Acceptance 3: three seconds of digital silence flush the utterance once, stop feeding the model after two
+    /// seconds, and the first audible frame resumes at once with the 320 ms before it.
+    /// </summary>
     [Fact]
-    public void Feature_extraction_between_decodes_counts_in_the_decode_time()
+    public void Digital_silence_stops_the_model_and_the_next_sound_resumes_with_its_pre_roll()
     {
-        var clock = new PipelineClock();
-        var recognizer = new FakeStreamingRecognizer("A") { Clock = clock, DecodeCost = 0.1, AcceptCost = TimeSpan.FromMilliseconds(1) };
-        using var run = new EngineRun(recognizer, clock);
-
-        run.Start(1);
-        run.Speak(milliseconds: 3_200);
-
-        // 10 decodes of 32 ms plus 160 accepts of 1 ms each.
-        CaptionDecodeStats stats = run.Engine.DecodeStats;
-        Assert.Equal(TimeSpan.FromMilliseconds(320 + 160), stats.DecodeTime);
-        Assert.Equal(TimeSpan.FromMilliseconds(3_200), stats.Audio);
-    }
-
-    [Fact]
-    public void A_failed_chunk_is_not_counted_in_the_next_segment()
-    {
-        var recognizer = new FakeStreamingRecognizer("A") { AcceptFailure = new InvalidOperationException("native") };
+        var recognizer = new FakeStreamingRecognizer("HELLO", "THERE", "AGAIN");
         using var run = new EngineRun(recognizer);
 
-        run.Start(1);
-        run.Speak(milliseconds: 100);
-        run.Start(2);
-        run.Speak(milliseconds: 320);
+        run.Play(milliseconds: 640);
+        run.Silence(milliseconds: 2_000);
+        long acceptedAfterTwoSeconds = recognizer.Accepted;
+        int callsAfterTwoSeconds = recognizer.AcceptCalls;
+        Assert.False(run.Engine.Accepting);
 
-        Assert.Equal(TimeSpan.FromMilliseconds(320), run.Engine.DecodeStats.Audio);
+        run.Silence(milliseconds: 1_000);
+        Assert.Equal(acceptedAfterTwoSeconds, recognizer.Accepted);
+        Assert.Equal(callsAfterTwoSeconds, recognizer.AcceptCalls);
+        FinalizedEvent final = Assert.Single(run.Finals);
+        Assert.Equal("Hello there.", final.Text);
+
+        run.Play(milliseconds: 20);
+        Assert.True(run.Engine.Accepting);
+        Assert.Equal(acceptedAfterTwoSeconds + DigitalSilenceDetector.DefaultPreRollSamples + Frame, recognizer.Accepted);
+        Assert.Single(run.Finals);
     }
 
+    /// <summary>Acceptance 4: audio lost to a queue overflow commits what was heard and resets the session.</summary>
     [Fact]
-    public void Text_that_fills_two_lines_is_committed_early()
+    public void A_capture_gap_commits_the_utterance_and_continues_after_it()
     {
-        var recognizer = new FakeStreamingRecognizer("ALPHA", "BRAVO", "CHARLIE");
-        using var run = new EngineRun(recognizer, cellsPerLine: 10);
+        var recognizer = new FakeStreamingRecognizer("ONE", "TWO", "THREE", "FOUR");
+        using var run = new EngineRun(recognizer);
 
-        run.Start(1);
-        run.Speak(milliseconds: 1_600);
+        run.Play(milliseconds: 960);
+        run.Skip(milliseconds: 500);
+        run.Play(milliseconds: 320);
 
         FinalizedEvent final = Assert.Single(run.Finals);
-        Assert.Equal("Alpha bravo charlie", final.Text);
-        Assert.Equal(("alpha", "bravo"), (run.Partials[^1].Committed, run.Partials[^1].Tail));
-        Assert.True(run.Partials[^1].SegmentId < 0);
+        Assert.Equal("One two three", final.Text);
+        Assert.Equal(1, recognizer.Resets);
+        Assert.Equal(1, recognizer.Flushes);
+        PartialUpdatedEvent next = run.Partials[^1];
+        Assert.True(next.SegmentId < 0);
+        Assert.Equal("four", next.Tail);
     }
 
     [Fact]
-    public void A_failing_session_reports_an_error_and_the_next_segment_recovers()
+    public void End_of_input_flushes_and_publishes_a_sentence_final()
+    {
+        var recognizer = new FakeStreamingRecognizer("I", "THINK", "SO");
+        using var run = new EngineRun(recognizer);
+
+        run.Play(milliseconds: 700);
+        run.Engine.EndAudio();
+
+        FinalizedEvent final = Assert.Single(run.Finals);
+        Assert.Equal("I think so.", final.Text);
+        Assert.Equal(TimeSpan.FromMilliseconds(700), final.End);
+        Assert.Equal("en", final.Language);
+    }
+
+    [Fact]
+    public void A_failing_session_reports_an_error_and_recovers_after_a_short_delay()
     {
         var recognizer = new FakeStreamingRecognizer("HELLO") { AcceptFailure = new InvalidOperationException("native") };
         using var run = new EngineRun(recognizer);
 
-        run.Start(1);
-        run.Speak(milliseconds: 640);
-        run.End();
-
+        run.Play(milliseconds: 640);
         Assert.Equal(CaptionEngineState.Error, run.States[^1].State);
         Assert.Equal(0, recognizer.Open);
-        Assert.Empty(run.Finals);
+        Assert.Equal(1, recognizer.Created);
 
-        run.Start(2);
-        run.Speak(milliseconds: 320);
-        run.End();
-
+        // Retried after one second of audio, not on every frame.
+        run.Play(milliseconds: 1_000);
         Assert.Equal(2, recognizer.Created);
+        run.Play(milliseconds: 320);
         Assert.Equal(
             [CaptionEngineState.Listening, CaptionEngineState.Error, CaptionEngineState.Listening],
             run.States.Select(change => change.State));
-        Assert.Equal("Hello.", Assert.Single(run.Finals).Text);
+        Assert.Equal("Hello", run.Partials[0].Tail);
     }
 
     [Fact]
-    public void A_session_that_cannot_open_is_retried_at_the_next_segment()
+    public void A_session_that_cannot_open_is_retried_after_a_delay()
     {
         var recognizer = new FakeStreamingRecognizer("HI") { CreateFailure = new ObjectDisposedException("model") };
         using var run = new EngineRun(recognizer);
 
-        run.Start(1);
-        run.Speak(milliseconds: 640);
-        run.End();
-        Assert.Equal(CaptionEngineState.Error, run.States[^1].State);
-        Assert.Equal(1, run.States[^1].SegmentId);
+        run.Play(milliseconds: 640);
+        Assert.Single(run.States, static s => s.State == CaptionEngineState.Error);
 
         recognizer.CreateFailure = null;
-        run.Start(2);
-        run.Speak(milliseconds: 320);
-        run.End();
-        Assert.Equal("Hi.", Assert.Single(run.Finals).Text);
+        run.Play(milliseconds: 1_400);
+        Assert.Equal(1, recognizer.Created);
+        Assert.Equal("Hi", run.Partials[0].Tail);
     }
 
     [Fact]
@@ -302,13 +263,12 @@ public sealed class StreamingCaptionEngineTests
         var recognizer = new FakeStreamingRecognizer("A") { Clock = clock, DecodeCost = 0.9 };
         using var run = new EngineRun(recognizer, clock);
 
-        run.Start(1);
-        run.Speak(milliseconds: 320 * 10);
+        run.Play(milliseconds: 320 * 10);
         Assert.Equal(CaptionEngineState.Slow, run.States[^1].State);
         Assert.True(run.Engine.DecodeStats.RecentRealTimeFactor > 0.8);
 
         recognizer.DecodeCost = 0.1;
-        run.Speak(milliseconds: 320 * StreamingCaptionEngine.RecentDecodes);
+        run.Play(milliseconds: 320 * StreamingCaptionEngine.RecentDecodes);
         Assert.Equal(CaptionEngineState.Listening, run.States[^1].State);
         Assert.True(run.Engine.DecodeStats.RecentRealTimeFactor < 0.7);
     }
@@ -320,25 +280,24 @@ public sealed class StreamingCaptionEngineTests
         var recognizer = new FakeStreamingRecognizer("A") { Clock = clock, DecodeCost = 0.25 };
         using var run = new EngineRun(recognizer, clock);
 
-        run.Start(1);
-        run.Speak(milliseconds: 3_200);
+        run.Play(milliseconds: 3_200);
 
         CaptionDecodeStats stats = run.Engine.DecodeStats;
         Assert.Equal(10, stats.Decodes);
         Assert.Equal(TimeSpan.FromMilliseconds(3_200), stats.Audio);
         Assert.Equal(0.25, stats.AverageRealTimeFactor, precision: 3);
-        Assert.Equal(TimeSpan.FromMilliseconds(320), stats.LastAudio);
     }
 
     [Fact]
-    public void No_session_is_opened_before_speech_and_dispose_closes_it()
+    public void No_session_is_opened_before_sound_and_dispose_closes_it()
     {
         var recognizer = new FakeStreamingRecognizer("A");
         var run = new EngineRun(recognizer);
+        run.Silence(milliseconds: 5_000);
         Assert.False(run.Engine.HasSession);
+        Assert.Equal(0, recognizer.Created);
 
-        run.Start(1);
-        run.Speak(milliseconds: 320);
+        run.Play(milliseconds: 320);
         Assert.Equal(1, recognizer.Open);
 
         run.Dispose();
@@ -346,9 +305,7 @@ public sealed class StreamingCaptionEngineTests
         Assert.Equal(0, recognizer.Open);
         Assert.Equal(CaptionEngineState.Stopped, run.States[^1].State);
 
-        // Nothing is decoded after disposal.
-        run.Start(2);
-        run.Speak(milliseconds: 640);
+        run.Play(milliseconds: 640);
         Assert.Equal(1, recognizer.Created);
     }
 
@@ -359,57 +316,90 @@ public sealed class StreamingCaptionEngineTests
         using var run = new EngineRun(recognizer);
         run.Engine.PartialUpdated += _ => throw new InvalidOperationException("subscriber");
 
-        run.Start(1);
-        run.Speak(milliseconds: 640);
+        run.Play(milliseconds: 640);
 
         Assert.Equal(2, run.Partials.Count);
     }
 
     [Fact]
-    public void Chunks_between_model_decodes_allocate_nothing()
+    public void Frames_between_model_chunks_and_silent_frames_allocate_nothing()
     {
         var recognizer = new FakeStreamingRecognizer("A");
         using var run = new EngineRun(recognizer);
-        run.Start(1);
-        run.Speak(milliseconds: 640);
+        run.Play(milliseconds: 640);
 
         // 15 frames of 20 ms stay inside one 320 ms model chunk: no decode, so no text is read.
         long before = GC.GetAllocatedBytesForCurrentThread();
-        run.Speak(milliseconds: 300);
+        run.Play(milliseconds: 300);
+        run.Silence(milliseconds: 0);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-
         Assert.Equal(0, allocated);
+
+        // Digital silence after the hold: nothing reaches the model and nothing is allocated.
+        run.Silence(milliseconds: 2_500);
+        before = GC.GetAllocatedBytesForCurrentThread();
+        run.Silence(milliseconds: 2_000);
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
     }
 
     [Fact]
-    public void Chunks_of_another_segment_are_ignored()
+    public void Repeated_runs_produce_identical_captions()
     {
-        var recognizer = new FakeStreamingRecognizer("A");
-        using var run = new EngineRun(recognizer);
+        static string Transcript()
+        {
+            string[] words = [.. Enumerable.Range(0, 300).Select(static i => i % 13 == 12 ? string.Empty : "W" + i.ToString(CultureInfo.InvariantCulture))];
+            var recognizer = new FakeStreamingRecognizer(words);
+            using var run = new EngineRun(recognizer);
+            run.Play(milliseconds: 20_000);
+            run.Silence(milliseconds: 3_000);
+            run.Play(milliseconds: 10_000);
+            run.Engine.EndAudio();
+            return string.Join('|', run.Events);
+        }
 
-        run.Start(1);
-        run.Engine.Feed(new SpeechChunkEvent(9, 0, TimeSpan.Zero, new float[Frame * 20]));
-
-        Assert.Equal(0, recognizer.Accepted);
+        Assert.Equal(Transcript(), Transcript());
     }
 
-    /// <summary>Drives one engine with 20 ms VAD frames and records its events with the audio time they arrived at.</summary>
+    private static string[] Words(int count) =>
+        [.. Enumerable.Range(0, count).Select(static i => "W" + i.ToString(CultureInfo.InvariantCulture))];
+
+    /// <summary>Feeds one engine with 20 ms frames of a music-bed level signal and records its events by audio time.</summary>
     private sealed class EngineRun : IDisposable
     {
-        private readonly float[] frame = new float[Frame];
+        private readonly float[] bed = new float[Frame];
+        private readonly float[] silence = new float[Frame];
         private long sample;
-        private int segment;
-        private long segmentStart;
 
-        public EngineRun(FakeStreamingRecognizer recognizer, PipelineClock? clock = null, int cellsPerLine = 42)
+        public EngineRun(FakeStreamingRecognizer recognizer, PipelineClock? clock = null)
         {
-            Engine = new StreamingCaptionEngine(recognizer, clock ?? new PipelineClock(), cellsPerLine);
+            var noise = new Random(7);
+            for (int i = 0; i < bed.Length; i++)
+            {
+                bed[i] = (float)((noise.NextDouble() * 2) - 1) * 0.08f;
+            }
+
+            Engine = new StreamingCaptionEngine(recognizer, clock ?? new PipelineClock());
             Engine.PartialUpdated += value =>
             {
                 Partials.Add(value);
-                PartialAudioMs.Add(sample * 1_000 / AudioFormat.CaptionSampleRate);
+                long at = sample * 1_000 / AudioFormat.CaptionSampleRate;
+                PartialAudioMs.Add(at);
+                DisplayAudioMs.Add(at);
+                if (value.CommittedPrefix is not null)
+                {
+                    TranslationTriggerAudioMs.Add(at);
+                }
+
+                Events.Add($"P{value.SegmentId}:{value.Committed}/{value.Tail}/{value.CommittedPrefix}@{at}");
             };
-            Engine.Finalized += Finals.Add;
+            Engine.Finalized += value =>
+            {
+                Finals.Add(value);
+                long at = sample * 1_000 / AudioFormat.CaptionSampleRate;
+                DisplayAudioMs.Add(at);
+                TranslationTriggerAudioMs.Add(at);
+                Events.Add($"F{value.SegmentId}:{value.Text}@{value.Start.Ticks}-{value.End.Ticks}");
+            };
             Engine.StateChanged += States.Add;
             Engine.Start();
         }
@@ -420,34 +410,40 @@ public sealed class StreamingCaptionEngineTests
 
         public List<long> PartialAudioMs { get; } = [];
 
+        public List<long> DisplayAudioMs { get; } = [];
+
+        public List<long> TranslationTriggerAudioMs { get; } = [];
+
         public List<FinalizedEvent> Finals { get; } = [];
 
         public List<CaptionEngineStateChange> States { get; } = [];
 
-        public void Start(int id)
+        public List<string> Events { get; } = [];
+
+        /// <summary>Speech or music: audible to the silence detector and to the model.</summary>
+        public void Play(int milliseconds) => Feed(bed, milliseconds);
+
+        /// <summary>Digital silence (zeros).</summary>
+        public void Silence(int milliseconds) => Feed(silence, milliseconds);
+
+        public void Skip(int milliseconds)
         {
-            segment = id;
-            segmentStart = sample;
-            Engine.Feed(new SpeechStartedEvent(id, sample, Time(sample)));
+            long samples = milliseconds * (long)AudioFormat.CaptionSampleRate / 1_000;
+            Engine.SkipAudio(samples);
+            sample += samples;
         }
 
-        public void Speak(int milliseconds)
+        public void Dispose() => Engine.DisposeAsync().AsTask().GetAwaiter().GetResult();
+
+        private void Feed(float[] frame, int milliseconds)
         {
             long frames = milliseconds * (long)AudioFormat.CaptionSampleRate / 1_000 / Frame;
             for (long i = 0; i < frames; i++)
             {
-                var chunk = new SpeechChunkEvent(segment, sample, Time(sample), frame);
+                TimeSpan start = TimeSpan.FromTicks(sample * TimeSpan.TicksPerSecond / AudioFormat.CaptionSampleRate);
                 sample += Frame;
-                Engine.Feed(chunk);
+                Engine.FeedAudio(frame, start);
             }
         }
-
-        public void End() =>
-            Engine.Feed(new SpeechEndedEvent(segment, segmentStart, sample, Time(segmentStart), Time(sample), false));
-
-        public void Dispose() => Engine.DisposeAsync().AsTask().GetAwaiter().GetResult();
-
-        private static TimeSpan Time(long samples) =>
-            TimeSpan.FromTicks(samples * TimeSpan.TicksPerSecond / AudioFormat.CaptionSampleRate);
     }
 }

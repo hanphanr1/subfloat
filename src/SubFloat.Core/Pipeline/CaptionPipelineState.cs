@@ -39,11 +39,14 @@ public enum CaptionPipelineError
 /// <summary>
 /// One value of the pipeline state stream. <see cref="TranslationIssue"/> is the "translation unavailable" badge:
 /// set by a failed final translation, cleared by the next successful one, and independent of <see cref="Status"/>.
+/// <see cref="DetectedLanguage"/> is the spoken language an auto-detect run identified from speech (once per run),
+/// or <see langword="null"/> while it is still detecting or when the run has a fixed language.
 /// </summary>
 public sealed record CaptionPipelineState(
     CaptionPipelineStatus Status,
     CaptionPipelineError Error = CaptionPipelineError.None,
-    TranslationUnavailableReason? TranslationIssue = null);
+    TranslationUnavailableReason? TranslationIssue = null,
+    string? DetectedLanguage = null);
 
 /// <summary>
 /// Point-in-time counters. Audio counts are 20 ms caption frames, cumulative for the pipeline's lifetime, as are

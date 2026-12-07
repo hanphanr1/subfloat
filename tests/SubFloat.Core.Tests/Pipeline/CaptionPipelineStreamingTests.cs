@@ -16,7 +16,10 @@ public sealed class CaptionPipelineStreamingTests
 
         await pipeline.StartAsync(source);
         Speech.Utterance(source);
+        await probe.SnapshotAsync(snapshot => PipelineProbe.SourceText(snapshot).StartsWith("Hello world", StringComparison.Ordinal));
 
+        // The decoder, not the energy detector, ends the utterance: three model chunks that add nothing (~1 s).
+        source.Push(Speech.Silence(1_200));
         var final = await probe.SnapshotAsync(snapshot =>
             PipelineProbe.SourceText(snapshot).StartsWith("Hello world", StringComparison.Ordinal) &&
             PipelineProbe.SourceText(snapshot).EndsWith('.') &&

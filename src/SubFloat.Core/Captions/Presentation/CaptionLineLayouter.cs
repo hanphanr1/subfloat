@@ -36,6 +36,7 @@ internal sealed class CaptionLineLayouter : IDisposable
 
     private long _activeSegmentId;
     private long _lastFinalizedSegmentId;
+    private long _lastPromotedProvisionalSegmentId;
     private long _highestSegmentIdSeen;
     private bool _activeWasFinal;
     private string? _lastCommittedNfc;
@@ -125,6 +126,7 @@ internal sealed class CaptionLineLayouter : IDisposable
         if (_activeSegmentId != 0 && segmentId != _activeSegmentId && !_activeWasFinal)
         {
             PromoteWorkingToCheckpoint(TextUnits.IsCharacterLanguage(_lastLanguage));
+            _lastPromotedProvisionalSegmentId = _activeSegmentId;
         }
 
         CopyBuffers(_checkpoint, _checkpointCount, _working, out _workingCount);
@@ -187,6 +189,31 @@ internal sealed class CaptionLineLayouter : IDisposable
         segmentLastLineId = tipLineId;
         return true;
     }
+
+    /// <summary>
+    /// Retracts the active provisional segment so the final of an older segment can be placed before it, then laid out
+    /// again after it (the caller re-applies it and calls <see cref="RestoreHighestSegmentSeen"/>). Only when nothing but
+    /// finals of earlier segments precedes the provisional one, so no line is ever reordered. Returns
+    /// <see langword="false"/> (and changes nothing) otherwise.
+    /// </summary>
+    internal bool TryReopenBefore(long olderSegmentId, long provisionalSegmentId, out long highestSeen)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        highestSeen = _highestSegmentIdSeen;
+        if (olderSegmentId <= 0 || provisionalSegmentId != _activeSegmentId || _activeWasFinal ||
+            olderSegmentId >= provisionalSegmentId || olderSegmentId <= _lastFinalizedSegmentId ||
+            olderSegmentId <= _lastPromotedProvisionalSegmentId || !RetractProvisional(provisionalSegmentId))
+        {
+            return false;
+        }
+
+        _highestSegmentIdSeen = olderSegmentId;
+        return true;
+    }
+
+    /// <summary>Restores the watermark saved by <see cref="TryReopenBefore"/>.</summary>
+    internal void RestoreHighestSegmentSeen(long highestSeen) =>
+        _highestSegmentIdSeen = Math.Max(_highestSegmentIdSeen, highestSeen);
 
     internal bool RetractProvisional(long segmentId)
     {
@@ -398,6 +425,7 @@ internal sealed class CaptionLineLayouter : IDisposable
         _slot0Mask = 0;
         _activeSegmentId = 0;
         _activeWasFinal = false;
+        _lastPromotedProvisionalSegmentId = 0;
         if (resetWatermark)
         {
             _highestSegmentIdSeen = 0;

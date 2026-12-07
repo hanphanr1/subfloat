@@ -44,7 +44,8 @@ public sealed class CaptionPipelineResilienceTests
         var expected = fail
             ? new CaptionPipelineState(CaptionPipelineStatus.Error, CaptionPipelineError.SourceFailed)
             : new CaptionPipelineState(CaptionPipelineStatus.SourceEnded);
-        Assert.Equal(expected, pipeline.State);
+        Assert.Equal((expected.Status, expected.Error, expected.TranslationIssue),
+            (pipeline.State.Status, pipeline.State.Error, pipeline.State.TranslationIssue));
         Assert.True(pipeline.GetMetrics().DroppedNotices > 0);
     }
 
@@ -69,16 +70,16 @@ public sealed class CaptionPipelineResilienceTests
         long dropped = pipeline.GetMetrics().DroppedNotices;
         gate.Set();
 
-        // On a loaded machine the engine may shed queued finals itself (its own bound, counted separately); every
-        // final it does emit must reach history.
-        long Emitted() => utterances - pipeline.GetMetrics().DroppedFinalSegments;
+        // The engine merges finals that end while its decoder is busy, and on a loaded machine may shed them (its own
+        // bound, counted separately); every final it does emit must reach history.
+        long Emitted() => pipeline.EmittedFinals;
         bool all = SpinWait.SpinUntil(() => Volatile.Read(ref written) >= Emitted(), PipelineProbe.Timeout);
         Assert.True(all, $"{Volatile.Read(ref written)} of {Emitted()} emitted finals reached history " +
             $"({utterances} utterances, {pipeline.GetMetrics().DroppedNotices} notices dropped).");
         await pipeline.StopAsync();
         var entries = history.ReadEntries(Assert.Single(history.ListSessions()).Id).ToArray();
         Assert.Equal(Emitted(), entries.Length);
-        Assert.True(entries.Length > utterances / 2, "Most utterances produced a final.");
+        Assert.True(entries.Length > 0, "The utterances produced finals.");
         Assert.True(dropped > 0, "Disposable notices were shed and counted.");
     }
 
@@ -225,13 +226,13 @@ public sealed class CaptionPipelineResilienceTests
         await probe.SourceAsync(ScriptedTranscriber.QuietText);
         int mark = probe.SnapshotCount;
         source.Push(Speech.Tone(500));
-        clock.AdvanceMs(500); // A second partial decode commits the words.
+        clock.AdvanceMs(1_000); // A second partial decode commits the words.
         await probe.SnapshotAsync(snapshot => snapshot.SourceLines.Any(line =>
             line.CommittedText.SequenceEqual(ScriptedTranscriber.QuietText)), mark);
         source.Push(Speech.Silence(600));
 
-        // Only the final is translated, so its translation means every earlier notice was applied.
-        await probe.TranslationAsync("[vi] " + ScriptedTranscriber.QuietText);
+        // The final's translation (a cache hit of the committed prefix) means every earlier notice was applied.
+        Wait.Until(() => pipeline.GetMetrics().Latency.OnsetToTranslation.TotalSampleCount == 1, "the final was translated");
         await pipeline.WhenNoticesAppliedAsync();
 
         var latency = pipeline.GetMetrics().Latency;

@@ -218,6 +218,86 @@ public sealed class AutoLanguageTranscriberTests
         Assert.Null(sut.PinnedLanguage);
     }
 
+    [Fact]
+    public async Task A_pin_from_speech_is_reported_once_outside_the_decode()
+    {
+        var inner = new RecordingTranscriber("en");
+        var sut = new AutoLanguageTranscriber(inner, new PipelineClock());
+        var pinned = new List<string>();
+        sut.LanguagePinned += pinned.Add;
+        sut.LanguagePinned += _ => throw new InvalidOperationException("subscriber");
+        var auto = new TranscriptionOptions();
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await sut.TranscribeAsync(Samples(2.0), auto, token);
+        await sut.TranscribeAsync(Samples(3.0), auto, token);
+        await sut.TranscribeAsync(Samples(4.0), auto, token);
+
+        Assert.Equal(["en"], pinned);
+    }
+
+    [Fact]
+    public async Task Music_stops_detecting_after_three_empty_windows_and_speech_probes_once_then_pins()
+    {
+        // Detection hears nothing three times (a music intro), then the provisional English decodes run cheaply.
+        var inner = new RecordingTranscriber("en", "en", "en", "ja") { Texts = ["", "", "", "konnichiwa"], FixedText = "" };
+        var clock = new PipelineClock();
+        var sut = new AutoLanguageTranscriber(inner, clock, AutoLanguageTranscriber.FallbackFor("vi"));
+        var pinned = new List<string>();
+        sut.LanguagePinned += pinned.Add;
+        var auto = new TranscriptionOptions();
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        for (int i = 0; i < 3; i++)
+        {
+            await sut.TranscribeAsync(Samples(1.0), auto, token);
+        }
+
+        Assert.True(sut.IsProvisional);
+        for (int i = 0; i < 10; i++)
+        {
+            await sut.TranscribeAsync(Samples(1.0), auto, token);
+        }
+
+        // Ten more music windows: no detection pass at all, only provisional English decodes.
+        Assert.All(inner.Requests.Skip(3), static request => Assert.Equal("en", request.Language));
+        Assert.Empty(pinned);
+
+        // Speech heard provisionally: the next window (after the probe interval) detects once and pins the real language.
+        inner.FixedText = "words";
+        await sut.TranscribeAsync(Samples(2.0), auto, token);
+        clock.Advance(AutoLanguageTranscriber.ProvisionalProbeInterval);
+        await sut.TranscribeAsync(Samples(2.0), auto, token);
+
+        Assert.Null(inner.Requests[^1].Language);
+        Assert.Equal("ja", sut.PinnedLanguage);
+        Assert.Equal(["ja"], pinned);
+        Assert.False(sut.IsProvisional);
+    }
+
+    [Theory]
+    [InlineData("vi", "en")]
+    [InlineData("ja", "en")]
+    [InlineData("en", null)]
+    [InlineData("en-GB", null)]
+    [InlineData(" ", "en")]
+    public void Fallback_language_is_english_unless_english_is_the_target(string target, string? expected) =>
+        Assert.Equal(expected, AutoLanguageTranscriber.FallbackFor(target));
+
+    [Fact]
+    public async Task Without_a_fallback_music_keeps_detecting()
+    {
+        var inner = new RecordingTranscriber("en") { Texts = ["", "", "", "", ""] };
+        var sut = new AutoLanguageTranscriber(inner, new PipelineClock(), fallbackLanguage: null);
+        for (int i = 0; i < 5; i++)
+        {
+            await sut.TranscribeAsync(Samples(1.0), new TranscriptionOptions(), TestContext.Current.CancellationToken);
+        }
+
+        Assert.False(sut.IsProvisional);
+        Assert.All(inner.Requests, static request => Assert.Null(request.Language));
+    }
+
     private static ReadOnlyMemory<float> Samples(double seconds) => new float[(int)(seconds * Rate)];
 
     private sealed class RecordingTranscriber(params string?[] languages) : ITranscriber
@@ -238,6 +318,9 @@ public sealed class AutoLanguageTranscriberTests
         /// <summary>When set, the next detecting call waits until <see cref="Release"/>.</summary>
         public TaskCompletionSource? Hold { get; set; }
 
+        /// <summary>Text returned by decodes with a fixed language.</summary>
+        public string FixedText { get; set; } = "text";
+
         public void Release() => held?.TrySetResult();
 
         public async Task<TranscriptionResult> TranscribeAsync(
@@ -251,7 +334,7 @@ public sealed class AutoLanguageTranscriberTests
 
             if (options.Language is not null)
             {
-                return new TranscriptionResult("text", options.Language);
+                return new TranscriptionResult(FixedText, options.Language);
             }
 
             int call = index++;

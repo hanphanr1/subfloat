@@ -30,7 +30,11 @@ namespace SubFloat.Core.Pipeline;
 /// A transcriber that also implements <see cref="IStreamingRecognizer"/> captions runs in its language with a
 /// <see cref="StreamingCaptionEngine"/>: each chunk is decoded once on the run's processing loop, so no growing window
 /// is ever decoded again, and the run's native session is closed before its loops are reported stopped. Runs in other
-/// languages (including auto-detect) use the growing-window engine over the same transcriber.
+/// languages (including auto-detect) use the growing-window engine over the same transcriber. Either way every audio
+/// frame reaches the engine, which decides where utterances end; the energy segmenter only drives the
+/// Listening/Silence state and latency onsets, so speech over music is never withheld. Translation follows the stable
+/// prefixes the engine commits (<see cref="PartialUpdatedEvent.CommittedPrefix"/>) as well as its finals. An
+/// auto-detect run reports the language it identified once in <see cref="CaptionPipelineState.DetectedLanguage"/>.
 /// </para>
 /// <para>
 /// Presenter updates, history writes and <see cref="StateChanged"/> all run on one notification worker, outside any lock.
@@ -59,6 +63,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
     public const int NoticeCapacity = 256;
 
     private const int OnsetSlots = 16;
+    private static readonly TimeSpan MaxOnsetAge = TimeSpan.FromSeconds(10);
     private const long FrameTicks = TimeSpan.TicksPerSecond * AudioFormat.CaptionFrameSize / AudioFormat.CaptionSampleRate;
 
     private readonly TimeProvider time;
@@ -96,6 +101,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
     private readonly Lock noticeGate = new();
     private readonly NoticeQueue<Notice> notices = new(NoticeCapacity);
     private long droppedNotices;
+    private long emittedFinals;
     private bool pumping;
     private int pumpThread;
 
@@ -108,6 +114,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
     private bool sourceEnded;
     private CaptionPipelineError error;
     private TranslationUnavailableReason? translationIssue;
+    private string? detectedLanguage;
     private int lastSegment;
     private bool presenterDisposed;
     private volatile CaptionPipelineState state = new(CaptionPipelineStatus.Stopped);
@@ -157,6 +164,9 @@ public sealed class CaptionPipeline : IAsyncDisposable
     internal int RunningLoops => Volatile.Read(ref runningLoops);
 
     internal int AudioBuffersCreated => frames.Created;
+
+    /// <summary>Finals the engines of all runs emitted (for tests).</summary>
+    internal long EmittedFinals => Interlocked.Read(ref emittedFinals);
 
     internal Action? BeforeApplyNotice { get; set; }
 
@@ -436,18 +446,31 @@ public sealed class CaptionPipeline : IAsyncDisposable
     {
         var settings = options;
         var vad = new VadOptions { EndSilenceMs = settings.VadEndSilenceMs };
+
+        // The segmenter only reports whether someone is speaking (the status pill and latency onsets): every frame
+        // reaches the engine whatever it decides, so its chunks are never consumed.
         var segmenter = new SpeechSegmenter(vad);
         ICaptionRunEngine engine;
+        AutoLanguageTranscriber? detector = null;
         if (streaming is not null && SameLanguage(streaming.Language, settings.SourceLanguage))
         {
-            engine = new StreamingCaptionEngine(streaming, time, settings.CellsPerLine);
+            engine = new StreamingCaptionEngine(streaming, time);
         }
         else
         {
             // Auto-detect pins the detected language per run: detecting on every partial costs a full encoder pass.
-            ITranscriber decoder = settings.SourceLanguage is null ? new AutoLanguageTranscriber(transcriber, time) : transcriber;
-            engine = new WindowedCaptionEngine(new CaptionEngine(decoder, time, new TranscriptionOptions(settings.SourceLanguage), vad,
-                new CaptionEngineOptions { VisibleCellsPerLine = settings.CellsPerLine }));
+            ITranscriber decoder = transcriber;
+            if (settings.SourceLanguage is null)
+            {
+                detector = new AutoLanguageTranscriber(transcriber, time,
+                    AutoLanguageTranscriber.FallbackFor(settings.TargetLanguage));
+                decoder = detector;
+            }
+
+            engine = new WindowedCaptionEngine(
+                new CaptionEngine(decoder, time, new TranscriptionOptions(settings.SourceLanguage), vad,
+                    new CaptionEngineOptions { VisibleCellsPerLine = settings.CellsPerLine }),
+                settings.VadEndSilenceMs);
         }
 
         ITranslator? translator = settings.Translator switch
@@ -463,26 +486,32 @@ public sealed class CaptionPipeline : IAsyncDisposable
         // History offsets continue the session timeline across pauses and swaps.
         var elapsed = time.GetElapsedTime(owner.StartedAt);
         var offset = owner.Timeline > elapsed ? owner.Timeline : elapsed;
-        var next = new Run(audio, settings, new AudioPath(frames, segmenter), engine, scheduler, owner, offset);
+        var next = new Run(audio, settings, new AudioPath(frames, segmenter, engine: engine), engine, scheduler, owner, offset);
 
         segmenter.SpeechStarted += value =>
         {
             next.Speaking = true;
             Post(new Notice(NoticeKind.SpeechStarted, next, value.SegmentId, At: Elapsed()));
-            engine.Feed(value);
         };
-        segmenter.SpeechChunk += engine.Feed;
-        segmenter.SpeechEnded += value =>
+        segmenter.SpeechEnded += _ =>
         {
-            engine.Feed(value);
             next.Speaking = false;
             Post(new Notice(NoticeKind.SpeechEnded, next));
         };
+        if (detector is not null)
+        {
+            detector.LanguagePinned += language => Post(new Notice(NoticeKind.LanguageDetected, next, Language: language));
+        }
+
         engine.PartialUpdated += value =>
-            Post(new Notice(NoticeKind.Partial, next, value.SegmentId, value.Committed, value.Tail, value.Language));
+            Post(new Notice(NoticeKind.Partial, next, value.SegmentId, value.Committed, value.Tail, value.Language,
+                Prefix: value.CommittedPrefix));
         engine.Finalized += value =>
+        {
+            Interlocked.Increment(ref emittedFinals);
             Post(new Notice(NoticeKind.Final, next, value.SegmentId, value.Text, Language: value.Language,
                 Start: value.Start, End: value.End));
+        };
         engine.StateChanged += value => Post(new Notice(NoticeKind.EngineState, next, Code: (int)value.State));
         if (scheduler is not null)
         {
@@ -502,6 +531,13 @@ public sealed class CaptionPipeline : IAsyncDisposable
 
         return next;
     }
+
+    /// <summary>
+    /// Whether runs in <paramref name="sourceLanguage"/> on <paramref name="transcriber"/> use the streaming engine
+    /// (<see cref="StreamingCaptionEngine"/>) rather than the windowed Whisper engine.
+    /// </summary>
+    public static bool UsesStreaming(ITranscriber transcriber, string? sourceLanguage) =>
+        transcriber is IStreamingRecognizer recognizer && SameLanguage(recognizer.Language, sourceLanguage);
 
     /// <summary>
     /// True when <paramref name="source"/> is <paramref name="model"/>'s language, comparing primary subtags
@@ -685,7 +721,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
     {
         NoticeKind.Transition => NoticePriority.Exempt,
         NoticeKind.SourceEnded or NoticeKind.SourceFailed when notice.Run!.ClaimTerminal() => NoticePriority.Exempt,
-        NoticeKind.Partial or NoticeKind.SpeechStarted or NoticeKind.SpeechEnded => NoticePriority.Disposable,
+        NoticeKind.Partial when notice.Prefix is null => NoticePriority.Disposable,
+        NoticeKind.SpeechStarted or NoticeKind.SpeechEnded => NoticePriority.Disposable,
         NoticeKind.Translation when !notice.IsFinal => NoticePriority.Disposable,
         _ => NoticePriority.Kept,
     };
@@ -774,6 +811,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
             speech = slow = sourceEnded = false;
             error = transition.InitialError;
             translationIssue = null;
+            detectedLanguage = null;
             if (transition.Run is not null)
             {
                 // The run's segmenter starts its segment IDs again.
@@ -825,7 +863,15 @@ public sealed class CaptionPipeline : IAsyncDisposable
                 ApplyTranslation(current, notice);
                 break;
             case NoticeKind.TranslationUnavailable:
-                translationIssue = (TranslationUnavailableReason)notice.Code;
+                // A failure for a segment older than one already showing its translation is superseded: no badge.
+                if (notice.Id >= current.LatestTranslatedSegment)
+                {
+                    translationIssue = (TranslationUnavailableReason)notice.Code;
+                }
+
+                break;
+            case NoticeKind.LanguageDetected:
+                detectedLanguage = notice.Language;
                 break;
         }
 
@@ -864,9 +910,10 @@ public sealed class CaptionPipeline : IAsyncDisposable
 
         ClearError(CaptionPipelineError.TranscriptionFailed);
         var result = Presenter.UpdatePartial(new CaptionPartialUpdate(segment, notice.Text!, notice.Tail!, notice.Language));
-        if (result.RequiresTranslation)
+        if (result.RequiresTranslation && notice.Prefix is { Length: > 0 } prefix)
         {
-            current.Scheduler?.OnPartial(segment, notice.Text!, notice.Language);
+            // The engine committed a stable prefix: translate it now, so translation never waits for a final.
+            current.Scheduler?.OnPartial(segment, prefix, notice.Language);
         }
     }
 
@@ -894,6 +941,11 @@ public sealed class CaptionPipeline : IAsyncDisposable
     private void ApplyTranslation(Run current, in Notice notice)
     {
         string text = notice.Text!;
+        if (text.Length > 0 && notice.Id > current.LatestTranslatedSegment)
+        {
+            current.LatestTranslatedSegment = notice.Id;
+        }
+
         if (notice.IsFinal)
         {
             int segment = notice.Id;
@@ -921,8 +973,10 @@ public sealed class CaptionPipeline : IAsyncDisposable
             current.LastEngineSegment = engineSegment;
             current.LastSegment = ++lastSegment;
 
-            // Continuations and segments whose onset was shed have no onset, so their later events are not recorded.
-            bool tracked = current.TakeOnset(engineSegment) is { } onset && latency.RecordOnset(current.LastSegment, onset);
+            // A new utterance takes the newest speech onset not yet claimed. Continuations (negative IDs) and
+            // utterances with no onset since the last one have none, so their later events are not recorded.
+            bool tracked = engineSegment > 0 && current.TakeOnset(Elapsed()) is { } onset &&
+                latency.RecordOnset(current.LastSegment, onset);
             current.Track(current.LastSegment, tracked);
         }
 
@@ -1000,13 +1054,15 @@ public sealed class CaptionPipeline : IAsyncDisposable
         };
         var shownError = running ? error : CaptionPipelineError.None;
         var shownIssue = running ? translationIssue : null;
+        var shownLanguage = running ? detectedLanguage : null;
         var current = state;
-        if (current.Status == status && current.Error == shownError && current.TranslationIssue == shownIssue)
+        if (current.Status == status && current.Error == shownError && current.TranslationIssue == shownIssue &&
+            string.Equals(current.DetectedLanguage, shownLanguage, StringComparison.Ordinal))
         {
             return;
         }
 
-        var next = new CaptionPipelineState(status, shownError, shownIssue);
+        var next = new CaptionPipelineState(status, shownError, shownIssue, shownLanguage);
         state = next;
         if (!presenterDisposed)
         {
@@ -1058,6 +1114,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
         Final,
         Translation,
         TranslationUnavailable,
+        LanguageDetected,
     }
 
     private readonly record struct Notice(
@@ -1072,7 +1129,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
         int Code = 0,
         bool IsFinal = false,
         TimeSpan At = default,
-        Transition? Transition = null);
+        Transition? Transition = null,
+        string? Prefix = null);
 
     /// <summary>A lifecycle change applied on the notification worker; an empty one is a barrier.</summary>
     private sealed class Transition
@@ -1148,6 +1206,9 @@ public sealed class CaptionPipeline : IAsyncDisposable
         /// <summary>The last segment whose first partial was recorded; later partials of it are not latency events.</summary>
         public int FirstPartialSegment { get; set; }
 
+        /// <summary>The newest segment whose translation (provisional or final) reached the presenter.</summary>
+        public int LatestTranslatedSegment { get; set; }
+
         /// <summary>The segmenter's view of speech, written on the processing loop.</summary>
         public bool Speaking
         {
@@ -1185,18 +1246,31 @@ public sealed class CaptionPipeline : IAsyncDisposable
             nextOnset = (nextOnset + 1) % OnsetSlots;
         }
 
-        public TimeSpan? TakeOnset(int segment)
+        /// <summary>
+        /// The newest onset not claimed yet; older unclaimed ones are dropped with it (the engine's utterances do not
+        /// follow the segmenter's segments one to one).
+        /// </summary>
+        public TimeSpan? TakeOnset(TimeSpan now)
         {
+            int newest = -1;
             for (int index = 0; index < OnsetSlots; index++)
             {
-                if (onsetSegments[index] == segment && segment > 0)
+                if (onsetSegments[index] > 0 && (newest < 0 || onsetSegments[index] > onsetSegments[newest]))
                 {
-                    onsetSegments[index] = 0;
-                    return onsetTimes[index];
+                    newest = index;
                 }
             }
 
-            return null;
+            if (newest < 0)
+            {
+                return null;
+            }
+
+            TimeSpan at = onsetTimes[newest];
+            Array.Clear(onsetSegments);
+
+            // Speech detected long before the utterance (a music bed the detector counts as speech) is not its onset.
+            return now - at <= MaxOnsetAge ? at : null;
         }
     }
 }

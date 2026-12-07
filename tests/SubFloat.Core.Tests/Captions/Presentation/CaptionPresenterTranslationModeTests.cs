@@ -78,6 +78,84 @@ public sealed class CaptionPresenterTranslationModeTests
         AssertNoEnglishInTranslationSlots(published);
     }
 
+    /// <summary>
+    /// Acceptance 7: a source partial without translation for 600 ms is shown dimmed on the translation track, then
+    /// replaced in place by the first prefix translation, with no empty snapshot in between.
+    /// </summary>
+    [Fact]
+    public void Translation_mode_shows_the_live_source_tail_until_the_first_translation_replaces_it_in_place()
+    {
+        var clock = new ManualTimeProvider();
+        using CaptionPresenter presenter = Create(CaptionMode.Translation, clock);
+        var published = Record(presenter);
+
+        presenter.UpdatePartial(new CaptionPartialUpdate(1, "Getting started", " is", "en"));
+        Assert.All(presenter.CurrentSnapshot.TranslationLines, static line => Assert.True(line.IsEmpty));
+
+        clock.Advance(TimeSpan.FromMilliseconds(599));
+        Assert.False(presenter.CurrentSnapshot.HasVisibleText);
+        Assert.Equal(1, clock.ActiveTimers);
+
+        // At 600 ms the presenter's own deadline shows the dimmed source, without waiting for another update.
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        CaptionPresentationSnapshot tail = presenter.CurrentSnapshot;
+        Assert.Equal("Getting started is", Text(tail.TranslationLines));
+        Assert.All(tail.TranslationLines.Where(static line => !line.IsEmpty), static line => Assert.True(line.IsSourceFallback));
+        Assert.Empty(tail.SourceLines);
+
+        presenter.UpdatePartial(new CaptionPartialUpdate(1, "Getting started is", " simple", "en"));
+        Assert.Equal("Getting started is simple", Text(presenter.CurrentSnapshot.TranslationLines));
+
+        CaptionTranslationResult first = presenter.UpdateTranslation(new CaptionTranslationUpdate(1, "Bắt đầu", IsFinal: false));
+        Assert.Equal(CaptionTranslationDisposition.Displayed, first.Disposition);
+        Assert.Equal("Bắt đầu", Text(first.Snapshot.TranslationLines));
+        Assert.All(first.Snapshot.TranslationLines, static line => Assert.False(line.IsSourceFallback));
+        AssertNeverBlankAfterFirstCaption(published);
+        AssertNoEnglishInTranslationSlots(published);
+    }
+
+    [Fact]
+    public void Translation_mode_keeps_the_last_translation_and_adds_the_new_segments_tail_below_it()
+    {
+        var clock = new ManualTimeProvider();
+        using CaptionPresenter presenter = Create(CaptionMode.Translation, clock);
+        var published = Record(presenter);
+
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, Source1, TimeSpan.Zero, TimeSpan.FromSeconds(1), "en"));
+        presenter.UpdateTranslation(new CaptionTranslationUpdate(1, Translation1, IsFinal: true));
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+        presenter.UpdatePartial(new CaptionPartialUpdate(2, "Then you press", " start", "en"));
+
+        // The fresh translation keeps both lines for its 1.2 s minimum display time first.
+        clock.Advance(TimeSpan.FromMilliseconds(900));
+        Assert.Equal(Translation1, Text(presenter.CurrentSnapshot.TranslationLines));
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        CaptionPresentationSnapshot withTail = presenter.CurrentSnapshot;
+        Assert.Equal(Translation1, withTail.TranslationLines[0].Text);
+        Assert.False(withTail.TranslationLines[0].IsSourceFallback);
+        Assert.Contains("start", withTail.TranslationLines[1].Text, StringComparison.Ordinal);
+        Assert.True(withTail.TranslationLines[1].IsSourceFallback);
+
+        presenter.UpdateTranslation(new CaptionTranslationUpdate(2, "Sau đó bạn bấm", IsFinal: false));
+        Assert.All(presenter.CurrentSnapshot.TranslationLines, static line => Assert.False(line.IsSourceFallback));
+        Assert.Contains("Sau đó bạn bấm", Text(presenter.CurrentSnapshot.TranslationLines), StringComparison.Ordinal);
+        AssertNeverBlankAfterFirstCaption(published);
+        AssertNoEnglishInTranslationSlots(published);
+    }
+
+    [Fact]
+    public void Dual_mode_never_shows_the_source_tail_on_the_translation_track()
+    {
+        var clock = new ManualTimeProvider();
+        using CaptionPresenter presenter = Create(CaptionMode.Dual, clock);
+
+        presenter.UpdatePartial(new CaptionPartialUpdate(1, "Getting started", " is", "en"));
+        clock.Advance(TimeSpan.FromSeconds(2));
+
+        Assert.All(presenter.CurrentSnapshot.TranslationLines, static line => Assert.True(line.IsEmpty));
+        Assert.Equal("Getting started is", Text(presenter.CurrentSnapshot.SourceLines));
+    }
+
     [Fact]
     public void Translation_mode_shows_a_translation_that_arrives_after_the_hidden_source_expired()
     {
@@ -225,16 +303,34 @@ public sealed class CaptionPresenterTranslationModeTests
     private static string Text(System.Collections.Immutable.ImmutableArray<CaptionLine> lines) =>
         string.Join(" ", lines.Where(line => !line.IsEmpty).Select(line => line.Text));
 
-    /// <summary>English must never sit in a translation slot unless it is the marked "translation unavailable" fallback.</summary>
+    /// <summary>English sits in a translation slot only as the marked (dimmed) source fallback or live tail.</summary>
     private static void AssertNoEnglishInTranslationSlots(List<CaptionPresentationSnapshot> published)
     {
         foreach (CaptionPresentationSnapshot snapshot in published)
         {
             foreach (CaptionLine line in snapshot.TranslationLines)
             {
-                Assert.False(line.IsSourceFallback, "no translation-unavailable fallback without that status");
+                if (line.IsSourceFallback)
+                {
+                    continue;
+                }
+
                 Assert.DoesNotContain("Getting", line.Text, StringComparison.Ordinal);
                 Assert.DoesNotContain("Then you", line.Text, StringComparison.Ordinal);
+            }
+        }
+    }
+
+    /// <summary>While speech plays in Translation mode, no snapshot after the first caption is ever blank.</summary>
+    private static void AssertNeverBlankAfterFirstCaption(List<CaptionPresentationSnapshot> published)
+    {
+        bool started = false;
+        foreach (CaptionPresentationSnapshot snapshot in published)
+        {
+            started |= snapshot.HasVisibleText;
+            if (started)
+            {
+                Assert.True(snapshot.HasVisibleText, $"snapshot {snapshot.SequenceNumber} is blank");
             }
         }
     }

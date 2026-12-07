@@ -46,8 +46,8 @@ public sealed class CaptionEngineCoverageTests(ITestOutputHelper output)
         Assert.True(run.Decoder.LongestWindow <= 9 * StreamingSimulation.Rate,
             $"A decode covered {run.Decoder.LongestWindow} samples.");
 
-        // Latency: each word is on screen within 1.5 s of being spoken.
-        Assert.True(latencies[^1] <= 1.5, $"A word took {latencies[^1]:0.00} s to appear.");
+        // Latency: each word is on screen within 2 s of being spoken (a partial step is at least one second).
+        Assert.True(latencies[^1] <= 2.0, $"A word took {latencies[^1]:0.00} s to appear.");
     }
 
     [Theory]

@@ -1,6 +1,11 @@
 namespace SubFloat.Core.Captions.Engine;
 
-public sealed record PartialUpdatedEvent(int SegmentId, string Committed, string Tail, string? Language);
+/// <summary>A partial caption: stable words (<paramref name="Committed"/>) and the words that may still change.</summary>
+/// <param name="CommittedPrefix">
+/// Set when the engine commits a stable prefix of the utterance for translation (a word cadence, a pause or
+/// punctuation): the text to translate now. Null on partials that only update the display.
+/// </param>
+public sealed record PartialUpdatedEvent(int SegmentId, string Committed, string Tail, string? Language, string? CommittedPrefix = null);
 
 public sealed record FinalizedEvent(int SegmentId, string Text, TimeSpan Start, TimeSpan End, string? Language);
 

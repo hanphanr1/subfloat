@@ -84,6 +84,65 @@ public sealed class SpeechSegmenterTests
         Assert.Throws<ArgumentOutOfRangeException>(() => segmenter.SkipSamples(-1));
     }
 
+    [Fact]
+    public void Skipping_with_keep_speech_keeps_the_open_segment_and_advances_the_clock()
+    {
+        var segmenter = new SpeechSegmenter();
+        var ended = new List<SpeechEndedEvent>();
+        segmenter.SpeechEnded += ended.Add;
+        float[] tone = ToneFrame();
+        for (int i = 0; i < 20; i++)
+        {
+            segmenter.ProcessFrame(tone);
+        }
+
+        segmenter.SkipSamples(10 * FrameSize, keepSpeech: true);
+        for (int i = 0; i < 5; i++)
+        {
+            segmenter.ProcessFrame(tone);
+        }
+
+        Assert.Empty(ended);
+        segmenter.Flush();
+        Assert.Equal(35 * FrameSize, Assert.Single(ended).EndSample);
+    }
+
+    /// <summary>
+    /// Acceptance 10: speech mixed about 4 dB over a continuous music bed keeps the speaking state for a minute. The
+    /// floor follows the quiet blocks between syllables (the bed), never the speech peaks over it.
+    /// </summary>
+    [Fact]
+    public void Speech_over_a_music_bed_keeps_the_speaking_state()
+    {
+        var segmenter = new SpeechSegmenter();
+        var started = new List<SpeechStartedEvent>();
+        var ended = new List<SpeechEndedEvent>();
+        segmenter.SpeechStarted += started.Add;
+        segmenter.SpeechEnded += ended.Add;
+        var random = new Random(4_004);
+        var frame = new float[FrameSize];
+        const float bed = 0.05f;
+        // +4 dB of speech power over the bed: 10^(4/10) = 2.5 times the bed power.
+        float speech = bed * MathF.Sqrt(2.5f);
+
+        for (int index = 0; index < 60 * 50; index++)
+        {
+            // Syllables at about 4 Hz: 180 ms of voice, 80 ms of bed only.
+            bool voiced = index % 13 < 9;
+            for (int s = 0; s < FrameSize; s++)
+            {
+                float music = (float)((random.NextDouble() * 2) - 1) * bed * MathF.Sqrt(3f);
+                float voice = voiced ? speech * MathF.Sin(2 * MathF.PI * 180 * (index * FrameSize + s) / SampleRate) * MathF.Sqrt(2f) : 0f;
+                frame[s] = music + voice;
+            }
+
+            segmenter.ProcessFrame(frame);
+        }
+
+        Assert.Single(started);
+        Assert.Empty(ended);
+    }
+
     private static float[] ToneFrame()
     {
         var frame = new float[FrameSize];

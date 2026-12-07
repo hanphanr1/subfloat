@@ -14,7 +14,7 @@ internal sealed class SchedulerProbe : IAsyncDisposable
 
     public SchedulerProbe(TranslatorKind kind = TranslatorKind.Local, bool partials = true, int concurrency = 8,
         Func<TranslationRequest, CancellationToken, Task>? gate = null, Glossary? glossary = null,
-        TimeSpan? requestDeadline = null)
+        TimeSpan? requestDeadline = null, bool coalesceFinals = false)
     {
         Translator = new FakeTranslator(new(kind, partials, concurrency), Clock);
         Translator.SetDelayGate((request, token) =>
@@ -23,7 +23,7 @@ internal sealed class SchedulerProbe : IAsyncDisposable
             _starts.Writer.TryWrite(request);
             return wait;
         });
-        Scheduler = new TranslationScheduler(Translator, "vi", glossary, Clock, requestDeadline);
+        Scheduler = new TranslationScheduler(Translator, "vi", glossary, Clock, requestDeadline, coalesceFinals: coalesceFinals);
         Scheduler.TranslationUpdated += update =>
             _notices.Writer.TryWrite(new Notice(update.SegmentId, update.Text, update.IsFinal, null));
         Scheduler.TranslationUnavailable += unavailable =>

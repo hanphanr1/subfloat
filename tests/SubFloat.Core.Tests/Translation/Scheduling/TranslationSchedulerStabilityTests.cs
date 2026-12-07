@@ -325,14 +325,18 @@ public sealed class TranslationSchedulerStabilityTests
     }
 
     [Fact]
-    public async Task Warm_partial_ingress_has_zero_managed_allocations()
+    public async Task Warm_prefix_ingress_while_a_local_prefix_runs_has_zero_managed_allocations()
     {
-        await using var probe = new SchedulerProbe();
+        var hold = SchedulerProbe.Gate();
+        await using var probe = new SchedulerProbe(gate: (_, token) => hold.Task.WaitAsync(token));
+        probe.Partial(1, "one two");
+        await probe.Started();
         for (int i = 0; i < 1_024; i++)
         {
             SendPair();
         }
 
+        int timerChangesBefore = probe.Clock.TimerChanges;
         long minAllocated = long.MaxValue;
         for (int round = 0; round < 5; round++)
         {
@@ -345,9 +349,12 @@ public sealed class TranslationSchedulerStabilityTests
             minAllocated = Math.Min(minAllocated, GC.GetAllocatedBytesForCurrentThread() - start);
         }
 
+        // The running call is never cancelled and the newest prefix simply waits in the pending slot.
         Assert.Equal(0, minAllocated);
-        Assert.Equal(1, probe.Clock.ActiveTimers);
-        Assert.Equal(0, probe.Translator.CallCount);
+        Assert.Equal(timerChangesBefore, probe.Clock.TimerChanges);
+        Assert.Equal(1, probe.Translator.CallCount);
+        hold.SetResult();
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two", false, null), await probe.Next());
 
         void SendPair()
         {
@@ -357,7 +364,7 @@ public sealed class TranslationSchedulerStabilityTests
     }
 
     [Fact]
-    public async Task Warm_partial_ingress_while_final_is_in_flight_has_zero_managed_allocations()
+    public async Task Warm_prefix_ingress_while_final_is_in_flight_has_zero_managed_allocations()
     {
         var holdFinal = SchedulerProbe.Gate();
         await using var probe = new SchedulerProbe(TranslatorKind.Remote, gate: (request, token) =>
@@ -387,8 +394,10 @@ public sealed class TranslationSchedulerStabilityTests
         Assert.Equal(0, minAllocated);
         Assert.Equal(timerChangesBefore, probe.Clock.TimerChanges);
         Assert.Equal(1, probe.Clock.ActiveTimers);
+        Assert.Equal(1, probe.Translator.CallCount);
         holdFinal.SetResult();
         Assert.Equal(1, (await probe.Next()).Id);
+        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] one two four", false, null), await probe.Next());
 
         void SendPair()
         {

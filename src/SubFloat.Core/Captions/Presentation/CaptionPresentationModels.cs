@@ -180,8 +180,19 @@ public sealed record CaptionPresenterOptions
 
     public TimeSpan SilencePillDuration { get; init; } = TimeSpan.FromMilliseconds(3_000);
 
+    /// <summary>
+    /// In Translation mode, how long a new segment's source may wait for its first translation before its live source
+    /// line is shown on the translation track (dimmed), so the overlay is never blank while speech plays.
+    /// </summary>
+    public TimeSpan SourceTailDelay { get; init; } = TimeSpan.FromMilliseconds(600);
+
     internal void Validate()
     {
+        if (SourceTailDelay < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(SourceTailDelay), SourceTailDelay, "SourceTailDelay cannot be negative.");
+        }
+
         if (CellsPerLine <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(CellsPerLine), CellsPerLine, "CellsPerLine must be positive.");

@@ -39,8 +39,9 @@ public sealed class CaptionEngineTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(200, 500)]
-    [InlineData(600, 720)]
+    [InlineData(200, 1_000)]
+    [InlineData(600, 1_000)]
+    [InlineData(900, 1_170)]
     public async Task Slow_decodes_skip_snapshots_and_use_the_newest_audio_at_the_next_step(
         int decodeMs, int stepMs)
     {
@@ -120,8 +121,8 @@ public sealed class CaptionEngineTests(ITestOutputHelper output)
         (await decoder.NextAsync()).Complete("we saw rain", "en");
         await fixture.NextPartialAsync();
         fixture.Chunk(1, 9_600, 320);
-        await fixture.Clock.AssertTimerAsync(500);
-        fixture.Clock.Advance(500);
+        await fixture.Clock.AssertTimerAsync(1_000);
+        fixture.Clock.Advance(1_000);
         (await decoder.NextAsync()).Complete("we saw snow", "en");
         var (second, _) = await fixture.NextPartialAsync();
         Assert.Equal("we saw", second.Committed);
@@ -391,9 +392,9 @@ public sealed class CaptionEngineTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(24_000, 16)]
-    [InlineData(240_000, 2)]
-    public async Task Stalled_decoder_retains_only_the_newest_finals_within_both_limits(
+    [InlineData(24_000, 10)]
+    [InlineData(240_000, 1)]
+    public async Task Stalled_decoder_keeps_one_merged_final_within_the_sample_budget(
         int samplesPerSegment, int survivors)
     {
         using var decoder = new GatedTranscriber();
@@ -415,18 +416,22 @@ public sealed class CaptionEngineTests(ITestOutputHelper output)
         output.WriteLine($"{samplesPerSegment} samples per segment, live heap growth after warm-up: {growth:N0} bytes");
         output.WriteLine($"80 overflow feeds allocated {allocated:N0} bytes");
         Assert.Equal(2, decoder.CallCount);
-        Assert.Equal(100 - survivors, fixture.Engine.DroppedFinalCount);
+
+        // Finals that end while the decoder is busy merge into the one queued final; past the 16 s budget the
+        // merged final is shed whole and counted once.
+        int budget = new CaptionEngineOptions().MaxQueuedFinalSamples;
+        Assert.InRange(fixture.Engine.QueuedFinalSamples, samplesPerSegment, budget);
+        Assert.Equal((100 / survivors) - 1, fixture.Engine.DroppedFinalCount);
 
         held.Complete("first final");
         Assert.Equal(1, (await fixture.NextFinalAsync()).SegmentId);
-        for (int id = 102 - survivors; id < 102; id++)
-        {
-            var request = await decoder.NextAsync();
-            Assert.Equal(samples.Length, request.Samples.Length);
-            Assert.Equal(id, request.Samples.Span[0]);
-            request.Complete("survived");
-            Assert.Equal(id, (await fixture.NextFinalAsync()).SegmentId);
-        }
+        int firstSurvivor = 102 - survivors;
+        var merged = await decoder.NextAsync();
+        Assert.Equal(samples.Length * survivors, merged.Samples.Length);
+        Assert.Equal(firstSurvivor, merged.Samples.Span[0]);
+        Assert.Equal(101, merged.Samples.Span[samples.Length * (survivors - 1)]);
+        merged.Complete("survived");
+        Assert.Equal(firstSurvivor, (await fixture.NextFinalAsync()).SegmentId);
 
         fixture.Start(102);
         fixture.Chunk(102, 0, 9_600);
@@ -435,9 +440,8 @@ public sealed class CaptionEngineTests(ITestOutputHelper output)
         fixture.End(102, 0, 9_600);
         (await decoder.NextAsync()).Complete("last final");
         Assert.Equal(102, (await fixture.NextFinalAsync()).SegmentId);
-        Assert.Equal([(1, "partial"), (1, "final"),
-            .. Enumerable.Range(102 - survivors, survivors).Select(id => (id, "final")),
-            (102, "partial"), (102, "final")], fixture.CaptionOrder.ToArray());
+        Assert.Equal([(1, "partial"), (1, "final"), (firstSurvivor, "final"), (102, "partial"), (102, "final")],
+            fixture.CaptionOrder.ToArray());
         Assert.False(decoder.Overlapped);
         Assert.True(growth < 2 * 1024 * 1024, $"Stalled queue retained {growth:N0} additional managed bytes.");
         // The feed would allocate tens of MiB here if evictions did not return their arrays for reuse.
@@ -573,7 +577,7 @@ public sealed class CaptionEngineTests(ITestOutputHelper output)
         // ArrayPool buckets are shared across feed and worker threads. Allow a few cold rents
         // while staying well below even one audio-array allocation per segment.
         const int allocationBudget = segmentCount * 16 * 1024;
-        const int frames = 6 * 50;
+        const int frames = 5 * 50;
         var clock = new EngineTimeProvider();
         var frame = new float[320];
         var decoder = new ImmediateTranscriber();
@@ -597,7 +601,7 @@ public sealed class CaptionEngineTests(ITestOutputHelper output)
             gen2Collections = GC.CollectionCount(2) - gen2Before;
         }).WaitAsync(TestTimeout, TestContext.Current.CancellationToken);
 
-        output.WriteLine($"{segmentCount} six-second segments, feed allocation: {allocated:N0} bytes, Gen2: {gen2Collections}");
+        output.WriteLine($"{segmentCount} five-second segments, feed allocation: {allocated:N0} bytes, Gen2: {gen2Collections}");
         Assert.True(allocated < allocationBudget, $"Expected less than 16 KiB per segment, got {allocated:N0} bytes total.");
 
         long FeedAndDrain(int id)
@@ -636,7 +640,7 @@ public sealed class CaptionEngineTests(ITestOutputHelper output)
         await ArmPartialTimerAsync(2);
         staleCallback();
         Assert.False(clock.HasTimerArm);
-        clock.Advance(500);
+        clock.Advance(1_000);
         (await decoder.NextAsync()).Complete("on time");
         Assert.Equal(2, (await fixture.NextPartialAsync()).Event.SegmentId);
 
@@ -648,12 +652,12 @@ public sealed class CaptionEngineTests(ITestOutputHelper output)
             fixture.Chunk(id, 9_600, 320);
             first.Complete("first");
             Assert.Equal(id, (await fixture.NextPartialAsync()).Event.SegmentId);
-            await clock.AssertTimerAsync(500);
+            await clock.AssertTimerAsync(1_000);
         }
     }
 
     [Fact]
-    public async Task Very_long_decode_clamps_the_partial_step_and_can_drain()
+    public async Task Very_long_decode_never_stretches_the_partial_step_beyond_its_cap()
     {
         using var decoder = new GatedTranscriber();
         var clock = new EngineTimeProvider();
@@ -666,9 +670,24 @@ public sealed class CaptionEngineTests(ITestOutputHelper output)
         fixture.Chunk(1, 9_600, 320);
         request.Complete("slow");
         Assert.Equal(1, (await fixture.NextPartialAsync()).Event.SegmentId);
-        await clock.AssertTimerAsync(4_294_967_294);
+
+        // The step is capped at 2.5 s, so a decode that took longer starts the next one at once.
+        var next = await decoder.NextAsync();
+        Assert.Equal(9_920, next.Samples.Length);
+        next.Complete("slow again");
         await fixture.Engine.StopAsync().WaitAsync(TestTimeout, TestContext.Current.CancellationToken);
     }
+
+    [Theory]
+    [InlineData(0, 1_000)]
+    [InlineData(500, 1_000)]
+    [InlineData(1_000, 1_300)]
+    [InlineData(1_900, 2_470)]
+    [InlineData(2_000, 2_500)]
+    [InlineData(60_000, 2_500)]
+    public void Partial_step_is_fixed_at_one_point_three_times_the_decode_within_one_and_two_and_a_half_seconds(
+        int decodeMs, int stepMs) =>
+        Assert.Equal(TimeSpan.FromMilliseconds(stepMs), CaptionEngine.CalculatePartialStep(TimeSpan.FromMilliseconds(decodeMs)));
 
     [Theory]
     [InlineData(false)]

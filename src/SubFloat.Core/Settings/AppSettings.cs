@@ -140,6 +140,12 @@ public sealed class LanguageSettings
     public string Source { get; set; } = AutoDetect;
 
     public string Target { get; set; } = "vi";
+
+    /// <summary>
+    /// The user chose <see cref="Source"/> (in Setup or Settings). A source nobody chose may be moved to the realtime
+    /// default (see <see cref="FirstRunDefaults.PreferStreaming"/>); a chosen one never is.
+    /// </summary>
+    public bool SourceExplicit { get; set; }
 }
 
 public sealed class AsrSettings

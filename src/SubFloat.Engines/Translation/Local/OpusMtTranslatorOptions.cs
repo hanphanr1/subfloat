@@ -86,9 +86,6 @@ public sealed class OpusMtTranslatorOptions
 
     public Action<OpusMtLogEntry>? Log { get; }
 
-    /// <summary>Average time per call above which partial captions are no longer translated.</summary>
-    public static TimeSpan PartialLatencyBudget { get; } = TimeSpan.FromMilliseconds(500);
-
     public override string ToString() =>
         string.Create(
             CultureInfo.InvariantCulture,

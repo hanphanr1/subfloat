@@ -71,16 +71,18 @@ internal sealed class AudioFramePool(int capacity)
 
 /// <summary>
 /// The audio half of one pipeline run: resamples source blocks to 16 kHz mono, cuts them into 20 ms frames,
-/// queues them, and feeds them to the run's segmenter. One writer (the capture loop) calls <see cref="Write"/>,
-/// <see cref="Complete"/> and <see cref="ReleasePending"/>; one reader (the processing loop) calls
-/// <see cref="WaitToReadAsync"/> and <see cref="ProcessNext"/>. <see cref="Abort"/> is safe from any thread.
+/// queues them, and feeds every frame to the run's caption engine and its speech segmenter. One writer (the capture
+/// loop) calls <see cref="Write"/>, <see cref="Complete"/> and <see cref="ReleasePending"/>; one reader (the processing
+/// loop) calls <see cref="WaitToReadAsync"/> and <see cref="ProcessNext"/>. <see cref="Abort"/> is safe from any thread.
 /// </summary>
 /// <remarks>
-/// The queue holds at most <see cref="DefaultCapacity"/> frames (2 s). When it is full the oldest frame is dropped and
-/// counted, so capture never blocks and stale audio goes first. The reader tells the segmenter how much audio it lost
-/// before the next frame it reads, so captions stay on the source clock and no segment is spliced across the gap. The writer and the reader each hold at most one frame
-/// outside the queue, so a pool of capacity + 2 frames is never exhausted. Resampling scratch grows to the largest
-/// source block once. After warm-up the per-frame path allocates nothing.
+/// The engine receives every frame whatever the segmenter decides, so speech over music is never withheld; the
+/// segmenter only reports whether someone is speaking. The queue holds at most <see cref="DefaultCapacity"/> frames
+/// (2 s). When it is full the oldest frame is dropped and counted, so capture never blocks and stale audio goes first.
+/// The reader tells the engine and the segmenter how much audio it lost before the next frame it reads, so captions
+/// stay on the source clock and no utterance is spliced across the gap; the speech state survives the gap. The writer
+/// and the reader each hold at most one frame outside the queue, so a pool of capacity + 2 frames is never exhausted.
+/// Resampling scratch grows to the largest source block once. After warm-up the per-frame path allocates nothing.
 /// </remarks>
 internal sealed class AudioPath
 {
@@ -89,7 +91,9 @@ internal sealed class AudioPath
 
     private readonly AudioFramePool pool;
     private readonly SpeechSegmenter segmenter;
+    private readonly ICaptionRunEngine? engine;
     private readonly Channel<float[]> channel;
+    private long clock;
     private AudioResampler? resampler;
     private float[] scratch = [];
     private float[]? pending;
@@ -99,10 +103,11 @@ internal sealed class AudioPath
     private long droppedUnseen;
     private long processed;
 
-    public AudioPath(AudioFramePool pool, SpeechSegmenter segmenter, int capacity = DefaultCapacity)
+    public AudioPath(AudioFramePool pool, SpeechSegmenter segmenter, int capacity = DefaultCapacity, ICaptionRunEngine? engine = null)
     {
         this.pool = pool;
         this.segmenter = segmenter;
+        this.engine = engine;
         channel = Channel.CreateBounded<float[]>(
             new BoundedChannelOptions(capacity)
             {
@@ -196,9 +201,22 @@ internal sealed class AudioPath
             long lost = Interlocked.Exchange(ref droppedUnseen, 0);
             if (lost > 0)
             {
-                segmenter.SkipSamples(lost * frame.Length);
+                long samples = lost * frame.Length;
+                engine?.SkipAudio(samples);
+                segmenter.SkipSamples(samples, keepSpeech: engine is not null);
+                clock += samples;
             }
 
+            for (int i = 0; i < frame.Length; i++)
+            {
+                if (!float.IsFinite(frame[i]))
+                {
+                    frame[i] = 0f;
+                }
+            }
+
+            engine?.FeedAudio(frame, TimeSpan.FromTicks(clock * TimeSpan.TicksPerSecond / AudioFormat.CaptionSampleRate));
+            clock += frame.Length;
             segmenter.ProcessFrame(frame);
         }
         finally
@@ -216,8 +234,12 @@ internal sealed class AudioPath
         return true;
     }
 
-    /// <summary>Ends any open speech segment after the last frame.</summary>
-    public void EndOfInput() => segmenter.Flush();
+    /// <summary>Ends any open utterance and speech segment after the last frame.</summary>
+    public void EndOfInput()
+    {
+        engine?.EndAudio();
+        segmenter.Flush();
+    }
 
     /// <summary>Returns every queued frame to the pool without processing it.</summary>
     public void Discard()

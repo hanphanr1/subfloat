@@ -34,11 +34,9 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
     // Guarded by _gate.
     private readonly List<OpusMtPackModel> _loaded = new(2);
     private IOpusMtNative? _native;
-    private double _averageCallMs;
 
     private CancellationTokenSource _sessionCts = new();
     private volatile string[] _loadedPackIds = [];
-    private volatile TranslatorCapabilities _capabilities = new(TranslatorKind.Local, canAffordPartials: true, maxConcurrency: 1);
     private int _disposed;
 
     public OpusMtTranslator(OpusMtTranslatorOptions options)
@@ -55,7 +53,11 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
-    public TranslatorCapabilities Capabilities => _capabilities;
+    /// <summary>
+    /// One call at a time on the device. Constant: the caption scheduler paces committed prefixes from the call times
+    /// it measures, so this translator never switches partial translation off.
+    /// </summary>
+    public TranslatorCapabilities Capabilities { get; } = new(TranslatorKind.Local, canAffordPartials: true, maxConcurrency: 1);
 
     /// <summary>Catalog ids of the packs currently held in memory, in route order.</summary>
     public IReadOnlyList<string> LoadedPackIds => _loadedPackIds;
@@ -286,12 +288,10 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         string? RetryUnavailableReason,
         bool SingleSegmentRetried);
 
-    // Runs on a pool thread while holding _gate. Latency is measured after loading, so a cold load never counts
-    // against the partial-caption budget.
+    // Runs on a pool thread while holding _gate.
     private RouteOutput RunRoute(OpusMtRoute route, string text, CancellationToken cancellationToken)
     {
         IReadOnlyList<OpusMtPackModel> models = EnsureLoaded(route, cancellationToken);
-        long started = _timeProvider.GetTimestamp();
         IReadOnlyList<string> originalSegments = OpusMtText.Segment(text, OpusMtTranslatorOptions.DefaultMaxSegmentChars, OpusMtTranslatorOptions.MaxSegments);
         int segmentCount = originalSegments.Count;
         var current = new string[segmentCount];
@@ -301,10 +301,8 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         }
 
         bool retriedAny = false;
-        bool degenerationOccurred = false;
         string? rejectionReason = null;
         string? retryUnavailableReason = null;
-        TimeSpan retryElapsed = TimeSpan.Zero;
         for (int leg = 0; leg < models.Count; leg++)
         {
             string legSourceLanguage = leg == 0 ? route.SourceLanguage : "en";
@@ -315,10 +313,8 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
                 legTargetLanguage,
                 current,
                 ref retriedAny,
-                ref degenerationOccurred,
                 ref rejectionReason,
                 ref retryUnavailableReason,
-                ref retryElapsed,
                 cancellationToken);
 
             if (rejectionReason is not null || retryUnavailableReason is not null)
@@ -330,13 +326,6 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         string joined = (rejectionReason is not null || retryUnavailableReason is not null)
             ? string.Empty
             : OpusMtText.Join(current, route.TargetLanguage);
-        double firstPassMs = Math.Max(0, _timeProvider.GetElapsedTime(started).TotalMilliseconds - retryElapsed.TotalMilliseconds);
-        if (degenerationOccurred)
-        {
-            firstPassMs = Math.Min(firstPassMs, OpusMtTranslatorOptions.PartialLatencyBudget.TotalMilliseconds);
-        }
-
-        RecordLatency(firstPassMs);
         return new RouteOutput(joined, rejectionReason, retryUnavailableReason, SingleSegmentRetried: segmentCount == 1 && retriedAny);
     }
 
@@ -346,10 +335,8 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         string legTargetLanguage,
         string[] current,
         ref bool retriedAny,
-        ref bool degenerationOccurred,
         ref string? rejectionReason,
         ref string? retryUnavailableReason,
-        ref TimeSpan retryElapsed,
         CancellationToken cancellationToken)
     {
         int segmentCount = current.Length;
@@ -386,7 +373,6 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
             return;
         }
 
-        degenerationOccurred = true;
         cancellationToken.ThrowIfCancellationRequested();
 
         int maxInitialDecodeLimit = 0;
@@ -466,7 +452,6 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
 
         TimeSpan retryTimeout = ComputeRetryAttemptTimeout(firstPassElapsed);
 
-        long retryStart = _timeProvider.GetTimestamp();
         string[] retryRawOutputs;
         using var retryTimeoutCts = new CancellationTokenSource(retryTimeout, _timeProvider);
         using var retryLinked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, retryTimeoutCts.Token);
@@ -476,7 +461,6 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && retryTimeoutCts.IsCancellationRequested)
         {
-            retryElapsed += _timeProvider.GetElapsedTime(retryStart);
             EmitLog(
                 OpusMtLogLevel.Warning,
                 "degeneration.rejected",
@@ -490,7 +474,6 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         }
         catch (OpusMtException ex)
         {
-            retryElapsed += _timeProvider.GetElapsedTime(retryStart);
             EmitLog(
                 OpusMtLogLevel.Warning,
                 "degeneration.rejected",
@@ -500,8 +483,6 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
             retryUnavailableReason = ex.ToReason();
             return;
         }
-
-        retryElapsed += _timeProvider.GetElapsedTime(retryStart);
 
         int recoveredCount = 0;
         int rejectedCount = 0;
@@ -684,7 +665,6 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        ResetLatency();
         var added = new List<OpusMtPackModel>(route.PackIds.Count);
         try
         {
@@ -861,7 +841,6 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
     // Caller holds _gate.
     private void UnloadAll()
     {
-        ResetLatency();
         if (_loaded.Count == 0)
         {
             return;
@@ -876,27 +855,6 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         _loaded.Clear();
         _loadedPackIds = [];
         EmitLog(OpusMtLogLevel.Information, "unload", string.Create(CultureInfo.InvariantCulture, $"Released {count} pack(s)."));
-    }
-
-    // Caller holds _gate. A new route or a reload starts a fresh average, so partial captions are allowed again.
-    private void ResetLatency()
-    {
-        _averageCallMs = 0;
-        if (!_capabilities.CanAffordPartials)
-        {
-            _capabilities = new TranslatorCapabilities(TranslatorKind.Local, canAffordPartials: true, maxConcurrency: 1);
-        }
-    }
-
-    // Caller holds _gate.
-    private void RecordLatency(double milliseconds)
-    {
-        _averageCallMs = _averageCallMs == 0 ? milliseconds : (_averageCallMs * 0.8) + (milliseconds * 0.2);
-        bool affordable = _averageCallMs <= OpusMtTranslatorOptions.PartialLatencyBudget.TotalMilliseconds;
-        if (affordable != _capabilities.CanAffordPartials)
-        {
-            _capabilities = new TranslatorCapabilities(TranslatorKind.Local, affordable, maxConcurrency: 1);
-        }
     }
 
     private async Task WaitGateAsync(CancellationToken cancellationToken) =>

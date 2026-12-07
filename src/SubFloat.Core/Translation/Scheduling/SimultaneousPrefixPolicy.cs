@@ -58,14 +58,17 @@ public static class SimultaneousPrefixPolicy
 
     /// <summary>
     /// Evaluates <paramref name="partialText"/> against the previously committed prefix without allocating.
+    /// <paramref name="dwellMinUnits"/> overrides <see cref="DwellMinUnits"/> (at least 1).
     /// </summary>
     public static PrefixCommitDecision Evaluate(
         ReadOnlySpan<char> partialText,
         ReadOnlySpan<char> lastCommittedPrefix,
         int lastCommittedUnits,
         string? sourceLanguage,
-        bool dwellElapsed)
+        bool dwellElapsed,
+        int dwellMinUnits = DwellMinUnits)
     {
+        dwellMinUnits = Math.Max(1, dwellMinUnits);
         if (partialText.IsEmpty)
         {
             return PrefixCommitDecision.Ignore;
@@ -266,7 +269,7 @@ public static class SimultaneousPrefixPolicy
 
         // 3. Pause/dwell boundary once partial text stays unchanged for DwellDuration.
         int newTotalUnits = totalUnits - lastCommittedUnits;
-        if (newTotalUnits >= DwellMinUnits && !trimmed.Equals(lastCommittedPrefix, StringComparison.Ordinal))
+        if (newTotalUnits >= dwellMinUnits && !trimmed.Equals(lastCommittedPrefix, StringComparison.Ordinal))
         {
             if (dwellElapsed)
             {

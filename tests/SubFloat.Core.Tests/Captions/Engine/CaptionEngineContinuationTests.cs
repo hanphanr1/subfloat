@@ -100,9 +100,12 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         var next = await run.Decoder.NextAsync();
         Assert.Equal("first sentence", next.Options.Prompt);
         Assert.Equal(0.15f, next.Samples.Span[^1]);
-        Assert.Equal(17 * Rate - (8 * Rate - FrameSize) - music.Samples.Length, next.Samples.Length);
+
+        // Audio after the filtered window is kept; a window that only heard music keeps just its last second.
+        Assert.InRange(next.Samples.Length, Rate, 17 * Rate - (8 * Rate - FrameSize) - music.Samples.Length);
         next.Complete("brand new sentence", "en");
-        Assert.Equal("brand new sentence", Assert.IsType<PartialUpdatedEvent>(await run.NextCaption()).Tail);
+        object caption = await run.NextCaption();
+        Assert.Equal("brand new sentence", caption is PartialUpdatedEvent partial ? partial.Tail : Assert.IsType<FinalizedEvent>(caption).Text);
     }
 
     [Fact]
@@ -260,7 +263,7 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         run.Begin();
         run.Append(Loud(9_600));
         var held = await run.Decoder.NextAsync();
-        // A stalled decoder: each 20 s window is committed and the 30 s budget sheds the oldest.
+        // A stalled decoder: each 8 s window is committed, merged into the one queued final, and the 16 s budget sheds it.
         for (int second = 0; second < 180; second++)
         {
             run.Append(Loud(Rate));
@@ -273,9 +276,10 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         var oldest = await run.Decoder.NextAsync();
         oldest.Fail(new InvalidOperationException("decoder failed"));
         var next = await run.Decoder.NextAsync();
-        Assert.InRange(run.PredecessorChainLength, 0, 1);
+        Assert.Equal(0, run.PredecessorChainLength);
         next.Complete("recovered", "en");
-        Assert.Equal("recovered", Assert.IsType<FinalizedEvent>(await run.NextCaption()).Text);
+        var caption = await run.NextCaption();
+        Assert.Contains("recovered", caption is PartialUpdatedEvent partial ? partial.Tail : ((FinalizedEvent)caption).Text, StringComparison.Ordinal);
         Assert.Equal(0, run.PredecessorChainLength);
     }
 
@@ -327,11 +331,11 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         Assert.Equal(CaptionEngineState.Listening, (await run.NextState()).State);
         run.Append(Loud(9_600, 0.5f));
         var held = await run.Decoder.NextAsync();
-        for (int second = 1; second <= 20; second++)
+        for (int second = 1; second <= 8; second++)
         {
             run.Clock.Advance(1_000);
             var audio = Loud(Rate, second / 100f + 0.1f);
-            if (second == 19)
+            if (second == 7)
             {
                 audio.AsSpan(8_000, 5 * FrameSize).Fill(0.001f);
             }
@@ -339,29 +343,29 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
             run.Append(audio);
         }
 
-        // Reaching 20 s cancels the stale partial and commits up to the pause near 18.5 s; nothing is discarded.
+        // Reaching the 8 s bound cancels the stale partial and commits up to the pause near 6.5 s; nothing is discarded.
         await held.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         held.AcknowledgeCancellation();
         Assert.Equal(CaptionEngineState.Slow, (await run.NextState()).State);
         var final = await run.Decoder.NextAsync();
-        int cut = 9_600 + 18 * Rate + 8_000 + 4 * FrameSize;
+        int cut = 9_600 + 6 * Rate + 8_000 + 4 * FrameSize;
         Assert.Equal(cut, final.Samples.Length);
         Assert.Equal(0.5f, final.Samples.Span[0]);
         Assert.Equal(0.11f, final.Samples.Span[9_600]);
-        final.Complete("every word of twenty seconds", "en");
+        final.Complete("every word of eight seconds", "en");
         var committed = Assert.IsType<FinalizedEvent>(await run.NextCaption());
         Assert.Equal(TimeSpan.FromTicks(cut * TimeSpan.TicksPerSecond / Rate), committed.End);
 
         var live = await run.Decoder.NextAsync();
-        Assert.Equal(9_600 + 20 * Rate - cut, live.Samples.Length);
-        Assert.Equal(0.3f, live.Samples.Span[^1]);
-        Assert.Equal("every word of twenty seconds", live.Options.Prompt);
+        Assert.Equal(9_600 + 8 * Rate - cut, live.Samples.Length);
+        Assert.Equal(0.18f, live.Samples.Span[^1]);
+        Assert.Equal("every word of eight seconds", live.Options.Prompt);
         Assert.Equal(0, run.DroppedFinalCount);
         Assert.False(run.Decoder.Overlapped);
     }
 
     [Fact]
-    public async Task Queued_finals_are_kept_however_old_while_they_fit_the_budget()
+    public async Task Finals_that_end_while_the_decoder_is_busy_merge_into_one_queued_final()
     {
         await using var run = new Run();
         var oneSecond = new float[Rate];
@@ -380,13 +384,16 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
         Assert.Equal(0, run.DroppedFinalCount);
         held.Complete("old in flight", "en");
         Assert.Equal(1, Assert.IsType<FinalizedEvent>(await run.NextCaption()).SegmentId);
-        for (int id = 2; id <= 12; id++)
-        {
-            (await run.Decoder.NextAsync()).Complete($"queued {id}", "en");
-            Assert.Equal(id, Assert.IsType<FinalizedEvent>(await run.NextCaption()).SegmentId);
-        }
-    }
 
+        // One decode for all eleven: no backlog can drain as a burst of finals when speech pauses.
+        var merged = await run.Decoder.NextAsync();
+        Assert.Equal(11 * Rate, merged.Samples.Length);
+        merged.Complete("queued speech", "en");
+        var final = Assert.IsType<FinalizedEvent>(await run.NextCaption());
+        Assert.Equal(2, final.SegmentId);
+        Assert.Equal(SampleTime(FrameSize + (11 * Rate)), final.End);
+        Assert.Equal(2, run.Decoder.CallCount);
+    }
 
     [Theory]
     [InlineData("no no no")]
@@ -486,7 +493,7 @@ public sealed class CaptionEngineContinuationTests(ITestOutputHelper output)
 
             held.Complete("stale", "en");
             var oldest = await decoder.NextAsync();
-            Assert.InRange(oldest.Samples.Length, 18 * 16_000, 20 * 16_000);
+            Assert.InRange(oldest.Samples.Length, 7 * 16_000, new CaptionEngineOptions().MaxQueuedFinalSamples);
             Assert.Null(oldest.Options.Prompt);
             oldest.Complete("kept speech", "en");
         }

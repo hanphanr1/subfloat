@@ -11,12 +11,21 @@ namespace SubFloat.Core.Captions.Presentation;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Late translations (SPEC §4.3 "a translation that arrives after its line scrolled away goes to history only"): in
-/// Source and Dual mode "its line" is the on-screen source line, so a translation is shown only while its source segment
-/// is visible. Translation mode never shows the source track, so its scroll and expiry cannot decide what the user
-/// sees: there a translation is shown when it arrives within <see cref="CaptionPresenterOptions.MaxExpiryDuration"/> of
-/// its segment's last source update, even if the hidden source line already scrolled away or expired. Older or
-/// out-of-order translations still go to history only.
+/// Late translations: in Source mode a translation counts as shown only while its source segment is visible. In Dual
+/// and Translation mode the source line scrolls on with continuous speech long before a translation can arrive, so a
+/// translation is shown when its segment is one of the last <see cref="RecentTranslationSegments"/> tracked segments
+/// and it arrives within <see cref="CaptionPresenterOptions.MaxExpiryDuration"/> of the segment's last source update,
+/// even if its source line already scrolled away or expired. The monotonic rule is per segment: a provisional
+/// translation never replaces a final one of the same segment, and a final translation for a segment older than the
+/// newest translated one is placed before that segment's provisional line when nothing else sits between them.
+/// Older or out-of-order translations that cannot be placed go to history only.
+/// </para>
+/// <para>
+/// Translation mode never leaves the overlay blank while speech plays: once the newest segment has been on the source
+/// track for <see cref="CaptionPresenterOptions.SourceTailDelay"/> without any translation, its live source line is
+/// shown on the translation track marked as a source fallback (dimmed), below the last translated line if there is
+/// one (after that translation had its minimum display time on both lines). The first translation of that segment
+/// replaces it in the next snapshot, with no empty snapshot between.
 /// </para>
 /// </remarks>
 /// <remarks>
@@ -44,6 +53,9 @@ namespace SubFloat.Core.Captions.Presentation;
 /// </remarks>
 public sealed class CaptionPresenter : IDisposable
 {
+    /// <summary>How many of the newest segments may still receive a translation after their source line moved on.</summary>
+    public const int RecentTranslationSegments = 4;
+
     private const int MaxTrackedSegments = 32;
 
     private readonly Lock _gate = new();
@@ -183,9 +195,18 @@ public sealed class CaptionPresenter : IDisposable
                     disposition = CaptionTranslationDisposition.IgnoredEmpty;
                 }
             }
-            else if (_segments[index].IsTranslationFinal || update.SegmentId < _highestTranslatedSegmentId)
+            else if (_segments[index].IsTranslationFinal)
             {
                 disposition = CaptionTranslationDisposition.HistoryOnly;
+            }
+            else if (update.SegmentId < _highestTranslatedSegmentId)
+            {
+                disposition = CaptionTranslationDisposition.HistoryOnly;
+                if (update.IsFinal && TryPlaceBeforeProvisionalLocked(index, update, now, out CaptionPresentationSnapshot? placed))
+                {
+                    disposition = CaptionTranslationDisposition.Displayed;
+                    changedSnapshot = placed ?? changedSnapshot;
+                }
             }
             else
             {
@@ -525,6 +546,12 @@ public sealed class CaptionPresenter : IDisposable
             updated = true;
         }
 
+        if (LiveTailDeadlineLocked() is { } tailDue && now >= tailDue && !HasSourceFallback(_currentSnapshot.TranslationLines))
+        {
+            // The newest segment has waited long enough for its translation: show its live source tail.
+            updated = true;
+        }
+
         if (updated)
         {
             changedSnapshot = PublishSnapshotLocked(sourceTransition, translationTransition, sourceScrollDelta, translationScrollDelta);
@@ -734,10 +761,7 @@ public sealed class CaptionPresenter : IDisposable
         ImmutableArray<CaptionLine> translationLines = _mode switch
         {
             CaptionMode.Source => ImmutableArray<CaptionLine>.Empty,
-            CaptionMode.Translation when !HasAnyContent(_translation.DisplayedLines)
-                && HasAnyContent(_source.DisplayedLines)
-                && (_isSameLanguageActive || _status == CaptionOverlayStatus.TranslationUnavailable) =>
-                MarkAsSourceFallback(_source.DisplayedLines),
+            CaptionMode.Translation => TranslationModeLinesLocked(),
             _ => _translation.DisplayedLines,
         };
 
@@ -768,6 +792,73 @@ public sealed class CaptionPresenter : IDisposable
             _expiresAtUtc);
     }
 
+    /// <summary>
+    /// What Translation mode shows: the translation track, or the source as a marked fallback when translation is
+    /// unavailable or the same language, or (once the newest segment waited <see cref="CaptionPresenterOptions.SourceTailDelay"/>
+    /// without a translation) the live source tail below the last translated line.
+    /// </summary>
+    private ImmutableArray<CaptionLine> TranslationModeLinesLocked()
+    {
+        ImmutableArray<CaptionLine> translation = _translation.DisplayedLines;
+        ImmutableArray<CaptionLine> source = _source.DisplayedLines;
+        if (!HasAnyContent(source))
+        {
+            return translation;
+        }
+
+        bool hasTranslation = HasAnyContent(translation);
+        if (!hasTranslation && (_isSameLanguageActive || _status == CaptionOverlayStatus.TranslationUnavailable))
+        {
+            return MarkAsSourceFallback(source);
+        }
+
+        if (LiveTailDeadlineLocked() is not { } due || _timeProvider.GetUtcNow() < due)
+        {
+            return translation;
+        }
+
+        if (!hasTranslation)
+        {
+            return MarkAsSourceFallback(source);
+        }
+
+        CaptionLine lastTranslated = translation[1].IsEmpty ? translation[0] : translation[1];
+        CaptionLine tail = source[1].IsEmpty ? source[0] : source[1];
+        return ImmutableCollectionsMarshal.AsImmutableArray([lastTranslated, tail with { IsSourceFallback = true }]);
+    }
+
+    /// <summary>
+    /// When the newest segment's live source tail is due on the translation track (Translation mode, a source line of
+    /// a segment that needs translation and has none yet), or <see langword="null"/>.
+    /// </summary>
+    private DateTimeOffset? LiveTailDeadlineLocked()
+    {
+        if (_mode != CaptionMode.Translation || _segmentCount == 0)
+        {
+            return null;
+        }
+
+        ref TrackedSegment newest = ref _segments[(_segmentHead + _segmentCount - 1) % MaxTrackedSegments];
+        if (newest.IsSameLanguageSkip || !string.IsNullOrWhiteSpace(newest.TranslationText) ||
+            !IsSegmentCurrentlyVisibleLocked(ref newest))
+        {
+            return null;
+        }
+
+        DateTimeOffset due = newest.FirstSourceAtUtc + _options.SourceTailDelay;
+        if (HasAnyContent(_translation.DisplayedLines))
+        {
+            // A translation that just arrived keeps both lines for its minimum display time first.
+            DateTimeOffset settled = _translation.GetLatestShownAt() + _options.MinDisplayDuration;
+            if (settled > due)
+            {
+                due = settled;
+            }
+        }
+
+        return due;
+    }
+
     private void ArmTimerLocked(DateTimeOffset now)
     {
         if (_disposed)
@@ -776,6 +867,11 @@ public sealed class CaptionPresenter : IDisposable
         }
 
         DateTimeOffset? nextDeadline = null;
+        if (LiveTailDeadlineLocked() is { } tailDue && tailDue > now)
+        {
+            nextDeadline = tailDue;
+        }
+
         if (_source.HasPendingScroll)
         {
             nextDeadline = MinDeadline(nextDeadline, _source.ScrollReadyAtUtc);
@@ -862,6 +958,7 @@ public sealed class CaptionPresenter : IDisposable
             IsSameLanguageSkip = isSameLanguageSkip,
             LastVisibleLineId = lastVisibleLineId,
             SourceUpdatedAtUtc = now,
+            FirstSourceAtUtc = now,
         };
     }
 
@@ -880,13 +977,77 @@ public sealed class CaptionPresenter : IDisposable
     }
 
     /// <summary>
-    /// Whether a translation for <paramref name="segment"/> may still change the overlay. Source and Dual mode follow
-    /// the visible source line; Translation mode, which hides the source track, uses a bounded recency window instead.
+    /// Whether a translation for <paramref name="segment"/> may still change the overlay. Source mode follows the
+    /// visible source line; Dual and Translation mode accept the last <see cref="RecentTranslationSegments"/> segments
+    /// within the longest expiry of their last source update, wherever their source line is.
     /// </summary>
     private bool IsTranslationStillShownLocked(ref TrackedSegment segment, DateTimeOffset now) =>
-        _mode == CaptionMode.Translation
-            ? now - segment.SourceUpdatedAtUtc <= _options.MaxExpiryDuration
-            : IsSegmentCurrentlyVisibleLocked(ref segment);
+        _mode == CaptionMode.Source
+            ? IsSegmentCurrentlyVisibleLocked(ref segment)
+            : (now - segment.SourceUpdatedAtUtc <= _options.MaxExpiryDuration && IsRecentSegmentLocked(segment.SegmentId))
+                || IsSegmentCurrentlyVisibleLocked(ref segment);
+
+    /// <summary>Whether <paramref name="segmentId"/> is one of the newest <see cref="RecentTranslationSegments"/> tracked.</summary>
+    private bool IsRecentSegmentLocked(long segmentId)
+    {
+        int recent = Math.Min(_segmentCount, RecentTranslationSegments);
+        for (int i = _segmentCount - recent; i < _segmentCount; i++)
+        {
+            if (_segments[(_segmentHead + i) % MaxTrackedSegments].SegmentId == segmentId)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Places a final translation of an older segment before the newest segment's provisional translation, when the
+    /// older segment has no translation line yet and the provisional one is the only line after the last final.
+    /// </summary>
+    private bool TryPlaceBeforeProvisionalLocked(
+        int index, CaptionTranslationUpdate update, DateTimeOffset now, out CaptionPresentationSnapshot? changedSnapshot)
+    {
+        changedSnapshot = null;
+        if (!string.IsNullOrWhiteSpace(_segments[index].TranslationText))
+        {
+            return false;
+        }
+
+        int provisional = FindSegmentIndexLocked(_highestTranslatedSegmentId);
+        if (provisional < 0 || _segments[provisional].IsTranslationFinal ||
+            string.IsNullOrWhiteSpace(_segments[provisional].TranslationText))
+        {
+            return false;
+        }
+
+        string provisionalText = _segments[provisional].TranslationText!;
+        long provisionalId = _highestTranslatedSegmentId;
+        CaptionLineLayouter layouter = _translation.Layouter;
+        if (!layouter.TryReopenBefore(update.SegmentId, provisionalId, out long highestSeen))
+        {
+            return false;
+        }
+
+        // Retract, place the older final, lay the provisional text out again: the same steps as three separate
+        // updates, published as one snapshot.
+        TimeSpan minDisplay = _options.MinDisplayDuration;
+        _translation.SyncAfterRetraction(now, minDisplay, out _, out _, out _);
+        layouter.Apply(update.SegmentId, update.Text, string.Empty, _targetLanguage, isFinal: true, out long olderLastLine);
+        _translation.SyncDisplay(now, minDisplay, out _, out _, out _);
+        layouter.Apply(provisionalId, string.Empty, provisionalText, _targetLanguage, isFinal: false, out long provisionalLastLine);
+        layouter.RestoreHighestSegmentSeen(highestSeen);
+        _translation.SyncDisplay(now, minDisplay, out _, out int scrollDelta, out _);
+
+        _segments[index].TranslationText = update.Text;
+        _segments[index].IsTranslationFinal = true;
+        _segments[index].TranslationLastLineId = olderLastLine;
+        _segments[provisional].TranslationLastLineId = provisionalLastLine;
+        ResetExpiryLocked(now);
+        changedSnapshot = PublishSnapshotLocked(CaptionTrackTransition.None, CaptionTrackTransition.Updated, 0, scrollDelta);
+        return true;
+    }
 
     private bool IsSegmentCurrentlyVisibleLocked(ref TrackedSegment segment)
     {
@@ -931,6 +1092,9 @@ public sealed class CaptionPresenter : IDisposable
 
     private static bool HasAnyContent(ImmutableArray<CaptionLine> lines) =>
         !lines[0].IsEmpty || !lines[1].IsEmpty;
+
+    private static bool HasSourceFallback(ImmutableArray<CaptionLine> lines) =>
+        lines.Length == 2 && (lines[0].IsSourceFallback || lines[1].IsSourceFallback);
 
     private static ImmutableArray<CaptionLine> MarkAsSourceFallback(ImmutableArray<CaptionLine> sourceLines) =>
         ImmutableCollectionsMarshal.AsImmutableArray([
@@ -1212,7 +1376,10 @@ public sealed class CaptionPresenter : IDisposable
         public bool IsTranslationFinal;
         public long TranslationLastLineId;
 
-        /// <summary>When the source text of this segment last changed (bounds Translation-mode late translations).</summary>
+        /// <summary>When the source text of this segment last changed (bounds late translations).</summary>
         public DateTimeOffset SourceUpdatedAtUtc;
+
+        /// <summary>When this segment's source first reached the presenter (times the Translation-mode live tail).</summary>
+        public DateTimeOffset FirstSourceAtUtc;
     }
 }

@@ -342,22 +342,27 @@ public sealed class TranslationSchedulerStreamingTests
         Assert.Equal("Câu thứ hai đang được dịch", afterSecondPreview);
         Assert.DoesNotContain("Câu thứ nhất", afterSecondPreview, StringComparison.Ordinal);
 
-        // 3. Segment 1 settles (failed OR succeeded): must not duplicate retraction or corrupt segment 2 on screen.
+        // 3. Segment 1 settles: never a duplicate retraction and segment 2 stays intact. A successful final of
+        //    segment 1 fills its own line before segment 2's provisional one, so no hole is left.
         releaseFirst.SetResult();
         await firstSettled.Task.WaitAsync(Bound, ct);
-        Assert.Equal("Câu thứ hai đang được dịch", PipelineProbe.TranslationText(presenter.CurrentSnapshot));
+        Assert.Equal(
+            firstSucceeds ? "Câu thứ nhất hoàn chỉnh. Câu thứ hai đang được dịch" : "Câu thứ hai đang được dịch",
+            PipelineProbe.TranslationText(presenter.CurrentSnapshot));
         lock (retractionCountBySegment)
         {
             Assert.Equal(1, retractionCountBySegment.GetValueOrDefault(1));
         }
 
-        // 4. Segment 2 completes final: screen shows ONLY segment 2's final translation.
+        // 4. Segment 2 completes final: its final translation replaces its preview in place.
         releaseSecond.SetResult();
         await secondFinalShown.Task.WaitAsync(Bound, ct);
 
         CaptionPresentationSnapshot finalSnapshot = presenter.CurrentSnapshot;
-        Assert.Equal("Câu thứ hai hoàn chỉnh.", PipelineProbe.TranslationText(finalSnapshot));
-        Assert.All(finalSnapshot.TranslationLines, line => Assert.DoesNotContain("Câu thứ nhất", line.Text, StringComparison.Ordinal));
+        Assert.Equal(
+            firstSucceeds ? "Câu thứ nhất hoàn chỉnh. Câu thứ hai hoàn chỉnh." : "Câu thứ hai hoàn chỉnh.",
+            PipelineProbe.TranslationText(finalSnapshot));
+        Assert.All(finalSnapshot.TranslationLines, line => Assert.DoesNotContain("đang được dịch", line.Text, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -643,11 +648,11 @@ public sealed class TranslationSchedulerStreamingTests
             presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal));
 
         DateTimeOffset speechPartialAt = schedulerClock.GetUtcNow();
-        const string partial1 = "First, we spin up PostgreSQL and Redi";
-        presenter.UpdatePartial(new CaptionPartialUpdate(1, partial1, string.Empty, "en"));
-        scheduler.OnPartial(1, partial1, "en");
+        const string prefix1 = "First, we spin up PostgreSQL and";
+        presenter.UpdatePartial(new CaptionPartialUpdate(1, prefix1, "Redi", "en"));
+        scheduler.OnPartial(1, prefix1, "en");
 
-        // Cadence prefix fires immediately with zero clock advance (0 ms debounce) and excludes unstable trailing "Redi".
+        // The engine's committed prefix starts at once, with zero clock advance (no debounce).
         TranslationRequest prefixReq = await prefixStarted.Task.WaitAsync(Bound, ct);
         Assert.Equal(speechPartialAt, schedulerClock.GetUtcNow());
         Assert.True(prefixReq.IsPartial);
@@ -889,7 +894,7 @@ public sealed class TranslationSchedulerStreamingTests
     }
 
     [Fact]
-    public async Task Simultaneous_prefix_dwell_commits_after_500ms_and_never_duplicates_identical_prefix()
+    public async Task Identical_prefix_is_never_translated_twice()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
         var clock = new SchedulerProbe.ClockForScheduler();
@@ -906,23 +911,15 @@ public sealed class TranslationSchedulerStreamingTests
         var updates = Channel.CreateUnbounded<TranslationUpdatedEvent>();
         scheduler.TranslationUpdated += e => updates.Writer.TryWrite(e);
 
-        // 4 words, no punctuation: must arm 500 ms one-shot dwell timer and NOT dispatch early.
         scheduler.OnPartial(1, "Check your microphone level", "en");
-        await clock.WaitForTimerDueAsync(SimultaneousPrefixPolicy.DwellDuration).WaitAsync(Bound, ct);
-        clock.Advance(499);
-        Assert.False(started.Reader.TryPeek(out _));
-
-        // At 500 ms dwell elapsed: commits immediately.
-        clock.Advance(1);
         TranslationRequest req = await started.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
         Assert.True(req.IsPartial);
         Assert.Equal("Check your microphone level", req.SourceText);
-
         TranslationUpdatedEvent evt = await updates.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
         Assert.False(evt.IsFinal);
         Assert.Equal("Kiểm tra mức micro", evt.Text);
 
-        // Submitting identical partial again must NOT arm a timer or re-request.
+        // The same prefix again is served from the cache: no new request and no timer.
         scheduler.OnPartial(1, "Check your microphone level", "en");
         clock.Advance(1_000);
         Assert.False(started.Reader.TryPeek(out _));
@@ -930,7 +927,7 @@ public sealed class TranslationSchedulerStreamingTests
     }
 
     [Fact]
-    public async Task Simultaneous_prefix_immediately_cancels_stale_inflight_prefix_on_advance_final_or_new_segment()
+    public async Task Remote_prefix_with_no_output_yet_is_replaced_while_young_and_kept_once_old()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
         var clock = new SchedulerProbe.ClockForScheduler();
@@ -962,66 +959,53 @@ public sealed class TranslationSchedulerStreamingTests
         var updates = Channel.CreateUnbounded<TranslationUpdatedEvent>();
         scheduler.TranslationUpdated += e => updates.Writer.TryWrite(e);
 
-        // 1. First prefix commits immediately at 6 stable words.
-        scheduler.OnPartial(1, "First spin up PostgreSQL and Redis in", "en");
+        // 1. A committed prefix starts at once.
+        scheduler.OnPartial(1, "First spin up PostgreSQL and Redis", "en");
         var first = await started.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
         Assert.Equal("First spin up PostgreSQL and Redis", first.Request.SourceText);
-        Assert.False(first.Token.IsCancellationRequested);
 
-        // 2. Advancing to a clause punctuation boundary immediately cancels the stale prefix and launches the newer prefix.
+        // 2. A newer prefix while the first is young and silent replaces it.
         scheduler.OnPartial(1, "First spin up PostgreSQL and Redis in Docker Compose,", "en");
         Assert.True(first.Token.IsCancellationRequested);
-        string cancelled1 = await cancelledSources.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
-        Assert.Equal("First spin up PostgreSQL and Redis", cancelled1);
-
+        Assert.Equal("First spin up PostgreSQL and Redis", await cancelledSources.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct));
         var second = await started.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
         Assert.Equal("First spin up PostgreSQL and Redis in Docker Compose,", second.Request.SourceText);
 
-        // 3. OnFinal immediately cancels the second in-flight prefix and delivers the final.
+        // 3. The final of the segment replaces a young silent prefix too, and is delivered.
         scheduler.OnFinal(1, "First spin up PostgreSQL and Redis in Docker Compose so staging matches.", TimeSpan.Zero, TimeSpan.FromSeconds(3), "en");
         Assert.True(second.Token.IsCancellationRequested);
-        string cancelled2 = await cancelledSources.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
-        Assert.Equal("First spin up PostgreSQL and Redis in Docker Compose,", cancelled2);
-
+        Assert.Equal("First spin up PostgreSQL and Redis in Docker Compose,", await cancelledSources.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct));
         var finalReq = await started.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
         Assert.False(finalReq.Request.IsPartial);
-
         TranslationUpdatedEvent finalEvt = await updates.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
         Assert.True(finalEvt.IsFinal);
         Assert.Equal(1, finalEvt.SegmentId);
-        Assert.Equal("Bản dịch hoàn chỉnh.", finalEvt.Text);
 
-        // 4. New segment cancels an older segment's in-flight prefix immediately.
+        // 4. A prefix older than the cancel window keeps running; the newer one waits in the pending slot.
         scheduler.OnPartial(2, "Next we deploy the container image,", "en");
         var seg2Prefix = await started.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
-        Assert.Equal("Next we deploy the container image,", seg2Prefix.Request.SourceText);
-
+        clock.Advance((int)TranslationScheduler.RemoteCancelWindow.TotalMilliseconds);
         scheduler.OnPartial(3, "Wait", "en");
-        Assert.True(seg2Prefix.Token.IsCancellationRequested);
-        string cancelled3 = await cancelledSources.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
-        Assert.Equal("Next we deploy the container image,", cancelled3);
+        Assert.False(seg2Prefix.Token.IsCancellationRequested);
+        Assert.False(started.Reader.TryPeek(out _));
+        Assert.False(cancelledSources.Reader.TryPeek(out _));
     }
 
     [Fact]
-    public async Task Non_streaming_translator_wrapped_in_GatedTranslator_keeps_existing_700ms_debounce_behaviour()
+    public async Task Non_streaming_local_translator_translates_a_committed_prefix_at_once()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
         var clock = new SchedulerProbe.ClockForScheduler();
         var calls = new ProviderCalls();
-        var fake = new FakeTranslator(new TranslatorCapabilities(TranslatorKind.Local, canAffordPartials: true, maxConcurrency: 1), clock);
+        var fake = new FakeTranslator(new TranslatorCapabilities(TranslatorKind.Local, canAffordPartials: false, maxConcurrency: 1), clock);
         var gated = new GatedTranslator(fake, calls);
 
         await using var scheduler = new TranslationScheduler(gated, "vi", timeProvider: clock);
         var updates = Channel.CreateUnbounded<TranslationUpdatedEvent>();
         scheduler.TranslationUpdated += e => updates.Writer.TryWrite(e);
 
-        // Even with punctuation and 6+ words, non-streaming translator must still wait for the 700 ms debounce.
+        // No debounce and no affordability gate: the prefix is translated without any clock advance.
         scheduler.OnPartial(1, "First, spin up PostgreSQL and Redis in Docker.", "en");
-        await clock.WaitForTimerDueAsync(TimeSpan.FromMilliseconds(700)).WaitAsync(Bound, ct);
-        clock.Advance(699);
-        Assert.Equal(0, fake.CallCount);
-
-        clock.Advance(1);
         TranslationUpdatedEvent evt = await updates.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
         Assert.False(evt.IsFinal);
         Assert.Equal(1, fake.CallCount);

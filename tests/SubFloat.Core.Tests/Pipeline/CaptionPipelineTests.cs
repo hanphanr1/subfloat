@@ -330,11 +330,12 @@ public sealed class CaptionPipelineTests
         source.Push(Speech.Tone(1_000));
         await probe.SourceAsync(ScriptedTranscriber.QuietText);
         source.Push(Speech.Tone(500));
-        clock.AdvanceMs(500); // The second partial decode agrees with the first and commits the words.
+        clock.AdvanceMs(1_000); // The second partial decode agrees with the first and commits the words.
         await probe.SnapshotAsync(snapshot => snapshot.SourceLines.Any(line =>
             line.CommittedText.SequenceEqual(ScriptedTranscriber.QuietText)));
         await pipeline.WhenNoticesAppliedAsync();
-        clock.AdvanceMs(700); // Partial translation debounce.
+
+        // The committed prefix is translated at once (no debounce).
         await partialCalled.Task.WaitAsync(PipelineProbe.Timeout, TestContext.Current.CancellationToken);
 
         // The final is translated after the failed partial, so every earlier notification has been applied by then.

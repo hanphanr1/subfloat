@@ -130,7 +130,11 @@ public sealed class SpeechSegmenter
                 break;
 
             case State.InSpeech:
-                EmitChunk(frameStartSample, AppendToSegmentBuffer(frameScratch));
+                if (SpeechChunk is not null)
+                {
+                    EmitChunk(frameStartSample, AppendToSegmentBuffer(frameScratch));
+                }
+
                 speechSamplesSinceOnset += frame.Length;
                 CheckMaxLength();
 
@@ -172,10 +176,12 @@ public sealed class SpeechSegmenter
 
     /// <summary>
     /// Accounts for <paramref name="sampleCount"/> samples lost before the next frame (the capture queue overflowed).
-    /// An open segment ends at the last sample heard, because splicing audio across the gap would merge words that were
-    /// never adjacent, and the clock advances so later segments keep their place on the source timeline.
+    /// By default an open segment ends at the last sample heard, because splicing audio across the gap would merge
+    /// words that were never adjacent. With <paramref name="keepSpeech"/> (no subscriber consumes the audio, only the
+    /// speech state) the segment stays open across the gap. Either way the clock advances so later segments keep their
+    /// place on the source timeline.
     /// </summary>
-    public void SkipSamples(long sampleCount)
+    public void SkipSamples(long sampleCount, bool keepSpeech = false)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(sampleCount);
         if (sampleCount == 0)
@@ -183,7 +189,11 @@ public sealed class SpeechSegmenter
             return;
         }
 
-        Flush();
+        if (!keepSpeech || state != State.InSpeech)
+        {
+            Flush();
+        }
+
         totalSamples += sampleCount;
     }
 
@@ -225,9 +235,17 @@ public sealed class SpeechSegmenter
     private void StartSegment()
     {
         long onsetSamples = (long)onsetFrames * options.FrameSize;
-        var initialSamples = DrainPreRollToSegmentBuffer();
+        int preRollCount = preRollBuffer.Count;
+        var initialSamples = SpeechChunk is null ? ReadOnlyMemory<float>.Empty : DrainPreRollToSegmentBuffer();
+        if (SpeechChunk is null)
+        {
+            // Only the speech state is observed: no chunk memory is kept.
+            ClearPreRoll();
+        }
+
+        long startOffset = SpeechChunk is null ? preRollCount : initialSamples.Length;
         currentSegmentId = nextSegmentId++;
-        segmentStartSample = totalSamples - initialSamples.Length;
+        segmentStartSample = totalSamples - startOffset;
         speechSamplesSinceOnset = onsetSamples;
         silenceFrames = 0;
         onsetFrames = 0;
@@ -239,7 +257,11 @@ public sealed class SpeechSegmenter
             segmentStartSample,
             SampleToTime(segmentStartSample)));
 
-        EmitChunk(segmentStartSample, initialSamples);
+        if (SpeechChunk is not null)
+        {
+            EmitChunk(segmentStartSample, initialSamples);
+        }
+
         CheckMaxLength();
     }
 

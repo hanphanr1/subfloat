@@ -8,7 +8,7 @@ namespace SubFloat.Core.Tests.Translation.Scheduling;
 public sealed class TranslationSchedulerTests
 {
     [Fact]
-    public async Task Finals_are_all_published_with_newest_queued_first_and_context_in_input_order()
+    public async Task Finals_are_published_oldest_first_with_context_in_input_order()
     {
         var hold = SchedulerProbe.Gate();
         await using var probe = new SchedulerProbe(gate: (request, token) =>
@@ -20,16 +20,38 @@ public sealed class TranslationSchedulerTests
         probe.Final(40, "fourth");
         hold.SetResult();
 
-        foreach (int id in new[] { 10, 40, 30, 20 })
+        foreach (int id in new[] { 10, 20, 30, 40 })
         {
             var notice = await probe.Next();
             Assert.Equal(id, notice.Id);
             Assert.True(notice.IsFinal);
         }
 
-        Assert.Equal(new[] { "second", "third" }, probe.Translator.Calls[1].Request.ContextFinals);
+        Assert.Equal(new[] { "first" }, probe.Translator.Calls[1].Request.ContextFinals);
         Assert.Equal(new[] { "first", "second" }, probe.Translator.Calls[2].Request.ContextFinals);
-        Assert.Equal(new[] { "first" }, probe.Translator.Calls[3].Request.ContextFinals);
+        Assert.Equal(new[] { "second", "third" }, probe.Translator.Calls[3].Request.ContextFinals);
+    }
+
+    [Fact]
+    public async Task A_backlog_of_finals_is_coalesced_into_one_request_under_the_newest_id()
+    {
+        var hold = SchedulerProbe.Gate();
+        await using var probe = new SchedulerProbe(gate: (request, token) =>
+            request.SourceText == "first." ? hold.Task.WaitAsync(token) : Task.CompletedTask, coalesceFinals: true);
+        string longest = new('x', TranslationScheduler.MaxCoalescedCharacters);
+        probe.Final(10, "first.");
+        await probe.Started();
+        probe.Final(20, "second.");
+        probe.Final(30, "third.");
+        probe.Final(40, longest);
+        hold.SetResult();
+
+        Assert.Equal(new SchedulerProbe.Notice(10, "[vi] first.", true, null), await probe.Next());
+        Assert.Equal(new SchedulerProbe.Notice(30, "[vi] second. third.", true, null), await probe.Next());
+        Assert.Equal(new SchedulerProbe.Notice(40, "[vi] " + longest, true, null), await probe.Next());
+        Assert.Equal(3, probe.Translator.CallCount);
+        Assert.Equal(new[] { "first." }, probe.Translator.Calls[1].Request.ContextFinals);
+        Assert.False(probe.Translator.Calls[1].Request.IsPartial);
     }
 
     [Fact]
@@ -93,16 +115,11 @@ public sealed class TranslationSchedulerTests
     }
 
     [Fact]
-    public async Task Remote_cached_partial_and_remaining_debounce_wait_for_in_flight_final()
+    public async Task Remote_cached_prefix_waits_for_the_in_flight_earlier_final()
     {
         var releaseSecondFinal = SchedulerProbe.Gate();
-        var releaseEarlyFinal = SchedulerProbe.Gate();
-        await using var probe = new SchedulerProbe(TranslatorKind.Remote, gate: (request, token) => request.SourceText switch
-        {
-            "held final" => releaseSecondFinal.Task.WaitAsync(token),
-            "early final" => releaseEarlyFinal.Task.WaitAsync(token),
-            _ => Task.CompletedTask,
-        });
+        await using var probe = new SchedulerProbe(TranslatorKind.Remote, gate: (request, token) =>
+            request.SourceText == "held final" ? releaseSecondFinal.Task.WaitAsync(token) : Task.CompletedTask);
 
         probe.Final(1, "cached three words");
         Assert.Equal("cached three words", (await probe.Started()).SourceText);
@@ -112,158 +129,135 @@ public sealed class TranslationSchedulerTests
         Assert.Equal("held final", (await probe.Started()).SourceText);
         probe.Partial(3, "cached three words");
         probe.Clock.Advance(700);
-        Assert.Equal(1, probe.Clock.ActiveTimers);
         Assert.False(probe.HasNotice);
         releaseSecondFinal.SetResult();
 
         var secondFinal = await probe.Next();
         Assert.Equal(2, secondFinal.Id);
         Assert.True(secondFinal.IsFinal);
-        var cachedPartial = await probe.Next();
-        Assert.Equal(3, cachedPartial.Id);
-        Assert.False(cachedPartial.IsFinal);
+        var cachedPrefix = await probe.Next();
+        Assert.Equal(new SchedulerProbe.Notice(3, "[vi] cached three words", false, null), cachedPrefix);
         Assert.Equal(2, probe.Translator.CallCount);
-
-        probe.Final(4, "early final");
-        Assert.Equal("early final", (await probe.Started()).SourceText);
-        probe.Partial(5, "one two three");
-        probe.Clock.Advance(300);
-        releaseEarlyFinal.SetResult();
-
-        Assert.Equal(4, (await probe.Next()).Id);
-        await SchedulerProbe.Within(probe.Clock.WaitForTimerDueAsync(TimeSpan.FromMilliseconds(400)));
-        probe.Clock.Advance(399);
-        Assert.Equal(3, probe.Translator.CallCount);
-        probe.Clock.Advance(1);
-        Assert.Equal("one two three", (await probe.Started()).SourceText);
-        var delayedPartial = await probe.Next();
-        Assert.Equal(5, delayedPartial.Id);
-        Assert.False(delayedPartial.IsFinal);
-        Assert.Equal(0, probe.Clock.ActiveTimers);
     }
 
     [Fact]
-    public async Task Debounce_waits_700_ms_from_latest_revision_and_requires_three_additional_words()
+    public async Task Prefixes_start_at_once_and_local_calls_are_paced_by_the_measured_call_time()
+    {
+        var first = SchedulerProbe.Gate();
+        await using var probe = new SchedulerProbe(gate: (request, _) =>
+            request.SourceText == "one two" ? first.Task : Task.CompletedTask);
+
+        // No debounce and no word threshold: a committed prefix starts at once.
+        probe.Partial(1, "one two");
+        Assert.Equal("one two", (await probe.Started()).SourceText);
+
+        // The call takes 1.6 s, so the next local prefix waits for 1.25 x 1.6 s = 2 s after the previous start.
+        probe.Partial(1, "one two three four");
+        probe.Clock.Advance(1_600);
+        first.SetResult();
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two", false, null), await probe.Next());
+        Assert.Equal(TimeSpan.FromSeconds(2), probe.Scheduler.LocalPrefixInterval);
+        await SchedulerProbe.Within(probe.Clock.WaitForTimerDueAsync(TimeSpan.FromMilliseconds(400)));
+        probe.Clock.Advance(399);
+        Assert.Equal(1, probe.Translator.CallCount);
+        probe.Clock.Advance(1);
+        Assert.Equal("one two three four", (await probe.Started()).SourceText);
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two three four", false, null), await probe.Next());
+        Assert.DoesNotContain(probe.Translator.Calls, static call => call.WasCancelled);
+    }
+
+    [Fact]
+    public async Task Local_prefix_pacing_never_drops_below_the_minimum_interval()
     {
         await using var probe = new SchedulerProbe();
         probe.Partial(1, "one two");
-        probe.Clock.Advance(1_000);
-        Assert.Equal(0, probe.Clock.ActiveTimers);
-        Assert.Equal(0, probe.Translator.CallCount);
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two", false, null), await probe.Next());
+        Assert.Equal(TranslationScheduler.MinimumLocalPrefixInterval, probe.Scheduler.LocalPrefixInterval);
 
         probe.Partial(1, "one two three");
-        probe.Clock.Advance(400);
-        probe.Partial(1, "one two three four");
-        probe.Clock.Advance(699);
-        Assert.Equal(1, probe.Clock.ActiveTimers);
-        Assert.Equal(0, probe.Translator.CallCount);
-        probe.Clock.Advance(1);
-        Assert.Equal("one two three four", (await probe.Started()).SourceText);
-        Assert.False((await probe.Next()).IsFinal);
-
-        probe.Partial(1, "one two three four five six");
-        probe.Clock.Advance(1_000);
-        Assert.Equal(0, probe.Clock.ActiveTimers);
+        await SchedulerProbe.Within(probe.Clock.WaitForTimerDueAsync(TranslationScheduler.MinimumLocalPrefixInterval));
         Assert.Equal(1, probe.Translator.CallCount);
-        probe.Partial(1, "one two three four five six seven");
-        probe.Clock.Advance(700);
-        Assert.Equal("one two three four five six seven", (await probe.Started()).SourceText);
-        Assert.False((await probe.Next()).IsFinal);
-    }
-
-    [Theory]
-    [InlineData("ja", "今日", "今日は", "今日は晴れ", "今日は晴れだ")]
-    [InlineData("zh", "你好", "你好吗", "你好吗朋友", "你好吗朋友们")]
-    public async Task Ideographic_partials_require_three_new_characters(
-        string language, string two, string three, string five, string six)
-    {
-        await using var probe = new SchedulerProbe();
-        probe.Partial(1, two, language);
-        probe.Clock.Advance(700);
-        Assert.Equal(0, probe.Clock.ActiveTimers);
-        Assert.Equal(0, probe.Translator.CallCount);
-
-        probe.Partial(1, three, language);
-        probe.Clock.Advance(700);
-        Assert.Equal(three, (await probe.Started()).SourceText);
-        Assert.False((await probe.Next()).IsFinal);
-
-        probe.Partial(1, five, language);
-        probe.Clock.Advance(700);
-        Assert.Equal(0, probe.Clock.ActiveTimers);
-        Assert.Equal(1, probe.Translator.CallCount);
-
-        probe.Partial(1, six, language);
-        probe.Clock.Advance(700);
-        Assert.Equal(six, (await probe.Started()).SourceText);
-        Assert.False((await probe.Next()).IsFinal);
+        probe.Clock.Advance((int)TranslationScheduler.MinimumLocalPrefixInterval.TotalMilliseconds);
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two three", false, null), await probe.Next());
     }
 
     [Fact]
-    public async Task New_partial_cancels_the_running_partial_and_final_cancels_the_replacement()
+    public async Task Local_prefix_calls_are_never_cancelled_and_the_newest_pending_prefix_wins()
     {
-        await using var probe = new SchedulerProbe(gate: (request, token) => request.IsPartial
-            ? Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, token)
-            : Task.CompletedTask);
-        probe.Partial(1, "one two three");
-        probe.Clock.Advance(700);
-        Assert.Equal("one two three", (await probe.Started()).SourceText);
+        var first = SchedulerProbe.Gate();
+        await using var probe = new SchedulerProbe(gate: (request, _) =>
+            request.SourceText == "one two" ? first.Task : Task.CompletedTask);
+        probe.Partial(1, "one two");
+        Assert.Equal("one two", (await probe.Started()).SourceText);
 
+        probe.Partial(1, "one two three four");
         probe.Partial(1, "one two three four five six");
-        probe.Clock.Advance(700);
-        Assert.Equal("one two three four five six", (await probe.Started()).SourceText);
-        Assert.True(Assert.Single(probe.Translator.Calls).WasCancelled);
+        probe.Final(1, "one two three four five six seven.");
+        first.SetResult();
 
-        probe.Final(1, "final text");
-        Assert.Equal("final text", (await probe.Started()).SourceText);
-        Assert.True((await probe.Next()).IsFinal);
-        Assert.Equal(2, probe.Translator.Calls.Count(call => call.WasCancelled));
+        // The running call finishes and shows; the final then replaces it. Prefixes of a finalized segment never start.
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two", false, null), await probe.Next());
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two three four five six seven.", true, null), await probe.Next());
+        Assert.DoesNotContain(probe.Translator.Calls, static call => call.WasCancelled);
+        Assert.Equal(2, probe.Translator.CallCount);
         Assert.False(probe.HasNotice);
     }
 
     [Fact]
-    public async Task New_segment_cancels_an_older_partial_even_before_three_words_are_committed()
+    public async Task A_final_covered_by_the_last_translated_prefix_costs_no_call()
     {
-        CancellationToken partialToken = default;
-        await using var probe = new SchedulerProbe(gate: (request, token) =>
-        {
-            if (!request.IsPartial)
-            {
-                return Task.CompletedTask;
-            }
+        await using var probe = new SchedulerProbe();
+        probe.Partial(1, "the cat sat on the mat");
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] the cat sat on the mat", false, null), await probe.Next());
 
-            partialToken = token;
-            return Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, token);
-        });
-        probe.Partial(1, "one two three");
-        probe.Clock.Advance(700);
-        Assert.True((await probe.Started()).IsPartial);
+        probe.Final(1, "the cat sat on the mat.");
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] the cat sat on the mat", true, null), await probe.Next());
+        Assert.Equal(1, probe.Translator.CallCount);
+    }
 
-        probe.Partial(2, "hello");
-        Assert.True(partialToken.IsCancellationRequested);
+    [Fact]
+    public async Task Remote_prefix_without_output_is_replaced_while_young()
+    {
+        await using var probe = new SchedulerProbe(TranslatorKind.Remote, gate: (request, token) =>
+            request.SourceText == "young prefix" ? Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, token) : Task.CompletedTask);
+        probe.Partial(1, "young prefix");
+        Assert.Equal("young prefix", (await probe.Started()).SourceText);
 
-        probe.Final(2, "next final");
-        var notice = await probe.Next();
-        Assert.Equal(2, notice.Id);
-        Assert.True(notice.IsFinal);
+        probe.Clock.Advance(399);
+        probe.Partial(2, "newer prefix");
+        Assert.Equal("newer prefix", (await probe.Started()).SourceText);
+        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] newer prefix", false, null), await probe.Next());
         Assert.True(probe.Translator.Calls[0].WasCancelled);
         Assert.False(probe.HasNotice);
     }
 
     [Fact]
-    public async Task Slow_local_provider_skips_partials_until_measured_throughput_recovers()
+    public async Task Remote_prefix_older_than_the_cancel_window_finishes_and_the_newer_one_waits()
+    {
+        var hold = SchedulerProbe.Gate();
+        await using var probe = new SchedulerProbe(TranslatorKind.Remote, gate: (request, token) =>
+            request.SourceText == "old prefix" ? hold.Task.WaitAsync(token) : Task.CompletedTask);
+        probe.Partial(1, "old prefix");
+        Assert.Equal("old prefix", (await probe.Started()).SourceText);
+
+        probe.Clock.Advance((int)TranslationScheduler.RemoteCancelWindow.TotalMilliseconds);
+        probe.Partial(1, "newer prefix");
+        Assert.Equal(1, probe.Translator.CallCount);
+        hold.SetResult();
+
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] old prefix", false, null), await probe.Next());
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] newer prefix", false, null), await probe.Next());
+        Assert.DoesNotContain(probe.Translator.Calls, static call => call.WasCancelled);
+    }
+
+    [Fact]
+    public async Task Slow_local_provider_keeps_translating_prefixes_paced_by_its_live_call_time()
     {
         var slow = SchedulerProbe.Gate();
-        var fast = SchedulerProbe.Gate();
-        await using var probe = new SchedulerProbe(partials: false, gate: (request, token) => request.SourceText switch
-        {
-            "slow final" => slow.Task.WaitAsync(token),
-            "fast final" => fast.Task.WaitAsync(token),
-            _ => Task.CompletedTask,
-        });
-        probe.Translator.WhenSource("slow final", new string('a', 40));
-        probe.Translator.WhenSource("fast final", new string('b', 400));
+        await using var probe = new SchedulerProbe(partials: false, gate: (request, token) =>
+            request.SourceText == "slow final" ? slow.Task.WaitAsync(token) : Task.CompletedTask);
 
+        // A 2 s final: the provider advertises it cannot afford partials, which no longer switches prefixes off.
         probe.Final(1, "slow final");
         await probe.Started();
         probe.Clock.Advance(2_000);
@@ -271,22 +265,19 @@ public sealed class TranslationSchedulerTests
         await probe.Next();
 
         probe.Partial(2, "one two three");
-        probe.Clock.Advance(700);
-        Assert.Equal(0, probe.Clock.ActiveTimers);
-        Assert.Equal(1, probe.Translator.CallCount);
-
-        probe.Final(2, "fast final");
-        Assert.Equal("fast final", (await probe.Started()).SourceText);
-        probe.Clock.Advance(100);
-        fast.SetResult();
-        await probe.Next();
-
-        probe.Partial(3, "four five six");
-        probe.Clock.Advance(700);
         var request = await probe.Started();
         Assert.True(request.IsPartial);
-        Assert.Equal(new[] { "slow final", "fast final" }, request.ContextFinals);
+        Assert.Equal(new[] { "slow final" }, request.ContextFinals);
         Assert.False((await probe.Next()).IsFinal);
+
+        // The moving call time (0.3 x 0 + 0.7 x 2 s = 1.4 s) sets the next interval: 1.25 x 1.4 s = 1.75 s.
+        Assert.Equal(TimeSpan.FromMilliseconds(1_750), probe.Scheduler.LocalPrefixInterval);
+        probe.Partial(2, "one two three four");
+        await SchedulerProbe.Within(probe.Clock.WaitForTimerDueAsync(TimeSpan.FromMilliseconds(1_750)));
+        probe.Clock.Advance(1_749);
+        Assert.Equal(2, probe.Translator.CallCount);
+        probe.Clock.Advance(1);
+        Assert.Equal("one two three four", (await probe.Started()).SourceText);
     }
 
     [Fact]
@@ -368,8 +359,8 @@ public sealed class TranslationSchedulerTests
         releaseDuplicate.SetResult();
 
         Assert.Equal(1, (await probe.Next()).Id);
-        Assert.Equal(5, (await probe.Next()).Id);
         Assert.Equal(4, (await probe.Next()).Id);
+        Assert.Equal(5, (await probe.Next()).Id);
         Assert.Equal(3, probe.Translator.CallCount);
     }
 
@@ -486,6 +477,9 @@ public sealed class TranslationSchedulerTests
         Assert.Equal(new SchedulerProbe.Notice(9, null, true, TranslationUnavailableReason.ProviderError),
             await probe.Next());
         hold.SetResult();
+
+        // The prefix still shows (its segment has no final translation yet), but it does not end the backoff.
+        Assert.Equal(new SchedulerProbe.Notice(10, "[vi] one two three", false, null), await probe.Next());
         await SchedulerProbe.Within(probe.Clock.WaitForDisarmedAsync());
         Assert.False(probe.HasNotice);
 
@@ -595,7 +589,7 @@ public sealed class TranslationSchedulerTests
     [Theory]
     [InlineData(128, 1)]
     [InlineData(130, 3)]
-    public async Task Overflow_drops_pending_partial_before_the_oldest_final(int lastId, int firstRetained)
+    public async Task Overflow_drops_the_oldest_final_and_keeps_the_newest_prefix(int lastId, int firstRetained)
     {
         var hold = SchedulerProbe.Gate();
         await using var probe = new SchedulerProbe(gate: (request, token) =>
@@ -610,19 +604,19 @@ public sealed class TranslationSchedulerTests
             probe.Final(id, $"caption {id}");
         }
 
-        probe.Clock.Advance(700);
         hold.SetResult();
         Assert.Equal(0, (await probe.Next()).Id);
 
-        for (int id = lastId; id >= firstRetained; id--)
+        for (int id = firstRetained; id <= lastId; id++)
         {
             var notice = await probe.Next();
             Assert.Equal(id, notice.Id);
             Assert.True(notice.IsFinal);
         }
 
+        Assert.Equal(new SchedulerProbe.Notice(131, "[vi] the newest partial", false, null), await probe.Next());
         await SchedulerProbe.Within(probe.Scheduler.StopAsync());
-        Assert.Equal(129, probe.Translator.CallCount);
+        Assert.Equal(130, probe.Translator.CallCount);
         Assert.False(probe.HasNotice);
     }
 
@@ -777,7 +771,7 @@ public sealed class TranslationSchedulerTests
     [Theory]
     [InlineData(TranslatorKind.Local)]
     [InlineData(TranslatorKind.Remote)]
-    public async Task Cancelled_hung_partial_is_abandoned_at_deadline_and_unblocks_next_partial(TranslatorKind kind)
+    public async Task Hung_prefix_is_abandoned_at_its_deadline_and_the_newest_prefix_follows(TranslatorKind kind)
     {
         int inFlight = 0;
         int peak = 0;
@@ -802,13 +796,10 @@ public sealed class TranslationSchedulerTests
             requestDeadline: TimeSpan.FromSeconds(2));
 
         probe.Partial(1, "one two three");
-        probe.Clock.Advance(700);
         Assert.Equal("one two three", (await probe.Started()).SourceText);
 
-        probe.Clock.Advance(500);
+        probe.Clock.Advance(1_200);
         probe.Partial(2, "four five six");
-        probe.Clock.Advance(700);
-        await SchedulerProbe.Within(probe.Clock.WaitForTimerDueAsync(TimeSpan.FromMilliseconds(800)));
         Assert.Equal(1, probe.Translator.CallCount);
         Assert.False(probe.HasNotice);
 
@@ -820,10 +811,8 @@ public sealed class TranslationSchedulerTests
         probe.Clock.Advance(1);
         if (kind == TranslatorKind.Local)
         {
-            // Wait until Dispatch expires and abandons the hung partial (disarming the deadline timer).
+            // The abandoned prefix still occupies the single local slot; the next prefix waits for its return.
             await SchedulerProbe.Within(probe.Clock.WaitForTimerChangeAsync(timerChangesBeforeDeadline));
-            // The abandoned partial still occupies the single local slot; the next partial waits for its return.
-            Assert.Equal(0, probe.Clock.ActiveTimers);
             Assert.Equal(1, probe.Translator.CallCount);
             Assert.False(probe.HasNotice);
             hungPartial.SetResult();
@@ -833,7 +822,6 @@ public sealed class TranslationSchedulerTests
         var notice = await probe.Next();
         Assert.Equal(new SchedulerProbe.Notice(2, "[vi] four five six", false, null), notice);
         Assert.False(probe.HasNotice);
-        Assert.Equal(0, probe.Clock.ActiveTimers);
         Assert.Equal(kind == TranslatorKind.Local ? 1 : 2, Volatile.Read(ref peak));
 
         hungPartial.TrySetResult();
@@ -971,9 +959,9 @@ public sealed class TranslationSchedulerTests
             probe.Clock.Advance(1_000);
             Assert.Equal(new SchedulerProbe.Notice(id, null, true, TranslationUnavailableReason.Timeout),
                 await probe.Next());
-            Assert.Equal(new SchedulerProbe.Notice(id + 2, null, true, TranslationUnavailableReason.Stalled),
-                await probe.Next());
             Assert.Equal(new SchedulerProbe.Notice(id + 1, null, true, TranslationUnavailableReason.Stalled),
+                await probe.Next());
+            Assert.Equal(new SchedulerProbe.Notice(id + 2, null, true, TranslationUnavailableReason.Stalled),
                 await probe.Next());
 
             probe.Final(id + 3, $"refused {round}");
@@ -1208,83 +1196,66 @@ public sealed class TranslationSchedulerTests
     }
 
     [Theory]
-    [InlineData(TranslatorKind.Local, true)]
-    [InlineData(TranslatorKind.Local, false)]
-    [InlineData(TranslatorKind.Remote, true)]
-    [InlineData(TranslatorKind.Remote, false)]
-    public async Task Late_final_cancels_in_flight_higher_segment_partial_and_publishes_final_before_partial(
-        TranslatorKind kind, bool honourToken)
+    [InlineData(TranslatorKind.Local)]
+    [InlineData(TranslatorKind.Remote)]
+    public async Task Late_final_publishes_before_the_in_flight_prefix_of_the_next_segment(TranslatorKind kind)
     {
         var holdPartial = SchedulerProbe.Gate();
-        int partialCalls = 0;
-        CancellationToken partialToken = default;
-        await using var probe = new SchedulerProbe(kind, gate: (request, token) =>
-        {
-            if (!request.IsPartial || Interlocked.Increment(ref partialCalls) > 1)
-            {
-                return Task.CompletedTask;
-            }
-
-            partialToken = token;
-            return honourToken ? holdPartial.Task.WaitAsync(token) : holdPartial.Task;
-        });
+        await using var probe = new SchedulerProbe(kind, gate: (request, _) =>
+            request.IsPartial ? holdPartial.Task : Task.CompletedTask);
 
         probe.Partial(2, "partial two words");
-        probe.Clock.Advance(700);
         Assert.Equal("partial two words", (await probe.Started()).SourceText);
-
-        probe.Final(1, "late final one");
-        Assert.True(partialToken.IsCancellationRequested);
-        if (!honourToken)
-        {
-            holdPartial.SetResult();
-        }
-
-        var firstNotice = await probe.Next();
-        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] late final one", true, null), firstNotice);
-        Assert.False(probe.HasNotice);
-
-        probe.Partial(2, "partial two words");
         probe.Clock.Advance(700);
-        var secondNotice = await probe.Next();
-        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] partial two words", false, null), secondNotice);
-    }
 
-    [Fact]
-    public async Task Late_final_clears_queued_higher_segment_partial()
-    {
-        await using var probe = new SchedulerProbe();
-        probe.Partial(2, "one two three");
         probe.Final(1, "late final one");
+        holdPartial.SetResult();
 
-        var notice = await probe.Next();
-        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] late final one", true, null), notice);
-
-        probe.Clock.Advance(1_000);
-        Assert.Equal(1, probe.Translator.CallCount);
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] late final one", true, null), await probe.Next());
+        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] partial two words", false, null), await probe.Next());
+        Assert.DoesNotContain(probe.Translator.Calls, static call => call.WasCancelled);
         Assert.False(probe.HasNotice);
-        Assert.Equal(0, probe.Clock.ActiveTimers);
     }
 
     [Fact]
-    public async Task Advancing_segment_while_cancelled_partial_unwinds_still_delivers_queued_final()
+    public async Task A_final_drops_the_pending_prefix_of_its_segment()
+    {
+        var hold = SchedulerProbe.Gate();
+        await using var probe = new SchedulerProbe(gate: (request, _) =>
+            request.SourceText == "running prefix" ? hold.Task : Task.CompletedTask);
+        probe.Partial(1, "running prefix");
+        Assert.Equal("running prefix", (await probe.Started()).SourceText);
+        probe.Partial(1, "pending prefix");
+        probe.Final(1, "final one.");
+        hold.SetResult();
+
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] running prefix", false, null), await probe.Next());
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] final one.", true, null), await probe.Next());
+        probe.Clock.Advance(2_000);
+        Assert.Equal(2, probe.Translator.CallCount);
+        Assert.DoesNotContain(probe.Translator.Calls, static call => call.Request.SourceText == "pending prefix");
+        Assert.False(probe.HasNotice);
+    }
+
+    [Fact]
+    public async Task Advancing_segment_while_a_prefix_runs_still_delivers_the_queued_final_first()
     {
         var holdPartial = SchedulerProbe.Gate();
         await using var probe = new SchedulerProbe(gate: (request, _) =>
-            request.IsPartial ? holdPartial.Task : Task.CompletedTask);
+            request.SourceText == "one two three" ? holdPartial.Task : Task.CompletedTask);
 
         probe.Partial(1, "one two three");
-        probe.Clock.Advance(700);
         Assert.True((await probe.Started()).IsPartial);
 
         probe.Final(1, "final one");
-        probe.Partial(2, "hi");
+        probe.Partial(2, "hi there");
         holdPartial.SetResult();
 
-        var notice = await probe.Next();
-        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] final one", true, null), notice);
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two three", false, null), await probe.Next());
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] final one", true, null), await probe.Next());
+        probe.Clock.Advance(2_000);
+        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] hi there", false, null), await probe.Next());
         Assert.False(probe.HasNotice);
-        Assert.Equal(0, probe.Clock.ActiveTimers);
     }
 
     private static void WaitSynchronously(Task task) => task.GetAwaiter().GetResult();

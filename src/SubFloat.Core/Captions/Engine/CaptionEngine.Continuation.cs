@@ -9,17 +9,20 @@ namespace SubFloat.Core.Captions.Engine;
 
 public sealed partial class CaptionEngine
 {
-    /// <summary>Window length at which continuous speech is committed at a word gap.</summary>
-    private const int SoftCommitSamples = 8 * AudioFormat.CaptionSampleRate;
+    /// <summary>Window length from which the agreed words are committed at a decoder timestamp (six seconds).</summary>
+    internal const int CommitSamples = 6 * AudioFormat.CaptionSampleRate;
 
-    /// <summary>How close to the commit length a window must be to commit one step early instead of decoding again.</summary>
-    private const int CommitLookaheadSamples = 3 * AudioFormat.CaptionSampleRate;
+    /// <summary>Window bound: input splits the window here even while a partial decode is still running (eight seconds).</summary>
+    internal const int MaxWindowSamples = 8 * AudioFormat.CaptionSampleRate;
 
-    /// <summary>Shortest window committed early because its partial would overshoot (three seconds).</summary>
+    /// <summary>Shortest window committed early because its partial would overrun the bound (three seconds).</summary>
     private const int MinimumCommitSamples = 3 * AudioFormat.CaptionSampleRate;
 
-    /// <summary>Window length at which input commits even while a slow partial decode is still running.</summary>
-    private const int MaxWindowSamples = 20 * AudioFormat.CaptionSampleRate;
+    /// <summary>A window this long whose decode heard nothing is trimmed (two seconds).</summary>
+    private const int MusicTrimSamples = 2 * AudioFormat.CaptionSampleRate;
+
+    /// <summary>Audio a trimmed window keeps, so a word starting at its end is not lost (one second).</summary>
+    private const int MusicKeepSamples = AudioFormat.CaptionSampleRate;
 
     private const int MaxHypothesisCharacters = 4_096;
     private const int RecentDecodes = 4;
@@ -27,6 +30,7 @@ public sealed partial class CaptionEngine
     private const int LaggingFinalsForSlow = 2;
     private const double SlowRealTimeFactor = 0.8;
     private const double RecoveredRealTimeFactor = 0.7;
+
     private static readonly TimeSpan SlowThreshold = TimeSpan.FromSeconds(5);
 
     private CaptionEngineState ReadyState => slow ? CaptionEngineState.Slow : CaptionEngineState.Listening;
@@ -206,15 +210,16 @@ public sealed partial class CaptionEngine
     }
 
     /// <summary>
-    /// Whether a partial of the active window would end past the commit length: at the recent factor its decode
-    /// lasts long enough for the window to reach it, and the same audio would then be decoded again as a final.
-    /// Windows under three seconds always get their partial, so commits never shrink to tiny finals.
+    /// Whether a partial of the active window would still be decoding when the window reaches its bound: at the recent
+    /// factor the window grows past eight seconds during the decode, and the split would then cancel it, so the audio
+    /// would be decoded twice. Windows under three seconds always get their partial, so commits never shrink to tiny
+    /// finals. A committed window joins the single queued final, so this never builds a backlog.
     /// </summary>
-    private bool PartialWouldOvershootLocked(Segment segment)
+    private bool PartialWouldOverrunLocked(Segment segment)
     {
         double load = RecentRealTimeFactor;
         return load > 0 && segment.SampleCount >= MinimumCommitSamples &&
-            segment.SampleCount + (segment.SampleCount * Math.Min(load, 10)) >= softCommitSamples;
+            segment.SampleCount + (segment.SampleCount * Math.Min(load, 10)) >= maxWindowSamples;
     }
 
     /// <summary>
@@ -258,7 +263,21 @@ public sealed partial class CaptionEngine
         var final = new FinalizedEvent(segment.Start.SegmentId, text, segment.Start.StartTime, end, partial.Language);
         ContinueLocked(segment, wordCut.Samples, text);
         segment.Stabilizer.Reset();
+        segment.Prefixes.Reset();
         return final;
+    }
+
+    /// <summary>Drops the first <paramref name="cut"/> samples of a window that has produced no text.</summary>
+    private void TrimWindowLocked(Segment segment, int cut)
+    {
+        if (cut <= 0 || cut >= segment.SampleCount)
+        {
+            return;
+        }
+
+        ContinueLocked(segment, cut, segment.PreviousFinal);
+        segment.Stabilizer.Reset();
+        segment.Prefixes.Reset();
     }
 
     /// <summary>

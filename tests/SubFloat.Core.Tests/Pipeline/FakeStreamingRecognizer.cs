@@ -6,13 +6,17 @@ namespace SubFloat.Core.Tests.Pipeline;
 
 /// <summary>
 /// A deterministic streaming model: every <see cref="ChunkSamples"/> accepted samples complete one model chunk, which
-/// emits the next scripted word (upper case, like the shipped English transducer). Optionally advances a manual clock
-/// by a fraction of the decoded audio to simulate decode cost.
+/// emits the next scripted word (upper case, like the shipped English transducer). A chunk of near-silence (peak below
+/// <see cref="QuietPeak"/>) emits nothing, like a real model hearing a pause. Optionally advances a manual clock by a
+/// fraction of the decoded audio to simulate decode cost.
 /// </summary>
 internal sealed class FakeStreamingRecognizer : IStreamingRecognizer, ITranscriber
 {
     /// <summary>320 ms, the shipped model's chunk.</summary>
     public const int ChunkSamples = AudioFormat.CaptionSampleRate * 320 / 1_000;
+
+    /// <summary>A chunk whose peak stays below this is heard as silence.</summary>
+    public const float QuietPeak = 1e-3f;
 
     private readonly Lock gate = new();
     private readonly string[] words;
@@ -21,8 +25,10 @@ internal sealed class FakeStreamingRecognizer : IStreamingRecognizer, ITranscrib
     private long accepted;
     private int flushes;
     private int resets;
+    private int acceptCalls;
     private int transcribeCalls;
     private int maxTextLength;
+    private long maxSessionSamples;
 
     public FakeStreamingRecognizer(params string[] words) => this.words = words.Length == 0 ? ["WORD"] : words;
 
@@ -41,6 +47,12 @@ internal sealed class FakeStreamingRecognizer : IStreamingRecognizer, ITranscrib
 
     /// <summary>The longest text a session held before a reset.</summary>
     public int MaxTextLength => Volatile.Read(ref maxTextLength);
+
+    /// <summary>The most audio a session held between resets, in samples.</summary>
+    public long MaxSessionSamples => Interlocked.Read(ref maxSessionSamples);
+
+    /// <summary>Accept calls so far (a call with an empty span counts too).</summary>
+    public int AcceptCalls => Volatile.Read(ref acceptCalls);
 
     /// <summary>Thrown by <see cref="CreateSession"/> while set.</summary>
     public Exception? CreateFailure { get; set; }
@@ -86,6 +98,8 @@ internal sealed class FakeStreamingRecognizer : IStreamingRecognizer, ITranscrib
         private int length;
         private int buffered;
         private int nextWord;
+        private long sessionSamples;
+        private float chunkPeak;
         private bool disposed;
 
         public bool Accept(ReadOnlySpan<float> samples)
@@ -97,19 +111,36 @@ internal sealed class FakeStreamingRecognizer : IStreamingRecognizer, ITranscrib
                 throw failure;
             }
 
+            Interlocked.Increment(ref owner.acceptCalls);
             Interlocked.Add(ref owner.accepted, samples.Length);
+            sessionSamples += samples.Length;
+            if (sessionSamples > owner.maxSessionSamples)
+            {
+                Interlocked.Exchange(ref owner.maxSessionSamples, sessionSamples);
+            }
+
             if (owner.AcceptCost > TimeSpan.Zero)
             {
                 owner.Clock?.Advance(owner.AcceptCost);
             }
 
-            buffered += samples.Length;
             bool decoded = false;
-            while (buffered >= ChunkSamples)
+            foreach (float sample in samples)
             {
-                buffered -= ChunkSamples;
+                chunkPeak = Math.Max(chunkPeak, Math.Abs(sample));
+                if (++buffered < ChunkSamples)
+                {
+                    continue;
+                }
+
+                buffered = 0;
                 decoded = true;
-                Emit();
+                if (chunkPeak >= QuietPeak)
+                {
+                    Emit();
+                }
+
+                chunkPeak = 0;
                 owner.Clock?.Advance(TimeSpan.FromTicks((long)(owner.DecodeCost * TimeSpan.TicksPerSecond * ChunkSamples / AudioFormat.CaptionSampleRate)));
             }
 
@@ -120,11 +151,13 @@ internal sealed class FakeStreamingRecognizer : IStreamingRecognizer, ITranscrib
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             Interlocked.Increment(ref owner.flushes);
-            if (buffered > 0)
+            if (buffered > 0 && chunkPeak >= QuietPeak)
             {
-                buffered = 0;
                 Emit();
             }
+
+            buffered = 0;
+            chunkPeak = 0;
         }
 
         public string ReadText() => new(text, 0, length);
@@ -134,6 +167,8 @@ internal sealed class FakeStreamingRecognizer : IStreamingRecognizer, ITranscrib
             Interlocked.Increment(ref owner.resets);
             length = 0;
             buffered = 0;
+            chunkPeak = 0;
+            sessionSamples = 0;
         }
 
         public void Dispose()

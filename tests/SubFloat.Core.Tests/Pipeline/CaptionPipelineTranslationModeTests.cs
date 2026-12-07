@@ -44,7 +44,10 @@ public sealed class CaptionPipelineTranslationModeTests
         await pipeline.WhenNoticesAppliedAsync().WaitAsync(PipelineProbe.Timeout, TestContext.Current.CancellationToken);
         clock.AdvanceMs(1_300);
         await pipeline.WhenNoticesAppliedAsync().WaitAsync(PipelineProbe.Timeout, TestContext.Current.CancellationToken);
-        Assert.All(pipeline.Presenter.CurrentSnapshot.TranslationLines, line => Assert.True(line.IsEmpty));
+
+        // Nothing translated yet: the overlay is not blank, it shows the live source dimmed on the translation track.
+        Assert.All(pipeline.Presenter.CurrentSnapshot.TranslationLines, line => Assert.True(line.IsEmpty || line.IsSourceFallback));
+        Assert.True(pipeline.Presenter.CurrentSnapshot.HasVisibleText);
 
         int before = probe.SnapshotCount;
         release.TrySetResult();
@@ -55,8 +58,8 @@ public sealed class CaptionPipelineTranslationModeTests
         Assert.Empty(shown.SourceLines);
         Assert.StartsWith("[vi] alpha", PipelineProbe.TranslationText(shown), StringComparison.Ordinal);
         Assert.All(shown.TranslationLines, line => Assert.False(line.IsSourceFallback));
-        Assert.DoesNotContain(probe.Snapshots, snapshot => snapshot.TranslationLines.Any(line =>
-            line.Text.StartsWith("alpha", StringComparison.Ordinal) || line.Text.StartsWith("bravo", StringComparison.Ordinal)));
+        Assert.DoesNotContain(probe.Snapshots, snapshot => snapshot.TranslationLines.Any(line => !line.IsSourceFallback &&
+            (line.Text.StartsWith("alpha", StringComparison.Ordinal) || line.Text.StartsWith("bravo", StringComparison.Ordinal))));
 
         // The next translation follows on the same track once the first line had its minimum display.
         Wait.Until(() => translator.CallCount >= 2, "the second final was translated");

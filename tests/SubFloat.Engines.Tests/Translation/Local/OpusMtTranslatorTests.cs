@@ -590,45 +590,23 @@ public sealed class OpusMtTranslatorTests : IDisposable
     }
 
     [Fact]
-    public async Task Cold_load_time_does_not_count_against_the_partial_latency_budget()
+    public async Task Slow_calls_never_switch_partial_translation_off()
     {
-        _native.LoadDelay = OpusMtTranslatorOptions.PartialLatencyBudget + TimeSpan.FromMilliseconds(200);
+        // The caption scheduler paces committed prefixes itself; the translator's capabilities stay constant.
+        _native.LoadDelay = TimeSpan.FromMilliseconds(20);
+        _native.TranslateDelay = TimeSpan.FromMilliseconds(20);
         using OpusMtTranslator translator = Create();
+        TranslatorCapabilities before = translator.Capabilities;
 
         TranslationResult result = await translator.TranslateAsync(Request("Hello."), Ct);
+        await translator.TranslateAsync(Request("Xin chào.", "vi", "en"), Ct);
+        await translator.UnloadAsync(Ct);
 
         Assert.True(result.IsSuccess);
+        Assert.Same(before, translator.Capabilities);
+        Assert.Equal(TranslatorKind.Local, translator.Capabilities.Kind);
         Assert.True(translator.Capabilities.CanAffordPartials);
-    }
-
-    [Fact]
-    public async Task Unload_resets_the_latency_average()
-    {
-        _native.TranslateDelay = OpusMtTranslatorOptions.PartialLatencyBudget + TimeSpan.FromMilliseconds(100);
-        using OpusMtTranslator translator = Create();
-        await translator.TranslateAsync(Request("Hello."), Ct);
-        Assert.False(translator.Capabilities.CanAffordPartials);
-
-        await translator.UnloadAsync(Ct);
-        Assert.True(translator.Capabilities.CanAffordPartials);
-
-        _native.TranslateDelay = TimeSpan.Zero;
-        await translator.TranslateAsync(Request("Hello."), Ct);
-        Assert.True(translator.Capabilities.CanAffordPartials);
-    }
-
-    [Fact]
-    public async Task Route_change_resets_the_latency_average()
-    {
-        // Slow enough that one fast call cannot pull the moving average back under the budget by itself.
-        _native.TranslateDelay = OpusMtTranslatorOptions.PartialLatencyBudget + TimeSpan.FromMilliseconds(300);
-        using OpusMtTranslator translator = Create();
-        await translator.TranslateAsync(Request("Hello."), Ct);
-        Assert.False(translator.Capabilities.CanAffordPartials);
-
-        _native.TranslateDelay = TimeSpan.Zero;
-        await translator.TranslateAsync(Request("Xin chào.", "vi", "en"), Ct);
-        Assert.True(translator.Capabilities.CanAffordPartials);
+        Assert.Equal(1, translator.Capabilities.MaxConcurrency);
     }
 
     [Fact]

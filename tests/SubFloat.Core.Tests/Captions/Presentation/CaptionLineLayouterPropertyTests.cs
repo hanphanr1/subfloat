@@ -374,6 +374,7 @@ public sealed class CaptionLineLayouterPropertyTests
             var translationSlotByLineId = new Dictionary<long, int>();
             var translationLineIdByUniqueWord = new Dictionary<string, long>(StringComparer.Ordinal);
             var finalizedTranslations = new HashSet<long>();
+            var shownTranslations = new HashSet<long>();
             long highestTranslatedSegId = 0;
             long segmentId = 1;
             int wordSeq = 0;
@@ -444,14 +445,18 @@ public sealed class CaptionLineLayouterPropertyTests
 
                     AssertModeSlotCounts(res.Snapshot);
 
-                    // Stale partial/final for an already-final translation or out-of-order earlier segment must NEVER report Displayed.
-                    if (finalizedTranslations.Contains(targetSeg) || targetSeg < highestTranslatedSegId)
+                    // A stale partial/final for an already-final translation, a provisional one for an earlier segment, or
+                    // a final for an earlier segment that already showed a translation must NEVER report Displayed. (A
+                    // final for an earlier segment with no translation yet may fill its line before the newer one.)
+                    if (finalizedTranslations.Contains(targetSeg) ||
+                        (targetSeg < highestTranslatedSegId && (!isFinal || shownTranslations.Contains(targetSeg))))
                     {
                         Assert.NotEqual(CaptionTranslationDisposition.Displayed, res.Disposition);
                     }
 
                     if (res.Disposition == CaptionTranslationDisposition.Displayed)
                     {
+                        shownTranslations.Add(targetSeg);
                         hasDisplayedTranslation = true;
                         highestTranslatedSegId = Math.Max(highestTranslatedSegId, targetSeg);
                         if (isFinal)

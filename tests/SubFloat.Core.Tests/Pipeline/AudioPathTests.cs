@@ -204,4 +204,87 @@ public sealed class AudioPathTests
         {
         }
     }
+
+    /// <summary>
+    /// Acceptance 4: a capture-queue overflow tells the engine how much audio was lost before the next frame (so it
+    /// commits and resets) while the speaking state survives the gap. Every other frame reaches the engine, on the
+    /// source clock, whatever the speech detector decides.
+    /// </summary>
+    [Fact]
+    public void Overflow_commits_in_the_engine_and_keeps_the_speech_state()
+    {
+        var pool = new AudioFramePool(6);
+        var segmenter = new SpeechSegmenter();
+        var engine = new RecordingEngine();
+        var path = new AudioPath(pool, segmenter, capacity: 4, engine: engine);
+        var ended = new List<SpeechEndedEvent>();
+        segmenter.SpeechEnded += ended.Add;
+
+        for (int i = 0; i < 4; i++)
+        {
+            path.Write(new AudioFrame(AudioFormat.Caption, Speech.Tone(20), i * FrameSize));
+            Drain(path);
+        }
+
+        // Ten frames into a four-frame queue: six are lost before the reader runs.
+        for (int i = 4; i < 14; i++)
+        {
+            path.Write(new AudioFrame(AudioFormat.Caption, Speech.Tone(20), i * FrameSize));
+        }
+
+        Drain(path);
+        path.EndOfInput();
+
+        Assert.Equal([6L * FrameSize], engine.Skips);
+        Assert.Equal(8, engine.Starts.Count);
+        Assert.Equal(TimeSpan.FromMilliseconds(200), engine.Starts[4]);
+        Assert.Equal(1, engine.Ends);
+        Assert.Single(ended);
+        Assert.Equal(14 * FrameSize, ended[0].EndSample);
+    }
+
+    [Fact]
+    public void Silence_and_noise_reach_the_engine_too()
+    {
+        var pool = new AudioFramePool(4);
+        var engine = new RecordingEngine();
+        var path = new AudioPath(pool, new SpeechSegmenter(), capacity: 2, engine: engine);
+
+        path.Write(new AudioFrame(AudioFormat.Caption, Speech.Silence(20), 0));
+        path.Write(new AudioFrame(AudioFormat.Caption, Speech.Tone(20, 0.001f), FrameSize));
+        Drain(path);
+
+        Assert.Equal([TimeSpan.Zero, TimeSpan.FromMilliseconds(20)], engine.Starts);
+    }
+
+    private sealed class RecordingEngine : ICaptionRunEngine
+    {
+        public event Action<SubFloat.Core.Captions.Engine.PartialUpdatedEvent>? PartialUpdated { add { } remove { } }
+
+        public event Action<SubFloat.Core.Captions.Engine.FinalizedEvent>? Finalized { add { } remove { } }
+
+        public event Action<SubFloat.Core.Captions.Engine.CaptionEngineStateChange>? StateChanged { add { } remove { } }
+
+        public List<TimeSpan> Starts { get; } = [];
+
+        public List<long> Skips { get; } = [];
+
+        public int Ends { get; private set; }
+
+        public long DroppedFinalCount => 0;
+
+        public SubFloat.Core.Captions.Engine.CaptionDecodeStats DecodeStats => default;
+
+        public void Start()
+        {
+        }
+
+        public void FeedAudio(ReadOnlySpan<float> frame, TimeSpan start) => Starts.Add(start);
+
+        public void SkipAudio(long samples) => Skips.Add(samples);
+
+        public void EndAudio() => Ends++;
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
 }
