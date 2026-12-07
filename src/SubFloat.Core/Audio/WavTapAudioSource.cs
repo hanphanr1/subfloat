@@ -177,16 +177,16 @@ public sealed class WavTapAudioSource : IAudioSource
 
             try
             {
-                if (stream is null)
+                if (stream is null && !TryOpenStreamLocked(ref warning))
                 {
-                    if (!TryOpenStreamLocked(ref warning))
-                    {
-                        stoppedWriting = true;
-                        return;
-                    }
+                    stoppedWriting = true;
                 }
 
-                if (frame.Format == AudioFormat.Caption)
+                if (stoppedWriting)
+                {
+                    // Skip frame tapping; exit lock so any warning is emitted outside fileGate.
+                }
+                else if (frame.Format == AudioFormat.Caption)
                 {
                     if (resampler is not null)
                     {
