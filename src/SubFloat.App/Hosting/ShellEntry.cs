@@ -68,7 +68,7 @@ public static class ShellEntry
         if (!parsed.Succeeded)
         {
             services.GetError().WriteLine($"SubFloat: {parsed.Error}");
-            services.GetError().WriteLine("Options: --data-dir <folder>, --demo [file], --self-test, --probe-gpu, --version");
+            services.GetError().WriteLine("Options: --data-dir <folder>, --demo [file], --dump-asr-wav <file>, --self-test, --probe-gpu, --version");
             return ShellExitCodes.BadArguments;
         }
 
@@ -96,6 +96,20 @@ public static class ShellEntry
         {
             services.GetError().WriteLine($"SubFloat: --data-dir is not a valid folder path ({ex.Message})");
             return ShellExitCodes.BadArguments;
+        }
+
+        if (options.DumpAsrWav is not null)
+        {
+            try
+            {
+                string fullDumpPath = Path.GetFullPath(options.DumpAsrWav);
+                options = options with { DumpAsrWav = fullDumpPath };
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                services.GetError().WriteLine($"SubFloat: {CommandLineParser.DumpAsrWav} is not a valid file path.");
+                return ShellExitCodes.BadArguments;
+            }
         }
 
         var context = new AppLaunchContext(options, paths, services.Version);

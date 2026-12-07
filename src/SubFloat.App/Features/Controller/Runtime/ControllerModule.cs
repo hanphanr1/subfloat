@@ -33,7 +33,9 @@ internal sealed class ControllerModule : IFeatureModule
             sp.GetRequiredService<ModelStore>(), sp.GetService<ISecretStore>(), sp.GetRequiredService<TimeProvider>()));
         services.AddSingleton<IAudioSourceFactory>(sp => new WindowsAudioSourceFactory(
             sp.GetRequiredService<TimeProvider>(),
-            context.Options.Demo ? context.Options.DemoSource ?? WindowsAudioSourceFactory.BuiltInDemoFile : null));
+            context.Options.Demo ? context.Options.DemoSource ?? WindowsAudioSourceFactory.BuiltInDemoFile : null,
+            context.Options.DumpAsrWav,
+            sp.GetService<ILogger<WindowsAudioSourceFactory>>()));
         services.AddSingleton<ICaptionPipelineFactory>(sp => new CaptionPipelineFactory(
             sp.GetRequiredService<TimeProvider>(), context.Paths.HistoryDirectory));
         services.AddSingleton(sp => new AppController(

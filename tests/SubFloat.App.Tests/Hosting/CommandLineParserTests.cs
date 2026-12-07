@@ -1,4 +1,7 @@
+using System.IO;
 using SubFloat.App.Hosting;
+using SubFloat.App.Infrastructure.SingleInstance;
+using SubFloat.App.Infrastructure.Updates;
 using Xunit;
 
 namespace SubFloat.App.Tests.Hosting;
@@ -16,6 +19,7 @@ public sealed class CommandLineParserTests
         Assert.Null(options.DataDir);
         Assert.False(options.Demo);
         Assert.Null(options.DemoSource);
+        Assert.Null(options.DumpAsrWav);
         Assert.Empty(options.Unrecognized);
     }
 
@@ -158,12 +162,91 @@ public sealed class CommandLineParserTests
     [Fact]
     public void Options_do_not_render_argument_values_in_their_string_form()
     {
-        CommandLineOptions options = CommandLineParser.Parse(["--data-dir", "private-folder", "--demo", "clip.wav"]).Options!;
+        CommandLineOptions options = CommandLineParser.Parse(
+            ["--data-dir", "private-folder", "--demo", "clip.wav", "--dump-asr-wav", "secret-capture.wav"]).Options!;
 
         string text = options.ToString();
 
         Assert.DoesNotContain("private-folder", text, StringComparison.Ordinal);
         Assert.DoesNotContain("clip.wav", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-capture.wav", text, StringComparison.Ordinal);
+        Assert.Contains("DumpAsrWav=set", text, StringComparison.Ordinal);
+        Assert.Contains("DumpAsrWav=off", CommandLineOptions.Default.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dump_asr_wav_accepts_separate_and_equals_forms_and_last_wins()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(
+            ["--dump-asr-wav=first.wav", "--DUMP-ASR-WAV", "second.wav"]);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal("second.wav", result.Options!.DumpAsrWav);
+    }
+
+    [Theory]
+    [InlineData("--dump-asr-wav")]
+    [InlineData("--dump-asr-wav=")]
+    [InlineData("--dump-asr-wav=   ")]
+    [InlineData("--dump-asr-wav=bad\0path.wav")]
+    [InlineData("--dump-asr-wav=folder/")]
+    [InlineData("--dump-asr-wav=folder\\")]
+    [InlineData("--dump-asr-wav=.")]
+    [InlineData("--dump-asr-wav=..")]
+    public void Dump_asr_wav_rejects_missing_or_invalid_paths(string arg)
+    {
+        CommandLineParseResult result = CommandLineParser.Parse([arg]);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("--dump-asr-wav", result.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dump_asr_wav_does_not_swallow_the_next_option()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(["--dump-asr-wav", "--self-test"]);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("--dump-asr-wav", result.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ShellEntry_returns_exit_code_2_for_invalid_dump_asr_wav_path_without_leaking_path()
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        int uiRuns = 0;
+
+        var services = new ShellEntryServices
+        {
+            ApplicationDirectory = Path.GetTempPath(),
+            Version = "0.0.0-test",
+            GetOut = () => output,
+            GetError = () => error,
+            StartupHook = new NoOpStartupHook(),
+            ModuleAssemblies = [],
+            CreateInstanceGate = _ => throw new InvalidOperationException("Should not acquire gate on bad args."),
+            RunUi = (_, _) =>
+            {
+                uiRuns++;
+                return 0;
+            },
+        };
+
+        int exitCode = ShellEntry.Run(["--dump-asr-wav", "secret\0bad-path.wav"], services);
+
+        Assert.Equal(ShellExitCodes.BadArguments, exitCode);
+        Assert.Equal(0, uiRuns);
+        string stderr = error.ToString();
+        Assert.Contains("--dump-asr-wav", stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret", stderr, StringComparison.Ordinal);
+    }
+
+    private sealed class NoOpStartupHook : IStartupHook
+    {
+        public void Run(IReadOnlyList<string> args)
+        {
+        }
     }
 
     [Fact]
