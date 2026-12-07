@@ -16,11 +16,13 @@ on:
       - 'SubFloat.slnx'
       - 'src/SubFloat.App/**'
       - 'src/SubFloat.Audio.Windows/**'
+      - 'src/SubFloat.Core/**'
       - 'src/SubFloat.Engines/**'
       - 'tests/SubFloat.App.Tests/**'
       - 'tests/SubFloat.Engines.Tests/**'
       - 'tests/fixtures/**'
       - 'THIRD_PARTY_NOTICES.md'
+      - 'tools/SubFloat.Bench/**'
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -523,5 +525,111 @@ jobs:
         with:
           name: subfloat-ui-smoke-trx
           path: tests/SubFloat.App.Tests/TestResults/*.trx
+          retention-days: 14
+          if-no-files-found: warn
+
+  asr-coverage:
+    # LC-P0B-1: four minutes of continuous synthetic speech replayed like a capture device (10 ms packets on the wall
+    # clock, bursting after a stall) through the real pipeline and the shipped Whisper runtime, with one busy
+    # background thread competing for the CPU. Fails when captions cover less than 95 % of the speech.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          global-json-file: global.json
+
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('global.json', 'Directory.Packages.props', '**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: Cache whisper-base model
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/subfloat-models
+          key: subfloat-models-base-${{ hashFiles('src/SubFloat.Core/Catalog/catalog.json') }}
+
+      # whisper-base is what first-run setup recommends for a CPU-only machine with an auto-detected source language.
+      - name: Ensure whisper-base model
+        shell: pwsh
+        env:
+          SUBFLOAT_MODEL_DIR: ${{ runner.temp }}/subfloat-models
+          MODEL_ID: whisper-base
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $catalog = Get-Content -LiteralPath 'src/SubFloat.Core/Catalog/catalog.json' -Raw | ConvertFrom-Json
+          $entry = $catalog.entries | Where-Object { $_.id -eq $env:MODEL_ID } | Select-Object -First 1
+          if (-not $entry) {
+            throw "$($env:MODEL_ID) entry not found in catalog.json."
+          }
+
+          $targetDir = Join-Path $env:SUBFLOAT_MODEL_DIR $entry.id
+          $targetPath = Join-Path $targetDir $entry.fileName
+          New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
+
+          $needsDownload = $true
+          if (Test-Path -LiteralPath $targetPath -PathType Leaf) {
+            $len = (Get-Item -LiteralPath $targetPath).Length
+            $hash = (Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($len -eq [long]$entry.bytes -and $hash -eq $entry.sha256.ToLowerInvariant()) {
+              Write-Host "Using cached $($entry.id) ($len bytes, SHA-256 verified)."
+              $needsDownload = $false
+            }
+          }
+
+          if ($needsDownload) {
+            $partPath = "$targetPath.part"
+            Write-Host "Downloading $($entry.id) from pinned catalog URL..."
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -Uri $entry.downloadUrl -OutFile $partPath -UseBasicParsing
+            $len = (Get-Item -LiteralPath $partPath).Length
+            $hash = (Get-FileHash -LiteralPath $partPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($len -ne [long]$entry.bytes -or $hash -ne $entry.sha256.ToLowerInvariant()) {
+              Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
+              throw "$($entry.id) verification failed (expected $($entry.bytes) bytes / $($entry.sha256), got $len / $hash)."
+            }
+            Move-Item -LiteralPath $partPath -Destination $targetPath -Force
+            Write-Host "Downloaded and verified $($entry.id) ($len bytes)."
+          }
+
+      - name: Build bench
+        shell: pwsh
+        run: dotnet build tools/SubFloat.Bench -c Release
+
+      # Reports Windows CI RTF, the ASR runtime line (runtime, threads, cores, SIMD), first-partial latency and final lag.
+      - name: Continuous speech coverage gate (4 min, CPU contention)
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          SUBFLOAT_MODEL_DIR: ${{ runner.temp }}/subfloat-models
+        run: |
+          New-Item -ItemType Directory -Path artifacts/asr-coverage -Force | Out-Null
+          dotnet run --no-build --project tools/SubFloat.Bench -c Release -- `
+            --model whisper-base --model-dir $env:SUBFLOAT_MODEL_DIR `
+            --long-seconds 240 --long-only --loopback --cpu-load 1 --threads auto --source-lang auto `
+            --min-coverage 0.95 --fixture-timeout 330 `
+            --json artifacts/asr-coverage/report.json --markdown artifacts/asr-coverage/report.md --format markdown
+          $benchExit = $LASTEXITCODE
+          if (Test-Path -LiteralPath artifacts/asr-coverage/report.md) {
+            Get-Content -LiteralPath artifacts/asr-coverage/report.md -Raw | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8NoBOM -Append
+          }
+          exit $benchExit
+
+      - name: Upload coverage gate report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: asr-coverage-report
+          path: artifacts/asr-coverage/
           retention-days: 14
           if-no-files-found: warn
