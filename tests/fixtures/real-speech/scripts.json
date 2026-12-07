@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "dataset": {
+    "name": "google/fleurs",
+    "split": "en_us/test",
+    "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+    "archiveSha256": "d9c2e37b41aacd41bc283554a0a82b5476b36887049774ecb2819dcaaa55a356",
+    "licence": "CC-BY-4.0"
+  },
+  "format": {
+    "sampleRateHz": 16000,
+    "channels": 1,
+    "encoding": "pcm16"
+  },
+  "fixtures": [
+    {
+      "id": "fleurs_en_ai_cs",
+      "file": "fleurs_en_ai_cs.wav",
+      "language": "en",
+      "topic": "AI and computer science",
+      "sourceDataset": "google/fleurs",
+      "sourceSplit": "en_us/test",
+      "fleursId": "1901",
+      "sourceFile": "7053482366261158.wav",
+      "licence": "CC-BY-4.0",
+      "text": "Although AI has a strong connotation of science fiction, AI forms a very important branch of computer science, dealing with behavior, learning and intelligent adaptation in a machine.",
+      "speechOnsetMs": 880,
+      "durationMs": 16080,
+      "sampleCount": 257280,
+      "sizeBytes": 514604,
+      "sha256": "3c828ccadc8bc3c7dcb20aaa0f60bdba37b923a49fcf6a7c434eb5ae90107ca8"
+    },
+    {
+      "id": "fleurs_en_tech_determinism",
+      "file": "fleurs_en_tech_determinism.wav",
+      "language": "en",
+      "topic": "Technological determinism",
+      "sourceDataset": "google/fleurs",
+      "sourceSplit": "en_us/test",
+      "fleursId": "1743",
+      "sourceFile": "17837018222808398366.wav",
+      "licence": "CC-BY-4.0",
+      "text": "Most interpretations of technological determinism share two general ideas: that the development of technology itself follows a path largely beyond cultural or political influence, and that technology in turn has \"effects\" on societies that are inherent, rather than socially conditioned.",
+      "speechOnsetMs": 20,
+      "durationMs": 16440,
+      "sampleCount": 263040,
+      "sizeBytes": 526124,
+      "sha256": "dc002a38501e756247fa061a1f6ac7486ff75d12ea07defff71cb7c5e896cd88"
+    },
+    {
+      "id": "fleurs_en_space_telescopes",
+      "file": "fleurs_en_space_telescopes.wav",
+      "language": "en",
+      "topic": "Space telescopes",
+      "sourceDataset": "google/fleurs",
+      "sourceSplit": "en_us/test",
+      "fleursId": "1714",
+      "sourceFile": "3005219570158977238.wav",
+      "licence": "CC-BY-4.0",
+      "text": "The satellite was sent into space by a rocket. Scientists use telescopes in space because the Earth’s atmosphere distorts some of our light and view.",
+      "speechOnsetMs": 0,
+      "durationMs": 12960,
+      "sampleCount": 207360,
+      "sizeBytes": 414764,
+      "sha256": "0ebdf44f942acf6f7e89cc1db3a4e6ef63ef49749b70808266f689fb774c2843"
+    }
+  ]
+}

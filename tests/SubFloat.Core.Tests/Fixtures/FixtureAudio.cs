@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text.Json;
 using SubFloat.Core.Audio;
 using SubFloat.Core.Vad;

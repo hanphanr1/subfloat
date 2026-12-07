@@ -16,5 +16,7 @@
   <ItemGroup>
     <Content Include="../fixtures/speech/**/*" Link="Fixtures/Speech/%(RecursiveDir)%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../fixtures/real-speech/**/*" Link="Fixtures/RealSpeech/%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

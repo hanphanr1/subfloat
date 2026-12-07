@@ -214,6 +214,7 @@ committed or redistributed.
 | `VAIS-1000` | `vi_VN-vais1000-medium` (Vietnamese test fixtures) | CC BY 4.0 | VAIS-1000: Vietnamese Speech Synthesis Corpus; finetuned in rhasspy/piper-voices from Hi-Fi TTS reader 92 (Cori Samuel, CC BY 4.0) | https://ieee-dataport.org/documents/vais-1000-vietnamese-speech-synthesis-corpus |
 | `Hi-Fi TTS` | `hifi_tts_92` base voice (reader 92, Cori Samuel) | CC BY 4.0 | Hi-Fi Multi-Speaker English TTS Dataset (Bakhturina et al., 2021; reader 92 Cori Samuel) | https://creativecommons.org/licenses/by/4.0/ |
 | `LJ Speech Dataset` | `en_US-ljspeech-medium` (English test fixtures) | Public Domain | Keith Ito and Linda Johnson; voice model package in rhasspy/piper-voices (MIT) | https://keithito.com/LJ-Speech-Dataset/ |
+| `Google FLEURS` | `en_us/test` (3 real human English test fixtures under `tests/fixtures/real-speech/`) | CC BY 4.0 | Conneau et al., FLEURS: Few-shot Learning Evaluation of Universal Representations of Speech (IEEE SLT 2022) | https://huggingface.co/datasets/google/fleurs |
 
 Attribution (CC BY 4.0, <https://creativecommons.org/licenses/by/4.0/>):
 - **VAIS-1000 Vietnamese Speech Synthesis Corpus** (<https://ieee-dataport.org/documents/vais-1000-vietnamese-speech-synthesis-corpus>),
@@ -221,6 +222,11 @@ Attribution (CC BY 4.0, <https://creativecommons.org/licenses/by/4.0/>):
   from the U.S. English `hifi_tts_92` base model (**Hi-Fi TTS** reader 92, Cori Samuel, CC BY 4.0).
   Changes made: synthetic speech utterances (`vi_morning_market.wav`, `vi_train_station.wav`) were generated from
   original test sentences, trimmed of excess silence, padded, and resampled to 16 kHz mono PCM16.
+- **Google FLEURS** (`google/fleurs`, `en_us/test` @ `70bb2e84b976b7e960aa89f1c648e09c59f894dd`, <https://huggingface.co/datasets/google/fleurs>),
+  licensed under Creative Commons Attribution 4.0 International (CC BY 4.0), by Alexis Conneau et al. (Google Research).
+  Changes made: three English clips (`fleurs_en_ai_cs.wav`, `fleurs_en_tech_determinism.wav`, `fleurs_en_space_telescopes.wav`)
+  were extracted for automated testing only (not shipped with the application binary), peak-normalized to `-3 dBFS`
+  with uniform scalar gain, and converted from 16 kHz mono IEEE Float32 to 16 kHz mono PCM16 RIFF/WAVE.
 - **LJ Speech Dataset** (<https://keithito.com/LJ-Speech-Dataset/>): Public Domain.
 
 ## Full licence texts
