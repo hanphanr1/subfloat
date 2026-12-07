@@ -164,6 +164,8 @@ public sealed class OpusMtDegenerationGuardTests
     [Theory]
     [InlineData("T3 code? It's a free open source software.", "T3 code? It's a free open source software.", "en", "vi")]
     [InlineData("what people are owed", "what people are owed", "en", "vi")]
+    [InlineData("So what people are owed is money", "Vậy what people are owed is money", "en", "vi")]
+    [InlineData("Open the café menu now", "Open the café menu", "en", "vi")]
     [InlineData("Open source software", "Open source software!", "en", "vi")]
     [InlineData("This is open source software for developers", "This is open source software for dev", "en", "vi")]
     [InlineData("T3 code", "T3 code", "en", "vi")]
@@ -181,6 +183,9 @@ public sealed class OpusMtDegenerationGuardTests
     [InlineData("This is T3 code.", "Đây là mã T3.", "en", "vi")]
     [InlineData("working with T3 code.", "Làm việc với T3 code.", "en", "vi")]
     [InlineData("Use Docker and Git to deploy.", "Dùng Docker và Git để triển khai.", "en", "vi")]
+    [InlineData("Docker Compose", "Docker Compose", "en", "vi")]
+    [InlineData("Kubernetes, Docker, Rust.", "Kubernetes, Docker, Rust.", "en", "vi")]
+    [InlineData("git push origin main", "git push origin main", "en", "vi")]
     [InlineData("Hello world", "Hello world", "en", "en")]
     [InlineData("100%", "100%", "en", "vi")]
     [InlineData("Xin chào mọi người.", "Hello everyone.", "vi", "en")]
@@ -223,5 +228,13 @@ public sealed class OpusMtDegenerationGuardTests
         Assert.Equal(500, passthroughCount);
         Assert.Equal(500, cleanCount);
         Assert.Equal(0, allocated);
+    }
+
+    [Fact]
+    public void Non_vietnamese_latin1_characters_are_not_classified_as_vietnamese_diacritics()
+    {
+        Assert.False(OpusMtDegenerationGuard.HasVietnameseDiacritic("façade über naïve niño Straße"));
+        Assert.True(OpusMtDegenerationGuard.HasVietnameseDiacritic("Xin chào thế giới"));
+        Assert.True(OpusMtDegenerationGuard.HasVietnameseDiacritic("Điều phối đa tác nhân"));
     }
 }

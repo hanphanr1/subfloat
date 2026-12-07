@@ -1086,28 +1086,207 @@ internal static class OpusMtDegenerationGuard
             return false;
         }
 
+        // Exempt proper-noun lists ("Docker Compose", "Kubernetes, Docker, Rust.") and CLI commands ("git push origin main")
+        // that legitimately remain verbatim across languages.
+        if (IsAllProperNounOrIdentifier(source, sourceTokens, srcCount)
+            || IsCliCommandOrCode(source, sourceTokens, srcCount))
+        {
+            return false;
+        }
+
         if (srcCount == outCount && TokenSequencesEqual(source, sourceTokens, output, outputTokens, srcCount))
         {
             return true;
         }
 
-        int matchedOutput = CountMatchingTokens(output, outputTokens, outCount, source, sourceTokens, srcCount);
-        double outOverlap = (double)matchedOutput / outCount;
-
         if (tgtLang.Equals("vi", StringComparison.OrdinalIgnoreCase))
         {
-            if (HasVietnameseDiacritic(output))
+            int nonExemptOutTokens = 0;
+            int copiedNonExemptTokens = 0;
+            int newVietnameseTokens = 0;
+
+            for (int i = 0; i < outCount; i++)
+            {
+                ReadOnlySpan<char> tok = output[outputTokens[i]];
+                bool copiedFromSource = ContainsTokenIgnoreCase(source, sourceTokens, srcCount, tok);
+                bool exemptProperNoun = copiedFromSource && IsExemptProperNounOrCodeToken(tok, isSentenceStart: i == 0);
+
+                if (!exemptProperNoun)
+                {
+                    nonExemptOutTokens++;
+                    if (copiedFromSource)
+                    {
+                        copiedNonExemptTokens++;
+                    }
+                }
+
+                // Only diacritic-bearing tokens NOT copied verbatim from source count as newly translated Vietnamese.
+                if (!copiedFromSource && HasVietnameseDiacritic(tok))
+                {
+                    newVietnameseTokens++;
+                }
+            }
+
+            if (nonExemptOutTokens < 2)
             {
                 return false;
             }
 
-            // Output for a Vietnamese target contains zero Vietnamese diacritics and overwhelmingly copies English tokens.
-            return outOverlap >= 0.70;
+            double nonExemptCopiedRatio = (double)copiedNonExemptTokens / nonExemptOutTokens;
+            double viRatio = (double)newVietnameseTokens / outCount;
+            return nonExemptCopiedRatio >= 0.70 && viRatio < 0.25;
         }
 
+        int matchedOutput = CountMatchingTokens(output, outputTokens, outCount, source, sourceTokens, srcCount);
+        double outOverlap = (double)matchedOutput / outCount;
         int matchedSource = CountMatchingTokens(source, sourceTokens, srcCount, output, outputTokens, outCount);
         double srcOverlap = (double)matchedSource / srcCount;
         return outOverlap >= 0.85 && srcOverlap >= 0.85;
+    }
+
+    private static bool IsAllProperNounOrIdentifier(ReadOnlySpan<char> source, ReadOnlySpan<Range> tokens, int count)
+    {
+        if (source.IndexOf('?') >= 0 || source.IndexOf('!') >= 0)
+        {
+            return false;
+        }
+
+        bool sawLetterToken = false;
+        for (int i = 0; i < count; i++)
+        {
+            ReadOnlySpan<char> tok = source[tokens[i]];
+            bool hasLetter = false;
+            bool hasDigit = false;
+            for (int c = 0; c < tok.Length; c++)
+            {
+                if (char.IsLetter(tok[c]))
+                {
+                    hasLetter = true;
+                }
+                else if (char.IsAsciiDigit(tok[c]))
+                {
+                    hasDigit = true;
+                }
+            }
+
+            if (!hasLetter)
+            {
+                continue;
+            }
+
+            sawLetterToken = true;
+            if (!char.IsUpper(tok[0]) && !hasDigit && !HasInternalUpper(tok))
+            {
+                return false;
+            }
+        }
+
+        return sawLetterToken;
+    }
+
+    private static bool IsCliCommandOrCode(ReadOnlySpan<char> source, ReadOnlySpan<Range> tokens, int count)
+    {
+        if (count < 2 || source.IndexOf('?') >= 0 || source.IndexOf('!') >= 0)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> first = source[tokens[0]];
+        if (!IsKnownCliExecutable(first))
+        {
+            return false;
+        }
+
+        // CLI invocations don't end with prose sentence punctuation (except paths/flags) and keep short command arguments.
+        return source[^1] != '.';
+    }
+
+    private static bool IsKnownCliExecutable(ReadOnlySpan<char> token) =>
+        token.Equals("git", StringComparison.Ordinal)
+        || token.Equals("docker", StringComparison.Ordinal)
+        || token.Equals("kubectl", StringComparison.Ordinal)
+        || token.Equals("npm", StringComparison.Ordinal)
+        || token.Equals("pnpm", StringComparison.Ordinal)
+        || token.Equals("yarn", StringComparison.Ordinal)
+        || token.Equals("cargo", StringComparison.Ordinal)
+        || token.Equals("dotnet", StringComparison.Ordinal)
+        || token.Equals("python", StringComparison.Ordinal)
+        || token.Equals("python3", StringComparison.Ordinal)
+        || token.Equals("pip", StringComparison.Ordinal)
+        || token.Equals("uv", StringComparison.Ordinal)
+        || token.Equals("uvx", StringComparison.Ordinal)
+        || token.Equals("make", StringComparison.Ordinal)
+        || token.Equals("cmake", StringComparison.Ordinal)
+        || token.Equals("curl", StringComparison.Ordinal)
+        || token.Equals("ssh", StringComparison.Ordinal)
+        || token.Equals("ffmpeg", StringComparison.Ordinal)
+        || token.Equals("psql", StringComparison.Ordinal)
+        || token.Equals("sqlite3", StringComparison.Ordinal);
+
+    private static bool IsExemptProperNounOrCodeToken(ReadOnlySpan<char> token, bool isSentenceStart)
+    {
+        if (token.IsEmpty)
+        {
+            return false;
+        }
+
+        bool hasLetter = false;
+        bool hasDigit = false;
+        bool allUpper = true;
+        for (int i = 0; i < token.Length; i++)
+        {
+            char c = token[i];
+            if (char.IsLetter(c))
+            {
+                hasLetter = true;
+                if (!char.IsUpper(c))
+                {
+                    allUpper = false;
+                }
+            }
+            else if (char.IsAsciiDigit(c))
+            {
+                hasDigit = true;
+            }
+        }
+
+        if (!hasLetter)
+        {
+            return true;
+        }
+
+        if (hasDigit || (allUpper && token.Length >= 2) || HasInternalUpper(token))
+        {
+            return true;
+        }
+
+        return !isSentenceStart && char.IsUpper(token[0]);
+    }
+
+    private static bool HasInternalUpper(ReadOnlySpan<char> token)
+    {
+        for (int i = 1; i < token.Length; i++)
+        {
+            if (char.IsUpper(token[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ContainsTokenIgnoreCase(ReadOnlySpan<char> text, ReadOnlySpan<Range> tokens, int count, ReadOnlySpan<char> needle)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            if (needle.Equals(text[tokens[i]], StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static int CountLetterTokens(ReadOnlySpan<char> text, ReadOnlySpan<Range> tokens, int count)
@@ -1183,17 +1362,18 @@ internal static class OpusMtDegenerationGuard
             }
 
             if (c is 'đ' or 'Đ'
-                or (>= '\u1EA0' and <= '\u1EFF')
-                or (>= '\u0300' and <= '\u036F')
-                or '\u0102' or '\u0103' or '\u0110' or '\u0111'
-                or '\u0128' or '\u0129' or '\u0168' or '\u0169'
-                or '\u01A0' or '\u01A1' or '\u01AF' or '\u01B0'
-                or (>= '\u00C0' and <= '\u00FF'))
+                or (>= '\u1EA0' and <= '\u1EF9')
+                or '\u0102' or '\u0103'
+                or '\u0110' or '\u0111'
+                or '\u0128' or '\u0129'
+                or '\u0168' or '\u0169'
+                or '\u01A0' or '\u01A1'
+                or '\u01AF' or '\u01B0'
+                or '\u0300' or '\u0301' or '\u0302' or '\u0303' or '\u0306' or '\u0309' or '\u031B' or '\u0323'
+                or 'À' or 'Á' or 'Â' or 'Ã' or 'È' or 'É' or 'Ê' or 'Ì' or 'Í' or 'Ò' or 'Ó' or 'Ô' or 'Õ' or 'Ù' or 'Ú' or 'Ý'
+                or 'à' or 'á' or 'â' or 'ã' or 'è' or 'é' or 'ê' or 'ì' or 'í' or 'ò' or 'ó' or 'ô' or 'õ' or 'ù' or 'ú' or 'ý')
             {
-                if (c is not ('×' or '÷'))
-                {
-                    return true;
-                }
+                return true;
             }
         }
 
