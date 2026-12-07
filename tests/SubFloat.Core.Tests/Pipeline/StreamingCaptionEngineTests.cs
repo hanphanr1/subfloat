@@ -115,13 +115,14 @@ public sealed class StreamingCaptionEngineTests
         run.Start(1);
         run.Speak(milliseconds: 150_000);
 
-        // Commits fall every 8 s; the first one due after 30 s in a session rolls it over (at 32, 64, 96 and 128 s).
-        Assert.Equal(4, recognizer.Resets);
-        Assert.Equal(4, recognizer.Flushes);
-        Assert.True(recognizer.MaxTextLength <= 100 * "W599 ".Length, $"text grew to {recognizer.MaxTextLength} chars");
+        // No chunk is quiet, so the first commit due after 38 s rolls each session over (commits fall every 8 s: 40,
+        // 80 and 120 s).
+        Assert.Equal(3, recognizer.Resets);
+        Assert.Equal(3, recognizer.Flushes);
+        Assert.True(recognizer.MaxTextLength <= 125 * "W599 ".Length, $"text grew to {recognizer.MaxTextLength} chars");
 
         run.End();
-        Assert.Equal(5, recognizer.Resets);
+        Assert.Equal(4, recognizer.Resets);
         Assert.Equal(AudioFormat.CaptionSampleRate * 150L, recognizer.Accepted);
 
         // 468 whole chunks plus the flushed remainder: every word published exactly once, in order.
@@ -137,6 +138,27 @@ public sealed class StreamingCaptionEngineTests
         }
 
         Assert.EndsWith(".", run.Finals[^1].Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void After_thirty_seconds_the_session_rolls_over_at_the_first_quiet_chunk()
+    {
+        // Every 40th chunk adds no text, like a pause between words (at 12.8 s, 25.6 s, 38.4 s, ...).
+        string[] words = [.. Enumerable.Range(0, 400).Select(static i => i % 40 == 39 ? string.Empty : "W" + i.ToString(System.Globalization.CultureInfo.InvariantCulture))];
+        var recognizer = new FakeStreamingRecognizer(words);
+        using var run = new EngineRun(recognizer, cellsPerLine: 200);
+
+        run.Start(1);
+        run.Speak(milliseconds: 320 * 120);
+
+        // The pauses at 12.8 and 25.6 s come too early; the one at 38.4 s rolls over before the forced cut.
+        Assert.Equal(1, recognizer.Resets);
+        string lastBeforeRollover = run.Finals[^1].Text.Split(' ')[^1];
+        Assert.Equal("w118", lastBeforeRollover);
+
+        run.End();
+        string[] published = [.. run.Finals.SelectMany(static f => f.Text.TrimEnd('.').Split(' ')).Select(static w => w.ToLowerInvariant())];
+        Assert.Equal(words.Take(120).Where(static w => w.Length > 0).Select(static w => w.ToLowerInvariant()), published);
     }
 
     [Fact]
@@ -157,9 +179,24 @@ public sealed class StreamingCaptionEngineTests
     }
 
     [Fact]
-    public void Text_that_stops_changing_still_rolls_over_at_the_hard_cap()
+    public void Text_that_stops_changing_rolls_over_after_thirty_seconds()
     {
-        var recognizer = new FakeStreamingRecognizer(string.Empty) { NoSpaces = true };
+        var recognizer = new FakeStreamingRecognizer(string.Empty);
+        using var run = new EngineRun(recognizer);
+
+        run.Start(1);
+        run.Speak(milliseconds: 100_000);
+
+        Assert.Equal(3, recognizer.Resets);
+        Assert.Empty(run.Finals);
+        Assert.Empty(run.Partials);
+    }
+
+    [Fact]
+    public void Text_that_never_shows_anything_still_rolls_over_at_the_hard_cap()
+    {
+        // Raw text that grows but formats to nothing: no commit is ever due and no chunk is quiet.
+        var recognizer = new FakeStreamingRecognizer(" ");
         using var run = new EngineRun(recognizer);
 
         run.Start(1);
@@ -167,7 +204,6 @@ public sealed class StreamingCaptionEngineTests
 
         Assert.Equal(2, recognizer.Resets);
         Assert.Empty(run.Finals);
-        Assert.Empty(run.Partials);
     }
 
     [Fact]

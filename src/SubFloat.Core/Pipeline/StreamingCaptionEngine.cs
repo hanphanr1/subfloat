@@ -26,10 +26,12 @@ namespace SubFloat.Core.Pipeline;
 /// </para>
 /// <para>
 /// Rollover: the pipeline keeps a VAD segment open through continuous speech, so the engine bounds the native stream
-/// itself. Once <see cref="MaxUtteranceSamples"/> of audio went into the session, the next due commit flushes the
-/// model instead, publishes all text not yet shown as a final, and resets the session; the speech continues under a new
-/// continuation id. A due commit that finds no word boundary, or <see cref="HardCapSamples"/> of audio, rolls over at
-/// once. Every word is published exactly once; a word spoken across a rollover may be split in two.
+/// itself. Once <see cref="MaxUtteranceSamples"/> of audio went into the session, the first model chunk that adds no
+/// text (a pause between words) flushes the model, publishes all text not yet shown as a final, and resets the
+/// session; the speech continues under a new continuation id. Without a pause, the first due commit after
+/// <see cref="ForcedRolloverSamples"/> rolls over instead; a due commit that finds no word boundary, or
+/// <see cref="HardCapSamples"/> of audio, rolls over at once. Every word is published exactly once; a word spoken
+/// across a forced rollover may be split in two.
 /// </para>
 /// <para>
 /// Errors: a failing session reports <see cref="CaptionEngineState.Error"/>, is disposed, and a new one is opened at the
@@ -48,8 +50,11 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     /// <summary>Continuous speech is committed as a final at least every eight seconds.</summary>
     public const int SoftCommitSamples = 8 * AudioFormat.CaptionSampleRate;
 
-    /// <summary>After 30 s of audio in one session, the next due commit rolls the session over.</summary>
+    /// <summary>After 30 s of audio in one session, the first model chunk that adds no text rolls the session over.</summary>
     public const int MaxUtteranceSamples = 30 * AudioFormat.CaptionSampleRate;
+
+    /// <summary>Without such a pause, the first due commit after 38 s rolls the session over.</summary>
+    public const int ForcedRolloverSamples = MaxUtteranceSamples + SoftCommitSamples;
 
     /// <summary>The session rolls over after 45 s of audio whatever its text.</summary>
     public const int HardCapSamples = 45 * AudioFormat.CaptionSampleRate;
@@ -288,6 +293,12 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 
         if (string.Equals(raw, lastRaw, StringComparison.Ordinal))
         {
+            // A model chunk that added no text is usually a pause between words: the best place to roll over.
+            if (samplesSinceReset >= MaxUtteranceSamples)
+            {
+                Rollover();
+            }
+
             return;
         }
 
@@ -305,7 +316,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         }
 
         bool due = text.Length > commitCells || samplesSinceCommit >= SoftCommitSamples;
-        if (due && samplesSinceReset >= MaxUtteranceSamples)
+        if (due && samplesSinceReset >= ForcedRolloverSamples)
         {
             Rollover();
             return;

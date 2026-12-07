@@ -148,6 +148,12 @@ internal sealed class FakeStreamingRecognizer : IStreamingRecognizer, ITranscrib
         private void Emit()
         {
             string word = owner.words[nextWord++ % owner.words.Length];
+            if (word.Length == 0)
+            {
+                // A chunk the model hears as nothing new.
+                return;
+            }
+
             if (length + word.Length + 1 > text.Length)
             {
                 return;
