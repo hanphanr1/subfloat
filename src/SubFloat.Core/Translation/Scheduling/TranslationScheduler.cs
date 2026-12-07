@@ -57,6 +57,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private readonly Lock _gate = new();
     private readonly ITranslator _translator;
     private readonly TranslatorCapabilities _capabilities;
+    private readonly bool _supportsStreaming;
     private readonly string _target;
     private readonly Glossary? _glossary;
     private readonly TimeProvider _time;
@@ -72,6 +73,12 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private string? _earliestFinal;
 
     private Work? _partial;
+    private bool _pendingPartialNeedsDwell;
+    private string _committedPrefix = string.Empty;
+    private int _committedPrefixUnits;
+    private int _pendingPrefixUnits;
+    private string? _lastPartialRawText;
+    private string? _lastPartialSourceLanguage;
     private long _liveSegment = (long)int.MinValue - 1;
     private long _latestFinalSegment = (long)int.MinValue - 1;
     private long _highestPublishedSegment = (long)int.MinValue - 1;
@@ -120,6 +127,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
         _translator = translator;
         _capabilities = translator.Capabilities;
+        _supportsStreaming = translator is IStreamingTranslator { SupportsStreaming: true };
         _target = target;
         _glossary = glossary;
         _time = timeProvider ?? TimeProvider.System;
@@ -164,6 +172,12 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 _liveSegment = segmentId;
                 _startedWords = 0;
                 _partial = null;
+                _pendingPartialNeedsDwell = false;
+                _committedPrefix = string.Empty;
+                _committedPrefixUnits = 0;
+                _pendingPrefixUnits = 0;
+                _lastPartialRawText = null;
+                _lastPartialSourceLanguage = null;
                 foreach (Flight flight in _flights)
                 {
                     if (flight.Cancellation is not null && !flight.Work.IsFinal &&
@@ -172,6 +186,12 @@ public sealed class TranslationScheduler : IAsyncDisposable
                         CancelLocked(flight);
                     }
                 }
+            }
+
+            if (_supportsStreaming)
+            {
+                HandleStreamingPartialLocked(segmentId, committedText, sourceLanguage, segmentChanged);
+                return;
             }
 
             if (_finalCount == QueueCapacity ||
@@ -233,6 +253,15 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
             _latestFinalSegment = Math.Max(_latestFinalSegment, segmentId);
             _partial = null;
+            _pendingPartialNeedsDwell = false;
+            _lastPartialRawText = null;
+            _lastPartialSourceLanguage = null;
+            if (segmentId >= _liveSegment)
+            {
+                _committedPrefix = string.Empty;
+                _committedPrefixUnits = 0;
+                _pendingPrefixUnits = 0;
+            }
 
             foreach (Flight flight in _flights)
             {
@@ -284,6 +313,12 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 _finals = null;
                 _finalCount = 0;
                 _partial = null;
+                _pendingPartialNeedsDwell = false;
+                _committedPrefix = string.Empty;
+                _committedPrefixUnits = 0;
+                _pendingPrefixUnits = 0;
+                _lastPartialRawText = null;
+                _lastPartialSourceLanguage = null;
                 _earliestFinal = _earlierFinal = _previousFinal = null;
                 _cache = null;
                 _samples = null;
@@ -474,6 +509,60 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
         if (!translatingFinal && _partial is { } pending && CanTranslatePartialLocked())
         {
+            if (_supportsStreaming)
+            {
+                Work streamWork = pending with { Earliest = _earliestFinal, Earlier = _earlierFinal, Previous = _previousFinal };
+                int commitUnits = _pendingPrefixUnits;
+                if (_pendingPartialNeedsDwell)
+                {
+                    waitDue = RemainingWaitLocked(_partialChangedAt, SimultaneousPrefixPolicy.DwellDuration);
+                    if (waitDue.HasValue)
+                    {
+                        return false;
+                    }
+
+                    PrefixCommitDecision dwellDecision = SimultaneousPrefixPolicy.Evaluate(
+                        pending.Text.AsSpan(),
+                        _committedPrefix.AsSpan(),
+                        _committedPrefixUnits,
+                        pending.SourceLanguage,
+                        dwellElapsed: true);
+                    if (!dwellDecision.ShouldCommit)
+                    {
+                        _partial = null;
+                        _pendingPartialNeedsDwell = false;
+                        return false;
+                    }
+
+                    streamWork = streamWork with { Text = SimultaneousPrefixPolicy.SlicePrefix(pending.Text, dwellDecision) };
+                    commitUnits = dwellDecision.PrefixUnits;
+                }
+
+                foreach (Flight flight in _flights)
+                {
+                    if (flight.Cancellation is not null && !flight.Work.IsFinal && !flight.Suppressed)
+                    {
+                        CancelLocked(flight);
+                    }
+                }
+
+                if (!slotAvailable)
+                {
+                    return false;
+                }
+
+                if (TryPrepareWorkLocked(streamWork, free!, out launch, out notice, out _, out waitDue))
+                {
+                    _partial = null;
+                    _pendingPartialNeedsDwell = false;
+                    _committedPrefix = streamWork.Text;
+                    _committedPrefixUnits = commitUnits;
+                    return true;
+                }
+
+                return false;
+            }
+
             Work work = pending with { Earliest = _earliestFinal, Earlier = _earlierFinal, Previous = _previousFinal };
             waitDue = RemainingWaitLocked(_partialChangedAt, Debounce);
             if (waitDue.HasValue)
@@ -626,7 +715,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
         try
         {
             token.ThrowIfCancellationRequested();
-            if (_translator is IStreamingTranslator streamingTranslator)
+            if (_translator is IStreamingTranslator { SupportsStreaming: true } streamingTranslator)
             {
                 result = await streamingTranslator.TranslateStreamingAsync(
                     request,
@@ -1028,6 +1117,8 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
     private bool PreparePublishLocked(ref Notice notice, out int retractPriorSegment)
     {
+        // Invariant: at most one segment has an active unfinalized preview on screen (_hasActiveStreamingSegment /
+        // _activeStreamingSegment); publishing any higher segment retracts that prior preview first.
         retractPriorSegment = 0;
 
         if (!notice.RetractStreaming && notice.Text is null && !notice.Reason.HasValue)
@@ -1067,7 +1158,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 }
             }
 
-            if (notice.FromStreamingPreview)
+            if (notice.FromStreamingPreview || (_supportsStreaming && !notice.IsFinal))
             {
                 if (notice.SegmentId >= _highestPublishedSegment)
                 {
@@ -1151,6 +1242,108 @@ public sealed class TranslationScheduler : IAsyncDisposable
             {
                 // A subscriber cannot block other subscribers or terminate the worker by throwing.
             }
+        }
+    }
+
+    private void HandleStreamingPartialLocked(int segmentId, string committedText, string sourceLanguage, bool segmentChanged)
+    {
+        if (_finalCount == QueueCapacity
+            || (!segmentChanged
+                && _lastPartialRawText == committedText
+                && _lastPartialSourceLanguage == sourceLanguage))
+        {
+            if (segmentChanged && _finalCount == 0 && !HasInFlightFinalLocked())
+            {
+                RearmTimerLocked();
+            }
+
+            return;
+        }
+
+        _lastPartialRawText = committedText;
+        _lastPartialSourceLanguage = sourceLanguage;
+
+        PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
+            committedText.AsSpan(),
+            _committedPrefix.AsSpan(),
+            _committedPrefixUnits,
+            sourceLanguage,
+            dwellElapsed: false);
+
+        if (decision.ShouldCommit)
+        {
+            string prefix = SimultaneousPrefixPolicy.SlicePrefix(committedText, decision);
+            _partial = new Work(segmentId, prefix, sourceLanguage, IsFinal: false);
+            _pendingPrefixUnits = decision.PrefixUnits;
+            _pendingPartialNeedsDwell = false;
+            _partialChangedAt = _time.GetTimestamp();
+
+            if (_finalCount == 0 && !HasInFlightFinalLocked() && CanTranslatePartialLocked())
+            {
+                // Immediately cancel any stale in-flight prefix translation when a newer stable prefix supersedes it.
+                foreach (Flight flight in _flights)
+                {
+                    if (flight.Cancellation is not null && !flight.Work.IsFinal && !flight.Suppressed)
+                    {
+                        CancelLocked(flight);
+                    }
+                }
+
+                WakeLocked();
+            }
+            else if (segmentChanged && _finalCount == 0 && !HasInFlightFinalLocked())
+            {
+                RearmTimerLocked();
+            }
+
+            return;
+        }
+
+        // Keep an already-committed prefix queued if it is still awaiting dispatch (e.g., behind an in-flight final).
+        if (_partial.HasValue && !_pendingPartialNeedsDwell)
+        {
+            if (segmentChanged && _finalCount == 0 && !HasInFlightFinalLocked())
+            {
+                RearmTimerLocked();
+            }
+
+            return;
+        }
+
+        if (decision.ShouldArmDwell)
+        {
+            _partial = new Work(segmentId, committedText, sourceLanguage, IsFinal: false);
+            _pendingPrefixUnits = decision.PrefixUnits;
+            _pendingPartialNeedsDwell = true;
+            _partialChangedAt = _time.GetTimestamp();
+
+            if (_finalCount == 0 && !HasInFlightFinalLocked())
+            {
+                if (CanTranslatePartialLocked())
+                {
+                    RearmTimerLocked(SimultaneousPrefixPolicy.DwellDuration);
+                }
+                else if (segmentChanged)
+                {
+                    RearmTimerLocked();
+                }
+            }
+
+            return;
+        }
+
+        if (_pendingPartialNeedsDwell)
+        {
+            _partial = null;
+            _pendingPartialNeedsDwell = false;
+            if (_finalCount == 0 && !HasInFlightFinalLocked())
+            {
+                RearmTimerLocked();
+            }
+        }
+        else if (segmentChanged && _finalCount == 0 && !HasInFlightFinalLocked())
+        {
+            RearmTimerLocked();
         }
     }
 

@@ -22,6 +22,13 @@ public readonly record struct TranslationStreamChunk(
 /// </summary>
 public interface IStreamingTranslator : ITranslator
 {
+    /// <summary>
+    /// True when this translator genuinely streams incremental deltas via <see cref="TranslateStreamingAsync"/>.
+    /// Wrapper implementations (such as <see cref="FallbackTranslator"/> or pipeline gates) return
+    /// <see langword="false"/> when wrapping a non-streaming translator so scheduling preserves non-streaming behaviour.
+    /// </summary>
+    bool SupportsStreaming => true;
+
     ValueTask<TranslationResult> TranslateStreamingAsync(
         TranslationRequest request,
         Action<TranslationStreamChunk>? onDelta,

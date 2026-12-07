@@ -75,7 +75,7 @@ internal sealed class SerialTranscriber(ITranscriber inner, ProviderCalls calls)
 /// least two, otherwise one) across every scheduler a pipeline creates, so calls abandoned by stopped runs cannot
 /// accumulate beyond that.
 /// </summary>
-internal sealed class GatedTranslator : ITranslator
+internal sealed class GatedTranslator : IStreamingTranslator
 {
     private readonly ITranslator inner;
     private readonly ProviderCalls calls;
@@ -92,6 +92,8 @@ internal sealed class GatedTranslator : ITranslator
 
     public TranslatorCapabilities Capabilities => inner.Capabilities;
 
+    public bool SupportsStreaming => inner is IStreamingTranslator { SupportsStreaming: true };
+
     public async ValueTask<TranslationResult> TranslateAsync(TranslationRequest request, CancellationToken cancellationToken = default)
     {
         await slots.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -99,6 +101,26 @@ internal sealed class GatedTranslator : ITranslator
         try
         {
             return await inner.TranslateAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            calls.Exit();
+            slots.Release();
+        }
+    }
+
+    public async ValueTask<TranslationResult> TranslateStreamingAsync(
+        TranslationRequest request,
+        Action<TranslationStreamChunk>? onDelta,
+        CancellationToken cancellationToken = default)
+    {
+        await slots.WaitAsync(cancellationToken).ConfigureAwait(false);
+        calls.Enter();
+        try
+        {
+            return inner is IStreamingTranslator { SupportsStreaming: true } streaming
+                ? await streaming.TranslateStreamingAsync(request, onDelta, cancellationToken).ConfigureAwait(false)
+                : await inner.TranslateAsync(request, cancellationToken).ConfigureAwait(false);
         }
         finally
         {

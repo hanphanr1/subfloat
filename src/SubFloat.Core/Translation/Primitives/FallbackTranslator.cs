@@ -113,6 +113,8 @@ public sealed class FallbackTranslator : IStreamingTranslator, IAsyncDisposable,
 
     public TranslatorCapabilities Capabilities => _primary.Capabilities;
 
+    public bool SupportsStreaming => _primary is IStreamingTranslator { SupportsStreaming: true };
+
     public TimeSpan PrimaryTimeout => _primaryTimeout;
 
     public TimeSpan StreamIdleGapTimeout => _streamIdleGapTimeout;
@@ -170,7 +172,7 @@ public sealed class FallbackTranslator : IStreamingTranslator, IAsyncDisposable,
 
         try
         {
-            if (_primary is IStreamingTranslator streamingPrimary)
+            if (_primary is IStreamingTranslator { SupportsStreaming: true } streamingPrimary)
             {
                 (primaryResult, primaryFailed, recordOutage, emittedPrimaryDelta) = await ExecuteStreamingPrimaryAsync(
                     streamingPrimary,
@@ -486,7 +488,7 @@ public sealed class FallbackTranslator : IStreamingTranslator, IAsyncDisposable,
         TranslationResult result;
         try
         {
-            result = _fallback is IStreamingTranslator streamingFallback
+            result = _fallback is IStreamingTranslator { SupportsStreaming: true } streamingFallback
                 ? await streamingFallback.TranslateStreamingAsync(request, onDelta, cancellationToken).ConfigureAwait(false)
                 : await _fallback!.TranslateAsync(request, cancellationToken).ConfigureAwait(false);
         }
@@ -498,7 +500,7 @@ public sealed class FallbackTranslator : IStreamingTranslator, IAsyncDisposable,
             }
         }
 
-        if (onDelta is not null && result.IsSuccess && _fallback is not IStreamingTranslator)
+        if (onDelta is not null && result.IsSuccess && _fallback is not IStreamingTranslator { SupportsStreaming: true })
         {
             onDelta(new TranslationStreamChunk(result.Text, result.Text, IsCompleted: true));
         }

@@ -451,11 +451,14 @@ public sealed class TranslationSchedulerStreamingTests
     [InlineData(CaptionMode.Translation)]
     public async Task Pipeline_leaves_no_stranded_translation_when_remote_final_fails_without_fallback(CaptionMode mode)
     {
+        CancellationToken ct = TestContext.Current.CancellationToken;
         var clock = new PipelineClock();
-        var translator = new ScriptedStreamingTranslator((_, onDelta, _) =>
+        var previewShownOnScreen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var translator = new ScriptedStreamingTranslator(async (_, onDelta, token) =>
         {
             onDelta?.Invoke(new TranslationStreamChunk("Đây là câu dịch bị cắt", "Đây là câu dịch bị cắt", IsCompleted: false));
-            return ValueTask.FromResult(TranslationResult.FailedValidation("Remote response truncated (finish_reason: length)."));
+            await previewShownOnScreen.Task.WaitAsync(token).ConfigureAwait(false);
+            return TranslationResult.FailedValidation("Remote response truncated (finish_reason: length).");
         });
 
         var source = new FakeAudioSource();
@@ -469,7 +472,14 @@ public sealed class TranslationSchedulerStreamingTests
         await pipeline.StartAsync(source);
         Speech.Utterance(source, Speech.Quiet);
 
-        await probe.SnapshotAsync(snapshot => snapshot.Pill.Kind == CaptionPillKind.TranslationUnavailable);
+        // Genuinely verify the streamed delta rendered on the presenter overlay before the final fails.
+        await probe.SnapshotAsync(snapshot =>
+            snapshot.TranslationLines.Any(line => !line.IsEmpty && line.Text.Contains("Đây là câu dịch bị cắt", StringComparison.Ordinal)));
+        previewShownOnScreen.TrySetResult();
+
+        await probe.SnapshotAsync(snapshot =>
+            snapshot.Pill.Kind == CaptionPillKind.TranslationUnavailable
+            && snapshot.TranslationLines.All(line => !line.Text.Contains("Đây là câu dịch bị cắt", StringComparison.Ordinal)));
 
         CaptionPresentationSnapshot finalSnapshot = pipeline.Presenter.CurrentSnapshot;
         Assert.All(finalSnapshot.TranslationLines, line => Assert.DoesNotContain("Đây là câu dịch bị cắt", line.Text, StringComparison.Ordinal));
@@ -487,6 +497,408 @@ public sealed class TranslationSchedulerStreamingTests
         }
 
         await pipeline.StopAsync();
+        await pipeline.WhenProviderCallsDrained().WaitAsync(Bound, ct);
+    }
+
+    [Fact]
+    public async Task GatedTranslator_preserves_SupportsStreaming_and_gates_streaming_concurrency_and_drain()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var calls = new ProviderCalls();
+
+        // Non-streaming inner translator reports SupportsStreaming == false.
+        var nonStreamingInner = new FakeTranslator(new TranslatorCapabilities(TranslatorKind.Local, canAffordPartials: false, maxConcurrency: 1));
+        var gatedLocal = new GatedTranslator(nonStreamingInner, calls);
+        Assert.False(gatedLocal.SupportsStreaming);
+
+        // Streaming inner translator reports SupportsStreaming == true, forwards deltas, and enforces slot cap (max 2).
+        int active = 0;
+        int peak = 0;
+        var startedTwo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var deltas = Channel.CreateUnbounded<string>();
+
+        var streamingInner = new ScriptedStreamingTranslator(
+            async (req, onDelta, token) =>
+            {
+                int current = Interlocked.Increment(ref active);
+                int seen = Volatile.Read(ref peak);
+                while (current > seen && Interlocked.CompareExchange(ref peak, current, seen) != seen)
+                {
+                    seen = Volatile.Read(ref peak);
+                }
+
+                onDelta?.Invoke(new TranslationStreamChunk("vi:" + req.SourceText, "vi:" + req.SourceText, IsCompleted: false));
+                if (current == 2)
+                {
+                    startedTwo.TrySetResult();
+                }
+
+                try
+                {
+                    await releaseAll.Task.WaitAsync(token).ConfigureAwait(false);
+                    return TranslationResult.Succeeded("vi:" + req.SourceText);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref active);
+                }
+            },
+            maxConcurrency: 4);
+
+        var gatedRemote = new GatedTranslator(streamingInner, calls);
+        Assert.True(gatedRemote.SupportsStreaming);
+
+        Task<TranslationResult> t1 = gatedRemote.TranslateStreamingAsync(
+            new TranslationRequest("one", "en", "vi"),
+            chunk => deltas.Writer.TryWrite(chunk.AccumulatedText),
+            ct).AsTask();
+        Task<TranslationResult> t2 = gatedRemote.TranslateStreamingAsync(
+            new TranslationRequest("two", "en", "vi"),
+            chunk => deltas.Writer.TryWrite(chunk.AccumulatedText),
+            ct).AsTask();
+        Task<TranslationResult> t3 = gatedRemote.TranslateStreamingAsync(
+            new TranslationRequest("three", "en", "vi"),
+            chunk => deltas.Writer.TryWrite(chunk.AccumulatedText),
+            ct).AsTask();
+
+        await startedTwo.Task.WaitAsync(Bound, ct);
+        Assert.False(calls.WhenDrained().IsCompleted);
+        Assert.Equal(2, Volatile.Read(ref peak));
+
+        releaseAll.SetResult();
+        TranslationResult[] results = await Task.WhenAll(t1, t2, t3).WaitAsync(Bound, ct);
+        await calls.WhenDrained().WaitAsync(Bound, ct);
+
+        Assert.Equal(2, Volatile.Read(ref peak));
+        Assert.All(results, r => Assert.True(r.IsSuccess));
+        Assert.Equal(3, deltas.Reader.Count);
+    }
+
+    [Fact]
+    public void FallbackTranslator_SupportsStreaming_mirrors_primary_translator()
+    {
+        var nonStreaming = new FakeTranslator(new TranslatorCapabilities(TranslatorKind.Local, false, 1));
+        var streaming = new ScriptedStreamingTranslator((_, _, _) => ValueTask.FromResult(TranslationResult.Succeeded("Xin chào.")));
+
+        using var nonStreamingFallback = new FallbackTranslator(nonStreaming, fallback: null);
+        using var streamingFallback = new FallbackTranslator(streaming, fallback: nonStreaming);
+
+        Assert.False(nonStreamingFallback.SupportsStreaming);
+        Assert.True(streamingFallback.SupportsStreaming);
+    }
+
+    [Theory]
+    [InlineData(CaptionMode.Dual)]
+    [InlineData(CaptionMode.Translation)]
+    public async Task Simultaneous_prefix_streams_tokens_before_final_within_two_seconds_and_cleanly_replaces_with_final(CaptionMode mode)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var schedulerClock = new SchedulerProbe.ClockForScheduler();
+        var presenterClock = new PipelineClock();
+        var prefixStarted = new TaskCompletionSource<TranslationRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releasePrefixToken2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var prefixShownOnScreen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finalShownOnScreen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var translator = new ScriptedStreamingTranslator(
+            async (request, onDelta, token) =>
+            {
+                if (request.IsPartial)
+                {
+                    prefixStarted.TrySetResult(request);
+                    // Simulate 350 ms remote LLM TTFT on fake clock.
+                    onDelta?.Invoke(new TranslationStreamChunk("Đầu tiên, ", "Đầu tiên,", IsCompleted: false));
+                    await releasePrefixToken2.Task.WaitAsync(token).ConfigureAwait(false);
+                    onDelta?.Invoke(new TranslationStreamChunk("hãy khởi chạy PostgreSQL.", "Đầu tiên, hãy khởi chạy PostgreSQL.", IsCompleted: false));
+                    return TranslationResult.Succeeded("Đầu tiên, hãy khởi chạy PostgreSQL.");
+                }
+
+                onDelta?.Invoke(new TranslationStreamChunk("Đầu tiên, hãy khởi chạy PostgreSQL và Redis.", "Đầu tiên, hãy khởi chạy PostgreSQL và Redis.", IsCompleted: false));
+                return TranslationResult.Succeeded("Đầu tiên, hãy khởi chạy PostgreSQL và Redis bằng Docker.");
+            },
+            maxConcurrency: 2);
+
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = mode, CellsPerLine = 80, TargetLanguage = "vi" },
+            presenterClock);
+        presenter.SetStatus(CaptionOverlayStatus.Listening);
+
+        presenter.SnapshotChanged += (_, snapshot) =>
+        {
+            string shown = PipelineProbe.TranslationText(snapshot);
+            if (shown.Contains("Đầu tiên,", StringComparison.Ordinal))
+            {
+                prefixShownOnScreen.TrySetResult();
+            }
+
+            if (shown.Contains("Đầu tiên, hãy khởi chạy PostgreSQL và Redis bằng Docker.", StringComparison.Ordinal))
+            {
+                finalShownOnScreen.TrySetResult();
+            }
+        };
+
+        await using var scheduler = new TranslationScheduler(translator, "vi", timeProvider: schedulerClock);
+        scheduler.TranslationUpdated += e =>
+            presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal));
+
+        DateTimeOffset speechPartialAt = schedulerClock.GetUtcNow();
+        const string partial1 = "First, we spin up PostgreSQL and Redi";
+        presenter.UpdatePartial(new CaptionPartialUpdate(1, partial1, string.Empty, "en"));
+        scheduler.OnPartial(1, partial1, "en");
+
+        // Cadence prefix fires immediately at 6 stable words (0 ms debounce!) without unstable trailing "Redi".
+        TranslationRequest prefixReq = await prefixStarted.Task.WaitAsync(Bound, ct);
+        Assert.True(prefixReq.IsPartial);
+        Assert.Equal("First, we spin up PostgreSQL and", prefixReq.SourceText);
+
+        // Advance fake clock by 350 ms to simulate LLM TTFT and observe streamed preview well within <= 2 s lag.
+        schedulerClock.Advance(350);
+        await prefixShownOnScreen.Task.WaitAsync(Bound, ct);
+        TimeSpan firstTokenLag = schedulerClock.GetUtcNow() - speechPartialAt;
+        Assert.True(firstTokenLag <= TimeSpan.FromSeconds(2), $"Expected lag <= 2 s, got {firstTokenLag}.");
+
+        // Finish streaming prefix while still speaking.
+        releasePrefixToken2.SetResult();
+        schedulerClock.Advance(150);
+
+        // Now OnFinal arrives: must cleanly replace provisional prefix in both Dual and Translation modes.
+        const string finalSource = "First, spin up PostgreSQL and Redis in Docker.";
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, finalSource, TimeSpan.Zero, TimeSpan.FromSeconds(3), "en"));
+        scheduler.OnFinal(1, finalSource, TimeSpan.Zero, TimeSpan.FromSeconds(3), "en");
+
+        await finalShownOnScreen.Task.WaitAsync(Bound, ct);
+        await scheduler.WhenProviderCallsDrained().WaitAsync(Bound, ct);
+        await schedulerClock.WaitForDisarmedAsync().WaitAsync(Bound, ct);
+
+        CaptionPresentationSnapshot finalSnapshot = presenter.CurrentSnapshot;
+        Assert.Equal("Đầu tiên, hãy khởi chạy PostgreSQL và Redis bằng Docker.", PipelineProbe.TranslationText(finalSnapshot));
+        Assert.Equal(0, schedulerClock.ActiveTimers);
+
+        if (mode == CaptionMode.Dual)
+        {
+            Assert.Equal(finalSource, PipelineProbe.SourceText(finalSnapshot));
+        }
+        else
+        {
+            Assert.Empty(finalSnapshot.SourceLines);
+        }
+    }
+
+    [Theory]
+    [InlineData(CaptionMode.Dual)]
+    [InlineData(CaptionMode.Translation)]
+    public async Task Simultaneous_prefix_retracted_cleanly_when_final_fails_without_fallback(CaptionMode mode)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var schedulerClock = new SchedulerProbe.ClockForScheduler();
+        var presenterClock = new PipelineClock();
+        var prefixShown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retractedAndUnavailable = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var translator = new ScriptedStreamingTranslator(
+            (request, onDelta, _) =>
+            {
+                if (request.IsPartial)
+                {
+                    onDelta?.Invoke(new TranslationStreamChunk("Khởi chạy PostgreSQL", "Khởi chạy PostgreSQL", IsCompleted: false));
+                    return ValueTask.FromResult(TranslationResult.Succeeded("Khởi chạy PostgreSQL"));
+                }
+
+                return ValueTask.FromResult(TranslationResult.FailedValidation("Remote response truncated."));
+            },
+            maxConcurrency: 2);
+
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = mode, CellsPerLine = 80, TargetLanguage = "vi" },
+            presenterClock);
+        presenter.SetStatus(CaptionOverlayStatus.Listening);
+
+        presenter.SnapshotChanged += (_, snapshot) =>
+        {
+            if (PipelineProbe.TranslationText(snapshot).Contains("Khởi chạy PostgreSQL", StringComparison.Ordinal))
+            {
+                prefixShown.TrySetResult();
+            }
+
+            if (snapshot.Pill.Kind == CaptionPillKind.TranslationUnavailable
+                && !PipelineProbe.TranslationText(snapshot).Contains("Khởi chạy PostgreSQL", StringComparison.Ordinal))
+            {
+                retractedAndUnavailable.TrySetResult();
+            }
+        };
+
+        await using var scheduler = new TranslationScheduler(translator, "vi", timeProvider: schedulerClock);
+        scheduler.TranslationUpdated += e =>
+            presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal));
+        scheduler.TranslationUnavailable += e =>
+        {
+            if (e.IsFinal)
+            {
+                presenter.SetStatus(CaptionOverlayStatus.TranslationUnavailable, e.Reason.ToString());
+            }
+        };
+
+        const string partial = "Spin up PostgreSQL right now,";
+        presenter.UpdatePartial(new CaptionPartialUpdate(1, partial, string.Empty, "en"));
+        scheduler.OnPartial(1, partial, "en");
+        await prefixShown.Task.WaitAsync(Bound, ct);
+
+        const string finalSource = "Spin up PostgreSQL right now and verify staging.";
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, finalSource, TimeSpan.Zero, TimeSpan.FromSeconds(2), "en"));
+        scheduler.OnFinal(1, finalSource, TimeSpan.Zero, TimeSpan.FromSeconds(2), "en");
+
+        await retractedAndUnavailable.Task.WaitAsync(Bound, ct);
+        CaptionPresentationSnapshot finalSnapshot = presenter.CurrentSnapshot;
+        Assert.DoesNotContain("Khởi chạy PostgreSQL", PipelineProbe.TranslationText(finalSnapshot), StringComparison.Ordinal);
+        if (mode == CaptionMode.Dual)
+        {
+            Assert.All(finalSnapshot.TranslationLines, line => Assert.True(line.IsEmpty));
+        }
+        else
+        {
+            Assert.Contains(finalSource, PipelineProbe.TranslationText(finalSnapshot), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task Simultaneous_prefix_dwell_commits_after_500ms_and_never_duplicates_identical_prefix()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var clock = new SchedulerProbe.ClockForScheduler();
+        var started = Channel.CreateUnbounded<TranslationRequest>();
+        var translator = new ScriptedStreamingTranslator(
+            (req, _, _) =>
+            {
+                started.Writer.TryWrite(req);
+                return ValueTask.FromResult(TranslationResult.Succeeded("Kiểm tra mức micro"));
+            },
+            maxConcurrency: 2);
+
+        await using var scheduler = new TranslationScheduler(translator, "vi", timeProvider: clock);
+        var updates = Channel.CreateUnbounded<TranslationUpdatedEvent>();
+        scheduler.TranslationUpdated += e => updates.Writer.TryWrite(e);
+
+        // 4 words, no punctuation: must arm 500 ms one-shot dwell timer and NOT dispatch early.
+        scheduler.OnPartial(1, "Check your microphone level", "en");
+        await clock.WaitForTimerDueAsync(SimultaneousPrefixPolicy.DwellDuration).WaitAsync(Bound, ct);
+        clock.Advance(499);
+        Assert.False(started.Reader.TryPeek(out _));
+
+        // At 500 ms dwell elapsed: commits immediately.
+        clock.Advance(1);
+        TranslationRequest req = await started.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
+        Assert.True(req.IsPartial);
+        Assert.Equal("Check your microphone level", req.SourceText);
+
+        TranslationUpdatedEvent evt = await updates.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
+        Assert.False(evt.IsFinal);
+        Assert.Equal("Kiểm tra mức micro", evt.Text);
+
+        // Submitting identical partial again must NOT arm a timer or re-request.
+        scheduler.OnPartial(1, "Check your microphone level", "en");
+        clock.Advance(1_000);
+        Assert.False(started.Reader.TryPeek(out _));
+        Assert.Equal(0, clock.ActiveTimers);
+    }
+
+    [Fact]
+    public async Task Simultaneous_prefix_immediately_cancels_stale_inflight_prefix_on_advance_final_or_new_segment()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var clock = new SchedulerProbe.ClockForScheduler();
+        var started = Channel.CreateUnbounded<(TranslationRequest Request, CancellationToken Token)>();
+        var cancelledSources = Channel.CreateUnbounded<string>();
+
+        var translator = new ScriptedStreamingTranslator(
+            async (req, _, token) =>
+            {
+                started.Writer.TryWrite((req, token));
+                if (req.IsPartial)
+                {
+                    try
+                    {
+                        await Task.Delay(Timeout.InfiniteTimeSpan, token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        cancelledSources.Writer.TryWrite(req.SourceText);
+                        throw;
+                    }
+                }
+
+                return TranslationResult.Succeeded("Bản dịch hoàn chỉnh.");
+            },
+            maxConcurrency: 2);
+
+        await using var scheduler = new TranslationScheduler(translator, "vi", timeProvider: clock);
+        var updates = Channel.CreateUnbounded<TranslationUpdatedEvent>();
+        scheduler.TranslationUpdated += e => updates.Writer.TryWrite(e);
+
+        // 1. First prefix commits immediately at 6 stable words.
+        scheduler.OnPartial(1, "First spin up PostgreSQL and Redis in", "en");
+        var first = await started.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
+        Assert.Equal("First spin up PostgreSQL and Redis", first.Request.SourceText);
+        Assert.False(first.Token.IsCancellationRequested);
+
+        // 2. Advancing to a clause punctuation boundary immediately cancels the stale prefix and launches the newer prefix.
+        scheduler.OnPartial(1, "First spin up PostgreSQL and Redis in Docker Compose,", "en");
+        Assert.True(first.Token.IsCancellationRequested);
+        string cancelled1 = await cancelledSources.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
+        Assert.Equal("First spin up PostgreSQL and Redis", cancelled1);
+
+        var second = await started.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
+        Assert.Equal("First spin up PostgreSQL and Redis in Docker Compose,", second.Request.SourceText);
+
+        // 3. OnFinal immediately cancels the second in-flight prefix and delivers the final.
+        scheduler.OnFinal(1, "First spin up PostgreSQL and Redis in Docker Compose so staging matches.", TimeSpan.Zero, TimeSpan.FromSeconds(3), "en");
+        Assert.True(second.Token.IsCancellationRequested);
+        string cancelled2 = await cancelledSources.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
+        Assert.Equal("First spin up PostgreSQL and Redis in Docker Compose,", cancelled2);
+
+        var finalReq = await started.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
+        Assert.False(finalReq.Request.IsPartial);
+
+        TranslationUpdatedEvent finalEvt = await updates.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
+        Assert.True(finalEvt.IsFinal);
+        Assert.Equal(1, finalEvt.SegmentId);
+        Assert.Equal("Bản dịch hoàn chỉnh.", finalEvt.Text);
+
+        // 4. New segment cancels an older segment's in-flight prefix immediately.
+        scheduler.OnPartial(2, "Next we deploy the container image,", "en");
+        var seg2Prefix = await started.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
+        Assert.Equal("Next we deploy the container image,", seg2Prefix.Request.SourceText);
+
+        scheduler.OnPartial(3, "Wait", "en");
+        Assert.True(seg2Prefix.Token.IsCancellationRequested);
+        string cancelled3 = await cancelledSources.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
+        Assert.Equal("Next we deploy the container image,", cancelled3);
+    }
+
+    [Fact]
+    public async Task Non_streaming_translator_wrapped_in_GatedTranslator_keeps_existing_700ms_debounce_behaviour()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var clock = new SchedulerProbe.ClockForScheduler();
+        var calls = new ProviderCalls();
+        var fake = new FakeTranslator(new TranslatorCapabilities(TranslatorKind.Local, canAffordPartials: true, maxConcurrency: 1), clock);
+        var gated = new GatedTranslator(fake, calls);
+
+        await using var scheduler = new TranslationScheduler(gated, "vi", timeProvider: clock);
+        var updates = Channel.CreateUnbounded<TranslationUpdatedEvent>();
+        scheduler.TranslationUpdated += e => updates.Writer.TryWrite(e);
+
+        // Even with punctuation and 6+ words, non-streaming translator must still wait for the 700 ms debounce.
+        scheduler.OnPartial(1, "First, spin up PostgreSQL and Redis in Docker.", "en");
+        await clock.WaitForTimerDueAsync(TimeSpan.FromMilliseconds(700)).WaitAsync(Bound, ct);
+        clock.Advance(699);
+        Assert.Equal(0, fake.CallCount);
+
+        clock.Advance(1);
+        TranslationUpdatedEvent evt = await updates.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
+        Assert.False(evt.IsFinal);
+        Assert.Equal(1, fake.CallCount);
+        Assert.Equal(0, clock.ActiveTimers);
     }
 
     private sealed class ScriptedStreamingTranslator(

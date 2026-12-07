@@ -1,0 +1,256 @@
+using SubFloat.Core.Translation.Scheduling;
+using Xunit;
+
+namespace SubFloat.Core.Tests.Translation.Scheduling;
+
+public sealed class SimultaneousPrefixPolicyTests
+{
+    [Theory]
+    [InlineData("Let's check this out, and", "Let's check this out,", 4)]
+    [InlineData("Check your microphone level.", "Check your microphone level.", 4)]
+    [InlineData("Does it run locally? Yes", "Does it run locally?", 4)]
+    [InlineData("Watch out for leaks! Next", "Watch out for leaks!", 4)]
+    [InlineData("First step done; now", "First step done;", 3)]
+    [InlineData("Here is the catch: when", "Here is the catch:", 4)]
+    [InlineData("Wait a second—let's check", "Wait a second—", 3)]
+    public void Punctuation_boundary_commits_clean_clause_without_trailing_words(
+        string input,
+        string expectedPrefix,
+        int expectedUnits)
+    {
+        PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
+            input.AsSpan(),
+            ReadOnlySpan<char>.Empty,
+            lastCommittedUnits: 0,
+            sourceLanguage: "en",
+            dwellElapsed: false);
+
+        Assert.True(decision.ShouldCommit);
+        Assert.False(decision.ShouldArmDwell);
+        Assert.Equal(PrefixCommitReason.Punctuation, decision.Reason);
+        Assert.Equal(expectedPrefix, SimultaneousPrefixPolicy.SlicePrefix(input, decision));
+        Assert.Equal(expectedUnits, decision.PrefixUnits);
+    }
+
+    [Theory]
+    [InlineData("Wait,")]
+    [InlineData("So, ")]
+    [InlineData("OK.")]
+    [InlineData("Hello world,")]
+    public void Short_filler_punctuation_does_not_commit_prematurely(string input)
+    {
+        PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
+            input.AsSpan(),
+            ReadOnlySpan<char>.Empty,
+            lastCommittedUnits: 0,
+            sourceLanguage: "en",
+            dwellElapsed: false);
+
+        Assert.False(decision.ShouldCommit);
+    }
+
+    [Fact]
+    public void Long_compound_clause_with_punctuation_meets_char_threshold_and_commits()
+    {
+        const string input = "Kubernetes deployment, next";
+        PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
+            input.AsSpan(),
+            ReadOnlySpan<char>.Empty,
+            lastCommittedUnits: 0,
+            sourceLanguage: "en",
+            dwellElapsed: false);
+
+        Assert.True(decision.ShouldCommit);
+        Assert.Equal(PrefixCommitReason.Punctuation, decision.Reason);
+        Assert.Equal("Kubernetes deployment,", SimultaneousPrefixPolicy.SlicePrefix(input, decision));
+    }
+
+    [Theory]
+    [InlineData("We upgraded Node.js to v2.5")]
+    [InlineData("It handles 1,000 requests at 10:30")]
+    public void Mid_token_dots_commas_and_colons_are_not_treated_as_clause_boundaries(string input)
+    {
+        PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
+            input.AsSpan(),
+            ReadOnlySpan<char>.Empty,
+            lastCommittedUnits: 0,
+            sourceLanguage: "en",
+            dwellElapsed: false);
+
+        Assert.False(decision.ShouldCommit);
+        Assert.True(decision.ShouldArmDwell);
+    }
+
+    [Fact]
+    public void Word_cadence_commits_at_six_stable_words_excluding_unstable_trailing_word()
+    {
+        const string firstPartial = "We are building a real-time translation pipel";
+        PrefixCommitDecision first = SimultaneousPrefixPolicy.Evaluate(
+            firstPartial.AsSpan(),
+            ReadOnlySpan<char>.Empty,
+            lastCommittedUnits: 0,
+            sourceLanguage: "en",
+            dwellElapsed: false);
+
+        Assert.True(first.ShouldCommit);
+        Assert.Equal(PrefixCommitReason.WordCadence, first.Reason);
+        string firstPrefix = SimultaneousPrefixPolicy.SlicePrefix(firstPartial, first);
+        Assert.Equal("We are building a real-time translation", firstPrefix);
+        Assert.Equal(6, first.PrefixUnits);
+
+        // Editing the trailing unstable word ("pipel" -> "pipeline") must NOT re-commit the same prefix!
+        const string tailEdit = "We are building a real-time translation pipeline";
+        PrefixCommitDecision duplicateCheck = SimultaneousPrefixPolicy.Evaluate(
+            tailEdit.AsSpan(),
+            firstPrefix.AsSpan(),
+            first.PrefixUnits,
+            sourceLanguage: "en",
+            dwellElapsed: false);
+
+        Assert.False(duplicateCheck.ShouldCommit);
+        Assert.False(duplicateCheck.ShouldArmDwell);
+
+        // Subsequent commit fires once 6 more stable words accumulate (total 12 stable words before trailing token).
+        const string nextPartial = "We are building a real-time translation pipeline that streams subtitles straight onto screen";
+        PrefixCommitDecision second = SimultaneousPrefixPolicy.Evaluate(
+            nextPartial.AsSpan(),
+            firstPrefix.AsSpan(),
+            first.PrefixUnits,
+            sourceLanguage: "en",
+            dwellElapsed: false);
+
+        Assert.True(second.ShouldCommit);
+        Assert.Equal(PrefixCommitReason.WordCadence, second.Reason);
+        Assert.Equal(
+            "We are building a real-time translation pipeline that streams subtitles straight onto",
+            SimultaneousPrefixPolicy.SlicePrefix(nextPartial, second));
+        Assert.Equal(12, second.PrefixUnits);
+    }
+
+    [Fact]
+    public void Trailing_whitespace_marks_final_word_as_stable_for_cadence_commit()
+    {
+        const string input = "We are building a real-time translation ";
+        PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
+            input.AsSpan(),
+            ReadOnlySpan<char>.Empty,
+            lastCommittedUnits: 0,
+            sourceLanguage: "en",
+            dwellElapsed: false);
+
+        Assert.True(decision.ShouldCommit);
+        Assert.Equal(PrefixCommitReason.WordCadence, decision.Reason);
+        Assert.Equal("We are building a real-time translation", SimultaneousPrefixPolicy.SlicePrefix(input, decision));
+    }
+
+    [Fact]
+    public void Dwell_boundary_arms_timer_at_three_words_and_commits_once_elapsed_without_duplicates()
+    {
+        const string input = "Check your microphone level";
+        PrefixCommitDecision beforeDwell = SimultaneousPrefixPolicy.Evaluate(
+            input.AsSpan(),
+            ReadOnlySpan<char>.Empty,
+            lastCommittedUnits: 0,
+            sourceLanguage: "en",
+            dwellElapsed: false);
+
+        Assert.False(beforeDwell.ShouldCommit);
+        Assert.True(beforeDwell.ShouldArmDwell);
+
+        PrefixCommitDecision afterDwell = SimultaneousPrefixPolicy.Evaluate(
+            input.AsSpan(),
+            ReadOnlySpan<char>.Empty,
+            lastCommittedUnits: 0,
+            sourceLanguage: "en",
+            dwellElapsed: true);
+
+        Assert.True(afterDwell.ShouldCommit);
+        Assert.Equal(PrefixCommitReason.Dwell, afterDwell.Reason);
+        string committed = SimultaneousPrefixPolicy.SlicePrefix(input, afterDwell);
+        Assert.Equal(input, committed);
+
+        // Re-evaluating the identical prefix never re-commits.
+        PrefixCommitDecision repeat = SimultaneousPrefixPolicy.Evaluate(
+            input.AsSpan(),
+            committed.AsSpan(),
+            afterDwell.PrefixUnits,
+            sourceLanguage: "en",
+            dwellElapsed: true);
+
+        Assert.False(repeat.ShouldCommit);
+        Assert.False(repeat.ShouldArmDwell);
+    }
+
+    [Fact]
+    public void Handles_vietnamese_diacritics_and_cjk_boundaries_accurately()
+    {
+        // Vietnamese punctuation commit
+        const string vi = "Xin chào mọi người, hôm nay";
+        PrefixCommitDecision viDecision = SimultaneousPrefixPolicy.Evaluate(
+            vi.AsSpan(), ReadOnlySpan<char>.Empty, 0, "vi", dwellElapsed: false);
+        Assert.True(viDecision.ShouldCommit);
+        Assert.Equal(PrefixCommitReason.Punctuation, viDecision.Reason);
+        Assert.Equal("Xin chào mọi người,", SimultaneousPrefixPolicy.SlicePrefix(vi, viDecision));
+
+        // Japanese punctuation commit
+        const string jaPunct = "今日は天気がいい、散歩";
+        PrefixCommitDecision jaDecision = SimultaneousPrefixPolicy.Evaluate(
+            jaPunct.AsSpan(), ReadOnlySpan<char>.Empty, 0, "ja", dwellElapsed: false);
+        Assert.True(jaDecision.ShouldCommit);
+        Assert.Equal(PrefixCommitReason.Punctuation, jaDecision.Reason);
+        Assert.Equal("今日は天気がいい、", SimultaneousPrefixPolicy.SlicePrefix(jaPunct, jaDecision));
+
+        // Chinese character cadence commit (>= 8 chars)
+        const string zhCadence = "我们正在构建实时字幕翻译";
+        PrefixCommitDecision zhDecision = SimultaneousPrefixPolicy.Evaluate(
+            zhCadence.AsSpan(), ReadOnlySpan<char>.Empty, 0, "zh", dwellElapsed: false);
+        Assert.True(zhDecision.ShouldCommit);
+        Assert.Equal(PrefixCommitReason.WordCadence, zhDecision.Reason);
+        Assert.Equal(zhCadence, SimultaneousPrefixPolicy.SlicePrefix(zhCadence, zhDecision));
+
+        // CJK with trailing unstable ASCII word trims the unstable ASCII token and commits the 8 stable CJK chars
+        const string jaMixed = "今日はとても良い TypeScri";
+        PrefixCommitDecision jaMixedDecision = SimultaneousPrefixPolicy.Evaluate(
+            jaMixed.AsSpan(), ReadOnlySpan<char>.Empty, 0, "ja", dwellElapsed: false);
+        Assert.True(jaMixedDecision.ShouldCommit);
+        Assert.Equal(PrefixCommitReason.WordCadence, jaMixedDecision.Reason);
+        Assert.Equal("今日はとても良い", SimultaneousPrefixPolicy.SlicePrefix(jaMixed, jaMixedDecision));
+
+        // Shorter CJK (< 8 chars) with trailing unstable ASCII arms dwell without committing prematurely
+        const string jaMixedShort = "今日は良い TypeScri";
+        PrefixCommitDecision jaMixedShortDecision = SimultaneousPrefixPolicy.Evaluate(
+            jaMixedShort.AsSpan(), ReadOnlySpan<char>.Empty, 0, "ja", dwellElapsed: false);
+        Assert.False(jaMixedShortDecision.ShouldCommit);
+        Assert.True(jaMixedShortDecision.ShouldArmDwell);
+    }
+
+    [Fact]
+    public void Evaluate_allocates_zero_bytes_on_hot_path()
+    {
+        const string partial = "First, spin up PostgreSQL and Redis in Docker Compose so your local env";
+        const string previous = "First, spin up PostgreSQL and";
+
+        // Warm up JIT / static init before measuring thread allocations.
+        _ = SimultaneousPrefixPolicy.Evaluate(partial.AsSpan(), previous.AsSpan(), 5, "en", dwellElapsed: false);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        int commitCount = 0;
+        for (int i = 0; i < 1_000; i++)
+        {
+            PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
+                partial.AsSpan(),
+                previous.AsSpan(),
+                lastCommittedUnits: 5,
+                sourceLanguage: "en",
+                dwellElapsed: false);
+            if (decision.ShouldCommit)
+            {
+                commitCount++;
+            }
+        }
+
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(1_000, commitCount);
+        Assert.Equal(0, allocated);
+    }
+}
