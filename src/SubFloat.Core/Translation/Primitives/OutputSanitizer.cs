@@ -238,6 +238,110 @@ public sealed class OutputSanitizer
         return new SanitizeResult(true, cleaned, SanitizeFailureReason.None, ratio);
     }
 
+    /// <summary>
+    /// Lightweight streaming sanitizer for non-final accumulated deltas: strips reasoning blocks, code fences,
+    /// label preambles, and outer quotes, enforces the upper cell-width ceiling, and suppresses obvious
+    /// source-echo prefixes so raw preambles or echoed source never flash on screen mid-stream.
+    /// </summary>
+    public bool TrySanitizeStreamingPreview(
+        string? rawAccumulated,
+        string sourceText,
+        string sourceLanguage,
+        string targetLanguage,
+        out string cleaned)
+    {
+        cleaned = string.Empty;
+        if (string.IsNullOrWhiteSpace(rawAccumulated) || string.IsNullOrWhiteSpace(sourceText))
+        {
+            return false;
+        }
+
+        string normalizedSource = TranslationText.NormalizeInline(sourceText);
+        int sourceCells = TextUnits.GetCellWidth(normalizedSource);
+        if (sourceCells <= 0)
+        {
+            return false;
+        }
+
+        string withoutReasoning = StripReasoningBlocks(rawAccumulated, Options.MaxOutputChars + 256, out bool exceededOutputCap);
+        if (string.IsNullOrWhiteSpace(withoutReasoning))
+        {
+            return false;
+        }
+
+        bool sourceHasColonPrefix = StartsWithColonPrefix(normalizedSource.AsSpan());
+        bool allowTargetLanguageNames = !sourceHasColonPrefix;
+        TargetLabelSet? targetLabels = TargetLanguageLabels.TryGetValue(targetLanguage.Trim(), out TargetLabelSet foundLabels)
+            ? foundLabels
+            : null;
+
+        ReadOnlySpan<char> line = ExtractFirstContentLine(withoutReasoning.AsSpan(), allowTargetLanguageNames, targetLabels);
+        if (line.IsEmpty)
+        {
+            return false;
+        }
+
+        if (exceededOutputCap && line.Length >= Options.MaxOutputChars)
+        {
+            return false;
+        }
+
+        for (int pass = 0; pass < 4; pass++)
+        {
+            int beforeLen = line.Length;
+            line = StripLabelPrefix(line, allowTargetLanguageNames, targetLabels).Trim();
+            line = StripOuterQuotes(line).Trim();
+            if (line.Length == beforeLen)
+            {
+                break;
+            }
+        }
+
+        if (line.IsEmpty)
+        {
+            return false;
+        }
+
+        string candidate = TranslationText.NormalizeInline(DecodePromptEntities(line.ToString()));
+        int outputCells = candidate.Length == 0 ? 0 : TextUnits.GetCellWidth(candidate);
+        if (outputCells <= 0)
+        {
+            return false;
+        }
+
+        double maxAllowedCells = Math.Max(ShortOutputCellLimit, Options.MaxLengthRatio * sourceCells);
+        if (outputCells > maxAllowedCells)
+        {
+            return false;
+        }
+
+        // Suppress incomplete preamble phrases before their colon arrives (e.g. "Here is the translation").
+        string lowerCandidate = NormalizeLabelCandidate(candidate.AsSpan());
+        if (lowerCandidate.Length <= MaxLabelPrefixLength
+            && IsKnownNormalizedLabel(lowerCandidate, allowTargetLanguageNames, targetLabels))
+        {
+            return false;
+        }
+
+        bool sameLanguage = string.Equals(sourceLanguage.Trim(), targetLanguage.Trim(), StringComparison.OrdinalIgnoreCase);
+        if (!sameLanguage && ShouldCheckSourceEcho(normalizedSource, sourceCells))
+        {
+            string outKey = BuildEchoComparisonKey(candidate);
+            string srcKey = BuildEchoComparisonKey(normalizedSource);
+            if (outKey.Length > 0 && srcKey.Length > 0)
+            {
+                if (string.Equals(outKey, srcKey, StringComparison.Ordinal)
+                    || (outKey.Length >= 10 && srcKey.StartsWith(outKey, StringComparison.Ordinal)))
+                {
+                    return false;
+                }
+            }
+        }
+
+        cleaned = candidate;
+        return true;
+    }
+
     private static SanitizeResult Fail(SanitizeFailureReason reason, double ratio) =>
         new(false, null, reason, ratio);
 

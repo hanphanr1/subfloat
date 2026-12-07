@@ -20,11 +20,15 @@ public static class RemoteTranslationPresets
     /// </summary>
     public const string MiniMaxReasoningEffort = "low";
 
-    /// <summary>Low-variance temperature tuned for MiniMax (never 0.0, which some MiniMax models reject).</summary>
+    /// <summary>Positive temperature sent for generic OpenAI-compatible parity (MiniMax ignores temperature internally).</summary>
     public const double MiniMaxTemperature = 0.1;
 
-    /// <summary>Small output token cap suitable for one-line live subtitles.</summary>
-    public const int MiniMaxDefaultMaxTokens = 180;
+    /// <summary>
+    /// Output token budget sent via <c>max_completion_tokens</c> for MiniMax models.
+    /// Sized to cover <c>reasoning_effort: "low"</c> thinking tokens plus ~120 visible subtitle tokens;
+    /// to be tuned with live measurement.
+    /// </summary>
+    public const int MiniMaxDefaultMaxTokens = 512;
 
     /// <summary>Verified selectable MiniMax models ordered from lowest latency to highest capability.</summary>
     public static IReadOnlyList<string> MiniMaxModels { get; } =

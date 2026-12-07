@@ -123,6 +123,38 @@ public sealed class StreamingReasoningFilterTests
         Assert.Equal("Bản dịch thứ hai.", sb.ToString());
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(1000)]
+    public void Orphan_closing_think_tag_at_depth_zero_retracts_all_preceding_reasoning_text(int chunkSize)
+    {
+        const string input = "Let me think about it. The user wants Vietnamese.</think>Xin chào";
+        var filter = new StreamingReasoningFilter();
+        var visible = new StringBuilder();
+        bool sawRetraction = false;
+
+        for (int i = 0; i < input.Length; i += chunkSize)
+        {
+            int len = Math.Min(chunkSize, input.Length - i);
+            filter.Append(input.AsSpan(i, len), visible, out bool retracted);
+            sawRetraction |= retracted;
+        }
+
+        filter.Flush(visible);
+
+        Assert.True(sawRetraction);
+        Assert.Equal("Xin chào", visible.ToString());
+        Assert.DoesNotContain("Let me think", visible.ToString(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Orphan_closing_think_tag_followed_by_newlines_and_second_block_returns_clean_caption()
+    {
+        const string input = "Draft reasoning before tag.</think>\n\n<think>second thought</think>Chào bạn.";
+        Assert.Equal("Chào bạn.", FilterOneCharAtATime(input));
+    }
+
     private static string FilterOneCharAtATime(string input)
     {
         var filter = new StreamingReasoningFilter();

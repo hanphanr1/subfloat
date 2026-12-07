@@ -7,6 +7,11 @@ using SubFloat.Core.Translation.Primitives;
 
 namespace SubFloat.Engines.Translation.Remote;
 
+internal readonly record struct ChatCompletionPayload(
+    string Content,
+    int ResponseBytes,
+    string? FinishReason);
+
 /// <summary>
 /// Allocation-light, trim-safe JSON request writer and bounded response reader for OpenAI-compatible
 /// <c>/chat/completions</c> payloads. Uses <see cref="ArrayPool{T}"/> buffers cleared before return so transcript
@@ -40,7 +45,8 @@ internal static class OpenAiChatCompletionsCodec
         double temperature = 0.0,
         bool stream = false,
         int? maxTokens = null,
-        string? reasoningEffort = null)
+        string? reasoningEffort = null,
+        bool useMaxCompletionTokens = false)
     {
         using var buffer = new PooledByteBuffer();
         using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
@@ -71,7 +77,7 @@ internal static class OpenAiChatCompletionsCodec
 
             if (maxTokens is int maxTok)
             {
-                writer.WriteNumber("max_tokens", maxTok);
+                writer.WriteNumber(useMaxCompletionTokens ? "max_completion_tokens" : "max_tokens", maxTok);
             }
 
             if (!string.IsNullOrWhiteSpace(reasoningEffort))
@@ -87,7 +93,7 @@ internal static class OpenAiChatCompletionsCodec
         return buffer.WrittenMemory.ToArray();
     }
 
-    public static async ValueTask<(string Content, int ResponseBytes)> ReadStreamingAssistantContentAsync(
+    public static async ValueTask<ChatCompletionPayload> ReadStreamingAssistantContentAsync(
         HttpContent content,
         int maxResponseBytes,
         Action<TranslationStreamChunk>? onDelta,
@@ -96,11 +102,11 @@ internal static class OpenAiChatCompletionsCodec
         string? mediaType = content.Headers.ContentType?.MediaType;
         if (string.Equals(mediaType, "application/json", StringComparison.OrdinalIgnoreCase))
         {
-            (string nonStreamRaw, int nonStreamBytes) = await ReadAssistantContentAsync(
+            ChatCompletionPayload nonStream = await ReadAssistantPayloadAsync(
                 content,
                 maxResponseBytes,
                 cancellationToken).ConfigureAwait(false);
-            string filtered = StreamingReasoningFilter.Strip(nonStreamRaw);
+            string filtered = StreamingReasoningFilter.Strip(nonStream.Content);
             if (onDelta is not null)
             {
                 if (filtered.Length > 0)
@@ -111,7 +117,7 @@ internal static class OpenAiChatCompletionsCodec
                 onDelta(new TranslationStreamChunk(string.Empty, filtered, IsCompleted: true));
             }
 
-            return (filtered, nonStreamBytes);
+            return new ChatCompletionPayload(filtered, nonStream.ResponseBytes, nonStream.FinishReason);
         }
 
         if (content.Headers.ContentLength is long declaredLength && declaredLength > maxResponseBytes)
@@ -127,6 +133,7 @@ internal static class OpenAiChatCompletionsCodec
         int totalRead = 0;
         bool sawChunk = false;
         bool sawDone = false;
+        string? finishReason = null;
         var filter = new StreamingReasoningFilter();
         var accumulated = new StringBuilder(256);
 
@@ -173,7 +180,7 @@ internal static class OpenAiChatCompletionsCodec
                     AppendLineBytes(ref lineBuffer, ref lineLen, readBuffer.AsSpan(cursor, newline - cursor), maxResponseBytes);
                     cursor = newline + 1;
 
-                    if (ProcessSseLine(lineBuffer.AsSpan(0, lineLen), filter, accumulated, onDelta, ref sawChunk))
+                    if (ProcessSseLine(lineBuffer.AsSpan(0, lineLen), filter, accumulated, onDelta, ref sawChunk, ref finishReason))
                     {
                         sawDone = true;
                         lineLen = 0;
@@ -186,7 +193,7 @@ internal static class OpenAiChatCompletionsCodec
 
             if (!sawDone && lineLen > 0)
             {
-                if (ProcessSseLine(lineBuffer.AsSpan(0, lineLen), filter, accumulated, onDelta, ref sawChunk))
+                if (ProcessSseLine(lineBuffer.AsSpan(0, lineLen), filter, accumulated, onDelta, ref sawChunk, ref finishReason))
                 {
                     sawDone = true;
                 }
@@ -208,7 +215,7 @@ internal static class OpenAiChatCompletionsCodec
                 onDelta(new TranslationStreamChunk(tail, finalText, IsCompleted: true));
             }
 
-            return (finalText, totalRead);
+            return new ChatCompletionPayload(finalText, totalRead, finishReason);
         }
         finally
         {
@@ -253,7 +260,8 @@ internal static class OpenAiChatCompletionsCodec
         StreamingReasoningFilter filter,
         StringBuilder accumulated,
         Action<TranslationStreamChunk>? onDelta,
-        ref bool sawChunk)
+        ref bool sawChunk,
+        ref string? finishReason)
     {
         if (rawLine.Length > 0 && rawLine[^1] == (byte)'\r')
         {
@@ -292,25 +300,40 @@ internal static class OpenAiChatCompletionsCodec
             return true;
         }
 
-        string? deltaContent = ExtractStreamDeltaContent(payload);
+        (string? deltaContent, string? chunkFinishReason) = ExtractStreamDelta(payload);
         sawChunk = true;
+        if (!string.IsNullOrWhiteSpace(chunkFinishReason))
+        {
+            finishReason = chunkFinishReason;
+        }
 
         if (!string.IsNullOrEmpty(deltaContent))
         {
             int beforeLen = accumulated.Length;
-            filter.Append(deltaContent.AsSpan(), accumulated);
-            if (onDelta is not null && accumulated.Length > beforeLen)
+            filter.Append(deltaContent.AsSpan(), accumulated, out bool retracted);
+            if (onDelta is not null)
             {
-                string current = accumulated.ToString();
-                string visibleDelta = current.Substring(beforeLen);
-                onDelta(new TranslationStreamChunk(visibleDelta, current, IsCompleted: false));
+                if (retracted)
+                {
+                    string current = accumulated.ToString();
+                    onDelta(new TranslationStreamChunk(current, current, IsCompleted: false, IsRetraction: true));
+                }
+                else if (accumulated.Length > beforeLen)
+                {
+                    string visibleDelta = accumulated.ToString(beforeLen, accumulated.Length - beforeLen);
+                    string current = accumulated.ToString();
+                    onDelta(new TranslationStreamChunk(visibleDelta, current, IsCompleted: false));
+                }
             }
         }
 
         return false;
     }
 
-    internal static string? ExtractStreamDeltaContent(ReadOnlySpan<byte> utf8Payload)
+    internal static string? ExtractStreamDeltaContent(ReadOnlySpan<byte> utf8Payload) =>
+        ExtractStreamDelta(utf8Payload).Content;
+
+    internal static (string? Content, string? FinishReason) ExtractStreamDelta(ReadOnlySpan<byte> utf8Payload)
     {
         try
         {
@@ -321,6 +344,7 @@ internal static class OpenAiChatCompletionsCodec
             }
 
             string? deltaContent = null;
+            string? finishReason = null;
             bool foundChoices = false;
 
             while (reader.Read())
@@ -344,7 +368,7 @@ internal static class OpenAiChatCompletionsCodec
                 if (isChoices)
                 {
                     foundChoices = true;
-                    deltaContent = ReadFirstChoiceDeltaContent(ref reader);
+                    (deltaContent, finishReason) = ReadFirstChoiceDelta(ref reader);
                 }
                 else
                 {
@@ -358,7 +382,7 @@ internal static class OpenAiChatCompletionsCodec
             }
 
             // Some OpenAI-compatible streams emit a final usage-only chunk with choices: [].
-            return foundChoices ? deltaContent : null;
+            return foundChoices ? (deltaContent, finishReason) : (null, null);
         }
         catch (RemoteTranslationException)
         {
@@ -370,7 +394,7 @@ internal static class OpenAiChatCompletionsCodec
         }
     }
 
-    private static string? ReadFirstChoiceDeltaContent(ref Utf8JsonReader reader)
+    private static (string? Content, string? FinishReason) ReadFirstChoiceDelta(ref Utf8JsonReader reader)
     {
         if (reader.TokenType != JsonTokenType.StartArray)
         {
@@ -378,6 +402,7 @@ internal static class OpenAiChatCompletionsCodec
         }
 
         string? content = null;
+        string? finishReason = null;
         bool readFirst = false;
 
         while (reader.Read())
@@ -390,7 +415,7 @@ internal static class OpenAiChatCompletionsCodec
             if (!readFirst)
             {
                 readFirst = true;
-                content = ReadChoiceDeltaObject(ref reader);
+                (content, finishReason) = ReadChoiceDeltaObject(ref reader);
             }
             else
             {
@@ -398,10 +423,10 @@ internal static class OpenAiChatCompletionsCodec
             }
         }
 
-        return content;
+        return (content, finishReason);
     }
 
-    private static string? ReadChoiceDeltaObject(ref Utf8JsonReader reader)
+    private static (string? Content, string? FinishReason) ReadChoiceDeltaObject(ref Utf8JsonReader reader)
     {
         if (reader.TokenType != JsonTokenType.StartObject)
         {
@@ -409,6 +434,7 @@ internal static class OpenAiChatCompletionsCodec
         }
 
         string? content = null;
+        string? finishReason = null;
         while (reader.Read())
         {
             if (reader.TokenType == JsonTokenType.EndObject)
@@ -422,6 +448,7 @@ internal static class OpenAiChatCompletionsCodec
             }
 
             bool isDelta = reader.ValueTextEquals("delta"u8);
+            bool isFinishReason = !isDelta && reader.ValueTextEquals("finish_reason"u8);
             if (!reader.Read())
             {
                 throw Malformed();
@@ -431,13 +458,17 @@ internal static class OpenAiChatCompletionsCodec
             {
                 content = ReadDeltaContent(ref reader);
             }
+            else if (isFinishReason && reader.TokenType == JsonTokenType.String)
+            {
+                finishReason = reader.GetString();
+            }
             else
             {
                 reader.Skip();
             }
         }
 
-        return content;
+        return (content, finishReason);
     }
 
     private static string? ReadDeltaContent(ref Utf8JsonReader reader)
@@ -493,6 +524,15 @@ internal static class OpenAiChatCompletionsCodec
     }
 
     public static async ValueTask<(string Content, int ResponseBytes)> ReadAssistantContentAsync(
+        HttpContent content,
+        int maxResponseBytes,
+        CancellationToken cancellationToken)
+    {
+        ChatCompletionPayload payload = await ReadAssistantPayloadAsync(content, maxResponseBytes, cancellationToken).ConfigureAwait(false);
+        return (payload.Content, payload.ResponseBytes);
+    }
+
+    public static async ValueTask<ChatCompletionPayload> ReadAssistantPayloadAsync(
         HttpContent content,
         int maxResponseBytes,
         CancellationToken cancellationToken)
@@ -554,9 +594,9 @@ internal static class OpenAiChatCompletionsCodec
                 }
             }
 
-            string parsed = ExtractAssistantContent(buffer.AsSpan(0, totalRead));
+            (string parsed, string? finishReason) = ExtractAssistantPayload(buffer.AsSpan(0, totalRead));
             completedNormally = true;
-            return (parsed, totalRead);
+            return new ChatCompletionPayload(parsed, totalRead, finishReason);
         }
         finally
         {
@@ -568,7 +608,10 @@ internal static class OpenAiChatCompletionsCodec
         }
     }
 
-    internal static string ExtractAssistantContent(ReadOnlySpan<byte> utf8Payload)
+    internal static string ExtractAssistantContent(ReadOnlySpan<byte> utf8Payload) =>
+        ExtractAssistantPayload(utf8Payload).Content;
+
+    internal static (string Content, string? FinishReason) ExtractAssistantPayload(ReadOnlySpan<byte> utf8Payload)
     {
         // Strip optional UTF-8 BOM.
         if (utf8Payload.Length >= 3 && utf8Payload[0] == 0xEF && utf8Payload[1] == 0xBB && utf8Payload[2] == 0xBF)
@@ -590,6 +633,7 @@ internal static class OpenAiChatCompletionsCodec
             }
 
             string? assistantContent = null;
+            string? finishReason = null;
             bool foundChoices = false;
 
             while (reader.Read())
@@ -613,7 +657,7 @@ internal static class OpenAiChatCompletionsCodec
                 if (isChoices)
                 {
                     foundChoices = true;
-                    assistantContent = ReadFirstChoiceContent(ref reader);
+                    (assistantContent, finishReason) = ReadFirstChoicePayload(ref reader);
                 }
                 else
                 {
@@ -632,7 +676,7 @@ internal static class OpenAiChatCompletionsCodec
                 throw Malformed();
             }
 
-            return assistantContent;
+            return (assistantContent, finishReason);
         }
         catch (RemoteTranslationException)
         {
@@ -647,7 +691,7 @@ internal static class OpenAiChatCompletionsCodec
         }
     }
 
-    private static string? ReadFirstChoiceContent(ref Utf8JsonReader reader)
+    private static (string? Content, string? FinishReason) ReadFirstChoicePayload(ref Utf8JsonReader reader)
     {
         if (reader.TokenType != JsonTokenType.StartArray)
         {
@@ -655,6 +699,7 @@ internal static class OpenAiChatCompletionsCodec
         }
 
         string? content = null;
+        string? finishReason = null;
         bool readFirst = false;
 
         while (reader.Read())
@@ -667,7 +712,7 @@ internal static class OpenAiChatCompletionsCodec
             if (!readFirst)
             {
                 readFirst = true;
-                content = ReadChoiceMessageContent(ref reader);
+                (content, finishReason) = ReadChoiceMessagePayload(ref reader);
             }
             else
             {
@@ -675,10 +720,10 @@ internal static class OpenAiChatCompletionsCodec
             }
         }
 
-        return content;
+        return (content, finishReason);
     }
 
-    private static string? ReadChoiceMessageContent(ref Utf8JsonReader reader)
+    private static (string? Content, string? FinishReason) ReadChoiceMessagePayload(ref Utf8JsonReader reader)
     {
         if (reader.TokenType != JsonTokenType.StartObject)
         {
@@ -686,6 +731,7 @@ internal static class OpenAiChatCompletionsCodec
         }
 
         string? content = null;
+        string? finishReason = null;
         while (reader.Read())
         {
             if (reader.TokenType == JsonTokenType.EndObject)
@@ -699,6 +745,7 @@ internal static class OpenAiChatCompletionsCodec
             }
 
             bool isMessage = reader.ValueTextEquals("message"u8);
+            bool isFinishReason = !isMessage && reader.ValueTextEquals("finish_reason"u8);
             if (!reader.Read())
             {
                 throw Malformed();
@@ -708,13 +755,17 @@ internal static class OpenAiChatCompletionsCodec
             {
                 content = ReadMessageContent(ref reader);
             }
+            else if (isFinishReason && reader.TokenType == JsonTokenType.String)
+            {
+                finishReason = reader.GetString();
+            }
             else
             {
                 reader.Skip();
             }
         }
 
-        return content;
+        return (content, finishReason);
     }
 
     private static string? ReadMessageContent(ref Utf8JsonReader reader)

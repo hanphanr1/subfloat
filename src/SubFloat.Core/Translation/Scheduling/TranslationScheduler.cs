@@ -620,7 +620,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             {
                 result = await streamingTranslator.TranslateStreamingAsync(
                     request,
-                    chunk => OnStreamingChunk(flight, chunk),
+                    chunk => OnStreamingChunk(flight, request, chunk),
                     token).ConfigureAwait(false);
             }
             else
@@ -726,6 +726,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
             Work work = flight.Work;
             bool wasSuppressed = flight.Suppressed;
+            bool hadStreaming = flight.PublishedStreamingText;
             AbandonLocked(index);
 
             bool live = work.IsFinal || (work.SegmentId == _liveSegment && work.SegmentId > _latestFinalSegment);
@@ -734,7 +735,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 _failureVersion++;
                 _failures = Math.Min(_failures + 1, 4);
                 _failedAt = _time.GetTimestamp();
-                notice = new Notice(work.SegmentId, work.IsFinal, Reason: TranslationUnavailableReason.Timeout);
+                notice = new Notice(work.SegmentId, work.IsFinal, Reason: TranslationUnavailableReason.Timeout, RetractStreaming: hadStreaming);
             }
 
             return true;
@@ -756,12 +757,39 @@ public sealed class TranslationScheduler : IAsyncDisposable
         _abandonedFlights++;
     }
 
-    private void OnStreamingChunk(Flight flight, TranslationStreamChunk chunk)
+    private void OnStreamingChunk(Flight flight, TranslationRequest request, TranslationStreamChunk chunk)
     {
-        if (chunk.IsCompleted || string.IsNullOrWhiteSpace(chunk.AccumulatedText))
+        if (chunk.IsCompleted)
         {
             return;
         }
+
+        if (chunk.IsRetraction && string.IsNullOrWhiteSpace(chunk.AccumulatedText))
+        {
+            lock (_gate)
+            {
+                if (_stop is not null || flight.Suppressed || flight.Abandoned || flight.Ready || flight.ProviderDone)
+                {
+                    return;
+                }
+
+                flight.PendingStreamingText = null;
+                if (flight.PublishedStreamingText)
+                {
+                    flight.PendingStreamingRetraction = true;
+                    WakeLocked();
+                }
+            }
+
+            return;
+        }
+
+        bool validPreview = OutputSanitizer.Default.TrySanitizeStreamingPreview(
+            chunk.AccumulatedText,
+            request.SourceText,
+            request.SourceLanguage,
+            request.TargetLanguage,
+            out string cleaned);
 
         lock (_gate)
         {
@@ -770,8 +798,18 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 return;
             }
 
-            flight.PendingStreamingText = chunk.AccumulatedText;
-            WakeLocked();
+            if (validPreview)
+            {
+                flight.PendingStreamingRetraction = false;
+                flight.PendingStreamingText = cleaned;
+                WakeLocked();
+            }
+            else if (chunk.IsRetraction && flight.PublishedStreamingText)
+            {
+                flight.PendingStreamingText = null;
+                flight.PendingStreamingRetraction = true;
+                WakeLocked();
+            }
         }
     }
 
@@ -780,11 +818,14 @@ public sealed class TranslationScheduler : IAsyncDisposable
         notice = default;
         foreach (Flight flight in _flights)
         {
-            if (flight.PendingStreamingText is not { } text)
+            bool retract = flight.PendingStreamingRetraction;
+            string? text = flight.PendingStreamingText;
+            if (!retract && text is null)
             {
                 continue;
             }
 
+            flight.PendingStreamingRetraction = false;
             flight.PendingStreamingText = null;
             if (flight.Suppressed || flight.Abandoned || flight.Ready)
             {
@@ -800,6 +841,14 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 continue;
             }
 
+            if (retract)
+            {
+                flight.PublishedStreamingText = false;
+                notice = new Notice(work.SegmentId, IsFinal: false, Text: string.Empty);
+                return true;
+            }
+
+            flight.PublishedStreamingText = true;
             notice = new Notice(work.SegmentId, IsFinal: false, Text: text);
             return true;
         }
@@ -847,18 +896,21 @@ public sealed class TranslationScheduler : IAsyncDisposable
             return new Notice(work.SegmentId, work.IsFinal, result.Text);
         }
 
+        bool retractStreaming = flight.PublishedStreamingText;
         switch (result?.Status)
         {
             case TranslationStatus.SkippedSameLanguage:
-                return default;
+                return retractStreaming
+                    ? new Notice(work.SegmentId, work.IsFinal, RetractStreaming: true)
+                    : default;
             case TranslationStatus.ValidationFailed:
             case TranslationStatus.Success:
-                return new Notice(work.SegmentId, work.IsFinal, Reason: TranslationUnavailableReason.InvalidOutput);
+                return new Notice(work.SegmentId, work.IsFinal, Reason: TranslationUnavailableReason.InvalidOutput, RetractStreaming: retractStreaming);
             default:
                 _failureVersion++;
                 _failures = Math.Min(_failures + 1, 4);
                 _failedAt = _time.GetTimestamp();
-                return new Notice(work.SegmentId, work.IsFinal, Reason: TranslationUnavailableReason.ProviderError);
+                return new Notice(work.SegmentId, work.IsFinal, Reason: TranslationUnavailableReason.ProviderError, RetractStreaming: retractStreaming);
         }
     }
 
@@ -961,7 +1013,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
     private void Publish(Notice notice)
     {
-        if (notice.Text is null && !notice.Reason.HasValue)
+        if (!notice.RetractStreaming && notice.Text is null && !notice.Reason.HasValue)
         {
             return;
         }
@@ -970,6 +1022,11 @@ public sealed class TranslationScheduler : IAsyncDisposable
         s_publishing = this;
         try
         {
+            if (notice.RetractStreaming)
+            {
+                Notify(TranslationUpdated, new TranslationUpdatedEvent(notice.SegmentId, string.Empty, IsFinal: false));
+            }
+
             if (notice.Text is { } text)
             {
                 Notify(TranslationUpdated, new TranslationUpdatedEvent(notice.SegmentId, text, notice.IsFinal));
@@ -1026,7 +1083,12 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private readonly record struct Work(int SegmentId, string Text, string SourceLanguage, bool IsFinal,
         string? Earliest = null, string? Earlier = null, string? Previous = null);
 
-    private readonly record struct Notice(int SegmentId, bool IsFinal, string? Text = null, TranslationUnavailableReason? Reason = null);
+    private readonly record struct Notice(
+        int SegmentId,
+        bool IsFinal,
+        string? Text = null,
+        TranslationUnavailableReason? Reason = null,
+        bool RetractStreaming = false);
     private readonly record struct Sample(int Tokens, double Seconds);
 
     private sealed class Flight
@@ -1041,6 +1103,8 @@ public sealed class TranslationScheduler : IAsyncDisposable
         public bool Abandoned;
         public bool ProviderDone;
         public bool Ready;
+        public bool PublishedStreamingText;
+        public bool PendingStreamingRetraction;
         public string? PendingStreamingText;
         public TranslationResult? Result;
         public TimeSpan Elapsed;
@@ -1053,7 +1117,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             Work = default;
             Key = default;
             StartedAt = 0;
-            Suppressed = Abandoned = ProviderDone = Ready = false;
+            Suppressed = Abandoned = ProviderDone = Ready = PublishedStreamingText = PendingStreamingRetraction = false;
             PendingStreamingText = null;
             Result = null;
         }

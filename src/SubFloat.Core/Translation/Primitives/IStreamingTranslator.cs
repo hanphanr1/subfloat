@@ -7,10 +7,11 @@ namespace SubFloat.Core.Translation.Primitives;
 public readonly record struct TranslationStreamChunk(
     string Delta,
     string AccumulatedText,
-    bool IsCompleted)
+    bool IsCompleted,
+    bool IsRetraction = false)
 {
     public override string ToString() =>
-        $"TranslationStreamChunk(DeltaChars={Delta?.Length ?? 0}, AccumulatedChars={AccumulatedText?.Length ?? 0}, IsCompleted={IsCompleted})";
+        $"TranslationStreamChunk(DeltaChars={Delta?.Length ?? 0}, AccumulatedChars={AccumulatedText?.Length ?? 0}, IsCompleted={IsCompleted}, IsRetraction={IsRetraction})";
 }
 
 /// <summary>

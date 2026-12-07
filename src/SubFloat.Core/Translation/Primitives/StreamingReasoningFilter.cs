@@ -34,15 +34,28 @@ public sealed class StreamingReasoningFilter
 
     /// <summary>
     /// Feeds <paramref name="chunk"/> into the filter and appends only visible non-reasoning characters
-    /// to <paramref name="visibleOutput"/>.
+    /// to <paramref name="visibleOutput"/>. If an orphan closing reasoning tag (such as <c>&lt;/think&gt;</c>
+    /// from a pre-opened prompt template) arrives at nesting depth 0, <paramref name="visibleOutput"/> is
+    /// cleared so zero pre-tag reasoning text leaks.
     /// </summary>
-    public void Append(ReadOnlySpan<char> chunk, StringBuilder visibleOutput)
+    public void Append(ReadOnlySpan<char> chunk, StringBuilder visibleOutput) =>
+        Append(chunk, visibleOutput, out _);
+
+    /// <summary>
+    /// Feeds <paramref name="chunk"/> into the filter and reports via <paramref name="retracted"/> whether
+    /// an orphan closing reasoning tag cleared previously emitted text in <paramref name="visibleOutput"/>.
+    /// </summary>
+    public void Append(ReadOnlySpan<char> chunk, StringBuilder visibleOutput, out bool retracted)
     {
         ArgumentNullException.ThrowIfNull(visibleOutput);
+        retracted = false;
 
         for (int i = 0; i < chunk.Length; i++)
         {
-            ProcessChar(chunk[i], visibleOutput);
+            if (ProcessChar(chunk[i], visibleOutput))
+            {
+                retracted = true;
+            }
         }
     }
 
@@ -94,7 +107,7 @@ public sealed class StreamingReasoningFilter
         return sb.ToString();
     }
 
-    private void ProcessChar(char c, StringBuilder visibleOutput)
+    private bool ProcessChar(char c, StringBuilder visibleOutput)
     {
         if (!_inTagCandidate)
         {
@@ -103,7 +116,7 @@ public sealed class StreamingReasoningFilter
                 _inTagCandidate = true;
                 _tagBuffer[0] = '<';
                 _tagLength = 1;
-                return;
+                return false;
             }
 
             if (_depth == 0)
@@ -111,7 +124,7 @@ public sealed class StreamingReasoningFilter
                 EmitVisibleChar(c, visibleOutput);
             }
 
-            return;
+            return false;
         }
 
         // Already buffering a '<...' tag candidate.
@@ -125,7 +138,7 @@ public sealed class StreamingReasoningFilter
 
             _tagBuffer[0] = '<';
             _tagLength = 1;
-            return;
+            return false;
         }
 
         if (_tagLength >= MaxTagCandidateChars)
@@ -138,7 +151,7 @@ public sealed class StreamingReasoningFilter
 
             _inTagCandidate = false;
             _tagLength = 0;
-            return;
+            return false;
         }
 
         _tagBuffer[_tagLength++] = c;
@@ -146,28 +159,34 @@ public sealed class StreamingReasoningFilter
         switch (match)
         {
             case TagMatchKind.Partial:
-                return;
+                return false;
 
             case TagMatchKind.CompleteOpen:
                 _depth++;
                 _inTagCandidate = false;
                 _tagLength = 0;
-                return;
+                return false;
 
             case TagMatchKind.CompleteClose:
+                _inTagCandidate = false;
+                _tagLength = 0;
                 if (_depth > 0)
                 {
                     _depth--;
+                    return false;
                 }
 
-                _inTagCandidate = false;
-                _tagLength = 0;
-                return;
+                // Pre-opened reasoning template (e.g., "<think>" injected in prompt):
+                // retract everything emitted before the orphan closing tag so zero reasoning leaks.
+                bool hadVisible = visibleOutput.Length > 0 || _hasEmittedVisible;
+                visibleOutput.Clear();
+                _hasEmittedVisible = false;
+                return hadVisible;
 
             case TagMatchKind.CompleteSelfClosing:
                 _inTagCandidate = false;
                 _tagLength = 0;
-                return;
+                return false;
 
             case TagMatchKind.NotReasoningTag:
                 if (_depth == 0)
@@ -177,7 +196,10 @@ public sealed class StreamingReasoningFilter
 
                 _inTagCandidate = false;
                 _tagLength = 0;
-                return;
+                return false;
+
+            default:
+                return false;
         }
     }
 

@@ -143,33 +143,8 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
 
     public ValueTask<TranslationResult> TranslateAsync(
         TranslationRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        if (_options.EnableStreaming)
-        {
-            return TranslateStreamingAsync(request, onDelta: null, cancellationToken);
-        }
-
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        ArgumentNullException.ThrowIfNull(request);
-
-        if (cancellationToken.IsCancellationRequested)
-        {
-            return ValueTask.FromCanceled<TranslationResult>(cancellationToken);
-        }
-
-        if (IsSameLanguage(request))
-        {
-            return ValueTask.FromResult(TranslationResult.Skipped("Source and target languages are identical."));
-        }
-
-        if (string.IsNullOrWhiteSpace(request.SourceText))
-        {
-            return ValueTask.FromResult(TranslationResult.FailedValidation("Source text was empty."));
-        }
-
-        return TranslateCoreAsync(request, stream: false, onDelta: null, cancellationToken);
-    }
+        CancellationToken cancellationToken = default) =>
+        TranslateStreamingAsync(request, onDelta: null, cancellationToken);
 
     public ValueTask<TranslationResult> TranslateStreamingAsync(
         TranslationRequest request,
@@ -194,7 +169,7 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
             return ValueTask.FromResult(TranslationResult.FailedValidation("Source text was empty."));
         }
 
-        return TranslateCoreAsync(request, stream: true, onDelta, cancellationToken);
+        return TranslateCoreAsync(request, stream: _options.EnableStreaming, onDelta, cancellationToken);
     }
 
     /// <summary>
@@ -278,7 +253,7 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
         CancellationToken cancellationToken)
     {
         TranslationPrompt prompt = _options.PromptBuilder.Build(request);
-        string rawOutput = await SendChatCompletionsAsync(
+        ChatCompletionPayload payload = await SendChatCompletionsAsync(
             prompt.SystemMessage,
             prompt.UserMessage,
             isProbe: false,
@@ -287,16 +262,30 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
             _options.MaxRetries,
             cancellationToken).ConfigureAwait(false);
 
+        if (string.Equals(payload.FinishReason, "length", StringComparison.OrdinalIgnoreCase))
+        {
+            EmitLog(
+                RemoteTranslatorLogLevel.Warning,
+                "translate.truncated",
+                "Endpoint stopped with finish_reason=length; rejecting truncated output.");
+            return TranslationResult.FailedValidation("Translator output was truncated (finish_reason=length).");
+        }
+
         SanitizeResult sanitized = _options.OutputSanitizer.Sanitize(
-            rawOutput,
+            payload.Content,
             request.SourceText,
             request.SourceLanguage,
             request.TargetLanguage);
 
+        if (!stream && onDelta is not null && sanitized.IsValid)
+        {
+            onDelta(new TranslationStreamChunk(sanitized.Text!, sanitized.Text!, IsCompleted: true));
+        }
+
         return sanitized.ToTranslationResult();
     }
 
-    private async Task<string> SendChatCompletionsAsync(
+    private async Task<ChatCompletionPayload> SendChatCompletionsAsync(
         string systemMessage,
         string userMessage,
         bool isProbe,
@@ -307,7 +296,7 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
     {
         AuthenticationHeaderValue? authorization = TryResolveAuthorizationHeader();
         int? maxTokens = isProbe && _options.MaxTokens is int configuredMax
-            ? Math.Min(configuredMax, 32)
+            ? Math.Min(configuredMax, _options.IsMiniMaxProfile ? 128 : 32)
             : _options.MaxTokens;
         byte[] payloadBytes = OpenAiChatCompletionsCodec.SerializeChatCompletionRequest(
             _options.Model,
@@ -316,7 +305,8 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
             temperature: _options.Temperature,
             stream: stream,
             maxTokens: maxTokens,
-            reasoningEffort: _options.ReasoningEffort);
+            reasoningEffort: _options.ReasoningEffort,
+            useMaxCompletionTokens: _options.IsMiniMaxProfile);
 
         // The endpoint policy is enforced at connect time (ConnectCallback), on the same resolution the socket uses and
         // inside the per-attempt timeout; there is no separate pre-check lookup that could hang or disagree.
@@ -453,18 +443,18 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
                     {
                         try
                         {
-                            (string content, int responseBytes) = stream
+                            ChatCompletionPayload payload = stream
                                 ? await OpenAiChatCompletionsCodec
                                     .ReadStreamingAssistantContentAsync(response.Content, _options.MaxResponseBytes, onDelta, attemptCts.Token)
                                     .ConfigureAwait(false)
                                 : await OpenAiChatCompletionsCodec
-                                    .ReadAssistantContentAsync(response.Content, _options.MaxResponseBytes, attemptCts.Token)
+                                    .ReadAssistantPayloadAsync(response.Content, _options.MaxResponseBytes, attemptCts.Token)
                                     .ConfigureAwait(false);
                             EmitLog(
                                 RemoteTranslatorLogLevel.Debug,
                                 "translate.succeeded",
-                                string.Create(CultureInfo.InvariantCulture, $"Received valid response ({responseBytes} bytes) on attempt {attempt + 1}."));
-                            return content;
+                                string.Create(CultureInfo.InvariantCulture, $"Received valid response ({payload.ResponseBytes} bytes) on attempt {attempt + 1}."));
+                            return payload;
                         }
                         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                         {

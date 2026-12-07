@@ -76,6 +76,86 @@ public sealed class TranslationSchedulerStreamingTests
         Assert.Equal("Xin chào.", last.Text);
     }
 
+    [Fact]
+    public async Task Streaming_retraction_and_failed_final_clear_previously_published_streaming_text()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var releaseFail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var translator = new ScriptedStreamingTranslator(async (_, onDelta, token) =>
+        {
+            onDelta?.Invoke(new TranslationStreamChunk("Translation: Xin chào", "Translation: Xin chào", IsCompleted: false));
+            await releaseFail.Task.WaitAsync(token).ConfigureAwait(false);
+            return TranslationResult.FailedValidation("Truncated or invalid final.");
+        });
+
+        var updated = Channel.CreateUnbounded<TranslationUpdatedEvent>();
+        var unavailable = Channel.CreateUnbounded<TranslationUnavailableEvent>();
+        await using var scheduler = new TranslationScheduler(translator, "vi");
+        scheduler.TranslationUpdated += e => updated.Writer.TryWrite(e);
+        scheduler.TranslationUnavailable += e => unavailable.Writer.TryWrite(e);
+
+        scheduler.OnFinal(1, "Hello everyone.", TimeSpan.Zero, TimeSpan.FromSeconds(1), "en");
+
+        // Label prefix "Translation: " is stripped before publishing non-final streaming preview.
+        TranslationUpdatedEvent preview = await updated.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
+        Assert.Equal(1, preview.SegmentId);
+        Assert.False(preview.IsFinal);
+        Assert.Equal("Xin chào", preview.Text);
+
+        releaseFail.SetResult();
+
+        // Failed final must retract/clear the non-final streaming text and emit TranslationUnavailable.
+        TranslationUpdatedEvent clear = await updated.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
+        Assert.Equal(1, clear.SegmentId);
+        Assert.False(clear.IsFinal);
+        Assert.Equal(string.Empty, clear.Text);
+
+        TranslationUnavailableEvent failed = await unavailable.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
+        Assert.Equal(1, failed.SegmentId);
+        Assert.True(failed.IsFinal);
+        Assert.Equal(TranslationUnavailableReason.InvalidOutput, failed.Reason);
+    }
+
+    [Fact]
+    public async Task Streaming_source_echo_preview_is_suppressed_and_orphan_retraction_clears_buffer()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var releaseRetract = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFinal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var translator = new ScriptedStreamingTranslator(async (_, onDelta, token) =>
+        {
+            // Echoing source English must not be published as Vietnamese preview.
+            onDelta?.Invoke(new TranslationStreamChunk("Please check your", "Please check your", IsCompleted: false));
+            // Then a pre-tag thought gets emitted and subsequently retracted by </think>.
+            onDelta?.Invoke(new TranslationStreamChunk("Nháp suy luận", "Nháp suy luận", IsCompleted: false));
+            await releaseRetract.Task.WaitAsync(token).ConfigureAwait(false);
+            onDelta?.Invoke(new TranslationStreamChunk(string.Empty, string.Empty, IsCompleted: false, IsRetraction: true));
+            await releaseFinal.Task.WaitAsync(token).ConfigureAwait(false);
+            return TranslationResult.Succeeded("Hãy kiểm tra micro của bạn.");
+        });
+
+        var updated = Channel.CreateUnbounded<TranslationUpdatedEvent>();
+        await using var scheduler = new TranslationScheduler(translator, "vi");
+        scheduler.TranslationUpdated += e => updated.Writer.TryWrite(e);
+
+        scheduler.OnFinal(1, "Please check your microphone level.", TimeSpan.Zero, TimeSpan.FromSeconds(1), "en");
+
+        TranslationUpdatedEvent first = await updated.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
+        Assert.Equal("Nháp suy luận", first.Text);
+        Assert.False(first.IsFinal);
+
+        releaseRetract.SetResult();
+        TranslationUpdatedEvent cleared = await updated.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
+        Assert.Equal(string.Empty, cleared.Text);
+        Assert.False(cleared.IsFinal);
+
+        releaseFinal.SetResult();
+        TranslationUpdatedEvent final = await updated.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
+        Assert.True(final.IsFinal);
+        Assert.Equal("Hãy kiểm tra micro của bạn.", final.Text);
+    }
+
     private sealed class ScriptedStreamingTranslator(
         Func<TranslationRequest, Action<TranslationStreamChunk>?, CancellationToken, ValueTask<TranslationResult>> handler) : IStreamingTranslator
     {

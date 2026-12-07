@@ -23,7 +23,7 @@ public sealed class MiniMaxAndStreamingTranslatorTests
         Assert.Equal("MiniMax-M3.1-Flash", defaults.Model);
         Assert.Equal("low", defaults.ReasoningEffort);
         Assert.Equal(0.1, defaults.Temperature);
-        Assert.Equal(180, defaults.MaxTokens);
+        Assert.Equal(512, defaults.MaxTokens);
         Assert.True(defaults.EnableStreaming);
         Assert.Equal(PromptStyle.SubtitleHighQuality, defaults.PromptBuilder.Options.Style);
 
@@ -122,7 +122,8 @@ public sealed class MiniMaxAndStreamingTranslatorTests
         Assert.Equal("MiniMax-M3.1-Flash", root.GetProperty("model").GetString());
         Assert.Equal("low", root.GetProperty("reasoning_effort").GetString());
         Assert.Equal(0.1, root.GetProperty("temperature").GetDouble(), precision: 6);
-        Assert.Equal(180, root.GetProperty("max_tokens").GetInt32());
+        Assert.Equal(512, root.GetProperty("max_completion_tokens").GetInt32());
+        Assert.False(root.TryGetProperty("max_tokens", out _));
         Assert.True(root.GetProperty("stream").GetBoolean());
 
         string userMsg = root.GetProperty("messages")[1].GetProperty("content").GetString()!;
@@ -306,8 +307,150 @@ public sealed class MiniMaxAndStreamingTranslatorTests
         using JsonDocument doc = JsonDocument.Parse(req.Body);
         Assert.Equal("low", doc.RootElement.GetProperty("reasoning_effort").GetString());
         Assert.Equal(0.1, doc.RootElement.GetProperty("temperature").GetDouble(), precision: 6);
-        Assert.Equal(32, doc.RootElement.GetProperty("max_tokens").GetInt32());
+        Assert.Equal(128, doc.RootElement.GetProperty("max_completion_tokens").GetInt32());
+        Assert.False(doc.RootElement.TryGetProperty("max_tokens", out _));
         Assert.False(doc.RootElement.GetProperty("stream").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Sse_orphan_closing_think_tag_retracts_reasoning_and_returns_only_post_tag_caption()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string ssePayload = string.Join(
+            "\n\n",
+            SseDeltaChunk(content: "Let me think about it. "),
+            SseDeltaChunk(content: "The user wants Vietnamese.</th"),
+            SseDeltaChunk(content: "ink>Xin chào"),
+            "data: [DONE]",
+            string.Empty);
+
+        await using var server = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(
+                200,
+                "OK",
+                ssePayload,
+                ContentType: "text/event-stream; charset=utf-8")));
+
+        using var translator = new OpenAiCompatibleTranslator(
+            OpenAiCompatibleTranslatorOptions.CreateMiniMax(baseUrl: server.BaseUrl));
+
+        var chunks = new List<TranslationStreamChunk>();
+        TranslationResult result = await translator.TranslateStreamingAsync(
+            new TranslationRequest("Hello.", "en", "vi"),
+            chunks.Add,
+            ct);
+
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal("Xin chào", result.Text);
+        Assert.Contains(chunks, c => c.IsRetraction && c.AccumulatedText == "Xin chào");
+        Assert.Equal("Xin chào", chunks[^1].AccumulatedText);
+    }
+
+    [Fact]
+    public async Task Non_streaming_json_orphan_closing_think_tag_strips_preceding_reasoning()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        const string jsonBody = """
+            {
+              "choices": [
+                {
+                  "message": {
+                    "role": "assistant",
+                    "content": "Let me think about it. The user wants Vietnamese.</think>Xin chào"
+                  },
+                  "finish_reason": "stop"
+                }
+              ]
+            }
+            """;
+
+        await using var server = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(200, "OK", jsonBody)));
+
+        using var translator = new OpenAiCompatibleTranslator(
+            new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "custom-r1-model"));
+
+        TranslationResult result = await translator.TranslateStreamingAsync(
+            new TranslationRequest("Hello.", "en", "vi"),
+            onDelta: null,
+            ct);
+
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal("Xin chào", result.Text);
+    }
+
+    [Fact]
+    public async Task Sse_finish_reason_length_rejects_truncated_output_as_validation_failed()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string ssePayload = string.Join(
+            "\n\n",
+            SseDeltaChunk(content: "Đây là một câu dịch bị cắt"),
+            "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}",
+            "data: [DONE]",
+            string.Empty);
+
+        await using var server = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(
+                200,
+                "OK",
+                ssePayload,
+                ContentType: "text/event-stream; charset=utf-8")));
+
+        using var translator = new OpenAiCompatibleTranslator(
+            OpenAiCompatibleTranslatorOptions.CreateMiniMax(baseUrl: server.BaseUrl));
+
+        TranslationResult result = await translator.TranslateStreamingAsync(
+            new TranslationRequest("This is a longer sentence that gets truncated mid-way.", "en", "vi"),
+            onDelta: null,
+            ct);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(TranslationStatus.ValidationFailed, result.Status);
+        Assert.Null(result.Text);
+        Assert.Contains("length", result.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Custom_preset_driven_through_TranslateStreamingAsync_sends_stream_false_and_emits_single_completed_chunk()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        const string jsonBody = """
+            {
+              "choices": [
+                {
+                  "message": { "role": "assistant", "content": "Xin chào mọi người." },
+                  "finish_reason": "stop"
+                }
+              ]
+            }
+            """;
+
+        await using var server = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(200, "OK", jsonBody)));
+
+        // Custom preset defaults EnableStreaming = false.
+        using var translator = new OpenAiCompatibleTranslator(
+            new OpenAiCompatibleTranslatorOptions(server.BaseUrl, "local-ollama-model", maxTokens: 120));
+
+        var chunks = new List<TranslationStreamChunk>();
+        TranslationResult result = await translator.TranslateStreamingAsync(
+            new TranslationRequest("Hello everyone.", "en", "vi"),
+            chunks.Add,
+            ct);
+
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal("Xin chào mọi người.", result.Text);
+
+        RecordedHttpRequest req = Assert.Single(server.Requests);
+        using JsonDocument doc = JsonDocument.Parse(req.Body);
+        Assert.False(doc.RootElement.GetProperty("stream").GetBoolean());
+        Assert.Equal(120, doc.RootElement.GetProperty("max_tokens").GetInt32());
+        Assert.False(doc.RootElement.TryGetProperty("max_completion_tokens", out _));
+
+        TranslationStreamChunk emitted = Assert.Single(chunks);
+        Assert.True(emitted.IsCompleted);
+        Assert.Equal("Xin chào mọi người.", emitted.AccumulatedText);
     }
 
     private static string SseDeltaChunk(string? content = null, string? reasoningContent = null)
