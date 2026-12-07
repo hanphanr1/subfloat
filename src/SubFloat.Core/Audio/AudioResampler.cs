@@ -279,13 +279,15 @@ public sealed class AudioResampler
             return mix;
         }
 
-        uint speakers = format.ChannelMask;
+        uint speakers = format.ChannelMask != 0
+            ? format.ChannelMask
+            : DefaultSpeakerMask(format.Channels);
         float total = 0;
         if (format.Channels == 2)
         {
             for (int channel = 0; channel < 2; channel++)
             {
-                int speaker = BitOperations.TrailingZeroCount(speakers);
+                int speaker = speakers != 0 ? BitOperations.TrailingZeroCount(speakers) : channel;
                 speakers &= speakers - 1;
                 mix[channel] = speaker == 3 ? 0f : 1f;
                 total += mix[channel];
@@ -307,7 +309,7 @@ public sealed class AudioResampler
 
         for (int channel = 0; channel < mix.Length; channel++)
         {
-            int speaker = BitOperations.TrailingZeroCount(speakers);
+            int speaker = speakers != 0 ? BitOperations.TrailingZeroCount(speakers) : channel;
             speakers &= speakers - 1;
             mix[channel] = speaker switch
             {
@@ -330,4 +332,17 @@ public sealed class AudioResampler
         requiresSoftLimit = total > 1.0001f;
         return mix;
     }
+
+    private static uint DefaultSpeakerMask(int channels) => channels switch
+    {
+        1 => 0x4u,
+        2 => 0x3u,
+        3 => 0x7u,
+        4 => 0x33u,
+        5 => 0x37u,
+        6 => 0x3fu,
+        7 => 0x13fu,
+        8 => 0x63fu,
+        _ => 0u,
+    };
 }

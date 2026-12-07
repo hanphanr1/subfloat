@@ -21,12 +21,16 @@ public sealed class WavTapAudioSource : IAudioSource
 {
     public static readonly TimeSpan DefaultMaxDuration = TimeSpan.FromMinutes(10);
     public static readonly TimeSpan DefaultHeaderFlushInterval = TimeSpan.FromSeconds(5);
+    public const int DefaultMaxFiles = 10;
 
     private const int WavHeaderBytes = 44;
     private const int FileBufferBytes = 16 * 1024;
     private const uint MaxRiffDataBytes = uint.MaxValue - (WavHeaderBytes - 8);
 
     private readonly IAudioSource inner;
+    private readonly string basePath;
+    private readonly int startSequence;
+    private readonly int maxFiles;
     private readonly Action<string>? onWarning;
     private readonly long maxSamples;
     private readonly long headerFlushSamples;
@@ -34,6 +38,7 @@ public sealed class WavTapAudioSource : IAudioSource
     private readonly Lock fileGate = new();
 
     private FileStream? stream;
+    private string? actualOutputPath;
     private byte[] pcmBuffer = new byte[AudioFormat.CaptionFrameSize * sizeof(short)];
     private AudioResampler? resampler;
     private float[] resampledScratch = [];
@@ -48,10 +53,15 @@ public sealed class WavTapAudioSource : IAudioSource
         string outputPath,
         TimeSpan? maxDuration = null,
         Action<string>? onWarning = null,
-        TimeSpan? headerFlushInterval = null)
+        TimeSpan? headerFlushInterval = null,
+        int maxFiles = DefaultMaxFiles,
+        int startSequence = 1)
     {
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxFiles, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxFiles, 100);
+        ArgumentOutOfRangeException.ThrowIfLessThan(startSequence, 1);
 
         TimeSpan effectiveMax = maxDuration ?? DefaultMaxDuration;
         if (effectiveMax <= TimeSpan.Zero)
@@ -78,7 +88,10 @@ public sealed class WavTapAudioSource : IAudioSource
         }
 
         this.inner = inner;
-        OutputPath = outputPath;
+        basePath = outputPath;
+        this.startSequence = startSequence;
+        this.maxFiles = maxFiles;
+        OutputPath = FormatSuffixedPath(outputPath, startSequence);
         this.onWarning = onWarning;
         maxSamples = computedMaxSamples;
         headerFlushSamples = Math.Max(1, (long)Math.Round(effectiveFlush.TotalSeconds * AudioFormat.CaptionSampleRate));
@@ -89,9 +102,30 @@ public sealed class WavTapAudioSource : IAudioSource
 
     public string OutputPath { get; }
 
+    /// <summary>
+    /// Actual non-colliding file path opened on disk (may advance with <c>.2</c>, <c>.3</c>, ... suffixes
+    /// when earlier files already exist so existing files are never silently overwritten).
+    /// </summary>
+    public string ActualOutputPath => Volatile.Read(ref actualOutputPath) ?? OutputPath;
+
     public long WrittenSamples => Interlocked.Read(ref writtenSamples);
 
     public bool CapReached => Volatile.Read(ref capReached) != 0;
+
+    public static string FormatSuffixedPath(string basePath, int sequenceNumber)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(basePath);
+        if (sequenceNumber <= 1)
+        {
+            return basePath;
+        }
+
+        string directory = Path.GetDirectoryName(basePath) ?? string.Empty;
+        string stem = Path.GetFileNameWithoutExtension(basePath);
+        string extension = Path.GetExtension(basePath);
+        string fileName = $"{stem}.{sequenceNumber}{extension}";
+        return string.IsNullOrEmpty(directory) ? fileName : Path.Combine(directory, fileName);
+    }
 
     public async IAsyncEnumerable<AudioFrame> ReadFramesAsync(
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -145,7 +179,11 @@ public sealed class WavTapAudioSource : IAudioSource
             {
                 if (stream is null)
                 {
-                    OpenStreamLocked();
+                    if (!TryOpenStreamLocked(ref warning))
+                    {
+                        stoppedWriting = true;
+                        return;
+                    }
                 }
 
                 if (frame.Format == AudioFormat.Caption)
@@ -206,34 +244,59 @@ public sealed class WavTapAudioSource : IAudioSource
         }
     }
 
-    private void OpenStreamLocked()
+    private bool TryOpenStreamLocked(ref string? warning)
     {
-        string? directory = Path.GetDirectoryName(OutputPath);
+        if (startSequence > maxFiles)
+        {
+            warning = $"ASR WAV dump skipped because the max file limit ({maxFiles}) was reached; live captions continue normally.";
+            return false;
+        }
+
+        string? directory = Path.GetDirectoryName(basePath);
         if (!string.IsNullOrEmpty(directory))
         {
             Directory.CreateDirectory(directory);
         }
 
-        var opened = new FileStream(
-            OutputPath,
-            FileMode.Create,
-            FileAccess.Write,
-            FileShare.Read,
-            FileBufferBytes,
-            FileOptions.None);
-        try
+        for (int sequence = startSequence; sequence <= maxFiles; sequence++)
         {
-            Span<byte> header = stackalloc byte[WavHeaderBytes];
-            BuildPcm16MonoHeader(header, dataBytes: 0);
-            opened.Write(header);
-            opened.Flush(flushToDisk: false);
-            stream = opened;
+            string candidate = FormatSuffixedPath(basePath, sequence);
+            FileStream opened;
+            try
+            {
+                opened = new FileStream(
+                    candidate,
+                    FileMode.CreateNew,
+                    FileAccess.Write,
+                    FileShare.Read,
+                    FileBufferBytes,
+                    FileOptions.None);
+            }
+            catch (IOException) when (File.Exists(candidate))
+            {
+                // Never overwrite an existing user file or a prior run's dump; advance to the next suffix.
+                continue;
+            }
+
+            try
+            {
+                Span<byte> header = stackalloc byte[WavHeaderBytes];
+                BuildPcm16MonoHeader(header, dataBytes: 0);
+                opened.Write(header);
+                opened.Flush(flushToDisk: false);
+                Volatile.Write(ref actualOutputPath, candidate);
+                stream = opened;
+                return true;
+            }
+            catch
+            {
+                opened.Dispose();
+                throw;
+            }
         }
-        catch
-        {
-            opened.Dispose();
-            throw;
-        }
+
+        warning = $"ASR WAV dump skipped because all {maxFiles} output file slots already exist; live captions continue normally.";
+        return false;
     }
 
     private void FlushResamplerLocked(ref string? warning)

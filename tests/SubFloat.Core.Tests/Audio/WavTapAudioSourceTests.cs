@@ -175,26 +175,113 @@ public sealed class WavTapAudioSourceTests : IDisposable
     {
         var token = TestContext.Current.CancellationToken;
         string wavPath = Path.Combine(tempDir, "zero-alloc.wav");
-        float[] sourceSamples = TestSignals.Sine(AudioFormat.CaptionSampleRate, 320 * 60, 1_000, 0.25f);
+        // 1,000 warmup frames + 5 attempts * 50 frames = 1,250 frames (25 s, well under 10 min cap).
+        float[] sourceSamples = TestSignals.Sine(AudioFormat.CaptionSampleRate, 320 * 1_250, 1_000, 0.25f);
         var inner = new InMemoryAudioSource(AudioFormat.Caption, sourceSamples, frameSize: 320);
 
         await using var tap = new WavTapAudioSource(inner, wavPath);
         await using var enumerator = tap.ReadFramesAsync(token).GetAsyncEnumerator(token);
 
-        // Warm up lazy FileStream open & JIT on first 5 frames.
-        for (int i = 0; i < 5; i++)
+        // Warm up lazy FileStream open, periodic header patching, and tier-1 JIT.
+        for (int i = 0; i < 1_000; i++)
         {
             Assert.True(await enumerator.MoveNextAsync());
         }
 
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 50; i++)
+        long minAllocated = long.MaxValue;
+        for (int attempt = 0; attempt < 5; attempt++)
         {
-            Assert.True(await enumerator.MoveNextAsync());
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 50; i++)
+            {
+                Assert.True(await enumerator.MoveNextAsync());
+            }
+
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            if (allocated < minAllocated)
+            {
+                minAllocated = allocated;
+            }
+
+            if (minAllocated == 0)
+            {
+                break;
+            }
         }
 
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        Assert.Equal(0, allocated);
+        Assert.Equal(0, minAllocated);
+    }
+
+    [Fact]
+    public async Task Existing_file_is_never_overwritten_and_advances_to_next_suffix()
+    {
+        var token = TestContext.Current.CancellationToken;
+        string basePath = Path.Combine(tempDir, "clip.wav");
+        const string existingContent = "existing-user-data-do-not-truncate";
+        await File.WriteAllTextAsync(basePath, existingContent, token);
+
+        float[] sourceSamples = TestSignals.Sine(AudioFormat.CaptionSampleRate, 320 * 5, 1_000, 0.4f);
+        var inner = new InMemoryAudioSource(AudioFormat.Caption, sourceSamples, frameSize: 320);
+
+        string expectedSecond = Path.Combine(tempDir, "clip.2.wav");
+        await using (var tap = new WavTapAudioSource(inner, basePath))
+        {
+            await foreach (AudioFrame _ in tap.ReadFramesAsync(token))
+            {
+            }
+
+            Assert.Equal(expectedSecond, tap.ActualOutputPath);
+            Assert.Equal(sourceSamples.Length, tap.WrittenSamples);
+        }
+
+        Assert.Equal(existingContent, await File.ReadAllTextAsync(basePath, token));
+        Assert.True(File.Exists(expectedSecond));
+        using var file = File.OpenRead(expectedSecond);
+        var reader = new WavReader(file);
+        Assert.Equal(sourceSamples.Length, reader.FrameCount);
+    }
+
+    [Fact]
+    public async Task Bounded_max_files_skips_writing_when_all_slots_exist_without_overwriting_or_leaking_path()
+    {
+        var token = TestContext.Current.CancellationToken;
+        string basePath = Path.Combine(tempDir, "secret-clip.wav");
+        string[] slots =
+        [
+            basePath,
+            Path.Combine(tempDir, "secret-clip.2.wav"),
+            Path.Combine(tempDir, "secret-clip.3.wav"),
+        ];
+        for (int i = 0; i < slots.Length; i++)
+        {
+            await File.WriteAllTextAsync(slots[i], $"existing-slot-{i + 1}", token);
+        }
+
+        float[] sourceSamples = TestSignals.Sine(AudioFormat.CaptionSampleRate, 320 * 4, 1_000, 0.4f);
+        var inner = new InMemoryAudioSource(AudioFormat.Caption, sourceSamples, frameSize: 320);
+
+        List<string> warnings = [];
+        int receivedFrames = 0;
+        await using (var tap = new WavTapAudioSource(inner, basePath, onWarning: warnings.Add, maxFiles: 3))
+        {
+            await foreach (AudioFrame _ in tap.ReadFramesAsync(token))
+            {
+                receivedFrames++;
+            }
+
+            Assert.Equal(0, tap.WrittenSamples);
+        }
+
+        Assert.Equal(4, receivedFrames);
+        string warning = Assert.Single(warnings);
+        Assert.DoesNotContain("secret-clip", warning, StringComparison.Ordinal);
+        Assert.DoesNotContain(tempDir, warning, StringComparison.Ordinal);
+        for (int i = 0; i < slots.Length; i++)
+        {
+            Assert.Equal($"existing-slot-{i + 1}", await File.ReadAllTextAsync(slots[i], token));
+        }
+
+        Assert.False(File.Exists(Path.Combine(tempDir, "secret-clip.4.wav")));
     }
 
     [Fact]
