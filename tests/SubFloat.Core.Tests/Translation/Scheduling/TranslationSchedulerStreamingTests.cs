@@ -1,4 +1,8 @@
 using System.Threading.Channels;
+using SubFloat.Core.Captions.Presentation;
+using SubFloat.Core.Pipeline;
+using SubFloat.Core.Settings;
+using SubFloat.Core.Tests.Pipeline;
 using SubFloat.Core.Translation.Primitives;
 using SubFloat.Core.Translation.Scheduling;
 using Xunit;
@@ -154,6 +158,122 @@ public sealed class TranslationSchedulerStreamingTests
         TranslationUpdatedEvent final = await updated.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
         Assert.True(final.IsFinal);
         Assert.Equal("Hãy kiểm tra micro của bạn.", final.Text);
+    }
+
+    [Theory]
+    [InlineData(CaptionMode.Dual)]
+    [InlineData(CaptionMode.Translation)]
+    public async Task Scheduler_and_presenter_retract_streamed_partial_off_screen_when_final_fails_without_fallback(CaptionMode mode)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var clock = new PipelineClock();
+        var releaseFail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var partialShown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retractedAndUnavailable = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var primary = new ScriptedStreamingTranslator(async (_, onDelta, token) =>
+        {
+            onDelta?.Invoke(new TranslationStreamChunk("Đây là câu dịch bị cắt", "Đây là câu dịch bị cắt", IsCompleted: false));
+            await releaseFail.Task.WaitAsync(token).ConfigureAwait(false);
+            return TranslationResult.FailedValidation("Remote response truncated (finish_reason: length).");
+        });
+        using var fallbackWrapper = new FallbackTranslator(primary, fallback: null, timeProvider: clock);
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = mode, CellsPerLine = 42, TargetLanguage = "vi" },
+            clock);
+        presenter.SetStatus(CaptionOverlayStatus.Listening);
+
+        presenter.SnapshotChanged += (_, snapshot) =>
+        {
+            if (snapshot.TranslationLines.Any(line => !line.IsEmpty && line.Text.Contains("Đây là câu dịch bị cắt", StringComparison.Ordinal)))
+            {
+                partialShown.TrySetResult();
+            }
+
+            if (snapshot.Pill.Kind == CaptionPillKind.TranslationUnavailable
+                && snapshot.TranslationLines.All(line => !line.Text.Contains("Đây là câu dịch bị cắt", StringComparison.Ordinal)))
+            {
+                retractedAndUnavailable.TrySetResult();
+            }
+        };
+
+        await using var scheduler = new TranslationScheduler(fallbackWrapper, "vi", timeProvider: clock);
+        scheduler.TranslationUpdated += e =>
+            presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal));
+        scheduler.TranslationUnavailable += e =>
+        {
+            if (e.IsFinal)
+            {
+                presenter.SetStatus(CaptionOverlayStatus.TranslationUnavailable, e.Reason.ToString());
+            }
+        };
+
+        const string sourceText = "Please check your microphone level before recording.";
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, sourceText, TimeSpan.Zero, TimeSpan.FromSeconds(1), "en"));
+        scheduler.OnFinal(1, sourceText, TimeSpan.Zero, TimeSpan.FromSeconds(1), "en");
+
+        // Confirm the streamed partial actually appeared on the presenter overlay snapshot.
+        await partialShown.Task.WaitAsync(Bound, ct);
+        Assert.Contains(
+            presenter.CurrentSnapshot.TranslationLines,
+            line => line.Text.Contains("Đây là câu dịch bị cắt", StringComparison.Ordinal));
+
+        // Fail the final with no offline fallback installed: the overlay must retract the partial off screen.
+        releaseFail.SetResult();
+        await retractedAndUnavailable.Task.WaitAsync(Bound, ct);
+
+        CaptionPresentationSnapshot finalSnapshot = presenter.CurrentSnapshot;
+        Assert.All(finalSnapshot.TranslationLines, line => Assert.DoesNotContain("Đây là câu dịch bị cắt", line.Text, StringComparison.Ordinal));
+        if (mode == CaptionMode.Dual)
+        {
+            Assert.All(finalSnapshot.TranslationLines, line => Assert.True(line.IsEmpty));
+            Assert.Contains("Please check your microphone", PipelineProbe.SourceText(finalSnapshot), StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Empty(finalSnapshot.SourceLines);
+            Assert.All(finalSnapshot.TranslationLines.Where(l => !l.IsEmpty), line => Assert.True(line.IsSourceFallback));
+            Assert.Contains("Please check your microphone", PipelineProbe.TranslationText(finalSnapshot), StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData(CaptionMode.Dual)]
+    [InlineData(CaptionMode.Translation)]
+    public async Task Pipeline_leaves_no_stranded_translation_when_remote_final_fails_without_fallback(CaptionMode mode)
+    {
+        var clock = new PipelineClock();
+        var translator = new ScriptedStreamingTranslator((_, _, _) =>
+            ValueTask.FromResult(TranslationResult.FailedValidation("Remote response truncated (finish_reason: length).")));
+
+        var source = new FakeAudioSource();
+        await using var pipeline = new CaptionPipeline(
+            new ScriptedTranscriber(),
+            clock,
+            remoteTranslator: translator,
+            options: new CaptionPipelineOptions { Mode = mode, Translator = TranslatorKind.Remote, TargetLanguage = "vi" });
+        using var probe = new PipelineProbe(pipeline);
+
+        await pipeline.StartAsync(source);
+        Speech.Utterance(source, Speech.Quiet);
+
+        await probe.SnapshotAsync(snapshot => snapshot.Pill.Kind == CaptionPillKind.TranslationUnavailable);
+
+        CaptionPresentationSnapshot finalSnapshot = pipeline.Presenter.CurrentSnapshot;
+        if (mode == CaptionMode.Dual)
+        {
+            Assert.All(finalSnapshot.TranslationLines, line => Assert.True(line.IsEmpty));
+            Assert.Equal(ScriptedTranscriber.QuietText, PipelineProbe.SourceText(finalSnapshot));
+        }
+        else
+        {
+            Assert.Empty(finalSnapshot.SourceLines);
+            Assert.Equal(ScriptedTranscriber.QuietText, finalSnapshot.TranslationLines[0].Text);
+            Assert.True(finalSnapshot.TranslationLines[0].IsSourceFallback);
+            Assert.True(finalSnapshot.TranslationLines[1].IsEmpty);
+        }
+
+        await pipeline.StopAsync();
     }
 
     private sealed class ScriptedStreamingTranslator(

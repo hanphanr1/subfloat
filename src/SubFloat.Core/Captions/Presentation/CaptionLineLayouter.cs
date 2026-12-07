@@ -188,6 +188,37 @@ internal sealed class CaptionLineLayouter : IDisposable
         return true;
     }
 
+    internal bool RetractProvisional(long segmentId)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (segmentId != _activeSegmentId || _activeWasFinal)
+        {
+            return false;
+        }
+
+        CopyBuffers(_checkpoint, _checkpointCount, _working, out _workingCount);
+        for (int i = _workingCount; i < _maxBufferedLines; i++)
+        {
+            _working[i].Clear();
+        }
+
+        if (_workingCount == 0)
+        {
+            _baseLineId = _highestLineIdEverEmitted + 1;
+            _slot0MaskBase = _baseLineId;
+            _slot0Mask = 0;
+        }
+        else
+        {
+            ClearSlot0Above(_working[_workingCount - 1].LineId);
+        }
+
+        _activeSegmentId = 0;
+        _activeWasFinal = false;
+        InvalidateDuplicateCache();
+        return true;
+    }
+
     internal CaptionLine BuildLine(long lineId, ImmutableArray<CaptionLine> existingLines)
     {
         int index = FindBufferIndex(_working, _workingCount, lineId);
@@ -319,6 +350,22 @@ internal sealed class CaptionLineLayouter : IDisposable
 
         long offset = lineId - _slot0MaskBase;
         return offset < 64 && (_slot0Mask & (1UL << (int)offset)) != 0;
+    }
+
+    private void ClearSlot0Above(long maxValidLineId)
+    {
+        if (maxValidLineId < _slot0MaskBase)
+        {
+            _slot0Mask = 0;
+            _slot0MaskBase = _baseLineId;
+            return;
+        }
+
+        long keepBits = maxValidLineId - _slot0MaskBase + 1;
+        if (keepBits < 64)
+        {
+            _slot0Mask &= (1UL << (int)keepBits) - 1UL;
+        }
     }
 
     internal void TrimCheckpointBefore(long minTopLineId)

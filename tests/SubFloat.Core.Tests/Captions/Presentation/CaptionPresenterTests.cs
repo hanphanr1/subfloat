@@ -1311,6 +1311,147 @@ public sealed class CaptionPresenterTests
         }
     }
 
+    [Theory]
+    [InlineData(CaptionMode.Dual)]
+    [InlineData(CaptionMode.Translation)]
+    public void Empty_non_final_translation_retracts_provisional_translation_in_dual_and_translation_modes(CaptionMode mode)
+    {
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = mode, CellsPerLine = 40, TargetLanguage = "vi" },
+            clock);
+        var published = new List<CaptionPresentationSnapshot>();
+        presenter.SnapshotChanged += (_, snapshot) => published.Add(snapshot);
+
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, "Hello everyone.", TimeSpan.Zero, TimeSpan.FromSeconds(1), "en"));
+        CaptionTranslationResult partial = presenter.UpdateTranslation(
+            new CaptionTranslationUpdate(1, "Đây là một câu dịch bị cắt", IsFinal: false));
+
+        Assert.Equal(CaptionTranslationDisposition.Displayed, partial.Disposition);
+        Assert.Equal("Đây là một câu dịch bị cắt", presenter.CurrentSnapshot.TranslationLines[0].Text);
+
+        CaptionTranslationResult retract = presenter.UpdateTranslation(
+            new CaptionTranslationUpdate(1, string.Empty, IsFinal: false));
+
+        Assert.Equal(CaptionTranslationDisposition.Displayed, retract.Disposition);
+        Assert.Equal(CaptionTrackTransition.Cleared, retract.Snapshot.TranslationTransition);
+        Assert.All(retract.Snapshot.TranslationLines, line => Assert.True(line.IsEmpty));
+        Assert.Equal(2, retract.Snapshot.TranslationLines.Length);
+        Assert.Equal(retract.Snapshot.SequenceNumber, published[^1].SequenceNumber);
+
+        if (mode == CaptionMode.Dual)
+        {
+            Assert.Equal("Hello everyone.", retract.Snapshot.SourceLines[0].Text);
+        }
+        else
+        {
+            Assert.Empty(retract.Snapshot.SourceLines);
+            CaptionPresentationSnapshot unavailable = presenter.SetStatus(CaptionOverlayStatus.TranslationUnavailable, "InvalidOutput");
+            Assert.Equal("Hello everyone.", unavailable.TranslationLines[0].Text);
+            Assert.True(unavailable.TranslationLines[0].IsSourceFallback);
+            Assert.True(unavailable.TranslationLines[1].IsEmpty);
+        }
+    }
+
+    [Fact]
+    public void Empty_translation_update_never_erases_finalized_translation_or_blank_track()
+    {
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Dual, CellsPerLine = 40, TargetLanguage = "vi" },
+            clock);
+
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, "Hello everyone.", TimeSpan.Zero, TimeSpan.FromSeconds(1), "en"));
+
+        // No provisional translation displayed yet -> IgnoredEmpty.
+        CaptionTranslationResult beforePartial = presenter.UpdateTranslation(
+            new CaptionTranslationUpdate(1, string.Empty, IsFinal: false));
+        Assert.Equal(CaptionTranslationDisposition.IgnoredEmpty, beforePartial.Disposition);
+
+        // Provisional partial displayed -> empty IsFinal:true must NOT retract.
+        Assert.Equal(
+            CaptionTranslationDisposition.Displayed,
+            presenter.UpdateTranslation(new CaptionTranslationUpdate(1, "Xin chào", IsFinal: false)).Disposition);
+        CaptionTranslationResult emptyFinal = presenter.UpdateTranslation(
+            new CaptionTranslationUpdate(1, "   ", IsFinal: true));
+        Assert.Equal(CaptionTranslationDisposition.IgnoredEmpty, emptyFinal.Disposition);
+        Assert.Equal("Xin chào", presenter.CurrentSnapshot.TranslationLines[0].Text);
+
+        // Finalized translation -> neither empty non-final nor empty final may erase it.
+        Assert.Equal(
+            CaptionTranslationDisposition.Displayed,
+            presenter.UpdateTranslation(new CaptionTranslationUpdate(1, "Xin chào mọi người.", IsFinal: true)).Disposition);
+        Assert.Equal(
+            CaptionTranslationDisposition.IgnoredEmpty,
+            presenter.UpdateTranslation(new CaptionTranslationUpdate(1, string.Empty, IsFinal: false)).Disposition);
+        Assert.Equal(
+            CaptionTranslationDisposition.IgnoredEmpty,
+            presenter.UpdateTranslation(new CaptionTranslationUpdate(1, string.Empty, IsFinal: true)).Disposition);
+        Assert.Equal("Xin chào mọi người.", presenter.CurrentSnapshot.TranslationLines[0].Text);
+    }
+
+    [Fact]
+    public void Retracted_provisional_translation_followed_by_final_translation_displays_cleanly()
+    {
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Dual, CellsPerLine = 40, TargetLanguage = "vi" },
+            clock);
+
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, "Please check your microphone.", TimeSpan.Zero, TimeSpan.FromSeconds(1), "en"));
+        Assert.Equal(
+            CaptionTranslationDisposition.Displayed,
+            presenter.UpdateTranslation(new CaptionTranslationUpdate(1, "Nháp bị cắt giữa chừng", IsFinal: false)).Disposition);
+
+        CaptionTranslationResult retracted = presenter.UpdateTranslation(
+            new CaptionTranslationUpdate(1, string.Empty, IsFinal: false));
+        Assert.Equal(CaptionTranslationDisposition.Displayed, retracted.Disposition);
+        Assert.All(retracted.Snapshot.TranslationLines, line => Assert.True(line.IsEmpty));
+
+        CaptionTranslationResult final = presenter.UpdateTranslation(
+            new CaptionTranslationUpdate(1, "Hãy kiểm tra micro của bạn.", IsFinal: true));
+        Assert.Equal(CaptionTranslationDisposition.Displayed, final.Disposition);
+        Assert.Equal("Hãy kiểm tra micro của bạn.", final.Snapshot.TranslationLines[0].Text);
+        Assert.True(final.Snapshot.TranslationLines[0].TailSpan.IsEmpty);
+        Assert.True(final.Snapshot.TranslationLines[1].IsEmpty);
+    }
+
+    [Fact]
+    public void Retracting_second_segment_provisional_translation_preserves_first_finalized_segment()
+    {
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Dual, CellsPerLine = 26, TargetLanguage = "vi" },
+            clock);
+
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, "First sentence here.", TimeSpan.Zero, TimeSpan.FromSeconds(1), "en"));
+        Assert.Equal(
+            CaptionTranslationDisposition.Displayed,
+            presenter.UpdateTranslation(new CaptionTranslationUpdate(1, "Câu đầu tiên ở đây.", IsFinal: true)).Disposition);
+        Assert.Equal("Câu đầu tiên ở đây.", presenter.CurrentSnapshot.TranslationLines[0].Text);
+
+        presenter.ApplyFinal(new CaptionFinalUpdate(2, "Second sentence streaming now.", TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), "en"));
+        Assert.Equal(
+            CaptionTranslationDisposition.Displayed,
+            presenter.UpdateTranslation(new CaptionTranslationUpdate(2, "Câu thứ hai đang bị cắt", IsFinal: false)).Disposition);
+        string provisionalCombined = string.Join(" ", presenter.CurrentSnapshot.TranslationLines.Where(l => !l.IsEmpty).Select(l => l.Text));
+        Assert.Contains("Câu đầu tiên ở đây.", provisionalCombined, StringComparison.Ordinal);
+        Assert.Contains("Câu thứ hai đang bị cắt", provisionalCombined, StringComparison.Ordinal);
+
+        CaptionTranslationResult retracted = presenter.UpdateTranslation(
+            new CaptionTranslationUpdate(2, string.Empty, IsFinal: false));
+        Assert.Equal(CaptionTranslationDisposition.Displayed, retracted.Disposition);
+        Assert.Equal("Câu đầu tiên ở đây.", retracted.Snapshot.TranslationLines[0].Text);
+        Assert.True(retracted.Snapshot.TranslationLines[1].IsEmpty);
+
+        CaptionTranslationResult final = presenter.UpdateTranslation(
+            new CaptionTranslationUpdate(2, "Câu thứ hai hoàn chỉnh.", IsFinal: true));
+        Assert.Equal(CaptionTranslationDisposition.Displayed, final.Disposition);
+        string combined = string.Join(" ", final.Snapshot.TranslationLines.Where(l => !l.IsEmpty).Select(l => l.Text));
+        Assert.Contains("Câu đầu tiên ở đây.", combined, StringComparison.Ordinal);
+        Assert.Contains("Câu thứ hai hoàn chỉnh.", combined, StringComparison.Ordinal);
+    }
+
     private static void AssertSlotCounts(
         CaptionPresentationSnapshot snapshot,
         int expectedSourceSlots,

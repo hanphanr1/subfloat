@@ -152,7 +152,36 @@ public sealed class CaptionPresenter : IDisposable
             }
             else if (string.IsNullOrWhiteSpace(update.Text))
             {
-                disposition = CaptionTranslationDisposition.IgnoredEmpty;
+                if (!update.IsFinal
+                    && !_segments[index].IsTranslationFinal
+                    && !string.IsNullOrWhiteSpace(_segments[index].TranslationText)
+                    && update.SegmentId >= _highestTranslatedSegmentId
+                    && _translation.Layouter.RetractProvisional(update.SegmentId))
+                {
+                    _segments[index].TranslationText = string.Empty;
+                    _segments[index].TranslationLastLineId = 0;
+
+                    _translation.SyncAfterRetraction(
+                        now,
+                        _options.MinDisplayDuration,
+                        out CaptionTrackTransition transition,
+                        out int scrollDelta,
+                        out bool displayChanged);
+
+                    if (displayChanged)
+                    {
+                        ResetExpiryLocked(now);
+                        changedSnapshot = PublishSnapshotLocked(CaptionTrackTransition.None, transition, 0, scrollDelta);
+                    }
+
+                    disposition = displayChanged
+                        ? CaptionTranslationDisposition.Displayed
+                        : CaptionTranslationDisposition.IgnoredEmpty;
+                }
+                else
+                {
+                    disposition = CaptionTranslationDisposition.IgnoredEmpty;
+                }
             }
             else if (_segments[index].IsTranslationFinal || update.SegmentId < _highestTranslatedSegmentId)
             {
@@ -1074,6 +1103,32 @@ public sealed class CaptionPresenter : IDisposable
                 ? CaptionTrackTransition.LineScrolled
                 : (newMaxDisplayed > prevMaxDisplayed ? CaptionTrackTransition.LineAdded : CaptionTrackTransition.Updated);
             displayChanged = true;
+        }
+
+        internal void SyncAfterRetraction(
+            DateTimeOffset now,
+            TimeSpan minDisplayDuration,
+            out CaptionTrackTransition transition,
+            out int scrollDelta,
+            out bool displayChanged)
+        {
+            if (Layouter.WorkingCount == 0)
+            {
+                bool hadVisibleOrPending = HasAnyContent(DisplayedLines) || HasPendingScroll;
+                DisplayedLines = EmptyTwoLines;
+                TopLineId = Layouter.BaseLineId;
+                _slot0ShownAt = default;
+                _slot1ShownAt = default;
+                HasPendingScroll = false;
+                ScrollReadyAtUtc = default;
+                scrollDelta = 0;
+                transition = hadVisibleOrPending ? CaptionTrackTransition.Cleared : CaptionTrackTransition.None;
+                displayChanged = hadVisibleOrPending;
+                return;
+            }
+
+            _maxDisplayedLineId = Math.Min(_maxDisplayedLineId, Layouter.WorkingTipLineId);
+            SyncDisplay(now, minDisplayDuration, out transition, out scrollDelta, out displayChanged);
         }
 
         internal int CountTrailingPendingChars()
