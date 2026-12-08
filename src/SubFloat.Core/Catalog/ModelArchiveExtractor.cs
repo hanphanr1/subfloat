@@ -282,7 +282,7 @@ internal static class ModelArchiveExtractor
                 }
             }
         }
-        catch (Exception ex) when (ex is SharpZipBaseException or InvalidDataException or EndOfStreamException)
+        catch (Exception ex) when (ex is SharpZipBaseException or InvalidDataException or EndOfStreamException or FormatException or ArgumentException)
         {
             CleanupWrittenFiles(writtenPaths);
             throw new ModelDownloadException(

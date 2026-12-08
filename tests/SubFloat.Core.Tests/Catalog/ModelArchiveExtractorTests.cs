@@ -249,6 +249,63 @@ public sealed class ModelArchiveExtractorTests : IDisposable
         Assert.Equal(ModelInstallState.Verified, verified.State);
     }
 
+    [Fact]
+    public async Task Malformed_tar_header_maps_to_typed_archive_error_and_cleans_up()
+    {
+        // Construct a valid bzip2 stream whose inner 512-byte tar header has a valid checksum over garbage octal size/mode fields
+        // or malformed PAX header that causes System.Formats.Tar.TarReader to throw FormatException / InvalidDataException.
+        byte[] rawTar = new byte[1024];
+        Encoding.ASCII.GetBytes("pkg/model.int8.onnx").CopyTo(rawTar, 0);
+        Encoding.ASCII.GetBytes("0000644\0").CopyTo(rawTar, 100);
+        Encoding.ASCII.GetBytes("0000000\0").CopyTo(rawTar, 108);
+        Encoding.ASCII.GetBytes("0000000\0").CopyTo(rawTar, 116);
+        Encoding.ASCII.GetBytes("ZZZZZZZZZZZ\0").CopyTo(rawTar, 124); // invalid octal size
+        Encoding.ASCII.GetBytes("00000000000\0").CopyTo(rawTar, 136);
+        rawTar[156] = (byte)'0';
+        Encoding.ASCII.GetBytes("ustar\0").CopyTo(rawTar, 257);
+        Encoding.ASCII.GetBytes("00").CopyTo(rawTar, 263);
+
+        // Compute valid tar header checksum so TarReader proceeds to parse the malformed octal fields.
+        for (int i = 148; i < 156; i++)
+        {
+            rawTar[i] = (byte)' ';
+        }
+
+        int checksum = 0;
+        for (int i = 0; i < 512; i++)
+        {
+            checksum += rawTar[i];
+        }
+
+        string octal = Convert.ToString(checksum, 8).PadLeft(6, '0');
+        Encoding.ASCII.GetBytes(octal).CopyTo(rawTar, 148);
+        rawTar[154] = 0;
+        rawTar[155] = (byte)' ';
+
+        byte[] archiveBytes;
+        using (var bz2Out = new MemoryStream())
+        {
+            using (var bz2 = new BZip2OutputStream(bz2Out) { IsStreamOwner = false })
+            {
+                bz2.Write(rawTar, 0, rawTar.Length);
+            }
+
+            archiveBytes = bz2Out.ToArray();
+        }
+
+        byte[] dummyModel = Encoding.UTF8.GetBytes("model");
+        byte[] dummyVocab = Encoding.UTF8.GetBytes("vocab");
+        ModelCatalogEntry entry = CreateArchiveEntry(archiveBytes, dummyModel, dummyVocab);
+        string archivePath = WriteTempFile("malformed-header.tar.bz2", archiveBytes);
+        string stagingDir = Path.Combine(_tempRoot, "malformed-staging");
+        Directory.CreateDirectory(stagingDir);
+
+        ModelDownloadException ex = await Assert.ThrowsAsync<ModelDownloadException>(
+            () => ModelArchiveExtractor.ExtractTarBz2Async(entry, archivePath, stagingDir, cancellationToken: Ct));
+        Assert.Equal(ModelDownloadErrorKind.ArchiveError, ex.Kind);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(stagingDir));
+    }
+
     private string WriteTempFile(string name, byte[] bytes)
     {
         string path = Path.Combine(_tempRoot, name);

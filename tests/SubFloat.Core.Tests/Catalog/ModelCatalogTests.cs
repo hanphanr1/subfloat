@@ -347,7 +347,6 @@ public sealed partial class ModelCatalogTests
     [InlineData("decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx", 1_307_236L, "98da299f471e38bb4e1a8df579b8cc9122d6039576a77e357b3c60f17dd83b02")]
     [InlineData("joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx", 259_335L, "d944208d660d67c8d72cd2acaeac971fa5ceb8c80e76c1968148846fedd6e297")]
     [InlineData("tokens.txt", 5_048L, "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb")]
-    [InlineData("bpe.model", 244_865L, "c53433de083c4a6ad12d034550ef22de68cec62c4f58932a7b6b8b2f1e743fa5")]
     public void Streaming_english_light_pack_files_are_pinned_to_the_verified_revision(string name, long bytes, string sha256)
     {
         ModelCatalogEntry entry = ModelCatalog.LoadDefault().GetRequired(AsrModelAdvisor.StreamingEnglishLight);
@@ -356,8 +355,8 @@ public sealed partial class ModelCatalogTests
         Assert.True(entry.IsMultiFile);
         Assert.False(entry.IsDefault);
         Assert.Equal("Apache-2.0", entry.Licence);
-        Assert.Equal(5, entry.GetFiles().Count);
-        Assert.Equal(72_899_647L, entry.TotalBytes);
+        Assert.Equal(4, entry.GetFiles().Count);
+        Assert.Equal(72_654_782L, entry.TotalBytes);
         ModelCatalogFile file = Assert.Single(entry.GetFiles(), f => f.Name == name);
         Assert.Equal(bytes, file.Bytes);
         Assert.Equal(sha256, file.Sha256);

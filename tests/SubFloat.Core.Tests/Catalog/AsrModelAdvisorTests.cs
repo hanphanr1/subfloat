@@ -310,4 +310,88 @@ public sealed class AsrModelAdvisorTests
         Assert.Equal("whisper-tiny", AsrModelAdvisor.Faster(Catalog, "whisper-base", everything.Contains, false, source));
         Assert.Null(AsrModelAdvisor.Faster(Catalog, "whisper-tiny", everything.Contains, false, source));
     }
+
+    [Fact]
+    public void Existing_four_file_light_install_stays_installed_in_ModelStore_and_is_selected_when_giga_is_missing()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), "subfloat-light-upgrade-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ModelStore(tempRoot);
+            ModelCatalogEntry lightEntry = Catalog.GetRequired(AsrModelAdvisor.StreamingEnglishLight);
+            ModelCatalogEntry gigaEntry = Catalog.GetRequired(AsrModelAdvisor.StreamingEnglish);
+
+            string lightDir = store.GetModelDirectory(lightEntry);
+            Directory.CreateDirectory(lightDir);
+
+            // Simulate an existing v1 install written before the GigaSpeech upgrade (original 4 files only, no bpe.model).
+            const string v1ManifestJson = """
+                {
+                  "schemaVersion": 1,
+                  "modelId": "sherpa-zipformer-en-int8",
+                  "files": [
+                    {
+                      "name": "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+                      "bytes": 71083163,
+                      "sha256": "563fde436d16cf7607cf408cd6b30909819d03162652ef389c2450ced3f45ac1"
+                    },
+                    {
+                      "name": "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+                      "bytes": 1307236,
+                      "sha256": "98da299f471e38bb4e1a8df579b8cc9122d6039576a77e357b3c60f17dd83b02"
+                    },
+                    {
+                      "name": "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+                      "bytes": 259335,
+                      "sha256": "d944208d660d67c8d72cd2acaeac971fa5ceb8c80e76c1968148846fedd6e297"
+                    },
+                    {
+                      "name": "tokens.txt",
+                      "bytes": 5048,
+                      "sha256": "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb"
+                    }
+                  ]
+                }
+                """;
+            File.WriteAllText(Path.Combine(lightDir, ModelStore.ManifestFileName), v1ManifestJson);
+
+            (string Name, long Bytes)[] v1Files =
+            [
+                ("encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx", 71_083_163L),
+                ("decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx", 1_307_236L),
+                ("joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx", 259_335L),
+                ("tokens.txt", 5_048L),
+            ];
+
+            foreach ((string name, long bytes) in v1Files)
+            {
+                using var fs = new FileStream(Path.Combine(lightDir, name), FileMode.Create, FileAccess.Write, FileShare.None);
+                fs.SetLength(bytes);
+            }
+
+            ModelInstallInfo lightInfo = store.GetInstallInfo(lightEntry);
+            ModelInstallInfo gigaInfo = store.GetInstallInfo(gigaEntry);
+
+            Assert.Equal(ModelInstallState.Installed, lightInfo.State);
+            Assert.True(lightInfo.IsInstalled);
+            Assert.Equal(ModelInstallState.NotInstalled, gigaInfo.State);
+
+            bool IsInstalledOnDisk(string id) =>
+                Catalog.FindById(id) is { } entry && store.GetInstallInfo(entry).IsInstalled;
+
+            Assert.Equal(
+                AsrModelAdvisor.StreamingEnglishLight,
+                AsrModelAdvisor.ForSource(Catalog, AsrModelAdvisor.StreamingEnglish, "en", IsInstalledOnDisk));
+            Assert.Equal(
+                AsrModelAdvisor.StreamingEnglishLight,
+                AsrModelAdvisor.InstalledStreamingModel(Catalog, IsInstalledOnDisk));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }
