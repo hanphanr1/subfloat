@@ -588,8 +588,11 @@ public sealed class AppController : IAsyncDisposable
                     ? HotwordList.Build(Glossary.Create(snapshot.Translation.Glossary))
                     : null;
                 asr = await transcribers.LoadAsync(asrId, snapshot.Compute, hotwords, snapshot.Asr.Threads, token).ConfigureAwait(false);
+                string backendSummary = AsrModelAdvisor.IsStreaming(asrId)
+                    ? $"{asr.Backend} punct={(IsReady(AsrModelAdvisor.OnlinePunctuationEnglish) ? "loaded" : "missing")}"
+                    : asr.Backend;
                 logger.LogInformation("Speech model loaded: {ModelId} on {Backend} in {ElapsedMs} ms.",
-                    asrId, asr.Backend, ElapsedMs(loadStarted));
+                    asrId, backendSummary, ElapsedMs(loadStarted));
                 break;
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)

@@ -55,7 +55,9 @@ public readonly record struct CaptureDiagnosticsEvent(
     long SynthesizedSilenceFrames,
     long DiscontinuityPackets,
     int DeviceSwitchCount,
-    bool UsingPollingFallback)
+    bool UsingPollingFallback,
+    long DiscontinuityGapMs = 0,
+    long MaxDiscontinuityGapMs = 0)
 {
     /// <summary>Formats the raw capture format as numbers/enum only (e.g. <c>48000 Hz, 2 ch, mask 0x3, IeeeFloat32</c>).</summary>
     public string FormatRawSummary() => RawFormat is null

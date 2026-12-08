@@ -1948,6 +1948,75 @@ public sealed class LoopbackAudioSourceTests
         runCts.Cancel();
     }
 
+    [Fact]
+    public async Task Discontinuity_gap_counters_track_total_and_max_synthesized_gap_ms()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var clock = new ManualAudioClock();
+        var backend = new FakeCaptureBackend();
+        var format = new CaptureWaveFormat(48_000, 2, CaptureSampleEncoding.IeeeFloat32);
+        backend.AddEndpoint("speakers-1", "Speakers", AudioDeviceFlow.Render, format, isDefault: true);
+
+        CaptureDiagnosticsEvent? stoppedEvent = null;
+        await using var source = new LoopbackAudioSource(backend, timeProvider: clock);
+        source.DiagnosticsUpdated += evt =>
+        {
+            if (evt.Kind == CaptureDiagnosticsKind.SessionStopped)
+            {
+                stoppedEvent = evt;
+            }
+        };
+
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await using var enumerator = source.ReadFramesAsync(runCts.Token).GetAsyncEnumerator(runCts.Token);
+
+        var firstMove = enumerator.MoveNextAsync().AsTask();
+        var client = backend.LatestClient!;
+        await client.Started.WaitAsync(TestTimeout, token);
+
+        byte[] packet = SyntheticAudioPackets.Sine(format, durationMs: 40);
+        clock.AdvanceMs(40);
+        client.Push(packet);
+        Assert.True(await firstMove.WaitAsync(TestTimeout, token));
+
+        // First discontinuity gap: ~100 ms silence gap before a 40 ms packet.
+        clock.AdvanceMs(140);
+        client.Push(packet, AudioPacketFlags.DataDiscontinuity);
+
+        // Drain frames until the post-gap audio is processed.
+        for (int i = 0; i < 6; i++)
+        {
+            Assert.True(await enumerator.MoveNextAsync().AsTask().WaitAsync(TestTimeout, token));
+        }
+
+        // Second discontinuity gap: ~200 ms silence gap before a 40 ms packet.
+        clock.AdvanceMs(240);
+        client.Push(packet, AudioPacketFlags.DataDiscontinuity);
+
+        for (int i = 0; i < 10; i++)
+        {
+            Assert.True(await enumerator.MoveNextAsync().AsTask().WaitAsync(TestTimeout, token));
+        }
+
+        runCts.Cancel();
+        try
+        {
+            while (await enumerator.MoveNextAsync().AsTask().WaitAsync(TestTimeout, token))
+            {
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        Assert.True(source.DiscontinuityGapMs >= 200, $"Expected total discontinuity gap >= 200 ms, got {source.DiscontinuityGapMs} ms.");
+        Assert.True(source.MaxDiscontinuityGapMs >= 150, $"Expected max discontinuity gap >= 150 ms, got {source.MaxDiscontinuityGapMs} ms.");
+        Assert.True(source.DiscontinuityGapMs >= source.MaxDiscontinuityGapMs);
+        Assert.NotNull(stoppedEvent);
+        Assert.Equal(source.DiscontinuityGapMs, stoppedEvent!.Value.DiscontinuityGapMs);
+        Assert.Equal(source.MaxDiscontinuityGapMs, stoppedEvent.Value.MaxDiscontinuityGapMs);
+    }
+
     private static async Task<float> CaptureStereoToneRmsAsync(CaptureWaveFormat format, CancellationToken token)
     {
         var clock = new ManualAudioClock();

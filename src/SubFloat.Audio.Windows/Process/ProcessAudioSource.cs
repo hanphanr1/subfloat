@@ -46,6 +46,8 @@ public sealed class ProcessAudioSource : IAudioSource
     private long droppedPackets;
     private long synthesizedSilenceFrames;
     private long discontinuityPackets;
+    private long discontinuityGapSamples;
+    private long maxDiscontinuityGapSamples;
 
     // Active run resources tracked for immediate cleanup on cancellation, target exit, or concurrent DisposeAsync.
     private CaptureSession? activeSession;
@@ -114,6 +116,12 @@ public sealed class ProcessAudioSource : IAudioSource
     public long SynthesizedSilenceFrames => Interlocked.Read(ref synthesizedSilenceFrames);
 
     public long DiscontinuityPackets => Interlocked.Read(ref discontinuityPackets);
+
+    /// <summary>Total gap duration (ms) synthesized after discontinuity packets.</summary>
+    public long DiscontinuityGapMs => Interlocked.Read(ref discontinuityGapSamples) * 1_000 / AudioFormat.CaptionSampleRate;
+
+    /// <summary>Maximum single gap duration (ms) synthesized after a discontinuity packet.</summary>
+    public long MaxDiscontinuityGapMs => Interlocked.Read(ref maxDiscontinuityGapSamples) * 1_000 / AudioFormat.CaptionSampleRate;
 
     /// <summary>
     /// Raised outside internal locks whenever <see cref="State"/> transitions. Because callbacks run
@@ -373,6 +381,11 @@ public sealed class ProcessAudioSource : IAudioSource
 
                             if (silenceNeeded > 0)
                             {
+                                if (packet.IsDiscontinuity)
+                                {
+                                    RecordDiscontinuityGap(silenceNeeded);
+                                }
+
                                 if (pendingCount > 0)
                                 {
                                     int fill = (int)Math.Min(silenceNeeded, AudioFormat.CaptionFrameSize - pendingCount);
@@ -1003,6 +1016,22 @@ public sealed class ProcessAudioSource : IAudioSource
         }
     }
 
+    private void RecordDiscontinuityGap(long gapSamples)
+    {
+        Interlocked.Add(ref discontinuityGapSamples, gapSamples);
+        long current = Volatile.Read(ref maxDiscontinuityGapSamples);
+        while (gapSamples > current)
+        {
+            long observed = Interlocked.CompareExchange(ref maxDiscontinuityGapSamples, gapSamples, current);
+            if (observed == current)
+            {
+                break;
+            }
+
+            current = observed;
+        }
+    }
+
     private void RaiseDiagnostics(CaptureDiagnosticsKind kind, CaptureWaveFormat? format)
     {
         Action<CaptureDiagnosticsEvent>? handlers = DiagnosticsUpdated;
@@ -1018,7 +1047,9 @@ public sealed class ProcessAudioSource : IAudioSource
             SynthesizedSilenceFrames,
             DiscontinuityPackets,
             DeviceSwitchCount: 0,
-            UsingPollingFallback: false);
+            UsingPollingFallback: false,
+            DiscontinuityGapMs,
+            MaxDiscontinuityGapMs);
 
         foreach (Delegate handler in handlers.GetInvocationList())
         {

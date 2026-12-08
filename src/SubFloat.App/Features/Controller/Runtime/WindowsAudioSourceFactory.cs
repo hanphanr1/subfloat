@@ -172,12 +172,14 @@ public sealed class WindowsAudioSourceFactory : IAudioSourceFactory
 
             case CaptureDiagnosticsKind.SessionStopped:
                 logger.LogInformation(
-                    "WASAPI {CaptureKind} stopped: raw={RawFormat}, dropped={DroppedPackets}, silenceFrames={SynthesizedSilenceFrames}, discontinuities={DiscontinuityPackets}, switches={DeviceSwitchCount}, polling={UsingPollingFallback}",
+                    "WASAPI {CaptureKind} stopped: raw={RawFormat}, dropped={DroppedPackets}, silenceFrames={SynthesizedSilenceFrames}, discontinuities={DiscontinuityPackets}, discontinuityGapMs={DiscontinuityGapMs}, maxDiscontinuityGapMs={MaxDiscontinuityGapMs}, switches={DeviceSwitchCount}, polling={UsingPollingFallback}",
                     kindLabel,
                     rawSummary,
                     evt.DroppedPackets,
                     evt.SynthesizedSilenceFrames,
                     evt.DiscontinuityPackets,
+                    evt.DiscontinuityGapMs,
+                    evt.MaxDiscontinuityGapMs,
                     evt.DeviceSwitchCount,
                     evt.UsingPollingFallback);
                 break;

@@ -349,6 +349,70 @@ public sealed class StreamingCaptionEngineTests
     }
 
     [Fact]
+    public void Flushes_do_not_overwrite_last_rtf_or_inflate_average_and_chunk_ring_reports_p95_and_max()
+    {
+        var clock = new PipelineClock();
+        // 20 live chunks: 10 ms, 20 ms, ..., 200 ms on 320 ms chunks.
+        // Nearest-rank p95 of 20 sorted values (ceil(20*0.95)-1 = 18) is 190 ms; max is 200 ms.
+        var recognizer = new FakeStreamingRecognizer(Words(30))
+        {
+            Clock = clock,
+            ChunkDecodeDuration = static idx => TimeSpan.FromMilliseconds((idx + 1) * 10),
+            FlushCost = TimeSpan.FromMilliseconds(500),
+        };
+        using var run = new EngineRun(recognizer, clock);
+
+        run.Play(milliseconds: 320 * 20);
+        CaptionDecodeStats beforeFlush = run.Engine.DecodeStats;
+        double expectedLastRtf = 200.0 / 320.0;
+        double expectedAvgRtf = (20 * 21 / 2 * 10.0) / (20 * 320.0);
+
+        Assert.Equal(20, beforeFlush.Decodes);
+        Assert.Equal(0, beforeFlush.Flushes);
+        Assert.Equal(expectedLastRtf, beforeFlush.LastRealTimeFactor, precision: 4);
+        Assert.Equal(expectedAvgRtf, beforeFlush.AverageRealTimeFactor, precision: 4);
+        Assert.Equal(190.0, beforeFlush.ChunkMsP95, precision: 2);
+        Assert.Equal(200.0, beforeFlush.ChunkMsMax, precision: 2);
+
+        // Feed 40 ms of partial audio then EndAudio() -> flush takes 500 ms (would have looked like RTF 12.5!).
+        run.Play(milliseconds: 40);
+        run.Engine.EndAudio();
+
+        CaptionDecodeStats afterFlush = run.Engine.DecodeStats;
+        Assert.Equal(20, afterFlush.Decodes);
+        Assert.Equal(1, afterFlush.Flushes);
+        Assert.Equal(TimeSpan.FromMilliseconds(500), afterFlush.FlushTime);
+        Assert.Equal(expectedLastRtf, afterFlush.LastRealTimeFactor, precision: 4);
+        Assert.Equal(expectedAvgRtf, afterFlush.AverageRealTimeFactor, precision: 4);
+        Assert.Equal(190.0, afterFlush.ChunkMsP95, precision: 2);
+        Assert.Equal(200.0, afterFlush.ChunkMsMax, precision: 2);
+    }
+
+    [Fact]
+    public void Chunk_percentile_ring_is_bounded_to_64_live_chunks_and_drops_old_spikes()
+    {
+        var clock = new PipelineClock();
+        // Chunk 0 is a huge 900 ms outlier; chunks 1..64 are steady 50 ms.
+        var recognizer = new FakeStreamingRecognizer(Words(100))
+        {
+            Clock = clock,
+            ChunkDecodeDuration = static idx => TimeSpan.FromMilliseconds(idx == 0 ? 900 : 50),
+        };
+        using var run = new EngineRun(recognizer, clock);
+
+        // After 10 chunks, the 900 ms spike is still inside the 64-slot ring.
+        run.Play(milliseconds: 320 * 10);
+        Assert.Equal(900.0, run.Engine.DecodeStats.ChunkMsMax, precision: 2);
+
+        // After 65+ live chunks (accounting for any rollover remainder), chunk 0 has been overwritten by the 64-slot ring.
+        run.Play(milliseconds: 320 * 60);
+        CaptionDecodeStats stats = run.Engine.DecodeStats;
+        Assert.True(stats.Decodes > StreamingCaptionEngine.ChunkStatsWindow);
+        Assert.Equal(50.0, stats.ChunkMsP95, precision: 2);
+        Assert.Equal(50.0, stats.ChunkMsMax, precision: 2);
+    }
+
+    [Fact]
     public void No_session_is_opened_before_sound_and_dispose_closes_it()
     {
         var recognizer = new FakeStreamingRecognizer("A");

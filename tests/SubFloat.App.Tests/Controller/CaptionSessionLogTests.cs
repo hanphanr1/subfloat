@@ -32,20 +32,21 @@ public sealed class CaptionSessionLogTests
         log.Resume();
         Assert.True(log.IsTimerArmed);
 
-        metrics = Metrics(decodes: 12, frames: 1_500, translations: 5, failures: 1);
+        metrics = Metrics(decodes: 12, frames: 1_500, translations: 5, failures: 1, flushes: 2, chunkMsP95: 58, chunkMsMax: 112);
         clock.Advance(CaptionSessionLog.Interval);
 
         string line = Assert.Single(sink.Lines);
         Assert.Contains(" INF ", line, StringComparison.Ordinal);
-        Assert.Contains("Captions health (30 s): 12 decodes, RTF avg 0.25 last 0.50", line, StringComparison.Ordinal);
+        Assert.Contains("Captions health (30 s): 12 decodes, RTF avg 0.25 last 0.50; chunk p95 58 ms max 112 ms; flushes 2;", line, StringComparison.Ordinal);
         Assert.Contains("1500 audio frames", line, StringComparison.Ordinal);
         Assert.Contains("translations 5 via Local, final-to-translation p50 400 ms last 900 ms, failures 1", line, StringComparison.Ordinal);
 
         // The next interval reports only what happened in it.
-        metrics = Metrics(decodes: 15, frames: 2_000, translations: 6, failures: 1);
+        metrics = Metrics(decodes: 15, frames: 2_000, translations: 6, failures: 1, flushes: 3, chunkMsP95: 44, chunkMsMax: 61);
         clock.Advance(CaptionSessionLog.Interval);
         Assert.Equal(2, sink.Lines.Count);
         Assert.Contains("3 decodes", sink.Lines[1], StringComparison.Ordinal);
+        Assert.Contains("chunk p95 44 ms max 61 ms; flushes 1;", sink.Lines[1], StringComparison.Ordinal);
         Assert.Contains("500 audio frames", sink.Lines[1], StringComparison.Ordinal);
         Assert.Contains("translations 1 via Local", sink.Lines[1], StringComparison.Ordinal);
         Assert.Contains("failures 0", sink.Lines[1], StringComparison.Ordinal);
@@ -143,7 +144,10 @@ public sealed class CaptionSessionLogTests
         long failures = 0,
         long droppedFrames = 0,
         long droppedFinals = 0,
-        long droppedNotices = 0)
+        long droppedNotices = 0,
+        long flushes = 0,
+        double chunkMsP95 = 0,
+        double chunkMsMax = 0)
     {
         var translation = new LatencyStageSnapshot(
             (int)Math.Min(translations, 64),
@@ -162,7 +166,12 @@ public sealed class CaptionSessionLogTests
             TimeSpan.FromMilliseconds(250 * decodes),
             TimeSpan.FromSeconds(decodes),
             TimeSpan.FromMilliseconds(500),
-            TimeSpan.FromSeconds(1));
+            TimeSpan.FromSeconds(1),
+            RecentRealTimeFactor: 0,
+            Flushes: flushes,
+            FlushTime: TimeSpan.FromMilliseconds(100 * flushes),
+            ChunkMsP95: chunkMsP95,
+            ChunkMsMax: chunkMsMax);
         return new CaptionPipelineMetrics(latency, frames, droppedFrames, droppedFinals, droppedNotices, stats, failures);
     }
 
