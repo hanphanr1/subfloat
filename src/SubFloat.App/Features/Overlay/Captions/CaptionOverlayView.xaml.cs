@@ -105,23 +105,38 @@ public partial class CaptionOverlayView
     /// <summary>Cells per line for the current width and font (SPEC §4.3), for <c>SetCellsPerLineAsync</c>.</summary>
     public int ComputeCellsPerLine() => ViewModel.CellsPerLine(ActualWidth, CellEm);
 
-    /// <summary>Builds a thread-safe cached glyph-advance width measurer for the active caption font and slot width.</summary>
-    public bool TryCreateWidthMeasurer(out CaptionTextWidthMeasurer? measurer, out double maxLineWidth)
+    /// <summary>Returns the current font/width inputs for the glyph-advance measurer without allocating a new measurer.</summary>
+    public bool TryGetWidthMeasurerInputs(out string fontFamily, out double fontSize, out double maxLineWidth)
     {
         double slotWidth = ActualWidth - (2.0 * ReadPlatePadding().Horizontal);
         if (slotWidth <= 0 || !double.IsFinite(slotWidth))
         {
-            measurer = null;
+            fontFamily = string.Empty;
+            fontSize = 0;
             maxLineWidth = 0;
             return false;
         }
 
-        FontFamily family = ResolveFamily(ViewModel.FontFamily);
-        var typeface = new Typeface(family, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
-        var wordMeasurer = new CaptionWordWidthMeasurer(typeface, ViewModel.FontSize, CellEm);
-        measurer = wordMeasurer.Measure;
+        fontFamily = ViewModel.FontFamily;
+        fontSize = ViewModel.FontSize;
         // Leave a small 4 px safety margin so measured lines never clip or invoke FitScale.
         maxLineWidth = Math.Max(16.0, slotWidth - 4.0);
+        return true;
+    }
+
+    /// <summary>Builds a thread-safe cached glyph-advance width measurer for the active caption font and slot width.</summary>
+    public bool TryCreateWidthMeasurer(out CaptionTextWidthMeasurer? measurer, out double maxLineWidth)
+    {
+        if (!TryGetWidthMeasurerInputs(out string fontFamily, out double fontSize, out maxLineWidth))
+        {
+            measurer = null;
+            return false;
+        }
+
+        FontFamily family = ResolveFamily(fontFamily);
+        var typeface = new Typeface(family, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+        var wordMeasurer = new CaptionWordWidthMeasurer(typeface, fontSize, CellEm);
+        measurer = wordMeasurer.Measure;
         return true;
     }
 

@@ -72,6 +72,11 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
     private AppState? _state;
     private OverlaySettings? _overlaySettings;
     private int _lastCells;
+    private CaptionPresenter? _lastMeasurerPresenter;
+    private string? _lastMeasurerFontFamily;
+    private double _lastMeasurerFontSize;
+    private double _lastMeasurerMaxWidth;
+    private CaptionTextWidthMeasurer? _cachedMeasurer;
     private bool? _loggedShown;
     private bool? _loggedLocked;
     private OverlayPlacementResult? _loggedPlacement;
@@ -688,15 +693,44 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
             return;
         }
 
-        if (_view.TryCreateWidthMeasurer(out CaptionTextWidthMeasurer? measurer, out double maxLineWidth))
+        if (!_view.TryGetWidthMeasurerInputs(out string fontFamily, out double fontSize, out double maxLineWidth))
         {
-            try
+            return;
+        }
+
+        bool fontChanged = _cachedMeasurer is null
+            || !string.Equals(_lastMeasurerFontFamily, fontFamily, StringComparison.Ordinal)
+            || _lastMeasurerFontSize != fontSize;
+        bool widthChanged = Math.Abs(_lastMeasurerMaxWidth - maxLineWidth) >= 0.5;
+        bool presenterChanged = !ReferenceEquals(_lastMeasurerPresenter, presenter);
+
+        if (!fontChanged && !widthChanged && !presenterChanged)
+        {
+            return;
+        }
+
+        CaptionTextWidthMeasurer? measurer = _cachedMeasurer;
+        if (fontChanged)
+        {
+            if (!_view.TryCreateWidthMeasurer(out measurer, out maxLineWidth))
             {
-                presenter.SetLineWidthMeasurer(measurer, maxLineWidth);
+                return;
             }
-            catch (ObjectDisposedException)
-            {
-            }
+
+            _cachedMeasurer = measurer;
+            _lastMeasurerFontFamily = fontFamily;
+            _lastMeasurerFontSize = fontSize;
+        }
+
+        _lastMeasurerPresenter = presenter;
+        _lastMeasurerMaxWidth = maxLineWidth;
+
+        try
+        {
+            presenter.SetLineWidthMeasurer(measurer, maxLineWidth);
+        }
+        catch (ObjectDisposedException)
+        {
         }
     }
 

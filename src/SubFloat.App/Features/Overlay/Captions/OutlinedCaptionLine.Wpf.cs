@@ -56,7 +56,7 @@ public sealed class OutlinedCaptionLine : FrameworkElement
     /// <summary>The slide/rise transform (<c>RenderTransform</c>).</summary>
     public TranslateTransform Offset => _offset;
 
-    /// <summary>The unstable tail's layer; its opacity is 0.6 and settles to 1.</summary>
+    /// <summary>The unstable tail's layer; its opacity stays constant at 0.75.</summary>
     public DrawingGroup TailLayer => _tailLayer;
 
     public string Text => _text;
