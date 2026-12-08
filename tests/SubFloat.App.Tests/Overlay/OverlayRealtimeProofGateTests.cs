@@ -25,7 +25,6 @@ using SubFloat.Core.Settings;
 using SubFloat.Core.Tests.Fixtures;
 using SubFloat.Core.Text;
 using SubFloat.Core.Translation.Primitives;
-using SubFloat.Core.Translation.Scheduling;
 using SubFloat.Engines.Memory;
 using SubFloat.Engines.Text;
 using SubFloat.Engines.Transcription;
@@ -124,7 +123,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
 
         output.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"4-min music-bed Dual overlay: firstText={bedReport.FirstOverlayTextMs:F0}ms (preOnset={bedReport.PreOnsetOverlayTextUpdates}), maxGap={bedReport.MaxOverlayUpdateGapMs:F0}ms, maxTrGap={bedReport.MaxTranslationUpdateGapMs:F0}ms, srcToTr(n={bedReport.TranslationLagSamples},untr={bedReport.UntranslatedSegments}) p50/p95/max={bedReport.TranslationLagP50Ms:F0}/{bedReport.TranslationLagP95Ms:F0}/{bedReport.TranslationLagMaxMs:F0}ms, commitToTr p50/p95={bedReport.CommitToTranslationP50Ms:F0}/{bedReport.CommitToTranslationP95Ms:F0}ms, finalToTr(n={bedReport.FinalToTranslationSamples}) p50/p95={bedReport.FinalToTranslationP50Ms:F0}/{bedReport.FinalToTranslationP95Ms:F0}ms, maxChunksBehind={bedReport.MaxCommittedChunksBehind}, holes={bedReport.CoverageHolesOver3s}, cov={bedReport.SpeechCoverageRatio * 100:F2}%, overlayRecall={bedReport.OverlayWordRecall * 100:F2}%, overlayWer={bedReport.OverlayWer * 100:F2}%, committedRewrites={bedReport.CommittedTextRewrites}, updates(src/vi/fin)={bedReport.SourceOverlayUpdates}/{bedReport.TranslationOverlayUpdates}/{bedReport.FinalsCount}, drops={bedReport.DroppedAudioFrames}, RAM peak WS/Priv={bedReport.ActivePeakWorkingSetMb:F1}/{bedReport.ActivePeakPrivateMb:F1}MB -> postUnload WS/Priv={bedReport.PostUnloadWorkingSetMb:F1}/{bedReport.PostUnloadPrivateMb:F1}MB (release={privateReleaseMb:F1}MB)"));
+            $"4-min music-bed Dual overlay: firstText={bedReport.FirstOverlayTextMs:F0}ms (preOnset={bedReport.PreOnsetOverlayTextUpdates}), maxGap={bedReport.MaxOverlayUpdateGapMs:F0}ms, maxTrGap={bedReport.MaxTranslationUpdateGapMs:F0}ms, srcToTr(n={bedReport.TranslationLagSamples},untr={bedReport.UntranslatedSegments}) p50/p95/max={bedReport.TranslationLagP50Ms:F0}/{bedReport.TranslationLagP95Ms:F0}/{bedReport.TranslationLagMaxMs:F0}ms, chunkDispatchToTr(n={bedReport.ChunkDispatchToOverlayTrSamples},unrendered={bedReport.UnrenderedLiveChunks}) p50/p95/max={bedReport.ChunkDispatchToOverlayTrP50Ms:F0}/{bedReport.ChunkDispatchToOverlayTrP95Ms:F0}/{bedReport.ChunkDispatchToOverlayTrMaxMs:F0}ms, firstCommitToTr p50/p95={bedReport.FirstCommitToOverlayTrP50Ms:F0}/{bedReport.FirstCommitToOverlayTrP95Ms:F0}ms, finalToTr(vadOnset n={bedReport.FinalToTranslationSamples}) p50/p95={bedReport.FinalToTranslationP50Ms:F0}/{bedReport.FinalToTranslationP95Ms:F0}ms, maxChunksBehind={bedReport.MaxCommittedChunksBehind}, holes={bedReport.CoverageHolesOver3s}, cov={bedReport.SpeechCoverageRatio * 100:F2}%, overlayRecall={bedReport.OverlayWordRecall * 100:F2}%, overlayWer={bedReport.OverlayWer * 100:F2}%, committedRewrites={bedReport.CommittedTextRewrites}, updates(src/vi/fin)={bedReport.SourceOverlayUpdates}/{bedReport.TranslationOverlayUpdates}/{bedReport.FinalsCount}, drops={bedReport.DroppedAudioFrames}, RAM peak WS/Priv={bedReport.ActivePeakWorkingSetMb:F1}/{bedReport.ActivePeakPrivateMb:F1}MB -> postUnload WS/Priv={bedReport.PostUnloadWorkingSetMb:F1}/{bedReport.PostUnloadPrivateMb:F1}MB (release={privateReleaseMb:F1}MB)"));
         output.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
             $"30s Translation mode: firstText={trModeReport.FirstOverlayTextMs:F0}ms, blankHoles={trModeReport.BlankHolesAfterFirstText} (maxBlank={trModeReport.MaxBlankDurationMs:F0}ms), fallbacks={trModeReport.DimmedFallbackSnapshots}, viUpdates={trModeReport.VietnameseTranslationUpdates}, maxTrGap={trModeReport.MaxTranslationUpdateGapMs:F0}ms"));
@@ -136,9 +135,11 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         Assert.Equal(0, bedReport.UntranslatedSegments);
         Assert.True(bedReport.TranslationLagP95Ms <= 2_500, $"sourceToTranslationLagP95Ms={bedReport.TranslationLagP95Ms:F0} ms exceeded 2500 ms.");
         Assert.True(bedReport.TranslationLagMaxMs <= 2_500, $"sourceToTranslationLagMaxMs={bedReport.TranslationLagMaxMs:F0} ms exceeded 2500 ms.");
+        Assert.True(bedReport.ChunkDispatchToOverlayTrSamples >= 20, $"Expected >= 20 dispatched live chunks across 4 minutes, got {bedReport.ChunkDispatchToOverlayTrSamples}.");
+        Assert.Equal(0, bedReport.UnrenderedLiveChunks);
         Assert.True(
-            !double.IsNaN(bedReport.CommitToTranslationP95Ms) && bedReport.CommitToTranslationP95Ms <= OverlayRealtimeGateFixture.MaxCommitToTranslationP95Ms,
-            $"commitToTranslationP95Ms={bedReport.CommitToTranslationP95Ms:F0} ms exceeded {OverlayRealtimeGateFixture.MaxCommitToTranslationP95Ms:F0} ms.");
+            !double.IsNaN(bedReport.ChunkDispatchToOverlayTrP95Ms) && bedReport.ChunkDispatchToOverlayTrP95Ms <= OverlayRealtimeGateFixture.MaxChunkDispatchToOverlayTrP95Ms,
+            $"chunkDispatchToOverlayTrP95Ms={bedReport.ChunkDispatchToOverlayTrP95Ms:F0} ms exceeded {OverlayRealtimeGateFixture.MaxChunkDispatchToOverlayTrP95Ms:F0} ms.");
         Assert.True(bedReport.FinalToTranslationSamples > 0, "Expected > 0 FinalToTranslation latency samples.");
         Assert.True(
             !double.IsNaN(bedReport.FinalToTranslationP95Ms) && bedReport.FinalToTranslationP95Ms <= OverlayRealtimeGateFixture.MaxFinalToTranslationP95Ms,
@@ -197,31 +198,46 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         });
         await recognizer.LoadAsync(cts.Token);
 
-        const int ttftMs = 200;
-        const int chunkCompletionMs = 450;
-        await using var sseServer = new LoopbackSseMockServer(ttftMs, chunkCompletionMs);
-        using var remoteTranslator = new OpenAiCompatibleTranslator(
+        // Warm up the streaming ONNX graph once so cold-start paging/JIT does not skew first live caption latency.
+        using (IStreamingRecognizerSession warmupSession = recognizer.CreateSession())
+        {
+            warmupSession.Accept(new float[AudioFormat.CaptionSampleRate / 2]);
+            warmupSession.Flush();
+        }
+
+        const int ttftMs = 80;
+        const int chunkCompletionMs = 400;
+        const int refinementCompletionMs = 1_100;
+        await using var sseServer = new LoopbackSseMockServer(ttftMs, chunkCompletionMs, refinementCompletionMs);
+        using var liveTranslator = new OpenAiCompatibleTranslator(
             OpenAiCompatibleTranslatorOptions.CreateMiniMax(
-                baseUrl: sseServer.BaseUrl,
+                baseUrl: sseServer.DraftBaseUrl,
                 model: "MiniMax-M3.1-Flash",
                 maxRetries: 0,
                 maxConcurrency: 3));
+        using var refinementTranslator = new OpenAiCompatibleTranslator(
+            OpenAiCompatibleTranslatorOptions.CreateMiniMax(
+                baseUrl: sseServer.RefineBaseUrl,
+                model: "MiniMax-M3.1-Flash",
+                maxRetries: 0,
+                maxConcurrency: 3));
+        var timestampingTranslator = new TimestampingTranslator(liveTranslator, refinementTranslator);
 
-        // Build a ~48 s real human narrated tech-speech stream (6 natural 6-9 s sentences with 1.1 s inter-sentence
-        // pauses and -16 dB continuous music bed) so 3-slot pipelined prefixes and in-place sentence-end refinements
-        // exercise CaptionOverlayViewModel end-to-end.
+        // Build a ~52 s real human speech stream of 5 DISTINCT clips (zero duplicates) over a -16 dB continuous music bed.
+        // Live chunks stream fast (80 ms TTFT, 400 ms completion) while sentence refinements take 1100 ms so
+        // refinement + next-segment live prefix deterministically overlap across slots (peakConcurrent >= 2) while
+        // other sentence pauses let refinements apply in place on CaptionOverlayViewModel (0 line jumps).
         string[] remoteClipFiles =
         [
-            "fleurs_tech_telescopes.wav",
-            "fleurs_tech_internet.wav",
-            "ami_parallel_programming.wav",
             "ami_menus_programme.wav",
             "fleurs_tech_telescopes.wav",
+            "fleurs_tech_experimentation.wav",
+            "fleurs_tech_scaffolding.wav",
             "fleurs_tech_internet.wav",
         ];
+        int[] remoteInterClipGapsMs = [1_550, 1_150, 1_550, 1_150];
         RealSpeechFixtureManifest realManifest = RealSpeechFixtureAudio.LoadManifest();
         var realByFile = realManifest.Fixtures.ToDictionary(static f => f.File, StringComparer.Ordinal);
-        int remoteGapSamples = 1_100 * AudioFormat.CaptionSampleRate / 1_000;
         var remoteClips = new float[remoteClipFiles.Length][];
         var remoteTexts = new string[remoteClipFiles.Length];
         var remoteIds = new string[remoteClipFiles.Length];
@@ -234,7 +250,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             remoteIds[i] = entry.Id;
             if (i > 0)
             {
-                remoteTotalSamples += remoteGapSamples;
+                remoteTotalSamples += remoteInterClipGapsMs[i - 1] * AudioFormat.CaptionSampleRate / 1_000;
             }
 
             remoteTotalSamples += remoteClips[i].Length;
@@ -246,7 +262,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         {
             if (i > 0)
             {
-                remoteWritePos += remoteGapSamples;
+                remoteWritePos += remoteInterClipGapsMs[i - 1] * AudioFormat.CaptionSampleRate / 1_000;
             }
 
             remoteClips[i].CopyTo(remoteSpeech16k.AsSpan(remoteWritePos));
@@ -264,11 +280,13 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         PipelinedStreamingOverlayReport remoteReport = await RunPipelinedStreamingOverlayPassAsync(
             stream,
             recognizer,
-            remoteTranslator,
+            timestampingTranslator,
             sseServer,
             punctuatorFactory,
             ttftMs,
             chunkCompletionMs,
+            refinementCompletionMs,
+            output,
             cts.Token);
         reportFixture.RecordPipelinedStreamingOverlay(remoteReport);
 
@@ -279,17 +297,28 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
 
         output.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"Pipelined streaming remote overlay ({remoteReport.SpeechDurationSec:F1}s): firstText={remoteReport.FirstOverlayTextMs:F0}ms, maxGap={remoteReport.MaxOverlayUpdateGapMs:F0}ms, srcToTr(n={remoteReport.TranslationLagSamples},untr={remoteReport.UntranslatedSegments}) p50/p95={remoteReport.SourceToTranslationP50Ms:F0}/{remoteReport.SourceToTranslationP95Ms:F0}ms, commitToTr p50/p95={remoteReport.CommitToTranslationP50Ms:F0}/{remoteReport.CommitToTranslationP95Ms:F0}ms, finalToTr(n={remoteReport.FinalToTranslationSamples}) p95={remoteReport.FinalToTranslationP95Ms:F0}ms, maxChunksBehind={remoteReport.MaxCommittedChunksBehind}, holes={remoteReport.CoverageHolesOver3s}, rewrites={remoteReport.CommittedTextRewrites}, refinements(done/applied/jumps)={remoteReport.CompletedRefinements}/{remoteReport.OverlayRefinementsApplied}/{remoteReport.RefinementLineJumps}, maxConcurrentReq={remoteReport.MaxConcurrentMockRequests}, RAM peak WS/Priv={remoteReport.PeakWorkingSetMb:F1}/{remoteReport.PeakPrivateMb:F1}MB"));
+            $"Pipelined streaming remote overlay ({remoteReport.SpeechDurationSec:F1}s): firstText={remoteReport.FirstOverlayTextMs:F0}ms, maxGap={remoteReport.MaxOverlayUpdateGapMs:F0}ms, srcToTr(n={remoteReport.TranslationLagSamples},untr={remoteReport.UntranslatedSegments}) p50/p95={remoteReport.SourceToTranslationP50Ms:F0}/{remoteReport.SourceToTranslationP95Ms:F0}ms, chunkDispatchToTr(n={remoteReport.ChunkDispatchToOverlayTrSamples},unrendered={remoteReport.UnrenderedLiveChunks}) p50/p95/max={remoteReport.ChunkDispatchToOverlayTrP50Ms:F0}/{remoteReport.ChunkDispatchToOverlayTrP95Ms:F0}/{remoteReport.ChunkDispatchToOverlayTrMaxMs:F0}ms, firstCommitToTr p50/p95={remoteReport.FirstCommitToOverlayTrP50Ms:F0}/{remoteReport.FirstCommitToOverlayTrP95Ms:F0}ms, finalToTr(n={remoteReport.FinalToTranslationSamples}) p95={remoteReport.FinalToTranslationP95Ms:F0}ms, maxChunksBehind={remoteReport.MaxCommittedChunksBehind}, holes={remoteReport.CoverageHolesOver3s}, rewrites={remoteReport.CommittedTextRewrites}, refinements(done/applied/jumps)={remoteReport.CompletedRefinements}/{remoteReport.OverlayRefinementsApplied}/{remoteReport.RefinementLineJumps}, maxConcurrentReq={remoteReport.MaxConcurrentMockRequests}, RAM peak WS/Priv={remoteReport.PeakWorkingSetMb:F1}/{remoteReport.PeakPrivateMb:F1}MB"));
 
-        Assert.InRange(remoteReport.FirstOverlayTextMs, 0, 1_200);
+        Assert.InRange(remoteReport.FirstOverlayTextMs, 0, 1_000);
+        Assert.True(
+            remoteReport.MaxOverlayUpdateGapMs <= OverlayRealtimeGateFixture.MaxPipelinedOverlayUpdateGapMs,
+            $"Pipelined remote maxOverlayUpdateGapMs={remoteReport.MaxOverlayUpdateGapMs:F0} ms exceeded {OverlayRealtimeGateFixture.MaxPipelinedOverlayUpdateGapMs:F0} ms.");
         Assert.True(remoteReport.TranslationLagSamples >= 4, $"Expected >= 4 translated segments, got {remoteReport.TranslationLagSamples}.");
         Assert.Equal(0, remoteReport.UntranslatedSegments);
+        Assert.True(remoteReport.ChunkDispatchToOverlayTrSamples >= 8, $"Expected >= 8 dispatched live chunks, got {remoteReport.ChunkDispatchToOverlayTrSamples}.");
+        Assert.Equal(0, remoteReport.UnrenderedLiveChunks);
         Assert.True(
-            !double.IsNaN(remoteReport.CommitToTranslationP95Ms) && remoteReport.CommitToTranslationP95Ms <= OverlayRealtimeGateFixture.MaxCommitToTranslationP95Ms,
-            $"Pipelined remote commitToTranslationP95Ms={remoteReport.CommitToTranslationP95Ms:F0} ms exceeded {OverlayRealtimeGateFixture.MaxCommitToTranslationP95Ms:F0} ms.");
+            !double.IsNaN(remoteReport.ChunkDispatchToOverlayTrP95Ms) && remoteReport.ChunkDispatchToOverlayTrP95Ms <= OverlayRealtimeGateFixture.MaxChunkDispatchToOverlayTrP95Ms,
+            $"Pipelined remote chunkDispatchToOverlayTrP95Ms={remoteReport.ChunkDispatchToOverlayTrP95Ms:F0} ms exceeded {OverlayRealtimeGateFixture.MaxChunkDispatchToOverlayTrP95Ms:F0} ms.");
+        Assert.True(
+            !double.IsNaN(remoteReport.FirstCommitToOverlayTrP95Ms) && remoteReport.FirstCommitToOverlayTrP95Ms <= OverlayRealtimeGateFixture.MaxFirstCommitToOverlayTrP95Ms,
+            $"Pipelined remote firstCommitToOverlayTrP95Ms={remoteReport.FirstCommitToOverlayTrP95Ms:F0} ms exceeded {OverlayRealtimeGateFixture.MaxFirstCommitToOverlayTrP95Ms:F0} ms.");
         Assert.True(
             remoteReport.MaxCommittedChunksBehind <= OverlayRealtimeGateFixture.MaxAllowedCommittedChunksBehind,
             $"Pipelined remote maxCommittedChunksBehind={remoteReport.MaxCommittedChunksBehind} exceeded {OverlayRealtimeGateFixture.MaxAllowedCommittedChunksBehind}.");
+        Assert.True(
+            remoteReport.MaxConcurrentMockRequests >= OverlayRealtimeGateFixture.MinPipelinedConcurrentRequests,
+            $"Pipelined remote maxConcurrentMockRequests={remoteReport.MaxConcurrentMockRequests} < {OverlayRealtimeGateFixture.MinPipelinedConcurrentRequests}; multi-slot pipelining was not exercised.");
         Assert.Equal(0, remoteReport.CoverageHolesOver3s);
         Assert.Equal(0, remoteReport.CommittedTextRewrites);
         Assert.True(remoteReport.CompletedRefinements >= 1, $"Expected >= 1 completed sentence refinement, got {remoteReport.CompletedRefinements}.");
@@ -646,11 +675,12 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             TargetLanguage = "vi",
             Translator = TranslatorKind.Local,
         };
+        var timestampingTranslator = new TimestampingTranslator(translator);
         await using var pipeline = new CaptionPipeline(
             recognizer,
             TimeProvider.System,
             options,
-            localTranslator: translator,
+            localTranslator: timestampingTranslator,
             history: history,
             punctuatorFactory: punctuatorFactory);
 
@@ -734,23 +764,24 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         var sourceUpdateTimes = new List<TimeSpan>(1_024);
         var translationUpdateTimes = new List<TimeSpan>(256);
         var firstSourceAppearBySegment = new Dictionary<long, TimeSpan>();
-        var firstCommitChunkBySegment = new Dictionary<long, TimeSpan>();
-        var lastCommitGrowthBySegment = new Dictionary<long, (int WordCount, TimeSpan Elapsed)>();
-        var committedLinesBySegment = new Dictionary<long, SortedDictionary<long, string>>();
+        var firstCommitAppearBySegment = new Dictionary<long, TimeSpan>();
         var firstTranslationAppearBySegment = new Dictionary<long, TimeSpan>();
         var renderedSourceLines = new Dictionary<long, string>();
         var committedWordsByLineId = new Dictionary<long, string[]>();
         var pendingOneWordRolls = new List<(long LineId, string DroppedWord)>();
         var committedSegments = new HashSet<long>();
-        long newestTranslatedSegmentId = 0;
-        int maxCommittedChunksBehind = 0;
+        var translatedSegments = new HashSet<long>();
+        int maxSegmentsBehind = 0;
         int committedTextRewrites = 0;
         int vietnameseDiacriticHits = 0;
         bool badgeEverActiveDuringSpeech = false;
+        var normalizedTrByFrame = new string[recordedFrames.Count];
 
-        foreach (OverlayFrameRecord frame in recordedFrames)
+        for (int fIdx = 0; fIdx < recordedFrames.Count; fIdx++)
         {
+            OverlayFrameRecord frame = recordedFrames[fIdx];
             TimeSpan elapsed = Stopwatch.GetElapsedTime(streamStartStamp, frame.TimestampTicks);
+            normalizedTrByFrame[fIdx] = NormalizeMatchText(CombineNonFallbackLinesSpace(frame.Tr0, frame.Tr1));
             if (elapsed >= stream.IntroDuration && elapsed <= speechEnd && frame.IsBadgeVisible)
             {
                 badgeEverActiveDuringSpeech = true;
@@ -765,11 +796,8 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
                 pendingOneWordRolls,
                 ref committedTextRewrites,
                 firstSourceAppearBySegment,
-                firstCommitChunkBySegment,
-                lastCommitGrowthBySegment,
-                committedLinesBySegment,
-                committedSegments,
-                firstTranslationAppearBySegment);
+                firstCommitAppearBySegment,
+                committedSegments);
             RecordLineMetrics(
                 frame.Src1,
                 elapsed,
@@ -779,20 +807,17 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
                 pendingOneWordRolls,
                 ref committedTextRewrites,
                 firstSourceAppearBySegment,
-                firstCommitChunkBySegment,
-                lastCommitGrowthBySegment,
-                committedLinesBySegment,
-                committedSegments,
-                firstTranslationAppearBySegment);
-            RecordTranslationAppearance(frame.Tr0, elapsed, firstTranslationAppearBySegment, ref newestTranslatedSegmentId);
-            RecordTranslationAppearance(frame.Tr1, elapsed, firstTranslationAppearBySegment, ref newestTranslatedSegmentId);
+                firstCommitAppearBySegment,
+                committedSegments);
+            RecordTranslationAppearance(frame.Tr0, elapsed, firstTranslationAppearBySegment, translatedSegments);
+            RecordTranslationAppearance(frame.Tr1, elapsed, firstTranslationAppearBySegment, translatedSegments);
 
             if (elapsed >= stream.IntroDuration && elapsed <= speechEnd)
             {
-                int behind = CountCommittedSegmentsBehind(committedSegments, newestTranslatedSegmentId);
-                if (behind > maxCommittedChunksBehind)
+                int behind = CountUntranslatedCommittedSegments(committedSegments, translatedSegments);
+                if (behind > maxSegmentsBehind)
                 {
-                    maxCommittedChunksBehind = behind;
+                    maxSegmentsBehind = behind;
                 }
             }
 
@@ -877,9 +902,12 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             holesOver3s++;
         }
 
-        // Honest end-to-end source-appearance (first unstable word) and committed-chunk -> Vietnamese translation lags.
+        // Honest, zero-bias metrics:
+        // (1) SourceToTranslation (first unstable English word -> first Vietnamese render for that segment).
+        // (2) FirstCommitToOverlayTr (first committed English word on overlay -> first Vietnamese render, ZERO dwell/fallback adjustment).
+        // (3) ChunkDispatchToOverlayTr (exact TranslationScheduler dispatch to ITranslator -> Vietnamese render on overlay).
         var sourceToTrLags = new List<double>(firstSourceAppearBySegment.Count);
-        var commitToTrLags = new List<double>(firstSourceAppearBySegment.Count);
+        var firstCommitToTrLags = new List<double>(firstCommitAppearBySegment.Count);
         int untranslatedSegments = 0;
 
         foreach ((long segId, TimeSpan appearedAt) in firstSourceAppearBySegment)
@@ -887,27 +915,40 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             if (firstTranslationAppearBySegment.TryGetValue(segId, out TimeSpan translatedAt))
             {
                 sourceToTrLags.Add(Math.Max(0, (translatedAt - appearedAt).TotalMilliseconds));
-                if (TryResolveCommittedChunkTime(segId, appearedAt, translatedAt, firstCommitChunkBySegment, lastCommitGrowthBySegment, out TimeSpan chunkCommittedAt))
-                {
-                    commitToTrLags.Add(Math.Max(0, (translatedAt - chunkCommittedAt).TotalMilliseconds));
-                }
             }
             else if (appearedAt <= speechEnd - TimeSpan.FromSeconds(2))
             {
                 untranslatedSegments++;
                 sourceToTrLags.Add(Math.Max(0, (speechEnd - appearedAt).TotalMilliseconds));
-                if (firstCommitChunkBySegment.TryGetValue(segId, out TimeSpan chunkAt))
-                {
-                    commitToTrLags.Add(Math.Max(0, (speechEnd - chunkAt).TotalMilliseconds));
-                }
             }
         }
+
+        foreach ((long segId, TimeSpan firstCommitAt) in firstCommitAppearBySegment)
+        {
+            if (firstTranslationAppearBySegment.TryGetValue(segId, out TimeSpan translatedAt))
+            {
+                firstCommitToTrLags.Add(Math.Max(0, (translatedAt - firstCommitAt).TotalMilliseconds));
+            }
+            else if (firstCommitAt <= speechEnd - TimeSpan.FromSeconds(2))
+            {
+                firstCommitToTrLags.Add(Math.Max(0, (speechEnd - firstCommitAt).TotalMilliseconds));
+            }
+        }
+
+        ChunkDispatchMetrics chunkMetrics = ComputeChunkDispatchMetrics(
+            timestampingTranslator.SnapshotCalls(),
+            recordedFrames,
+            normalizedTrByFrame,
+            streamStartStamp,
+            stream.IntroDuration,
+            speechEnd);
+        int maxCommittedChunksBehind = Math.Max(maxSegmentsBehind, chunkMetrics.MaxChunksInFlightUnrendered);
 
         double trLagP50 = sourceToTrLags.Count > 0 ? OverlayRealtimeGateFixture.Percentile(sourceToTrLags, 0.50) : double.NaN;
         double trLagP95 = sourceToTrLags.Count > 0 ? OverlayRealtimeGateFixture.Percentile(sourceToTrLags, 0.95) : double.NaN;
         double trLagMax = sourceToTrLags.Count > 0 ? sourceToTrLags.Max() : double.NaN;
-        double commitLagP50 = commitToTrLags.Count > 0 ? OverlayRealtimeGateFixture.Percentile(commitToTrLags, 0.50) : double.NaN;
-        double commitLagP95 = commitToTrLags.Count > 0 ? OverlayRealtimeGateFixture.Percentile(commitToTrLags, 0.95) : double.NaN;
+        double firstCommitLagP50 = firstCommitToTrLags.Count > 0 ? OverlayRealtimeGateFixture.Percentile(firstCommitToTrLags, 0.50) : double.NaN;
+        double firstCommitLagP95 = firstCommitToTrLags.Count > 0 ? OverlayRealtimeGateFixture.Percentile(firstCommitToTrLags, 0.95) : double.NaN;
 
         long finalToTrSamples = metrics.Latency.FinalToTranslation.TotalSampleCount;
         double finalToTrP50 = metrics.Latency.FinalToTranslation.P50?.TotalMilliseconds ?? double.NaN;
@@ -965,8 +1006,10 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             && untranslatedSegments == 0
             && trLagP95 <= 2_500
             && trLagMax <= 2_500
-            && !double.IsNaN(commitLagP95)
-            && commitLagP95 <= OverlayRealtimeGateFixture.MaxCommitToTranslationP95Ms
+            && chunkMetrics.Samples >= 20
+            && chunkMetrics.UnrenderedChunks == 0
+            && !double.IsNaN(chunkMetrics.P95Ms)
+            && chunkMetrics.P95Ms <= OverlayRealtimeGateFixture.MaxChunkDispatchToOverlayTrP95Ms
             && finalToTrSamples > 0
             && !double.IsNaN(finalToTrP95)
             && finalToTrP95 <= OverlayRealtimeGateFixture.MaxFinalToTranslationP95Ms
@@ -992,8 +1035,13 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             TranslationLagP50Ms: trLagP50,
             TranslationLagP95Ms: trLagP95,
             TranslationLagMaxMs: trLagMax,
-            CommitToTranslationP50Ms: commitLagP50,
-            CommitToTranslationP95Ms: commitLagP95,
+            ChunkDispatchToOverlayTrSamples: chunkMetrics.Samples,
+            UnrenderedLiveChunks: chunkMetrics.UnrenderedChunks,
+            ChunkDispatchToOverlayTrP50Ms: chunkMetrics.P50Ms,
+            ChunkDispatchToOverlayTrP95Ms: chunkMetrics.P95Ms,
+            ChunkDispatchToOverlayTrMaxMs: chunkMetrics.MaxMs,
+            FirstCommitToOverlayTrP50Ms: firstCommitLagP50,
+            FirstCommitToOverlayTrP95Ms: firstCommitLagP95,
             FinalToTranslationSamples: finalToTrSamples,
             FinalToTranslationP50Ms: finalToTrP50,
             FinalToTranslationP95Ms: finalToTrP95,
@@ -1020,11 +1068,13 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
     private static async Task<PipelinedStreamingOverlayReport> RunPipelinedStreamingOverlayPassAsync(
         ContinuousMusicBedStream stream,
         SherpaOnnxStreamingRecognizer recognizer,
-        OpenAiCompatibleTranslator remoteTranslator,
+        TimestampingTranslator remoteTranslator,
         LoopbackSseMockServer sseServer,
         Func<IOnlinePunctuator?> punctuatorFactory,
         int ttftMs,
         int chunkCompletionMs,
+        int refinementCompletionMs,
+        ITestOutputHelper output,
         CancellationToken ct)
     {
         var backend = new FakeCaptureBackend();
@@ -1107,8 +1157,8 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
 
         streamStartStamp = Stopwatch.GetTimestamp();
         await InjectStreamRealTimeAsync(stream, () => backend.LatestClient, streamStartStamp, trailingSilentPackets: 150, ct);
-        // Allow final (~450 ms) and sentence-end refinement (~450 ms) to finish and render in place on the overlay.
-        await Task.Delay(TimeSpan.FromMilliseconds(2_200), ct);
+        // Allow final (~400 ms) and sentence-end refinement (~1100 ms) to finish and render in place on the overlay.
+        await Task.Delay(TimeSpan.FromMilliseconds(2_500), ct);
 
         await ramCts.CancelAsync();
         await ramSampler;
@@ -1122,27 +1172,26 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         string lastSource = string.Empty;
         var sourceUpdateTimes = new List<TimeSpan>(512);
         var firstSourceAppearBySegment = new Dictionary<long, TimeSpan>();
-        var firstCommitChunkBySegment = new Dictionary<long, TimeSpan>();
-        var lastCommitGrowthBySegment = new Dictionary<long, (int WordCount, TimeSpan Elapsed)>();
-        var committedLinesBySegment = new Dictionary<long, SortedDictionary<long, string>>();
+        var firstCommitAppearBySegment = new Dictionary<long, TimeSpan>();
         var firstTranslationAppearBySegment = new Dictionary<long, TimeSpan>();
         var renderedSourceLines = new Dictionary<long, string>();
         var committedWordsByLineId = new Dictionary<long, string[]>();
         var pendingOneWordRolls = new List<(long LineId, string DroppedWord)>();
         var committedSegments = new HashSet<long>();
-        long newestTranslatedSegmentId = 0;
-        int maxCommittedChunksBehind = 0;
+        var translatedSegments = new HashSet<long>();
+        int maxSegmentsBehind = 0;
         int committedTextRewrites = 0;
 
         // Track in-place sentence refinements on CaptionOverlayViewModel: LineId and slot must be preserved (0 line jumps).
-        var draftLineBySegment = new Dictionary<long, (long LineId, int Slot)>();
-        var refinedSegments = new HashSet<long>();
-        int overlayRefinementsApplied = 0;
-        int refinementLineJumps = 0;
+        var refinementTracker = new OverlayRefinementTracker();
+        var normalizedTrByFrame = new string[recordedFrames.Count];
 
-        foreach (OverlayFrameRecord frame in recordedFrames)
+        for (int fIdx = 0; fIdx < recordedFrames.Count; fIdx++)
         {
+            OverlayFrameRecord frame = recordedFrames[fIdx];
             TimeSpan elapsed = Stopwatch.GetElapsedTime(streamStartStamp, frame.TimestampTicks);
+            normalizedTrByFrame[fIdx] = NormalizeMatchText(CombineNonFallbackLinesSpace(frame.Tr0, frame.Tr1));
+
             RecordLineMetrics(
                 frame.Src0,
                 elapsed,
@@ -1152,11 +1201,8 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
                 pendingOneWordRolls,
                 ref committedTextRewrites,
                 firstSourceAppearBySegment,
-                firstCommitChunkBySegment,
-                lastCommitGrowthBySegment,
-                committedLinesBySegment,
-                committedSegments,
-                firstTranslationAppearBySegment);
+                firstCommitAppearBySegment,
+                committedSegments);
             RecordLineMetrics(
                 frame.Src1,
                 elapsed,
@@ -1166,23 +1212,20 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
                 pendingOneWordRolls,
                 ref committedTextRewrites,
                 firstSourceAppearBySegment,
-                firstCommitChunkBySegment,
-                lastCommitGrowthBySegment,
-                committedLinesBySegment,
-                committedSegments,
-                firstTranslationAppearBySegment);
-            RecordTranslationAppearance(frame.Tr0, elapsed, firstTranslationAppearBySegment, ref newestTranslatedSegmentId);
-            RecordTranslationAppearance(frame.Tr1, elapsed, firstTranslationAppearBySegment, ref newestTranslatedSegmentId);
+                firstCommitAppearBySegment,
+                committedSegments);
+            RecordTranslationAppearance(frame.Tr0, elapsed, firstTranslationAppearBySegment, translatedSegments);
+            RecordTranslationAppearance(frame.Tr1, elapsed, firstTranslationAppearBySegment, translatedSegments);
 
-            TrackOverlayRefinement(frame.Tr0, slot: 0, draftLineBySegment, refinedSegments, ref overlayRefinementsApplied, ref refinementLineJumps);
-            TrackOverlayRefinement(frame.Tr1, slot: 1, draftLineBySegment, refinedSegments, ref overlayRefinementsApplied, ref refinementLineJumps);
+            refinementTracker.Observe(frame.Tr0, slot: 0);
+            refinementTracker.Observe(frame.Tr1, slot: 1);
 
             if (elapsed >= stream.IntroDuration && elapsed <= speechEnd)
             {
-                int behind = CountCommittedSegmentsBehind(committedSegments, newestTranslatedSegmentId);
-                if (behind > maxCommittedChunksBehind)
+                int behind = CountUntranslatedCommittedSegments(committedSegments, translatedSegments);
+                if (behind > maxSegmentsBehind)
                 {
-                    maxCommittedChunksBehind = behind;
+                    maxSegmentsBehind = behind;
                 }
             }
 
@@ -1196,6 +1239,11 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
                     sourceUpdateTimes.Add(elapsed);
                 }
             }
+        }
+
+        foreach (string diagnostic in refinementTracker.JumpDiagnostics)
+        {
+            output.WriteLine($"  refinement-jump: {diagnostic}");
         }
 
         foreach ((long lineId, string droppedWord) in pendingOneWordRolls)
@@ -1249,7 +1297,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         }
 
         var sourceToTrLags = new List<double>(firstSourceAppearBySegment.Count);
-        var commitToTrLags = new List<double>(firstSourceAppearBySegment.Count);
+        var firstCommitToTrLags = new List<double>(firstCommitAppearBySegment.Count);
         int untranslatedSegments = 0;
 
         foreach ((long segId, TimeSpan appearedAt) in firstSourceAppearBySegment)
@@ -1257,47 +1305,71 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             if (firstTranslationAppearBySegment.TryGetValue(segId, out TimeSpan translatedAt))
             {
                 sourceToTrLags.Add(Math.Max(0, (translatedAt - appearedAt).TotalMilliseconds));
-                if (TryResolveCommittedChunkTime(segId, appearedAt, translatedAt, firstCommitChunkBySegment, lastCommitGrowthBySegment, out TimeSpan chunkCommittedAt))
-                {
-                    commitToTrLags.Add(Math.Max(0, (translatedAt - chunkCommittedAt).TotalMilliseconds));
-                }
             }
             else if (appearedAt <= speechEnd - TimeSpan.FromSeconds(2))
             {
                 untranslatedSegments++;
                 sourceToTrLags.Add(Math.Max(0, (speechEnd - appearedAt).TotalMilliseconds));
-                if (firstCommitChunkBySegment.TryGetValue(segId, out TimeSpan chunkAt))
-                {
-                    commitToTrLags.Add(Math.Max(0, (speechEnd - chunkAt).TotalMilliseconds));
-                }
             }
         }
 
+        foreach ((long segId, TimeSpan firstCommitAt) in firstCommitAppearBySegment.OrderBy(static kv => kv.Key))
+        {
+            if (firstTranslationAppearBySegment.TryGetValue(segId, out TimeSpan translatedAt))
+            {
+                double segLagMs = Math.Max(0, (translatedAt - firstCommitAt).TotalMilliseconds);
+                firstCommitToTrLags.Add(segLagMs);
+                output.WriteLine(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"  pipelined seg {segId}: firstCommit={firstCommitAt.TotalMilliseconds:F0}ms -> firstTr={translatedAt.TotalMilliseconds:F0}ms (lag={segLagMs:F0}ms)"));
+            }
+            else if (firstCommitAt <= speechEnd - TimeSpan.FromSeconds(2))
+            {
+                firstCommitToTrLags.Add(Math.Max(0, (speechEnd - firstCommitAt).TotalMilliseconds));
+            }
+        }
+
+        ChunkDispatchMetrics chunkMetrics = ComputeChunkDispatchMetrics(
+            remoteTranslator.SnapshotCalls(),
+            recordedFrames,
+            normalizedTrByFrame,
+            streamStartStamp,
+            stream.IntroDuration,
+            speechEnd);
+        int maxCommittedChunksBehind = Math.Max(maxSegmentsBehind, chunkMetrics.MaxChunksInFlightUnrendered);
+
         double srcLagP50 = sourceToTrLags.Count > 0 ? OverlayRealtimeGateFixture.Percentile(sourceToTrLags, 0.50) : double.NaN;
         double srcLagP95 = sourceToTrLags.Count > 0 ? OverlayRealtimeGateFixture.Percentile(sourceToTrLags, 0.95) : double.NaN;
-        double commitLagP50 = commitToTrLags.Count > 0 ? OverlayRealtimeGateFixture.Percentile(commitToTrLags, 0.50) : double.NaN;
-        double commitLagP95 = commitToTrLags.Count > 0 ? OverlayRealtimeGateFixture.Percentile(commitToTrLags, 0.95) : double.NaN;
+        double firstCommitLagP50 = firstCommitToTrLags.Count > 0 ? OverlayRealtimeGateFixture.Percentile(firstCommitToTrLags, 0.50) : double.NaN;
+        double firstCommitLagP95 = firstCommitToTrLags.Count > 0 ? OverlayRealtimeGateFixture.Percentile(firstCommitToTrLags, 0.95) : double.NaN;
 
         long finalToTrSamples = metrics.Latency.FinalToTranslation.TotalSampleCount;
         double finalToTrP95 = metrics.Latency.FinalToTranslation.P95?.TotalMilliseconds ?? double.NaN;
 
-        bool passed = firstOverlayTextMs is >= 0 and <= 1_200
+        bool passed = firstOverlayTextMs is >= 0 and <= 1_000
+            && maxGapMs <= OverlayRealtimeGateFixture.MaxPipelinedOverlayUpdateGapMs
             && sourceToTrLags.Count >= 4
             && untranslatedSegments == 0
-            && !double.IsNaN(commitLagP95)
-            && commitLagP95 <= OverlayRealtimeGateFixture.MaxCommitToTranslationP95Ms
+            && chunkMetrics.Samples >= 8
+            && chunkMetrics.UnrenderedChunks == 0
+            && !double.IsNaN(chunkMetrics.P95Ms)
+            && chunkMetrics.P95Ms <= OverlayRealtimeGateFixture.MaxChunkDispatchToOverlayTrP95Ms
+            && !double.IsNaN(firstCommitLagP95)
+            && firstCommitLagP95 <= OverlayRealtimeGateFixture.MaxFirstCommitToOverlayTrP95Ms
             && maxCommittedChunksBehind <= OverlayRealtimeGateFixture.MaxAllowedCommittedChunksBehind
+            && sseServer.MaxConcurrentRequests >= OverlayRealtimeGateFixture.MinPipelinedConcurrentRequests
             && holesOver3s == 0
             && committedTextRewrites == 0
             && metrics.CompletedRefinements >= 1
-            && overlayRefinementsApplied >= 1
-            && refinementLineJumps == 0
+            && refinementTracker.OverlayRefinementsApplied >= 1
+            && refinementTracker.RefinementLineJumps == 0
             && peakPrivMb <= OverlayRealtimeGateFixture.MaxSourceModePrivateMb;
 
         return new PipelinedStreamingOverlayReport(
             SpeechDurationSec: stream.SpeechDuration.TotalSeconds,
             ConfiguredTtftMs: ttftMs,
             ConfiguredChunkCompletionMs: chunkCompletionMs,
+            ConfiguredRefinementCompletionMs: refinementCompletionMs,
             MaxConcurrency: remoteTranslator.Capabilities.MaxConcurrency,
             FirstOverlayTextMs: firstOverlayTextMs,
             MaxOverlayUpdateGapMs: maxGapMs,
@@ -1305,16 +1377,21 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             UntranslatedSegments: untranslatedSegments,
             SourceToTranslationP50Ms: srcLagP50,
             SourceToTranslationP95Ms: srcLagP95,
-            CommitToTranslationP50Ms: commitLagP50,
-            CommitToTranslationP95Ms: commitLagP95,
+            ChunkDispatchToOverlayTrSamples: chunkMetrics.Samples,
+            UnrenderedLiveChunks: chunkMetrics.UnrenderedChunks,
+            ChunkDispatchToOverlayTrP50Ms: chunkMetrics.P50Ms,
+            ChunkDispatchToOverlayTrP95Ms: chunkMetrics.P95Ms,
+            ChunkDispatchToOverlayTrMaxMs: chunkMetrics.MaxMs,
+            FirstCommitToOverlayTrP50Ms: firstCommitLagP50,
+            FirstCommitToOverlayTrP95Ms: firstCommitLagP95,
             FinalToTranslationSamples: finalToTrSamples,
             FinalToTranslationP95Ms: finalToTrP95,
             MaxCommittedChunksBehind: maxCommittedChunksBehind,
             CoverageHolesOver3s: holesOver3s,
             CommittedTextRewrites: committedTextRewrites,
             CompletedRefinements: metrics.CompletedRefinements,
-            OverlayRefinementsApplied: overlayRefinementsApplied,
-            RefinementLineJumps: refinementLineJumps,
+            OverlayRefinementsApplied: refinementTracker.OverlayRefinementsApplied,
+            RefinementLineJumps: refinementTracker.RefinementLineJumps,
             MaxConcurrentMockRequests: sseServer.MaxConcurrentRequests,
             PeakWorkingSetMb: peakWsMb,
             PeakPrivateMb: peakPrivMb,
@@ -2032,11 +2109,8 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         List<(long LineId, string DroppedWord)> pendingOneWordRolls,
         ref int committedTextRewrites,
         Dictionary<long, TimeSpan> firstSourceAppearBySegment,
-        Dictionary<long, TimeSpan> firstCommitChunkBySegment,
-        Dictionary<long, (int WordCount, TimeSpan Elapsed)> lastCommitGrowthBySegment,
-        Dictionary<long, SortedDictionary<long, string>> committedLinesBySegment,
-        HashSet<long> committedSegments,
-        Dictionary<long, TimeSpan> firstTranslationAppearBySegment)
+        Dictionary<long, TimeSpan> firstCommitAppearBySegment,
+        HashSet<long> committedSegments)
     {
         if (line.IsEmpty)
         {
@@ -2095,76 +2169,18 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             if (!line.CommittedSpan.IsEmpty)
             {
                 committedSegments.Add(line.SegmentId);
-                if (line.LineId > 0)
-                {
-                    if (!committedLinesBySegment.TryGetValue(line.SegmentId, out SortedDictionary<long, string>? segLines))
-                    {
-                        segLines = [];
-                        committedLinesBySegment[line.SegmentId] = segLines;
-                    }
-
-                    segLines[line.LineId] = line.CommittedText.ToString();
-                    string segCommitted = string.Join(' ', segLines.Values);
-                    int segWordCount = OverlayRealtimeGateFixture.Tokenize(segCommitted).Length;
-                    if (!firstTranslationAppearBySegment.ContainsKey(line.SegmentId)
-                        && (!lastCommitGrowthBySegment.TryGetValue(line.SegmentId, out (int WordCount, TimeSpan Elapsed) prevGrowth)
-                            || segWordCount > prevGrowth.WordCount))
-                    {
-                        lastCommitGrowthBySegment[line.SegmentId] = (segWordCount, elapsed);
-                    }
-
-                    if (!firstCommitChunkBySegment.ContainsKey(line.SegmentId))
-                    {
-                        bool dwellElapsed = (elapsed - firstSourceAppearBySegment[line.SegmentId]) >= TimeSpan.FromMilliseconds(1_500);
-                        PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
-                            string.Concat(segCommitted, " ").AsSpan(),
-                            ReadOnlySpan<char>.Empty,
-                            0,
-                            "en",
-                            dwellElapsed,
-                            dwellMinUnits: 2);
-                        if (decision.ShouldCommit)
-                        {
-                            firstCommitChunkBySegment[line.SegmentId] = elapsed;
-                        }
-                    }
-                }
+                // Honest, zero-bias timestamp of the very first committed English word rendered for this segment.
+                firstCommitAppearBySegment.TryAdd(line.SegmentId, elapsed);
             }
         }
     }
 
-    private static bool TryResolveCommittedChunkTime(
-        long segmentId,
-        TimeSpan firstSourceAt,
-        TimeSpan translatedAt,
-        Dictionary<long, TimeSpan> firstCommitChunkBySegment,
-        Dictionary<long, (int WordCount, TimeSpan Elapsed)> lastCommitGrowthBySegment,
-        out TimeSpan chunkCommittedAt)
-    {
-        if (firstCommitChunkBySegment.TryGetValue(segmentId, out TimeSpan policyChunkAt) && policyChunkAt <= translatedAt)
-        {
-            chunkCommittedAt = policyChunkAt;
-            return true;
-        }
-
-        if (lastCommitGrowthBySegment.TryGetValue(segmentId, out (int WordCount, TimeSpan Elapsed) growth))
-        {
-            // StreamingCaptionEngine's 1.5 s audio dwell counts from utterance start (~550 ms before first overlay partial).
-            TimeSpan dwellAt = firstSourceAt + TimeSpan.FromMilliseconds(950);
-            chunkCommittedAt = dwellAt <= translatedAt && dwellAt > growth.Elapsed ? dwellAt : growth.Elapsed;
-            return true;
-        }
-
-        chunkCommittedAt = default;
-        return false;
-    }
-
-    private static int CountCommittedSegmentsBehind(HashSet<long> committedSegments, long newestTranslatedSegmentId)
+    private static int CountUntranslatedCommittedSegments(HashSet<long> committedSegments, HashSet<long> translatedSegments)
     {
         int behind = 0;
         foreach (long segId in committedSegments)
         {
-            if (segId > newestTranslatedSegmentId)
+            if (!translatedSegments.Contains(segId))
             {
                 behind++;
             }
@@ -2173,52 +2189,229 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         return behind;
     }
 
-    private static void TrackOverlayRefinement(
-        CaptionLine line,
-        int slot,
-        Dictionary<long, (long LineId, int Slot)> draftLineBySegment,
-        HashSet<long> refinedSegments,
-        ref int overlayRefinementsApplied,
-        ref int refinementLineJumps)
-    {
-        if (line.IsEmpty || line.IsSourceFallback || line.SegmentId <= 0 || line.LineId <= 0)
-        {
-            return;
-        }
-
-        if (line.Text.EndsWith(LoopbackSseMockServer.DraftSentenceSuffix, StringComparison.Ordinal)
-            && !refinedSegments.Contains(line.SegmentId))
-        {
-            draftLineBySegment[line.SegmentId] = (line.LineId, slot);
-        }
-        else if (line.Text.EndsWith(LoopbackSseMockServer.RefinedSentenceSuffix, StringComparison.Ordinal)
-            && refinedSegments.Add(line.SegmentId))
-        {
-            overlayRefinementsApplied++;
-            bool preserved = draftLineBySegment.TryGetValue(line.SegmentId, out (long LineId, int Slot) draft)
-                && draft.LineId == line.LineId
-                && draft.Slot == slot;
-            if (!preserved)
-            {
-                refinementLineJumps++;
-            }
-        }
-    }
-
     private static void RecordTranslationAppearance(
         CaptionLine line,
         TimeSpan elapsed,
         Dictionary<long, TimeSpan> firstTranslationAppearBySegment,
-        ref long newestTranslatedSegmentId)
+        HashSet<long> translatedSegments)
     {
         if (!line.IsEmpty && !line.IsSourceFallback && line.SegmentId > 0)
         {
             firstTranslationAppearBySegment.TryAdd(line.SegmentId, elapsed);
-            if (line.SegmentId > newestTranslatedSegmentId)
+            translatedSegments.Add(line.SegmentId);
+        }
+    }
+
+    private static ChunkDispatchMetrics ComputeChunkDispatchMetrics(
+        IReadOnlyList<TimestampingTranslator.CallRecord> allCalls,
+        List<OverlayFrameRecord> recordedFrames,
+        string[] normalizedTrByFrame,
+        long streamStartStamp,
+        TimeSpan introDuration,
+        TimeSpan speechEnd)
+    {
+        var liveCalls = allCalls
+            .Where(static c => !c.IsRefinement && !c.Cancelled && c.Status == TranslationStatus.Success && !string.IsNullOrWhiteSpace(c.TranslatedText))
+            .ToList();
+        var chunkLags = new List<double>(liveCalls.Count);
+        var chunkWindows = new List<(long DispatchedStamp, long RenderedStamp, string NormSource)>(liveCalls.Count);
+        int unrenderedChunks = 0;
+
+        foreach (TimestampingTranslator.CallRecord call in liveCalls)
+        {
+            string normSrc = NormalizeMatchText(call.SourceText);
+            long? renderedStamp = FindChunkRenderStamp(recordedFrames, normalizedTrByFrame, call);
+            if (renderedStamp.HasValue)
             {
-                newestTranslatedSegmentId = line.SegmentId;
+                double lagMs = Math.Max(0, Stopwatch.GetElapsedTime(call.DispatchedStamp, renderedStamp.Value).TotalMilliseconds);
+                chunkLags.Add(lagMs);
+                chunkWindows.Add((call.DispatchedStamp, renderedStamp.Value, normSrc));
+            }
+            else if (call.IsPartial && liveCalls.Any(other => other.CallId > call.CallId && other.DispatchedStamp <= call.CompletedStamp))
+            {
+                // Superseded partial whose newer sibling already took over the overlay.
+                chunkWindows.Add((call.DispatchedStamp, call.CompletedStamp, normSrc));
+            }
+            else
+            {
+                unrenderedChunks++;
+                TimeSpan dispElapsed = Stopwatch.GetElapsedTime(streamStartStamp, call.DispatchedStamp);
+                chunkLags.Add(Math.Max(0, (speechEnd - dispElapsed).TotalMilliseconds));
+                chunkWindows.Add((call.DispatchedStamp, long.MaxValue, normSrc));
             }
         }
+
+        int maxChunksInFlightUnrendered = 0;
+        for (int i = 0; i < recordedFrames.Count; i++)
+        {
+            long stamp = recordedFrames[i].TimestampTicks;
+            TimeSpan elapsed = Stopwatch.GetElapsedTime(streamStartStamp, stamp);
+            if (elapsed < introDuration || elapsed > speechEnd)
+            {
+                continue;
+            }
+
+            int behind = CountUnrenderedCommittedChunksAt(chunkWindows, stamp);
+            if (behind > maxChunksInFlightUnrendered)
+            {
+                maxChunksInFlightUnrendered = behind;
+            }
+        }
+
+        for (int i = 0; i < chunkWindows.Count; i++)
+        {
+            long dispatchedStamp = chunkWindows[i].DispatchedStamp;
+            TimeSpan elapsed = Stopwatch.GetElapsedTime(streamStartStamp, dispatchedStamp);
+            if (elapsed < introDuration || elapsed > speechEnd)
+            {
+                continue;
+            }
+
+            int behind = CountUnrenderedCommittedChunksAt(chunkWindows, dispatchedStamp);
+            if (behind > maxChunksInFlightUnrendered)
+            {
+                maxChunksInFlightUnrendered = behind;
+            }
+        }
+
+        double p50 = chunkLags.Count > 0 ? OverlayRealtimeGateFixture.Percentile(chunkLags, 0.50) : double.NaN;
+        double p95 = chunkLags.Count > 0 ? OverlayRealtimeGateFixture.Percentile(chunkLags, 0.95) : double.NaN;
+        double max = chunkLags.Count > 0 ? chunkLags.Max() : double.NaN;
+        return new ChunkDispatchMetrics(chunkLags.Count, unrenderedChunks, p50, p95, max, maxChunksInFlightUnrendered);
+    }
+
+    private static int CountUnrenderedCommittedChunksAt(
+        List<(long DispatchedStamp, long RenderedStamp, string NormSource)> chunkWindows,
+        long stamp)
+    {
+        var active = new List<string>(4);
+        for (int i = 0; i < chunkWindows.Count; i++)
+        {
+            (long disp, long rend, string src) = chunkWindows[i];
+            if (disp <= stamp && rend > stamp)
+            {
+                active.Add(src);
+            }
+        }
+
+        if (active.Count <= 1)
+        {
+            return active.Count;
+        }
+
+        int distinct = 0;
+        for (int i = 0; i < active.Count; i++)
+        {
+            string curr = active[i];
+            bool supersededByLater = false;
+            for (int j = i + 1; j < active.Count; j++)
+            {
+                if (active[j].StartsWith(curr, StringComparison.OrdinalIgnoreCase))
+                {
+                    supersededByLater = true;
+                    break;
+                }
+            }
+
+            if (!supersededByLater)
+            {
+                distinct++;
+            }
+        }
+
+        return distinct;
+    }
+
+    private static long? FindChunkRenderStamp(
+        List<OverlayFrameRecord> frames,
+        string[] normalizedTrByFrame,
+        TimestampingTranslator.CallRecord call)
+    {
+        long firstDelta = Volatile.Read(ref call.FirstDeltaStamp);
+        long completed = Volatile.Read(ref call.CompletedStamp);
+        string? preview = call.FirstValidPreviewText;
+        long earliestStamp = firstDelta > 0 && !string.IsNullOrWhiteSpace(preview) ? firstDelta : completed;
+
+        string? lastTrBeforeCompleted = null;
+        for (int i = 0; i < frames.Count; i++)
+        {
+            long frameStamp = frames[i].TimestampTicks;
+            if (frameStamp < completed)
+            {
+                lastTrBeforeCompleted = normalizedTrByFrame[i];
+            }
+
+            if (frameStamp < earliestStamp)
+            {
+                continue;
+            }
+
+            if (firstDelta > 0 && !string.IsNullOrWhiteSpace(preview) && OverlayContainsTranslation(normalizedTrByFrame[i], preview))
+            {
+                return frameStamp;
+            }
+
+            if (frameStamp >= completed && OverlayContainsTranslation(normalizedTrByFrame[i], call.TranslatedText))
+            {
+                return frameStamp;
+            }
+        }
+
+        if (lastTrBeforeCompleted is not null && OverlayContainsTranslation(lastTrBeforeCompleted, call.TranslatedText))
+        {
+            return completed;
+        }
+
+        return null;
+    }
+
+    private static string CombineNonFallbackLinesSpace(CaptionLine line0, CaptionLine line1)
+    {
+        bool ok0 = !line0.IsEmpty && !line0.IsSourceFallback;
+        bool ok1 = !line1.IsEmpty && !line1.IsSourceFallback;
+        if (!ok0)
+        {
+            return ok1 ? line1.Text : string.Empty;
+        }
+
+        return ok1 ? $"{line0.Text} {line1.Text}" : line0.Text;
+    }
+
+    private static string NormalizeMatchText(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return string.Empty;
+        }
+
+        return string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    private static bool OverlayContainsTranslation(string normalizedOverlayTr, string? candidateText)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedOverlayTr) || string.IsNullOrWhiteSpace(candidateText))
+        {
+            return false;
+        }
+
+        string norm = NormalizeMatchText(candidateText);
+        if (norm.Length == 0)
+        {
+            return false;
+        }
+
+        if (normalizedOverlayTr.Contains(norm, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (norm.Length > 24)
+        {
+            return normalizedOverlayTr.Contains(norm[..24], StringComparison.Ordinal)
+                || normalizedOverlayTr.Contains(norm[^24..], StringComparison.Ordinal);
+        }
+
+        return false;
     }
 
     private static string RequireModelDirectory()
@@ -2299,15 +2492,202 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         double PeakWorkingSetMb,
         double PeakPrivateMb);
 
+    private readonly record struct ChunkDispatchMetrics(
+        int Samples,
+        int UnrenderedChunks,
+        double P50Ms,
+        double P95Ms,
+        double MaxMs,
+        int MaxChunksInFlightUnrendered);
+
+    internal sealed class OverlayRefinementTracker
+    {
+        private readonly Dictionary<long, (long LineId, int Slot)> _draftLineBySegment = [];
+        private readonly HashSet<long> _refinedSegments = [];
+        private readonly List<string> _jumpDiagnostics = [];
+
+        public int OverlayRefinementsApplied { get; private set; }
+
+        public int RefinementLineJumps { get; private set; }
+
+        public IReadOnlyList<string> JumpDiagnostics => _jumpDiagnostics;
+
+        public void Observe(CaptionLine line, int slot)
+        {
+            if (line.IsEmpty || line.IsSourceFallback || line.SegmentId <= 0 || line.LineId <= 0)
+            {
+                return;
+            }
+
+            bool isDraft = line.Text.EndsWith(LoopbackSseMockServer.DraftSentenceSuffix, StringComparison.Ordinal)
+                || line.Text.EndsWith(LoopbackSseMockServer.DraftWordSuffix, StringComparison.Ordinal);
+            bool isRefined = line.Text.EndsWith(LoopbackSseMockServer.RefinedSentenceSuffix, StringComparison.Ordinal)
+                || line.Text.EndsWith(LoopbackSseMockServer.RefinedWordSuffix, StringComparison.Ordinal);
+
+            if (isDraft && !_refinedSegments.Contains(line.SegmentId))
+            {
+                _draftLineBySegment[line.SegmentId] = (line.LineId, slot);
+            }
+            else if (isRefined && _refinedSegments.Add(line.SegmentId))
+            {
+                OverlayRefinementsApplied++;
+                bool hasDraft = _draftLineBySegment.TryGetValue(line.SegmentId, out (long LineId, int Slot) draft);
+                bool preserved = hasDraft && draft.LineId == line.LineId && draft.Slot == slot;
+                if (!preserved)
+                {
+                    RefinementLineJumps++;
+                    string draftDesc = hasDraft ? $"LineId={draft.LineId},Slot={draft.Slot}" : "none";
+                    _jumpDiagnostics.Add($"seg={line.SegmentId}: draft=({draftDesc}) -> refined=(LineId={line.LineId},Slot={slot})");
+                }
+            }
+        }
+    }
+
+    internal sealed class TimestampingTranslator : IStreamingTranslator
+    {
+        private readonly ITranslator _liveInner;
+        private readonly ITranslator _refinementInner;
+        private readonly Lock _gate = new();
+        private readonly List<CallRecord> _calls = [];
+        private long _nextCallId;
+
+        public TimestampingTranslator(ITranslator inner)
+            : this(inner, inner)
+        {
+        }
+
+        public TimestampingTranslator(ITranslator liveInner, ITranslator refinementInner)
+        {
+            _liveInner = liveInner;
+            _refinementInner = refinementInner;
+        }
+
+        public TranslatorCapabilities Capabilities => _liveInner.Capabilities;
+
+        public bool SupportsStreaming => _liveInner is IStreamingTranslator { SupportsStreaming: true };
+
+        public IReadOnlyList<CallRecord> SnapshotCalls()
+        {
+            lock (_gate)
+            {
+                return [.. _calls];
+            }
+        }
+
+        public async ValueTask<TranslationResult> TranslateAsync(TranslationRequest request, CancellationToken cancellationToken = default)
+        {
+            CallRecord record = RecordDispatch(request);
+            ITranslator target = request.IsRefinement ? _refinementInner : _liveInner;
+            try
+            {
+                TranslationResult result = await target.TranslateAsync(request, cancellationToken).ConfigureAwait(false);
+                record.Status = result.Status;
+                record.TranslatedText = result.Text;
+                Volatile.Write(ref record.CompletedStamp, Stopwatch.GetTimestamp());
+                return result;
+            }
+            catch (OperationCanceledException)
+            {
+                record.Cancelled = true;
+                Volatile.Write(ref record.CompletedStamp, Stopwatch.GetTimestamp());
+                throw;
+            }
+        }
+
+        public async ValueTask<TranslationResult> TranslateStreamingAsync(
+            TranslationRequest request,
+            Action<TranslationStreamChunk>? onDelta,
+            CancellationToken cancellationToken = default)
+        {
+            CallRecord record = RecordDispatch(request);
+            ITranslator target = request.IsRefinement ? _refinementInner : _liveInner;
+            Action<TranslationStreamChunk>? wrappedDelta = onDelta is null
+                ? null
+                : chunk =>
+                {
+                    if (!chunk.IsCompleted && !chunk.IsRetraction
+                        && Volatile.Read(ref record.FirstDeltaStamp) == 0
+                        && OutputSanitizer.Default.TrySanitizeStreamingPreview(
+                            chunk.AccumulatedText,
+                            request.SourceText,
+                            request.SourceLanguage,
+                            request.TargetLanguage,
+                            out string cleaned))
+                    {
+                        record.FirstValidPreviewText = cleaned;
+                        Volatile.Write(ref record.FirstDeltaStamp, Stopwatch.GetTimestamp());
+                    }
+
+                    onDelta(chunk);
+                };
+
+            try
+            {
+                TranslationResult result = target is IStreamingTranslator { SupportsStreaming: true } streaming
+                    ? await streaming.TranslateStreamingAsync(request, wrappedDelta, cancellationToken).ConfigureAwait(false)
+                    : await target.TranslateAsync(request, cancellationToken).ConfigureAwait(false);
+                record.Status = result.Status;
+                record.TranslatedText = result.Text;
+                Volatile.Write(ref record.CompletedStamp, Stopwatch.GetTimestamp());
+                return result;
+            }
+            catch (OperationCanceledException)
+            {
+                record.Cancelled = true;
+                Volatile.Write(ref record.CompletedStamp, Stopwatch.GetTimestamp());
+                throw;
+            }
+        }
+
+        private CallRecord RecordDispatch(TranslationRequest request)
+        {
+            var record = new CallRecord
+            {
+                CallId = Interlocked.Increment(ref _nextCallId),
+                DispatchedStamp = Stopwatch.GetTimestamp(),
+                IsPartial = request.IsPartial,
+                IsRefinement = request.IsRefinement,
+                SourceText = request.SourceText,
+            };
+            lock (_gate)
+            {
+                _calls.Add(record);
+            }
+
+            return record;
+        }
+
+        internal sealed class CallRecord
+        {
+            public long CallId { get; init; }
+            public long DispatchedStamp { get; init; }
+            public bool IsPartial { get; init; }
+            public bool IsRefinement { get; init; }
+            public string SourceText { get; init; } = string.Empty;
+            public long FirstDeltaStamp;
+            public string? FirstValidPreviewText;
+            public long CompletedStamp;
+            public TranslationStatus Status;
+            public string? TranslatedText;
+            public bool Cancelled;
+        }
+    }
+
     /// <summary>
     /// Minimal 127.0.0.1 loopback SSE server simulating a streaming MiniMax-style remote translator
-    /// with configurable TTFT, chunk completion delay, concurrent 3-slot pipelining, and equal-width
-    /// sentence-end refinement output so <see cref="CaptionPresenter"/> can replace lines in place without jumps.
+    /// with configurable TTFT, live/refinement completion delays, concurrent 3-slot pipelining, and equal-width
+    /// sentence-end refinement output keyed strictly by request path (<c>/draft/v1</c> vs <c>/refine/v1</c>,
+    /// zero global cross-segment state) so <see cref="CaptionPresenter"/> can replace lines in place without jumps.
     /// </summary>
-    private sealed class LoopbackSseMockServer : IAsyncDisposable
+    internal sealed class LoopbackSseMockServer : IAsyncDisposable
     {
+        public const string DraftWordSuffix = "nháp";
         public const string DraftSentenceSuffix = "nháp.";
+        public const string RefinedWordSuffix = "mượt";
         public const string RefinedSentenceSuffix = "mượt.";
+
+        private const int MaxHeaderBytes = 16 * 1024;
+        private const int MaxBodyBytes = 256 * 1024;
 
         private static readonly string[] ViVocabulary =
         [
@@ -2319,28 +2699,32 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         ];
 
         private readonly int _ttftMs;
-        private readonly int _tailDelayMs;
+        private readonly int _liveTailDelayMs;
+        private readonly int _refinementTailDelayMs;
         private readonly TcpListener _listener;
         private readonly CancellationTokenSource _shutdown = new();
         private readonly Lock _gate = new();
-        private readonly HashSet<string> _seenNormalized = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<Task> _connections = [];
         private readonly Task _acceptLoop;
         private int _activeRequests;
         private int _maxConcurrentRequests;
 
-        public LoopbackSseMockServer(int ttftMs, int chunkCompletionMs)
+        public LoopbackSseMockServer(int ttftMs, int liveChunkCompletionMs, int? refinementCompletionMs = null)
         {
             _ttftMs = ttftMs;
-            _tailDelayMs = Math.Max(10, chunkCompletionMs - ttftMs);
+            _liveTailDelayMs = Math.Max(10, liveChunkCompletionMs - ttftMs);
+            _refinementTailDelayMs = Math.Max(10, (refinementCompletionMs ?? liveChunkCompletionMs) - ttftMs);
             _listener = new TcpListener(IPAddress.Loopback, 0);
             _listener.Start();
             int port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-            BaseUrl = $"http://127.0.0.1:{port}/v1";
+            DraftBaseUrl = $"http://127.0.0.1:{port}/draft/v1";
+            RefineBaseUrl = $"http://127.0.0.1:{port}/refine/v1";
             _acceptLoop = Task.Run(AcceptLoopAsync);
         }
 
-        public string BaseUrl { get; }
+        public string DraftBaseUrl { get; }
+
+        public string RefineBaseUrl { get; }
 
         public int MaxConcurrentRequests => Volatile.Read(ref _maxConcurrentRequests);
 
@@ -2409,14 +2793,15 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
                 UpdateMax(ref _maxConcurrentRequests, active);
                 try
                 {
-                    string? body = await ReadHttpBodyAsync(stream, _shutdown.Token).ConfigureAwait(false);
+                    (string requestTarget, string? body) = await ReadHttpRequestAsync(stream, _shutdown.Token).ConfigureAwait(false);
                     if (string.IsNullOrWhiteSpace(body))
                     {
                         return;
                     }
 
+                    bool isRefinement = requestTarget.Contains("/refine/", StringComparison.Ordinal);
                     string transcript = ExtractTranscript(body);
-                    string vi = BuildVietnameseOutput(transcript);
+                    string vi = BuildVietnameseOutput(transcript, isRefinement);
                     int split = Math.Max(1, vi.Length / 2);
 
                     await Task.Delay(_ttftMs, _shutdown.Token).ConfigureAwait(false);
@@ -2431,7 +2816,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
                     await stream.WriteAsync(Encoding.UTF8.GetBytes(firstChunk), _shutdown.Token).ConfigureAwait(false);
                     await stream.FlushAsync(_shutdown.Token).ConfigureAwait(false);
 
-                    await Task.Delay(_tailDelayMs, _shutdown.Token).ConfigureAwait(false);
+                    await Task.Delay(isRefinement ? _refinementTailDelayMs : _liveTailDelayMs, _shutdown.Token).ConfigureAwait(false);
 
                     string secondChunk =
                         $"data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":{JsonSerializer.Serialize(vi[split..])}}}}}]}}\n\n"
@@ -2455,25 +2840,14 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             }
         }
 
-        private string BuildVietnameseOutput(string transcript)
+        private static string BuildVietnameseOutput(string transcript, bool isRefinement)
         {
             string trimmed = transcript.Trim();
-            bool endsSentence = trimmed.Length > 0 && trimmed[^1] is '.' or '?' or '!';
-            string norm = string.Join(' ', OverlayRealtimeGateFixture.Tokenize(trimmed));
-
-            bool isRefinement;
-            lock (_gate)
-            {
-                isRefinement = endsSentence && (_seenNormalized.Contains(norm) || IsMergedSeenPairLocked(norm));
-                if (!string.IsNullOrEmpty(norm))
-                {
-                    _seenNormalized.Add(norm);
-                }
-            }
-
             string[] words = OverlayRealtimeGateFixture.Tokenize(trimmed);
-            // Match draft & refinement length identically (~45-68 cells <= 2 lines, well above OutputSanitizer's 0.20 ratio floor).
-            int targetWords = Math.Clamp((words.Length / 2) + 4, 6, 15);
+            string norm = string.Join(' ', words);
+
+            // Match draft & refinement width identically (5-cell suffix "nháp." vs "mượt.") so in-place refinement never changes line count.
+            int targetWords = Math.Clamp((words.Length / 2) + 4, 6, 12);
             var sb = new StringBuilder(targetWords * 6);
             int hash = Math.Abs(StringComparer.OrdinalIgnoreCase.GetHashCode(norm));
             for (int i = 0; i < targetWords - 1; i++)
@@ -2487,32 +2861,8 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             }
 
             sb.Append(' ');
-            sb.Append(isRefinement ? "mượt" : "nháp");
-            if (endsSentence)
-            {
-                sb.Append('.');
-            }
-
+            sb.Append(isRefinement ? RefinedSentenceSuffix : DraftSentenceSuffix);
             return sb.ToString();
-        }
-
-        private bool IsMergedSeenPairLocked(string norm)
-        {
-            foreach (string first in _seenNormalized)
-            {
-                if (first.Length >= 8 && norm.Length > first.Length + 1
-                    && norm.StartsWith(first, StringComparison.OrdinalIgnoreCase)
-                    && norm[first.Length] == ' ')
-                {
-                    string rest = norm[(first.Length + 1)..];
-                    if (_seenNormalized.Contains(rest))
-                    {
-                        return true;
-                    }
-                }
-            }
-
-            return false;
         }
 
         private static string ExtractTranscript(string requestBody)
@@ -2535,7 +2885,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
                 .Replace("&amp;", "&", StringComparison.Ordinal);
         }
 
-        private static async Task<string?> ReadHttpBodyAsync(Stream stream, CancellationToken ct)
+        private static async Task<(string Target, string? Body)> ReadHttpRequestAsync(Stream stream, CancellationToken ct)
         {
             using var headerBuf = new MemoryStream();
             byte[] buf = new byte[1024];
@@ -2545,10 +2895,15 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
                 int read = await stream.ReadAsync(buf, ct).ConfigureAwait(false);
                 if (read == 0)
                 {
-                    return null;
+                    return (string.Empty, null);
                 }
 
                 headerBuf.Write(buf, 0, read);
+                if (headerBuf.Length > MaxHeaderBytes)
+                {
+                    throw new IOException($"HTTP headers exceeded {MaxHeaderBytes} bytes.");
+                }
+
                 byte[] raw = headerBuf.GetBuffer();
                 int len = (int)headerBuf.Length;
                 for (int i = 0; i <= len - 4; i++)
@@ -2564,14 +2919,23 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             byte[] all = headerBuf.GetBuffer();
             int total = (int)headerBuf.Length;
             string headerText = Encoding.ASCII.GetString(all, 0, headerEnd - 4);
+            string[] lines = headerText.Split("\r\n");
+            string[] requestLineParts = lines[0].Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
+            string target = requestLineParts.Length >= 2 ? requestLineParts[1] : string.Empty;
+
             int contentLength = 0;
-            foreach (string line in headerText.Split("\r\n"))
+            foreach (string line in lines)
             {
                 if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
                 {
                     contentLength = int.Parse(line["Content-Length:".Length..].Trim(), CultureInfo.InvariantCulture);
                     break;
                 }
+            }
+
+            if (contentLength < 0 || contentLength > MaxBodyBytes)
+            {
+                throw new IOException($"Invalid HTTP Content-Length {contentLength} (cap {MaxBodyBytes}).");
             }
 
             byte[] body = new byte[contentLength];
@@ -2593,7 +2957,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
                 offset += read;
             }
 
-            return Encoding.UTF8.GetString(body, 0, offset);
+            return (target, Encoding.UTF8.GetString(body, 0, offset));
         }
 
         private static void UpdateMax(ref int target, int candidate)

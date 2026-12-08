@@ -43,8 +43,13 @@ public sealed record FourMinuteMusicBedReport(
     double TranslationLagP50Ms,
     double TranslationLagP95Ms,
     double TranslationLagMaxMs,
-    double CommitToTranslationP50Ms,
-    double CommitToTranslationP95Ms,
+    int ChunkDispatchToOverlayTrSamples,
+    int UnrenderedLiveChunks,
+    double ChunkDispatchToOverlayTrP50Ms,
+    double ChunkDispatchToOverlayTrP95Ms,
+    double ChunkDispatchToOverlayTrMaxMs,
+    double FirstCommitToOverlayTrP50Ms,
+    double FirstCommitToOverlayTrP95Ms,
     long FinalToTranslationSamples,
     double FinalToTranslationP50Ms,
     double FinalToTranslationP95Ms,
@@ -81,6 +86,7 @@ public sealed record PipelinedStreamingOverlayReport(
     double SpeechDurationSec,
     double ConfiguredTtftMs,
     double ConfiguredChunkCompletionMs,
+    double ConfiguredRefinementCompletionMs,
     int MaxConcurrency,
     double FirstOverlayTextMs,
     double MaxOverlayUpdateGapMs,
@@ -88,8 +94,13 @@ public sealed record PipelinedStreamingOverlayReport(
     int UntranslatedSegments,
     double SourceToTranslationP50Ms,
     double SourceToTranslationP95Ms,
-    double CommitToTranslationP50Ms,
-    double CommitToTranslationP95Ms,
+    int ChunkDispatchToOverlayTrSamples,
+    int UnrenderedLiveChunks,
+    double ChunkDispatchToOverlayTrP50Ms,
+    double ChunkDispatchToOverlayTrP95Ms,
+    double ChunkDispatchToOverlayTrMaxMs,
+    double FirstCommitToOverlayTrP50Ms,
+    double FirstCommitToOverlayTrP95Ms,
     long FinalToTranslationSamples,
     double FinalToTranslationP95Ms,
     int MaxCommittedChunksBehind,
@@ -189,9 +200,12 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
     public const double MaxNarratedTechMusicBedWer = 0.18;
     public const double MaxAmiCleanWer = 0.20;
     public const double MaxAmiMusicBedWer = 0.24;
-    public const double MaxCommitToTranslationP95Ms = 1_500.0;
+    public const double MaxChunkDispatchToOverlayTrP95Ms = 1_500.0;
+    public const double MaxFirstCommitToOverlayTrP95Ms = 1_500.0;
     public const double MaxFinalToTranslationP95Ms = 1_500.0;
     public const int MaxAllowedCommittedChunksBehind = 1;
+    public const int MinPipelinedConcurrentRequests = 2;
+    public const double MaxPipelinedOverlayUpdateGapMs = 2_500.0;
     public const double MaxPostUnloadPrivateMb = 140.0;
     public const double MinUnloadPrivateReleaseMb = 150.0;
     public const double MaxDualTranslationUpdateGapMs = 3_000.0;
@@ -202,7 +216,7 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
 
     private static readonly HashSet<string> ConversationalFillers = new(StringComparer.Ordinal)
     {
-        "uh", "um", "umm", "uhm", "mm", "hmm", "mhm", "uhhuh", "ah", "er", "erm", "eh",
+        "uh", "um", "umm", "uhm", "mm", "hmm", "mhm", "ah", "er", "erm", "eh",
     };
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
@@ -333,9 +347,10 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
                 && bed.UntranslatedSegments == 0
                 && bed.TranslationLagP95Ms <= 2_500
                 && bed.TranslationLagMaxMs <= 2_500;
-            bool commitLagOk = bed.TranslationLagSamples >= 10
-                && !double.IsNaN(bed.CommitToTranslationP95Ms)
-                && bed.CommitToTranslationP95Ms <= MaxCommitToTranslationP95Ms;
+            bool chunkDispatchOk = bed.ChunkDispatchToOverlayTrSamples >= 20
+                && bed.UnrenderedLiveChunks == 0
+                && !double.IsNaN(bed.ChunkDispatchToOverlayTrP95Ms)
+                && bed.ChunkDispatchToOverlayTrP95Ms <= MaxChunkDispatchToOverlayTrP95Ms;
             bool finalLagOk = bed.FinalToTranslationSamples > 0
                 && !double.IsNaN(bed.FinalToTranslationP95Ms)
                 && bed.FinalToTranslationP95Ms <= MaxFinalToTranslationP95Ms;
@@ -366,13 +381,13 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
                 $"| Max overlay update gap during speech | {bed.MaxOverlayUpdateGapMs:F0} ms | <= 1500 ms | {(gapOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Source-to-translation lag (n={bed.TranslationLagSamples}, untr={bed.UntranslatedSegments}; p50/p95/max) | {bed.TranslationLagP50Ms:F0} / {bed.TranslationLagP95Ms:F0} / {bed.TranslationLagMaxMs:F0} ms | n>=10, untr=0, p95<=2500 ms, max<=2500 ms | {(trLagOk ? "PASS" : "FAIL")} |"));
+                $"| Source-to-translation lag (n={bed.TranslationLagSamples}, untr={bed.UntranslatedSegments}; p50/p95/max) | {bed.TranslationLagP50Ms:F0} / {bed.TranslationLagP95Ms:F0} / {bed.TranslationLagMaxMs:F0} ms (firstCommitToTr p50/p95: {bed.FirstCommitToOverlayTrP50Ms:F0}/{bed.FirstCommitToOverlayTrP95Ms:F0} ms) | n>=10, untr=0, p95<=2500 ms, max<=2500 ms | {(trLagOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Commit-to-translation lag (p50/p95) | {bed.CommitToTranslationP50Ms:F0} / {bed.CommitToTranslationP95Ms:F0} ms | p95 <= {MaxCommitToTranslationP95Ms:F0} ms | {(commitLagOk ? "PASS" : "FAIL")} |"));
+                $"| Chunk-dispatch-to-overlay Vi lag (n={bed.ChunkDispatchToOverlayTrSamples}, unrendered={bed.UnrenderedLiveChunks}; p50/p95/max) | {bed.ChunkDispatchToOverlayTrP50Ms:F0} / {bed.ChunkDispatchToOverlayTrP95Ms:F0} / {bed.ChunkDispatchToOverlayTrMaxMs:F0} ms | n>=20, unrendered=0, p95 <= {MaxChunkDispatchToOverlayTrP95Ms:F0} ms | {(chunkDispatchOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Final-to-translation lag (n={bed.FinalToTranslationSamples}; p50/p95) | {bed.FinalToTranslationP50Ms:F0} / {bed.FinalToTranslationP95Ms:F0} ms | n>0, p95 <= {MaxFinalToTranslationP95Ms:F0} ms | {(finalLagOk ? "PASS" : "FAIL")} |"));
+                $"| Final-to-translation lag (VAD-onset finals, n={bed.FinalToTranslationSamples}; p50/p95) | {bed.FinalToTranslationP50Ms:F0} / {bed.FinalToTranslationP95Ms:F0} ms | n>0, p95 <= {MaxFinalToTranslationP95Ms:F0} ms | {(finalLagOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
                 $"| Max committed chunks behind Vietnamese | {bed.MaxCommittedChunksBehind} | <= {MaxAllowedCommittedChunksBehind} | {(backlogOk ? "PASS" : "FAIL")} |"));
@@ -412,10 +427,17 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
 
         if (report.PipelinedStreamingOverlay is { } remote)
         {
-            bool commitOk = remote.TranslationLagSamples >= 4
+            bool firstOk = remote.FirstOverlayTextMs >= 0 && remote.FirstOverlayTextMs <= 1_000;
+            bool gapOk = remote.MaxOverlayUpdateGapMs <= MaxPipelinedOverlayUpdateGapMs;
+            bool concurrencyOk = remote.MaxConcurrentMockRequests >= MinPipelinedConcurrentRequests;
+            bool chunkDispatchOk = remote.ChunkDispatchToOverlayTrSamples >= 8
+                && remote.UnrenderedLiveChunks == 0
+                && !double.IsNaN(remote.ChunkDispatchToOverlayTrP95Ms)
+                && remote.ChunkDispatchToOverlayTrP95Ms <= MaxChunkDispatchToOverlayTrP95Ms;
+            bool firstCommitOk = remote.TranslationLagSamples >= 4
                 && remote.UntranslatedSegments == 0
-                && !double.IsNaN(remote.CommitToTranslationP95Ms)
-                && remote.CommitToTranslationP95Ms <= MaxCommitToTranslationP95Ms;
+                && !double.IsNaN(remote.FirstCommitToOverlayTrP95Ms)
+                && remote.FirstCommitToOverlayTrP95Ms <= MaxFirstCommitToOverlayTrP95Ms;
             bool backlogOk = remote.MaxCommittedChunksBehind <= MaxAllowedCommittedChunksBehind;
             bool holesOk = remote.CoverageHolesOver3s == 0 && remote.CommittedTextRewrites == 0;
             bool refineOk = remote.CompletedRefinements >= 1
@@ -429,10 +451,16 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
             sb.AppendLine("|---|---:|---:|:---:|");
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Continuous music-bed speech & mock profile | {remote.SpeechDurationSec:F1} s (TTFT {remote.ConfiguredTtftMs:F0} ms, chunk {remote.ConfiguredChunkCompletionMs:F0} ms, slots={remote.MaxConcurrency}, peakConcurrent={remote.MaxConcurrentMockRequests}) | streaming SSE, 3 slots | PASS |"));
+                $"| Continuous music-bed speech & multi-slot overlap | {remote.SpeechDurationSec:F1} s (TTFT {remote.ConfiguredTtftMs:F0} ms, live {remote.ConfiguredChunkCompletionMs:F0} ms, refine {remote.ConfiguredRefinementCompletionMs:F0} ms, slots={remote.MaxConcurrency}, peakConcurrent={remote.MaxConcurrentMockRequests}) | peakConcurrent >= {MinPipelinedConcurrentRequests} | {(concurrencyOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Commit-to-translation lag (n={remote.TranslationLagSamples}, untr={remote.UntranslatedSegments}; p50/p95) | {remote.CommitToTranslationP50Ms:F0} / {remote.CommitToTranslationP95Ms:F0} ms (srcToTr p50/p95: {remote.SourceToTranslationP50Ms:F0}/{remote.SourceToTranslationP95Ms:F0} ms) | untr=0, p95 <= {MaxCommitToTranslationP95Ms:F0} ms | {(commitOk ? "PASS" : "FAIL")} |"));
+                $"| First overlay text / max gap (incl. 1.55 s sentence pauses) | {remote.FirstOverlayTextMs:F0} ms / {remote.MaxOverlayUpdateGapMs:F0} ms | 0..1000 ms / <= {MaxPipelinedOverlayUpdateGapMs:F0} ms | {(firstOk && gapOk ? "PASS" : "FAIL")} |"));
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| Chunk-dispatch-to-overlay Vi lag (n={remote.ChunkDispatchToOverlayTrSamples}, unrendered={remote.UnrenderedLiveChunks}; p50/p95/max) | {remote.ChunkDispatchToOverlayTrP50Ms:F0} / {remote.ChunkDispatchToOverlayTrP95Ms:F0} / {remote.ChunkDispatchToOverlayTrMaxMs:F0} ms | n>=8, unrendered=0, p95 <= {MaxChunkDispatchToOverlayTrP95Ms:F0} ms | {(chunkDispatchOk ? "PASS" : "FAIL")} |"));
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| First-commit-to-overlay Vi lag (n={remote.TranslationLagSamples}, untr={remote.UntranslatedSegments}; p50/p95) | {remote.FirstCommitToOverlayTrP50Ms:F0} / {remote.FirstCommitToOverlayTrP95Ms:F0} ms (srcToTr p50/p95: {remote.SourceToTranslationP50Ms:F0}/{remote.SourceToTranslationP95Ms:F0} ms) | untr=0, p95 <= {MaxFirstCommitToOverlayTrP95Ms:F0} ms | {(firstCommitOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
                 $"| Max committed chunks behind Vietnamese | {remote.MaxCommittedChunksBehind} | <= {MaxAllowedCommittedChunksBehind} | {(backlogOk ? "PASS" : "FAIL")} |"));

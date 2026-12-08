@@ -1,5 +1,8 @@
 using System.IO;
 using System.Text.Json;
+using SubFloat.Core.Captions.Presentation;
+using SubFloat.Core.Translation.Primitives;
+using SubFloat.Engines.Translation.Remote;
 using Xunit;
 
 namespace SubFloat.App.Tests.Overlay;
@@ -74,8 +77,13 @@ public sealed class OverlayRealtimeGateReportTests
                 TranslationLagP50Ms: 1250,
                 TranslationLagP95Ms: 1680,
                 TranslationLagMaxMs: 1920,
-                CommitToTranslationP50Ms: 410,
-                CommitToTranslationP95Ms: 950,
+                ChunkDispatchToOverlayTrSamples: 45,
+                UnrenderedLiveChunks: 0,
+                ChunkDispatchToOverlayTrP50Ms: 680,
+                ChunkDispatchToOverlayTrP95Ms: 1120,
+                ChunkDispatchToOverlayTrMaxMs: 1290,
+                FirstCommitToOverlayTrP50Ms: 1180,
+                FirstCommitToOverlayTrP95Ms: 1620,
                 FinalToTranslationSamples: 30,
                 FinalToTranslationP50Ms: 260,
                 FinalToTranslationP95Ms: 480,
@@ -100,24 +108,30 @@ public sealed class OverlayRealtimeGateReportTests
             TranslationModePass = new TranslationModePassReport(31.0, 1320, 0, 0, 3, 18, 1780, true),
             PipelinedStreamingOverlay = new PipelinedStreamingOverlayReport(
                 SpeechDurationSec: 52.0,
-                ConfiguredTtftMs: 200,
-                ConfiguredChunkCompletionMs: 450,
+                ConfiguredTtftMs: 80,
+                ConfiguredChunkCompletionMs: 400,
+                ConfiguredRefinementCompletionMs: 1100,
                 MaxConcurrency: 3,
                 FirstOverlayTextMs: 690,
-                MaxOverlayUpdateGapMs: 720,
-                TranslationLagSamples: 6,
+                MaxOverlayUpdateGapMs: 1850,
+                TranslationLagSamples: 7,
                 UntranslatedSegments: 0,
                 SourceToTranslationP50Ms: 980,
                 SourceToTranslationP95Ms: 1340,
-                CommitToTranslationP50Ms: 320,
-                CommitToTranslationP95Ms: 620,
+                ChunkDispatchToOverlayTrSamples: 32,
+                UnrenderedLiveChunks: 0,
+                ChunkDispatchToOverlayTrP50Ms: 402,
+                ChunkDispatchToOverlayTrP95Ms: 520,
+                ChunkDispatchToOverlayTrMaxMs: 610,
+                FirstCommitToOverlayTrP50Ms: 1120,
+                FirstCommitToOverlayTrP95Ms: 1360,
                 FinalToTranslationSamples: 1,
                 FinalToTranslationP95Ms: 490,
                 MaxCommittedChunksBehind: 1,
                 CoverageHolesOver3s: 0,
                 CommittedTextRewrites: 0,
-                CompletedRefinements: 2,
-                OverlayRefinementsApplied: 2,
+                CompletedRefinements: 4,
+                OverlayRefinementsApplied: 4,
                 RefinementLineJumps: 0,
                 MaxConcurrentMockRequests: 2,
                 PeakWorkingSetMb: 325.0,
@@ -148,8 +162,10 @@ public sealed class OverlayRealtimeGateReportTests
 
         string md = OverlayRealtimeGateFixture.FormatMarkdown(report);
         Assert.Contains("4-Minute Continuous Talk + Continuous Music Bed", md, StringComparison.Ordinal);
-        Assert.Contains("Commit-to-translation lag (p50/p95)", md, StringComparison.Ordinal);
+        Assert.Contains("Chunk-dispatch-to-overlay Vi lag (n=45, unrendered=0; p50/p95/max)", md, StringComparison.Ordinal);
+        Assert.Contains("First-commit-to-overlay Vi lag (n=7, untr=0; p50/p95)", md, StringComparison.Ordinal);
         Assert.Contains("| Max committed chunks behind Vietnamese | 1 | <= 1 | PASS |", md, StringComparison.Ordinal);
+        Assert.Contains("peakConcurrent >= 2 | PASS |", md, StringComparison.Ordinal);
         Assert.Contains("Overlay-Level Pipelined Streaming Remote", md, StringComparison.Ordinal);
         Assert.Contains("Sentence-end refinements (completed / applied / line jumps)", md, StringComparison.Ordinal);
         Assert.Contains("Google FLEURS", md, StringComparison.Ordinal);
@@ -171,7 +187,7 @@ public sealed class OverlayRealtimeGateReportTests
             FourMinuteMusicBed = report.FourMinuteMusicBed with
             {
                 TranslationLagSamples = 0,
-                CommitToTranslationP95Ms = 1_750,
+                ChunkDispatchToOverlayTrP95Ms = 1_750,
                 FinalToTranslationP95Ms = 1_800,
                 MaxCommittedChunksBehind = 2,
                 CommittedTextRewrites = 2,
@@ -184,8 +200,11 @@ public sealed class OverlayRealtimeGateReportTests
             },
             PipelinedStreamingOverlay = report.PipelinedStreamingOverlay with
             {
-                CommitToTranslationP95Ms = 1_650,
+                FirstOverlayTextMs = 1_150,
+                ChunkDispatchToOverlayTrP95Ms = 1_620,
+                FirstCommitToOverlayTrP95Ms = 1_650,
                 MaxCommittedChunksBehind = 2,
+                MaxConcurrentMockRequests = 1,
                 OverlayRefinementsApplied = 0,
                 RefinementLineJumps = 1,
                 PeakPrivateMb = 435.0,
@@ -219,10 +238,11 @@ public sealed class OverlayRealtimeGateReportTests
             },
         };
         string failMd = OverlayRealtimeGateFixture.FormatMarkdown(failing);
-        Assert.Contains("| Commit-to-translation lag (p50/p95) | 410 / 1750 ms | p95 <= 1500 ms | FAIL |", failMd, StringComparison.Ordinal);
-        Assert.Contains("| Final-to-translation lag (n=30; p50/p95) | 260 / 1800 ms | n>0, p95 <= 1500 ms | FAIL |", failMd, StringComparison.Ordinal);
+        Assert.Contains("| Chunk-dispatch-to-overlay Vi lag (n=45, unrendered=0; p50/p95/max) | 680 / 1750 / 1290 ms | n>=20, unrendered=0, p95 <= 1500 ms | FAIL |", failMd, StringComparison.Ordinal);
+        Assert.Contains("| Final-to-translation lag (VAD-onset finals, n=30; p50/p95) | 260 / 1800 ms | n>0, p95 <= 1500 ms | FAIL |", failMd, StringComparison.Ordinal);
+        Assert.Contains("peakConcurrent >= 2 | FAIL |", failMd, StringComparison.Ordinal);
         Assert.Contains("| Max committed chunks behind Vietnamese | 2 | <= 1 | FAIL |", failMd, StringComparison.Ordinal);
-        Assert.Contains("| Sentence-end refinements (completed / applied / line jumps) | 2 / 0 / 1 | >= 1 applied, 0 line jumps | FAIL |", failMd, StringComparison.Ordinal);
+        Assert.Contains("| Sentence-end refinements (completed / applied / line jumps) | 4 / 0 / 1 | >= 1 applied, 0 line jumps | FAIL |", failMd, StringComparison.Ordinal);
         Assert.Contains("| Committed-text rewrites | 2 | 0 | FAIL |", failMd, StringComparison.Ordinal);
         Assert.Contains("| Max Vietnamese update gap during speech | 3500 ms | <= 3000 ms | FAIL |", failMd, StringComparison.Ordinal);
         Assert.Contains("| RAM post-unload (WS / Private) | 1.2 / 165.0 MB (release 455.0 MB) | Private <= 140 MB & release >= 150 MB | FAIL |", failMd, StringComparison.Ordinal);
@@ -301,5 +321,66 @@ public sealed class OverlayRealtimeGateReportTests
         {
             Environment.SetEnvironmentVariable(OverlayRealtimeGateFixture.OutputDirectoryEnvVar, previous);
         }
+    }
+
+    [Fact]
+    public void OverlayRefinementTracker_accepts_in_place_refinement_and_detects_real_line_or_slot_jumps()
+    {
+        var tracker = new OverlayRealtimeProofGateTests.OverlayRefinementTracker();
+
+        static CaptionLine Line(long lineId, long segId, string text) =>
+            new(lineId, text, new CaptionTextSpan(0, text.Length), default, text.Length, segId, IsSourceFallback: false);
+
+        // Segment 1: draft sentence ("nháp.") refined in place on the exact same LineId + Slot => 0 jumps.
+        tracker.Observe(Line(10, 1, "hệ thống âm thanh nháp."), slot: 0);
+        tracker.Observe(Line(10, 1, "hệ thống âm thanh mượt."), slot: 0);
+        Assert.Equal(1, tracker.OverlayRefinementsApplied);
+        Assert.Equal(0, tracker.RefinementLineJumps);
+
+        // Segment 2: prefix-covered draft ("nháp" without period) refined in place on the same LineId + Slot => 0 jumps.
+        tracker.Observe(Line(11, 2, "phụ đề trực tiếp nháp"), slot: 1);
+        tracker.Observe(Line(11, 2, "phụ đề trực tiếp mượt."), slot: 1);
+        Assert.Equal(2, tracker.OverlayRefinementsApplied);
+        Assert.Equal(0, tracker.RefinementLineJumps);
+
+        // Segment 3: LineId changes on refinement => real line jump detected.
+        tracker.Observe(Line(12, 3, "tốc độ cao nháp."), slot: 1);
+        tracker.Observe(Line(13, 3, "tốc độ cao mượt."), slot: 1);
+        Assert.Equal(3, tracker.OverlayRefinementsApplied);
+        Assert.Equal(1, tracker.RefinementLineJumps);
+        Assert.Single(tracker.JumpDiagnostics);
+
+        // Segment 4: Slot changes on refinement without draft scrolling there first => slot jump detected.
+        tracker.Observe(Line(14, 4, "chính xác ổn định nháp."), slot: 0);
+        tracker.Observe(Line(14, 4, "chính xác ổn định mượt."), slot: 1);
+        Assert.Equal(4, tracker.OverlayRefinementsApplied);
+        Assert.Equal(2, tracker.RefinementLineJumps);
+    }
+
+    [Fact]
+    public async Task LoopbackSseMockServer_distinguishes_draft_and_refinement_by_endpoint_without_cross_segment_state()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await using var server = new OverlayRealtimeProofGateTests.LoopbackSseMockServer(
+            ttftMs: 10,
+            liveChunkCompletionMs: 25,
+            refinementCompletionMs: 25);
+        using var draftTranslator = new OpenAiCompatibleTranslator(
+            OpenAiCompatibleTranslatorOptions.CreateMiniMax(baseUrl: server.DraftBaseUrl, model: "MiniMax-M3.1-Flash", maxRetries: 0, maxConcurrency: 3));
+        using var refineTranslator = new OpenAiCompatibleTranslator(
+            OpenAiCompatibleTranslatorOptions.CreateMiniMax(baseUrl: server.RefineBaseUrl, model: "MiniMax-M3.1-Flash", maxRetries: 0, maxConcurrency: 3));
+
+        const string sourceSentence = "Most modern research telescopes are enormous facilities in remote areas.";
+        TranslationResult firstDraft = await draftTranslator.TranslateAsync(new TranslationRequest(sourceSentence, "en", "vi"), ct);
+        TranslationResult repeatedDraft = await draftTranslator.TranslateAsync(new TranslationRequest(sourceSentence, "en", "vi"), ct);
+        TranslationResult refined = await refineTranslator.TranslateAsync(new TranslationRequest(sourceSentence, "en", "vi", isRefinement: true), ct);
+
+        Assert.True(firstDraft.IsSuccess);
+        Assert.True(repeatedDraft.IsSuccess);
+        Assert.True(refined.IsSuccess);
+        Assert.EndsWith(OverlayRealtimeProofGateTests.LoopbackSseMockServer.DraftSentenceSuffix, firstDraft.Text!, StringComparison.Ordinal);
+        Assert.EndsWith(OverlayRealtimeProofGateTests.LoopbackSseMockServer.DraftSentenceSuffix, repeatedDraft.Text!, StringComparison.Ordinal);
+        Assert.EndsWith(OverlayRealtimeProofGateTests.LoopbackSseMockServer.RefinedSentenceSuffix, refined.Text!, StringComparison.Ordinal);
+        Assert.Equal(firstDraft.Text!.Length, refined.Text!.Length);
     }
 }
