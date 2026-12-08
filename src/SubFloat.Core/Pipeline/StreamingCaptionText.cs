@@ -136,7 +136,17 @@ public static class StreamingCaptionText
             if (IsStandaloneFiller(token))
             {
                 ReadOnlySpan<char> core = ExtractPunctuation(token, out _, out ReadOnlySpan<char> trail);
-                if ((!core.IsEmpty && char.IsUpper(core[0])) || HasSentenceTerminal(trail))
+                char terminal = FindSentenceTerminal(trail);
+                if (terminal != '\0')
+                {
+                    if (builder.Length > 0)
+                    {
+                        ApplyTrailingTerminal(builder, terminal);
+                    }
+
+                    capitalizeNext = true;
+                }
+                else if (!core.IsEmpty && char.IsUpper(core[0]))
                 {
                     capitalizeNext = true;
                 }
@@ -175,17 +185,34 @@ public static class StreamingCaptionText
                 || core.Equals("mm", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static bool HasSentenceTerminal(ReadOnlySpan<char> trailing)
+    private static char FindSentenceTerminal(ReadOnlySpan<char> trailing)
     {
         for (int i = 0; i < trailing.Length; i++)
         {
             if (trailing[i] is '.' or '?' or '!')
             {
-                return true;
+                return trailing[i];
             }
         }
 
-        return false;
+        return '\0';
+    }
+
+    private static void ApplyTrailingTerminal(System.Text.StringBuilder builder, char terminal)
+    {
+        char last = builder[^1];
+        if (last is '.' or '?' or '!')
+        {
+            return;
+        }
+
+        if (last is ',' or ';' or ':')
+        {
+            builder[^1] = terminal;
+            return;
+        }
+
+        builder.Append(terminal);
     }
 
     private static void AppendWithFirstLetterCapitalized(System.Text.StringBuilder builder, ReadOnlySpan<char> token)
