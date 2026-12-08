@@ -40,6 +40,12 @@ internal sealed class StreamingDisplayStabilizer
     /// <summary>Maximum number of unstable tail words displayed at any time.</summary>
     public const int MaxTailWords = 3;
 
+    /// <summary>
+    /// Number of newest committed words whose casing and attached punctuation may still be refined.
+    /// Older committed words (<c>i &lt; CommittedWordCount - FormatWindow</c>) are frozen verbatim.
+    /// </summary>
+    public const int FormatWindow = 4;
+
     // Bounded full-prefix banded word-level alignment over the committed region (zero per-chunk heap allocations).
     private const int AlignmentMaxShift = 24;
     private const int MaxMergeArity = 4;
@@ -75,8 +81,23 @@ internal sealed class StreamingDisplayStabilizer
     /// <summary>Current number of display-committed words in this segment (monotonic until <see cref="Reset"/>).</summary>
     public int CommittedWordCount => _committedCount;
 
+    /// <summary>Number of leading committed words whose formatting is frozen (<c>max(0, CommittedWordCount - FormatWindow)</c>).</summary>
+    public int FrozenWordCount => Math.Max(0, _committedCount - FormatWindow);
+
     /// <summary>Current display-committed text (append-only during a segment; may be updated in-place for case/punctuation only).</summary>
     public string CommittedText => _cachedCommitted;
+
+    /// <summary>Returns the space-joined committed words in <c>[startIndex .. startIndex + count)</c>.</summary>
+    public string GetCommittedSlice(int startIndex, int count)
+    {
+        if (count <= 0 || startIndex < 0 || startIndex >= _committedCount)
+        {
+            return string.Empty;
+        }
+
+        int end = Math.Min(_committedCount, startIndex + count);
+        return JoinWords(_committed, startIndex, end);
+    }
 
     /// <summary>Current unstable tail text (at most <see cref="MaxTailWords"/> words).</summary>
     public string TailText => _cachedTail;
@@ -170,22 +191,34 @@ internal sealed class StreamingDisplayStabilizer
     /// <summary>
     /// Applies a case/punctuation-only update to the already-committed words (must preserve exact word count
     /// and case-insensitive word sequence; ignored otherwise so committed words are never rewritten).
+    /// Words older than <see cref="FormatWindow"/> (<c>i &lt; CommittedWordCount - FormatWindow</c>) are frozen and
+    /// keep their existing text verbatim.
     /// </summary>
-    public bool TryApplyCommittedFormatting(string formattedCommitted)
+    public bool TryApplyCommittedFormatting(string formattedCommitted) =>
+        TryApplyCommittedSuffixFormatting(startIndex: 0, formattedCommitted);
+
+    /// <summary>
+    /// Applies a case/punctuation-only update to the committed suffix starting at <paramref name="startIndex"/>
+    /// (<c>O(FormatWindow)</c> work). Only unfrozen slots (<c>slot &gt;= CommittedWordCount - FormatWindow</c>) may change.
+    /// </summary>
+    public bool TryApplyCommittedSuffixFormatting(int startIndex, string formattedSuffix)
     {
-        if (_committedCount == 0 || string.IsNullOrWhiteSpace(formattedCommitted))
+        if (_committedCount == 0
+            || startIndex < 0
+            || startIndex >= _committedCount
+            || string.IsNullOrWhiteSpace(formattedSuffix))
         {
             return false;
         }
 
-        if (string.Equals(formattedCommitted, _cachedCommitted, StringComparison.Ordinal))
+        if (startIndex == 0 && string.Equals(formattedSuffix, _cachedCommitted, StringComparison.Ordinal))
         {
             return false;
         }
 
-        // Verify exact word count and identical lowercase core sequence before accepting.
+        int expectedCount = _committedCount - startIndex;
         int tokenIndex = 0;
-        ReadOnlySpan<char> span = formattedCommitted.AsSpan();
+        ReadOnlySpan<char> span = formattedSuffix.AsSpan();
         int pos = 0;
         while (pos < span.Length)
         {
@@ -205,13 +238,13 @@ internal sealed class StreamingDisplayStabilizer
                 pos++;
             }
 
-            if (tokenIndex >= _committedCount)
+            if (tokenIndex >= expectedCount)
             {
                 return false;
             }
 
             ReadOnlySpan<char> newCore = StripPunctuation(span[start..pos]);
-            ReadOnlySpan<char> oldCore = StripPunctuation(_committed[tokenIndex].AsSpan());
+            ReadOnlySpan<char> oldCore = StripPunctuation(_committed[startIndex + tokenIndex].AsSpan());
             if (!newCore.Equals(oldCore, StringComparison.OrdinalIgnoreCase))
             {
                 return false;
@@ -220,12 +253,14 @@ internal sealed class StreamingDisplayStabilizer
             tokenIndex++;
         }
 
-        if (tokenIndex != _committedCount)
+        if (tokenIndex != expectedCount)
         {
             return false;
         }
 
-        // Update cached committed slots with the new casing/punctuation.
+        // Update only unfrozen committed slots (slot >= FrozenWordCount); frozen words keep their text verbatim.
+        int freezeEnd = FrozenWordCount;
+        bool changed = false;
         tokenIndex = 0;
         pos = 0;
         while (pos < span.Length)
@@ -246,16 +281,26 @@ internal sealed class StreamingDisplayStabilizer
                 pos++;
             }
 
-            ReadOnlySpan<char> token = span[start..pos];
-            if (!token.Equals(_committed[tokenIndex].AsSpan(), StringComparison.Ordinal))
+            int slot = startIndex + tokenIndex;
+            if (slot >= freezeEnd)
             {
-                _committed[tokenIndex] = token.ToString();
+                ReadOnlySpan<char> token = span[start..pos];
+                if (!token.Equals(_committed[slot].AsSpan(), StringComparison.Ordinal))
+                {
+                    _committed[slot] = token.ToString();
+                    changed = true;
+                }
             }
 
             tokenIndex++;
         }
 
-        _cachedCommitted = formattedCommitted;
+        if (!changed)
+        {
+            return false;
+        }
+
+        _cachedCommitted = JoinWords(_committed, 0, _committedCount);
         return true;
     }
 

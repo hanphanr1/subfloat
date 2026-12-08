@@ -472,6 +472,86 @@ public sealed class StreamingDisplayStabilizerTests
         }
     }
 
+    [Fact]
+    public void Committed_formatting_freezes_words_older_than_format_window_of_four()
+    {
+        var stabilizer = new StreamingDisplayStabilizer();
+        stabilizer.Update("one two three four five six");
+        stabilizer.Update("one two three four five six seven eight nine");
+        // Committed: 6 words ("one two three four five six"); frozen = indices 0..1 ("one two"), unfrozen = indices 2..5.
+        Assert.Equal(6, stabilizer.CommittedWordCount);
+        Assert.Equal(2, stabilizer.FrozenWordCount);
+
+        // Attempt to mutate ALL 6 words; only the last 4 (indices 2..5) may accept formatting changes.
+        Assert.True(stabilizer.TryApplyCommittedFormatting("One, Two! Three, Four. Five, Six"));
+        Assert.Equal("one two Three, Four. Five, Six", stabilizer.CommittedText);
+
+        // Changing ONLY frozen words returns false and leaves CommittedText untouched.
+        Assert.False(stabilizer.TryApplyCommittedFormatting("ONE TWO Three, Four. Five, Six"));
+        Assert.Equal("one two Three, Four. Five, Six", stabilizer.CommittedText);
+    }
+
+    [Fact]
+    public void Format_changes_per_committed_word_stay_at_most_one_with_formatting_freeze_seeded()
+    {
+        var rng = new Random(20261208);
+        var stabilizer = new StreamingDisplayStabilizer();
+        string[] words = Enumerable.Range(0, 40).Select(static i => $"word{i}").ToArray();
+
+        string[] lastObserved = new string[words.Length];
+        int totalFormatChanges = 0;
+        int lastFormattedCount = 0;
+
+        for (int n = 1; n <= words.Length; n++)
+        {
+            DisplayStabilizerSnapshot snap = stabilizer.Update(string.Join(' ', words.Take(n)));
+            int count = snap.CommittedWordCount;
+            if (count == 0)
+            {
+                continue;
+            }
+
+            string[] currentCommitted = snap.Committed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < count; i++)
+            {
+                lastObserved[i] ??= currentCommitted[i];
+            }
+
+            // Apply formatting on prefix-commit cadence (every >= 3 new committed words, simulating noisy punctuator).
+            if (count - lastFormattedCount >= 3)
+            {
+                lastFormattedCount = count;
+                int freezeEnd = stabilizer.FrozenWordCount;
+                string[] mutated = new string[count - freezeEnd];
+                for (int i = 0; i < mutated.Length; i++)
+                {
+                    string baseWord = words[freezeEnd + i];
+                    bool cap = rng.Next(2) == 0;
+                    bool comma = rng.Next(3) == 0;
+                    mutated[i] = (cap ? char.ToUpperInvariant(baseWord[0]) + baseWord[1..] : baseWord) + (comma ? "," : string.Empty);
+                }
+
+                stabilizer.TryApplyCommittedSuffixFormatting(freezeEnd, string.Join(' ', mutated));
+                string[] after = stabilizer.CommittedText.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+                for (int i = 0; i < count; i++)
+                {
+                    if (!string.Equals(lastObserved[i], after[i], StringComparison.Ordinal))
+                    {
+                        Assert.True(i >= freezeEnd, $"Frozen word at index {i} (< {freezeEnd}) mutated from '{lastObserved[i]}' to '{after[i]}'.");
+                        totalFormatChanges++;
+                        lastObserved[i] = after[i];
+                    }
+                }
+            }
+        }
+
+        double changesPerCommittedWord = (double)totalFormatChanges / stabilizer.CommittedWordCount;
+        Assert.True(
+            changesPerCommittedWord <= 1.0,
+            $"Expected <= 1.0 format changes per committed word, got {changesPerCommittedWord:F2} ({totalFormatChanges}/{stabilizer.CommittedWordCount}).");
+    }
+
     private static string Combine(DisplayStabilizerSnapshot snap) =>
         string.IsNullOrEmpty(snap.Committed)
             ? snap.Tail

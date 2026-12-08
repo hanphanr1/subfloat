@@ -457,9 +457,8 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
                 lastTranslatedSegmentId = publishId;
                 lastTranslatedWordCount = snapshot.CommittedWordCount;
 
-                // Run online punctuation + tech/glossary casing on the committed prefix at prefix-commit cadence only.
-                string punctuatedCommitted = FormatCommittedPrefix(committed, sentenceStart: !midSentence);
-                if (stabilizer.TryApplyCommittedFormatting(punctuatedCommitted))
+                // Run bounded online punctuation + tech/glossary casing on the unfrozen committed suffix only.
+                if (TryFormatUnfrozenCommitted(sentenceStart: !midSentence))
                 {
                     committed = stabilizer.CommittedText;
                     prefix = committed;
@@ -689,20 +688,32 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         }
     }
 
-    private string FormatCommittedPrefix(string committed, bool sentenceStart)
+    private bool TryFormatUnfrozenCommitted(bool sentenceStart)
     {
-        if (string.IsNullOrWhiteSpace(committed))
+        int committedCount = stabilizer.CommittedWordCount;
+        if (committedCount == 0)
         {
-            return string.Empty;
+            return false;
         }
 
+        int freezeEnd = stabilizer.FrozenWordCount;
+        string frozenPrefix = freezeEnd > 0 ? stabilizer.GetCommittedSlice(0, freezeEnd) : string.Empty;
+        string unfrozenSuffix = stabilizer.GetCommittedSlice(freezeEnd, committedCount - freezeEnd);
+        if (string.IsNullOrWhiteSpace(unfrozenSuffix))
+        {
+            return false;
+        }
+
+        string leftContext = CombinePunctuationContext(recentPunctuationContext, frozenPrefix);
+        bool suffixSentenceStart = freezeEnd == 0 ? sentenceStart : PunctuationGuard.EndsWithTerminal(frozenPrefix);
         string formatted = punctuator is not null
-            ? punctuator.Restore(committed, recentPunctuationContext, sentenceStart, glossary)
-            : StreamingCaptionText.ApplyCommittedRewrites(committed, glossary);
+            ? punctuator.Restore(unfrozenSuffix, leftContext, suffixSentenceStart, glossary)
+            : StreamingCaptionText.ApplyCommittedRewrites(unfrozenSuffix, glossary);
 
         // Non-endpoint committed prefixes must never show a provisional sentence-final period/question/exclamation
         // on the final word (it would flip once subsequent words arrive in the same utterance).
-        return PunctuationGuard.StripTrailingTerminalPunctuation(formatted);
+        string stripped = PunctuationGuard.StripTrailingTerminalPunctuation(formatted);
+        return stabilizer.TryApplyCommittedSuffixFormatting(freezeEnd, stripped);
     }
 
     private string FormatFinalUtterance(string raw, bool sentenceStart, bool endSentence)
@@ -714,12 +725,38 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         }
 
         // Preserve already-displayed committed words so a late beam flip never rewrites committed text on the overlay.
-        formatted = stabilizer.BuildFinalText(formatted);
+        string aligned = stabilizer.BuildFinalText(formatted);
+        int freezeEnd = stabilizer.FrozenWordCount;
+        if (freezeEnd > 0)
+        {
+            string frozenPrefix = stabilizer.GetCommittedSlice(0, freezeEnd);
+            string unfrozenPart = SliceWordsFrom(aligned, freezeEnd);
+            if (unfrozenPart.Length == 0)
+            {
+                return endSentence && frozenPrefix.Length > 0 && !char.IsPunctuation(frozenPrefix[^1])
+                    ? string.Concat(frozenPrefix, ".")
+                    : frozenPrefix;
+            }
+
+            string leftContext = CombinePunctuationContext(recentPunctuationContext, frozenPrefix);
+            bool tailSentenceStart = PunctuationGuard.EndsWithTerminal(frozenPrefix);
+            string restoredTail = punctuator is not null
+                ? punctuator.Restore(unfrozenPart, leftContext, tailSentenceStart, glossary)
+                : StreamingCaptionText.ApplyCommittedRewrites(unfrozenPart, glossary);
+
+            restoredTail = FinalizeEnding(restoredTail, endSentence);
+            return restoredTail.Length > 0 ? string.Concat(frozenPrefix, " ", restoredTail) : frozenPrefix;
+        }
 
         string restored = punctuator is not null
-            ? punctuator.Restore(formatted, recentPunctuationContext, sentenceStart, glossary)
-            : StreamingCaptionText.ApplyCommittedRewrites(formatted, glossary);
+            ? punctuator.Restore(aligned, recentPunctuationContext, sentenceStart, glossary)
+            : StreamingCaptionText.ApplyCommittedRewrites(aligned, glossary);
 
+        return FinalizeEnding(restored, endSentence);
+    }
+
+    private static string FinalizeEnding(string restored, bool endSentence)
+    {
         if (!endSentence)
         {
             return PunctuationGuard.StripTrailingTerminalPunctuation(restored);
@@ -731,6 +768,57 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         }
 
         return restored;
+    }
+
+    private static string CombinePunctuationContext(string priorContext, string frozenPrefix)
+    {
+        if (string.IsNullOrEmpty(frozenPrefix))
+        {
+            return priorContext;
+        }
+
+        string combined = string.IsNullOrEmpty(priorContext)
+            ? frozenPrefix
+            : string.Concat(priorContext, " ", frozenPrefix);
+        return PunctuationGuard.BoundLeftContext(combined);
+    }
+
+    private static string SliceWordsFrom(string text, int skipWords)
+    {
+        if (skipWords <= 0 || string.IsNullOrEmpty(text))
+        {
+            return text;
+        }
+
+        ReadOnlySpan<char> span = text.AsSpan();
+        int pos = 0;
+        int seen = 0;
+        while (pos < span.Length && seen < skipWords)
+        {
+            while (pos < span.Length && char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            if (pos >= span.Length)
+            {
+                return string.Empty;
+            }
+
+            while (pos < span.Length && !char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            seen++;
+        }
+
+        while (pos < span.Length && char.IsWhiteSpace(span[pos]))
+        {
+            pos++;
+        }
+
+        return pos < span.Length ? text[pos..] : string.Empty;
     }
 
     private void UpdatePunctuationContext(string finalizedText)

@@ -156,6 +156,31 @@ public sealed class StreamingCaptionEngineTests
     }
 
     [Fact]
+    public void Final_keeps_frozen_words_verbatim_and_punctuates_only_unfrozen_tail()
+    {
+        // 10 spoken words + 3 unchanged chunks -> endpoint.
+        var recognizer = new FakeStreamingRecognizer(
+            "ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT", "GOLF", "HOTEL", "INDIA", "JULIET",
+            string.Empty, string.Empty, string.Empty);
+        var punctuator = new RecordingPunctuator();
+        using var run = new EngineRun(recognizer, punctuator: punctuator);
+
+        run.Play(milliseconds: 320 * 13);
+
+        FinalizedEvent final = Assert.Single(run.Finals);
+        Assert.True(punctuator.Inputs.Count >= 2);
+
+        // At finalization, committed words older than FormatWindow (4) were NOT sent again in committedText,
+        // only passed via leftContext, and remain verbatim at the start of the final.
+        (string finalInput, string? finalContext) = punctuator.Inputs[^1];
+        Assert.DoesNotContain("alpha", finalInput, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("bravo", finalInput, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Alpha", finalContext ?? string.Empty, StringComparison.Ordinal);
+        Assert.StartsWith("Alpha bravo", final.Text, StringComparison.Ordinal);
+        Assert.EndsWith(".", final.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Three_unchanged_chunks_after_text_end_the_utterance_with_a_sentence_final()
     {
         var recognizer = new FakeStreamingRecognizer("I", "THINK", "SO", string.Empty, string.Empty, string.Empty, "NEXT");
@@ -601,6 +626,23 @@ public sealed class StreamingCaptionEngineTests
             return formatted.Length > 0 && !char.IsPunctuation(formatted[^1])
                 ? string.Concat(formatted, ".")
                 : formatted;
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class RecordingPunctuator : IOnlinePunctuator
+    {
+        public List<(string Input, string? LeftContext)> Inputs { get; } = [];
+        public bool IsAvailable => true;
+        public bool HasFailed => false;
+
+        public string Restore(string committedText, string? leftContext = null, bool sentenceStart = true, Glossary? glossary = null)
+        {
+            Inputs.Add((committedText, leftContext));
+            return PunctuationGuard.FallbackFormat(committedText, sentenceStart, glossary);
         }
 
         public void Dispose()
