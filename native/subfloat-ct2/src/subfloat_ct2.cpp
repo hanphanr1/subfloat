@@ -1,5 +1,6 @@
 #include "subfloat_ct2.h"
 
+#include <cstddef>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include <ctranslate2/models/model_reader.h>
+#include <ctranslate2/models/sequence_to_sequence.h>
 #include <ctranslate2/translator.h>
 #include <sentencepiece_processor.h>
 
@@ -26,6 +28,8 @@
 
 struct sf_ct2_model {
     std::unique_ptr<ctranslate2::Translator> translator;
+    // Held by the translator's replica as well; kept here to check language tokens against the source vocabulary.
+    std::shared_ptr<const ctranslate2::models::SequenceToSequenceModel> network;
     sentencepiece::SentencePieceProcessor source;
     sentencepiece::SentencePieceProcessor target;
 };
@@ -152,14 +156,48 @@ bool is_special_token(const std::string& token) {
     return token == kEndToken || token == "<s>" || token == "<pad>" || token == "<unk>";
 }
 
+// ABI 1 callers pass the struct without target_lang_token.
+constexpr int32_t kTranslateOptionsV1Size = static_cast<int32_t>(offsetof(sf_ct2_translate_options, target_lang_token));
+constexpr int32_t kTranslateOptionsV2Size = static_cast<int32_t>(sizeof(sf_ct2_translate_options));
+
+const char* lang_token(const sf_ct2_translate_options* options) noexcept {
+    if (options->struct_size < kTranslateOptionsV2Size || options->target_lang_token == nullptr
+        || options->target_lang_token[0] == '\0') {
+        return nullptr;
+    }
+
+    return options->target_lang_token;
+}
+
+// Bounded scan: printable ASCII without spaces, NUL-terminated within SF_CT2_MAX_LANG_TOKEN_BYTES.
+bool valid_lang_token(const char* token) noexcept {
+    if (token == nullptr) {
+        return true;
+    }
+
+    for (int32_t i = 0; i <= SF_CT2_MAX_LANG_TOKEN_BYTES; ++i) {
+        const unsigned char c = static_cast<unsigned char>(token[i]);
+        if (c == '\0') {
+            return true;
+        }
+
+        if (c < 0x21 || c > 0x7E) {
+            return false;
+        }
+    }
+
+    return false;
+}
+
 bool valid_translate_options(const sf_ct2_translate_options* options) {
     return options != nullptr
-        && options->struct_size >= static_cast<int32_t>(sizeof(sf_ct2_translate_options))
+        && options->struct_size >= kTranslateOptionsV1Size
         && options->beam_size >= 1 && options->beam_size <= 8
         && options->no_repeat_ngram_size >= 0 && options->no_repeat_ngram_size <= 16
         && options->repetition_penalty >= 1.0f && options->repetition_penalty <= 4.0f
         && options->max_input_tokens >= 2 && options->max_input_tokens <= 1024
-        && options->max_decoding_length >= 1 && options->max_decoding_length <= 1024;
+        && options->max_decoding_length >= 1 && options->max_decoding_length <= 1024
+        && valid_lang_token(lang_token(options));
 }
 
 }  // namespace
@@ -210,6 +248,13 @@ SF_CT2_API int32_t sf_ct2_load(
         config.num_threads_per_replica = static_cast<size_t>(options->intra_threads);
 
         model->translator = std::make_unique<ctranslate2::Translator>(loader, config);
+        model->network = std::dynamic_pointer_cast<const ctranslate2::models::SequenceToSequenceModel>(
+            model->translator->get_first_replica().model());
+        if (model->network == nullptr) {
+            set_error(error, error_capacity, "the pack is not a sequence-to-sequence model");
+            return SF_CT2_E_LOAD_FAILED;
+        }
+
         *out_model = model.release();
         return SF_CT2_OK;
     } catch (const std::bad_alloc&) {
@@ -282,7 +327,20 @@ SF_CT2_API int32_t sf_ct2_translate_batch(
             return SF_CT2_E_CANCELLED;
         }
 
-        const size_t max_source_pieces = static_cast<size_t>(options->max_input_tokens) - 1;
+        // An unknown token would silently become <unk> and the model would pick its own output language.
+        const char* token = lang_token(options);
+        if (token != nullptr && !model->network->get_source_vocabulary().contains(token)) {
+            set_error(error, error_capacity, "target language token is not in the model vocabulary");
+            return SF_CT2_E_INVALID_ARGUMENT;
+        }
+
+        const size_t reserved_pieces = token != nullptr ? 2 : 1;
+        if (static_cast<size_t>(options->max_input_tokens) <= reserved_pieces) {
+            set_error(error, error_capacity, "invalid translate arguments");
+            return SF_CT2_E_INVALID_ARGUMENT;
+        }
+
+        const size_t max_source_pieces = static_cast<size_t>(options->max_input_tokens) - reserved_pieces;
         std::vector<std::vector<std::string>> batch;
         std::vector<size_t> batch_index;
         batch.reserve(lines.size());
@@ -304,6 +362,10 @@ SF_CT2_API int32_t sf_ct2_translate_batch(
 
             if (pieces.size() > max_source_pieces) {
                 pieces.resize(max_source_pieces);
+            }
+
+            if (token != nullptr) {
+                pieces.insert(pieces.begin(), token);
             }
 
             pieces.emplace_back(kEndToken);

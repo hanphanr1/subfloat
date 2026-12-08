@@ -46,6 +46,9 @@ internal sealed class FakeOpusMtNative : IOpusMtNative
 
     public ConcurrentQueue<OpusMtNativeTranslateOptions> TranslateOptionsHistory { get; } = new();
 
+    /// <summary>Language token of every translate call, read through the native pointer ("" when none was passed).</summary>
+    public ConcurrentQueue<(string Pack, string Token)> LanguageTokens { get; } = new();
+
     public Func<string, string, OpusMtNativeTranslateOptions, string>? TransformWithOptions { get; set; }
 
     public int LiveModels => _models.Count;
@@ -128,6 +131,7 @@ internal sealed class FakeOpusMtNative : IOpusMtNative
 
             string[] lines = ParsePacked(input, inputLength, count);
             Batches.Enqueue((pack, lines));
+            LanguageTokens.Enqueue((pack, options.TargetLangToken == IntPtr.Zero ? string.Empty : Marshal.PtrToStringUTF8(options.TargetLangToken) ?? string.Empty));
 
             if (TranslateDelay > TimeSpan.Zero)
             {

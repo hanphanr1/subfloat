@@ -23,7 +23,13 @@
 extern "C" {
 #endif
 
-#define SF_CT2_ABI_VERSION 1
+/*
+ * 2 adds sf_ct2_translate_options.target_lang_token. Version 1 callers still pass the shorter struct (struct_size
+ * without the token) and keep the version 1 behaviour.
+ */
+#define SF_CT2_ABI_VERSION 2
+
+#define SF_CT2_MAX_LANG_TOKEN_BYTES 32
 
 #define SF_CT2_MAX_BATCH 64
 #define SF_CT2_MAX_INPUT_BYTES (1 << 20)
@@ -52,8 +58,15 @@ typedef struct sf_ct2_translate_options {
     int32_t beam_size;            /* 1 = greedy (cancellable per token) */
     int32_t no_repeat_ngram_size; /* 0 = off */
     float repetition_penalty;     /* 1.0 = off */
-    int32_t max_input_tokens;     /* source tokens kept per line, including the end token */
+    int32_t max_input_tokens;     /* source tokens kept per line, including the language and end tokens */
     int32_t max_decoding_length;  /* generated tokens per line */
+    /*
+     * ABI 2, read only when struct_size covers it. NULL or "" = none. Otherwise a vocabulary token that selects the
+     * output language of a multilingual Marian model (for example ">>vie<<"); it is prepended to every source line.
+     * At most SF_CT2_MAX_LANG_TOKEN_BYTES printable ASCII bytes without spaces, and it must be in the model's source
+     * vocabulary, else the call fails with SF_CT2_E_INVALID_ARGUMENT.
+     */
+    const char* target_lang_token;
 } sf_ct2_translate_options;
 
 /* Returns SF_CT2_ABI_VERSION of the compiled library. */

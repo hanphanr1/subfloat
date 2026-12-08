@@ -16,8 +16,9 @@ public sealed class LocalMtCollection
 }
 
 /// <summary>
-/// Real native runs against locally converted int8 packs. Skipped unless <c>SUBFLOAT_CT2_MODEL_DIR</c> points at a pack root
-/// and the native library is available (<c>SUBFLOAT_CT2_NATIVE</c> or the application folder).
+/// Real native runs against locally converted int8 light packs (enhanced packs are covered by
+/// <see cref="OpusMtTcBigIntegrationTests"/>). Skipped unless <c>SUBFLOAT_CT2_MODEL_DIR</c> points at a pack root and the
+/// native library is available (<c>SUBFLOAT_CT2_NATIVE</c> or the application folder).
 /// </summary>
 [Trait("Category", "LocalMt")]
 [Collection(LocalMtCollection.Name)]
@@ -217,11 +218,11 @@ public sealed class OpusMtIntegrationTests
     }
 
     [Fact]
-    public async Task Unrecoverable_corrupted_token_falls_back_cleanly_within_budget()
+    public async Task Lone_identifier_is_kept_verbatim_or_rejected_cleanly_within_budget()
     {
         OpusMtTranslatorOptions baseOptions = OptionsOrSkip();
         var logs = new System.Collections.Concurrent.ConcurrentQueue<OpusMtLogEntry>();
-        var options = new OpusMtTranslatorOptions(baseOptions.PackRootDirectory, log: logs.Enqueue);
+        var options = new OpusMtTranslatorOptions(baseOptions.PackRootDirectory, log: logs.Enqueue, preferEnhancedPacks: false);
         await using var translator = new OpusMtTranslator(options);
         await translator.LoadAsync("en", "vi", Ct);
         await TranslateAsync(translator, EnglishSentences[0], "en", "vi");
@@ -232,13 +233,20 @@ public sealed class OpusMtIntegrationTests
 
         Write(string.Create(
             CultureInfo.InvariantCulture,
-            $"unrecoverable {stopwatch.Elapsed.TotalMilliseconds:F0} ms | src='T3' -> status={result.Status} out='{result.Text}'"));
+            $"lone identifier {stopwatch.Elapsed.TotalMilliseconds:F0} ms | src='T3' -> status={result.Status} out='{result.Text}'"));
 
+        // Backends differ in int8 numerics: one keeps the identifier, another degenerates and the guard rejects it.
         Assert.InRange(stopwatch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(2));
-        Assert.False(result.IsSuccess, result.ToString());
-        Assert.Equal(TranslationStatus.ValidationFailed, result.Status);
-        Assert.Null(result.Text);
-        Assert.Contains(logs, e => e.EventName == "degeneration.rejected");
+        if (result.IsSuccess)
+        {
+            Assert.Equal("T3", result.Text);
+        }
+        else
+        {
+            Assert.Equal(TranslationStatus.ValidationFailed, result.Status);
+            Assert.Null(result.Text);
+            Assert.Contains(logs, e => e.EventName == "degeneration.rejected");
+        }
     }
 
     [Fact]
@@ -406,7 +414,7 @@ public sealed class OpusMtIntegrationTests
         Assert.True(after.IsSuccess, after.ToString());
     }
 
-    private static OpusMtTranslatorOptions OptionsOrSkip()
+    internal static OpusMtTranslatorOptions OptionsOrSkip()
     {
         string? root = Environment.GetEnvironmentVariable(PackRootVariable);
         if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(Path.Combine(root, "opus-mt-en-vi")))
@@ -423,7 +431,7 @@ public sealed class OpusMtIntegrationTests
             Assert.Skip($"Native library {OpusMtNative.LibraryFileName} is not available.");
         }
 
-        return new OpusMtTranslatorOptions(root);
+        return new OpusMtTranslatorOptions(root, preferEnhancedPacks: false);
     }
 
     private static OpusMtTranslator CreateOrSkip() => new(OptionsOrSkip());
@@ -435,7 +443,7 @@ public sealed class OpusMtIntegrationTests
         return await translator.TranslateAsync(new TranslationRequest(text, source, target), timeout.Token);
     }
 
-    private static bool HasVietnameseDiacritics(string text) =>
+    internal static bool HasVietnameseDiacritics(string text) =>
         text.Contains('đ', StringComparison.OrdinalIgnoreCase)
         || text.Normalize(NormalizationForm.FormD).Any(c => CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark);
 
@@ -449,7 +457,7 @@ public sealed class OpusMtIntegrationTests
         Write(string.Create(CultureInfo.InvariantCulture, $"{label}: {sorted.Length} lines, median {median:F1} ms, p95 {p95:F1} ms, max {sorted[^1]:F1} ms"));
     }
 
-    private static void Write(string line)
+    internal static void Write(string line)
     {
         TestContext.Current.TestOutputHelper?.WriteLine(line);
         Console.WriteLine("[LocalMt] " + line);

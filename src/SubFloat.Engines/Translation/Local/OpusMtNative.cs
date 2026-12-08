@@ -21,6 +21,12 @@ internal struct OpusMtNativeTranslateOptions
     public float RepetitionPenalty;
     public int MaxInputTokens;
     public int MaxDecodingLength;
+
+    /// <summary>
+    /// ABI 2: NUL-terminated UTF-8 token prepended to every source line to pick the output language of a multilingual
+    /// pack (for example <c>&gt;&gt;vie&lt;&lt;</c>), or zero for none.
+    /// </summary>
+    public IntPtr TargetLangToken;
 }
 
 /// <summary>Status codes of the native shim (<c>sf_ct2_status</c>).</summary>
@@ -71,7 +77,14 @@ internal interface IOpusMtNative
 /// <summary>Binds <see cref="IOpusMtNative"/> to the exports of <c>libsubfloat_ct2.so</c> / <c>subfloat_ct2.dll</c>.</summary>
 internal sealed class OpusMtNative : IOpusMtNative
 {
-    public const int ExpectedAbiVersion = 1;
+    /// <summary>ABI of the library built from this source tree.</summary>
+    public const int ExpectedAbiVersion = 2;
+
+    /// <summary>Oldest ABI still accepted: version 1 libraries work, but cannot run packs that need a language token.</summary>
+    public const int MinimumAbiVersion = 1;
+
+    /// <summary>First ABI that reads <see cref="OpusMtNativeTranslateOptions.TargetLangToken"/>.</summary>
+    public const int TargetLanguageTokenAbiVersion = 2;
 
     /// <summary>Optional absolute path of the native library, checked before the application folders.</summary>
     public const string LibraryPathEnvironmentVariable = "SUBFLOAT_CT2_NATIVE";

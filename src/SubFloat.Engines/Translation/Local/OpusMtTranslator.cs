@@ -33,7 +33,12 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
 
     // Guarded by _gate.
     private readonly List<OpusMtPackModel> _loaded = new(2);
+
+    // Guarded by _gate. Enhanced packs that failed to load; never retried by this instance. Bounded by the
+    // enhanced pack count (OpusMtRoute.EnhancedPackIds).
+    private readonly HashSet<string> _failedEnhancedPacks = new(StringComparer.Ordinal);
     private IOpusMtNative? _native;
+    private int _abiVersion;
 
     private CancellationTokenSource _sessionCts = new();
     private volatile string[] _loadedPackIds = [];
@@ -59,7 +64,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
     /// </summary>
     public TranslatorCapabilities Capabilities { get; } = new(TranslatorKind.Local, canAffordPartials: true, maxConcurrency: 1);
 
-    /// <summary>Catalog ids of the packs currently held in memory, in route order.</summary>
+    /// <summary>Catalog ids of the packs currently held in memory, in route order (an enhanced pack replaces its light pack).</summary>
     public IReadOnlyList<string> LoadedPackIds => _loadedPackIds;
 
     public ValueTask<TranslationResult> TranslateAsync(TranslationRequest request, CancellationToken cancellationToken = default)
@@ -658,9 +663,11 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
     }
 
     // Caller holds _gate. Returns the route's packs in route order (the live _loaded list, which is then in that order).
-    // Every pack file is checked before anything is released; packs the route does not need are released before new
-    // ones load, so at most two are resident. A failed or cancelled load releases the legs it loaded itself, and
-    // LoadedPackIds always mirrors what is resident.
+    // Each leg runs on its first installed candidate (an enhanced pack, then the route's light pack); an enhanced pack
+    // that fails to load is remembered and the leg falls back to the light pack. Every leg must have an installed
+    // candidate before anything is released; packs the route does not need are released before new ones load, so at
+    // most two are resident. A failed or cancelled load releases the legs it loaded itself, and LoadedPackIds always
+    // mirrors what is resident.
     private IReadOnlyList<OpusMtPackModel> EnsureLoaded(OpusMtRoute route, CancellationToken cancellationToken)
     {
         if (IsLoadedInRouteOrder(route))
@@ -669,11 +676,11 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         }
 
         IOpusMtNative native = GetNative();
-        foreach (string packId in route.PackIds)
+        for (int leg = 0; leg < route.PackIds.Count; leg++)
         {
-            if (FindLoaded(packId) is null)
+            if (FindLoaded(route.PackIds[leg]) is null && !HasUsableEnhancedPack(route, leg))
             {
-                ThrowIfPackMissing(packId);
+                ThrowIfPackMissing(route.PackIds[leg]);
             }
         }
 
@@ -683,7 +690,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         {
             for (int i = _loaded.Count - 1; i >= 0; i--)
             {
-                if (!route.PackIds.Contains(_loaded[i].PackId))
+                if (!route.PackIds.Contains(_loaded[i].RoutePackId))
                 {
                     string packId = _loaded[i].PackId;
                     _loaded[i].Dispose();
@@ -693,19 +700,18 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
             }
 
             var models = new OpusMtPackModel[route.PackIds.Count];
-            for (int i = 0; i < models.Length; i++)
+            for (int leg = 0; leg < models.Length; leg++)
             {
-                string packId = route.PackIds[i];
-                OpusMtPackModel? model = FindLoaded(packId);
+                OpusMtPackModel? model = FindLoaded(route.PackIds[leg]);
                 if (model is null)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    model = LoadPack(native, packId);
+                    model = LoadLeg(native, route, leg, cancellationToken);
                     _loaded.Add(model);
                     added.Add(model);
                 }
 
-                models[i] = model;
+                models[leg] = model;
             }
 
             _loaded.Clear();
@@ -739,7 +745,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
 
         for (int i = 0; i < _loaded.Count; i++)
         {
-            if (!string.Equals(_loaded[i].PackId, route.PackIds[i], StringComparison.Ordinal))
+            if (!string.Equals(_loaded[i].RoutePackId, route.PackIds[i], StringComparison.Ordinal))
             {
                 return false;
             }
@@ -748,18 +754,73 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         return true;
     }
 
-    // Caller holds _gate.
-    private OpusMtPackModel? FindLoaded(string packId)
+    // Caller holds _gate. The model serving the route leg whose light pack is routePackId.
+    private OpusMtPackModel? FindLoaded(string routePackId)
     {
         foreach (OpusMtPackModel model in _loaded)
         {
-            if (string.Equals(model.PackId, packId, StringComparison.Ordinal))
+            if (string.Equals(model.RoutePackId, routePackId, StringComparison.Ordinal))
             {
                 return model;
             }
         }
 
         return null;
+    }
+
+    // Caller holds _gate (and has called GetNative, so _abiVersion is set).
+    private bool IsUsableEnhancedPack(OpusMtPackSpec spec) =>
+        _options.PreferEnhancedPacks
+        && !_failedEnhancedPacks.Contains(spec.PackId)
+        && (!spec.NeedsLanguageToken || _abiVersion >= OpusMtNative.TargetLanguageTokenAbiVersion)
+        && IsInstalled(spec.PackId);
+
+    // Caller holds _gate.
+    private bool HasUsableEnhancedPack(OpusMtRoute route, int leg)
+    {
+        IReadOnlyList<OpusMtPackSpec> candidates = route.GetLegCandidates(leg);
+        for (int i = 0; i < candidates.Count - 1; i++)
+        {
+            if (IsUsableEnhancedPack(candidates[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Caller holds _gate. Tries the leg's enhanced packs first; any load failure falls back to the light pack.
+    private OpusMtPackModel LoadLeg(IOpusMtNative native, OpusMtRoute route, int leg, CancellationToken cancellationToken)
+    {
+        string routePackId = route.PackIds[leg];
+        IReadOnlyList<OpusMtPackSpec> candidates = route.GetLegCandidates(leg);
+        for (int i = 0; i < candidates.Count - 1; i++)
+        {
+            OpusMtPackSpec spec = candidates[i];
+            if (!IsUsableEnhancedPack(spec))
+            {
+                continue;
+            }
+
+            try
+            {
+                return LoadPack(native, spec, routePackId);
+            }
+            catch (OpusMtException ex)
+            {
+                _failedEnhancedPacks.Add(spec.PackId);
+                EmitLog(
+                    OpusMtLogLevel.Warning,
+                    "load.fallback",
+                    string.Create(CultureInfo.InvariantCulture, $"{ex.Kind}: pack {spec.PackId} did not load; using {routePackId}."));
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        ThrowIfPackMissing(routePackId);
+        return LoadPack(native, candidates[^1], routePackId);
     }
 
     // Caller holds _gate.
@@ -780,26 +841,37 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         _loadedPackIds = ids;
     }
 
-    private void ThrowIfPackMissing(string packId)
+    private bool IsInstalled(string packId)
     {
         string directory = Path.Combine(_options.PackRootDirectory, packId);
         foreach (string file in RequiredPackFiles)
         {
             if (!File.Exists(Path.Combine(directory, file)))
             {
-                EmitLog(OpusMtLogLevel.Warning, "load.failed", string.Create(CultureInfo.InvariantCulture, $"{OpusMtErrorKind.PackMissing}: pack {packId}."));
-                throw new OpusMtException(OpusMtErrorKind.PackMissing, $"Translation pack '{packId}' is not installed.");
+                return false;
             }
+        }
+
+        return true;
+    }
+
+    private void ThrowIfPackMissing(string packId)
+    {
+        if (!IsInstalled(packId))
+        {
+            EmitLog(OpusMtLogLevel.Warning, "load.failed", string.Create(CultureInfo.InvariantCulture, $"{OpusMtErrorKind.PackMissing}: pack {packId}."));
+            throw new OpusMtException(OpusMtErrorKind.PackMissing, $"Translation pack '{packId}' is not installed.");
         }
     }
 
-    private OpusMtPackModel LoadPack(IOpusMtNative native, string packId)
+    private OpusMtPackModel LoadPack(IOpusMtNative native, OpusMtPackSpec spec, string routePackId)
     {
+        string packId = spec.PackId;
         string directory = Path.Combine(_options.PackRootDirectory, packId);
         try
         {
             long started = Stopwatch.GetTimestamp();
-            OpusMtPackModel model = OpusMtPackModel.Load(native, packId, directory, _options.IntraThreads);
+            OpusMtPackModel model = OpusMtPackModel.Load(native, spec, routePackId, directory, _options.IntraThreads);
             EmitLog(
                 OpusMtLogLevel.Information,
                 "load.succeeded",
@@ -837,16 +909,17 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         }
 
         int version = native.AbiVersion();
-        if (version != OpusMtNative.ExpectedAbiVersion)
+        if (version < OpusMtNative.MinimumAbiVersion || version > OpusMtNative.ExpectedAbiVersion)
         {
             EmitLog(OpusMtLogLevel.Warning, "native.incompatible", string.Create(CultureInfo.InvariantCulture, $"ABI {version}."));
             throw new OpusMtException(
                 OpusMtErrorKind.IncompatibleNativeLibrary,
                 string.Create(
                     CultureInfo.InvariantCulture,
-                    $"The local translation engine has ABI version {version}; version {OpusMtNative.ExpectedAbiVersion} is required."));
+                    $"The local translation engine has ABI version {version}; versions {OpusMtNative.MinimumAbiVersion} to {OpusMtNative.ExpectedAbiVersion} are supported."));
         }
 
+        _abiVersion = version;
         _native = native;
         return native;
     }

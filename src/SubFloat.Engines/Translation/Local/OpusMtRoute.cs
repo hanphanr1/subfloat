@@ -3,8 +3,19 @@ using System.Diagnostics.CodeAnalysis;
 namespace SubFloat.Engines.Translation.Local;
 
 /// <summary>
+/// A pack that can serve one route leg. <see cref="TargetLanguageToken"/> selects the output language of a
+/// multilingual pack (prepended to every source line by the native shim); <see langword="null"/> for bilingual packs.
+/// </summary>
+public sealed record OpusMtPackSpec(string PackId, string? TargetLanguageToken)
+{
+    public bool NeedsLanguageToken => TargetLanguageToken is not null;
+}
+
+/// <summary>
 /// Pack plan for a language pair: a direct Opus-MT pack, or a pivot through English when both legs exist
-/// (<c>ja/ko/zh -&gt; en -&gt; vi</c>). Pack ids match the model catalog entries.
+/// (<c>ja/ko/zh -&gt; en -&gt; vi</c>). Pack ids match the model catalog entries. <see cref="PackIds"/> are the light
+/// packs a route needs; a leg may run on a larger enhanced pack instead when one is installed
+/// (<see cref="GetLegCandidates"/>).
 /// </summary>
 public sealed class OpusMtRoute
 {
@@ -17,6 +28,10 @@ public sealed class OpusMtRoute
         ("zh", "en"),
     ];
 
+    // Enhanced packs, best first, keyed by the light pack they can replace. Never required: the light pack is the fallback.
+    private static readonly Dictionary<string, OpusMtPackSpec[]> LegCandidates = BuildLegCandidates(
+        ("opus-mt-en-vi", new OpusMtPackSpec("opus-mt-tc-big-en-vi", ">>vie<<")));
+
     private OpusMtRoute(string sourceLanguage, string targetLanguage, string[] packIds)
     {
         SourceLanguage = sourceLanguage;
@@ -26,6 +41,10 @@ public sealed class OpusMtRoute
 
     public static IReadOnlyList<string> SupportedPackIds { get; } = Array.ConvertAll(DirectPairs, p => PackId(p.Source, p.Target));
 
+    /// <summary>Optional larger packs that replace a light pack when installed (catalog ids).</summary>
+    public static IReadOnlyList<string> EnhancedPackIds { get; } =
+        LegCandidates.Values.SelectMany(c => c.Take(c.Length - 1)).Select(c => c.PackId).ToArray();
+
     public string SourceLanguage { get; }
 
     public string TargetLanguage { get; }
@@ -34,6 +53,17 @@ public sealed class OpusMtRoute
     public IReadOnlyList<string> PackIds { get; }
 
     public bool IsPivot => PackIds.Count > 1;
+
+    /// <summary>
+    /// Packs that can serve leg <paramref name="leg"/>, best first. The last one is always the light pack
+    /// <see cref="PackIds"/>[<paramref name="leg"/>]. Returns a shared cached list (no allocation).
+    /// </summary>
+    public IReadOnlyList<OpusMtPackSpec> GetLegCandidates(int leg)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(leg);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(leg, PackIds.Count);
+        return LegCandidates[PackIds[leg]];
+    }
 
     public static bool TryCreate(string? sourceLanguage, string? targetLanguage, [NotNullWhen(true)] out OpusMtRoute? route)
     {
@@ -92,6 +122,19 @@ public sealed class OpusMtRoute
     }
 
     private static string PackId(string source, string target) => $"opus-mt-{source}-{target}";
+
+    private static Dictionary<string, OpusMtPackSpec[]> BuildLegCandidates(params (string LightPackId, OpusMtPackSpec Enhanced)[] enhanced)
+    {
+        var candidates = new Dictionary<string, OpusMtPackSpec[]>(StringComparer.Ordinal);
+        foreach ((string source, string target) in DirectPairs)
+        {
+            string light = PackId(source, target);
+            OpusMtPackSpec[] better = enhanced.Where(e => e.LightPackId == light).Select(e => e.Enhanced).ToArray();
+            candidates[light] = [.. better, new OpusMtPackSpec(light, null)];
+        }
+
+        return candidates;
+    }
 
     private static bool IsDirect(string source, string target) =>
         Array.IndexOf(DirectPairs, (source, target)) >= 0;

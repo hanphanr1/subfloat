@@ -36,17 +36,39 @@ internal sealed class OpusMtPackModel : IDisposable
     private readonly IOpusMtNative _native;
     private readonly OpusMtModelHandle _handle;
 
-    private OpusMtPackModel(string packId, IOpusMtNative native, OpusMtModelHandle handle)
+    // Pinned for the model's lifetime so every call passes the same address without marshalling.
+    private readonly byte[]? _languageToken;
+    private readonly IntPtr _languageTokenAddress;
+
+    private OpusMtPackModel(OpusMtPackSpec spec, string routePackId, IOpusMtNative native, OpusMtModelHandle handle)
     {
-        PackId = packId;
+        Spec = spec;
+        RoutePackId = routePackId;
         _native = native;
         _handle = handle;
+        if (spec.TargetLanguageToken is { } token)
+        {
+            int length = Encoding.UTF8.GetByteCount(token);
+            _languageToken = GC.AllocateArray<byte>(length + 1, pinned: true);
+            Encoding.UTF8.GetBytes(token, _languageToken);
+            _languageTokenAddress = Marshal.UnsafeAddrOfPinnedArrayElement(_languageToken, 0);
+        }
     }
 
-    public string PackId { get; }
+    public OpusMtPackSpec Spec { get; }
 
-    public static OpusMtPackModel Load(IOpusMtNative native, string packId, string directory, int intraThreads)
+    /// <summary>Catalog id of the pack in memory.</summary>
+    public string PackId => Spec.PackId;
+
+    /// <summary>The route's light pack id this model serves (equals <see cref="PackId"/> unless an enhanced pack replaced it).</summary>
+    public string RoutePackId { get; }
+
+    public static OpusMtPackModel Load(IOpusMtNative native, string packId, string directory, int intraThreads) =>
+        Load(native, new OpusMtPackSpec(packId, null), packId, directory, intraThreads);
+
+    public static OpusMtPackModel Load(IOpusMtNative native, OpusMtPackSpec spec, string routePackId, string directory, int intraThreads)
     {
+        string packId = spec.PackId;
         byte[] path = Encoding.UTF8.GetBytes(directory + "\0");
         var options = new OpusMtNativeLoadOptions
         {
@@ -66,7 +88,7 @@ internal sealed class OpusMtPackModel : IDisposable
             throw FromNative(status == OpusMtNativeStatus.Ok ? OpusMtNativeStatus.Internal : status, error, $"Could not load pack '{packId}'");
         }
 
-        return new OpusMtPackModel(packId, native, new OpusMtModelHandle(native, model));
+        return new OpusMtPackModel(spec, routePackId, native, new OpusMtModelHandle(native, model));
     }
 
     /// <summary>Translates up to <see cref="OpusMtTranslatorOptions.MaxBatchSize"/> lines; blocks until the native call returns.</summary>
@@ -78,6 +100,7 @@ internal sealed class OpusMtPackModel : IDisposable
         }
 
         byte[] input = OpusMtText.PackUtf8(lines, out int inputLength);
+        options.TargetLangToken = _languageTokenAddress;
 
         // Pinned so the native side can poll it by address; written with a volatile store that the shim reads atomically.
         int[] cancelState = GC.AllocateArray<int>(1, pinned: true);
@@ -127,6 +150,7 @@ internal sealed class OpusMtPackModel : IDisposable
         finally
         {
             GC.KeepAlive(cancelState);
+            GC.KeepAlive(_languageToken);
             ArrayPool<byte>.Shared.Return(input, clearArray: true);
         }
     }
