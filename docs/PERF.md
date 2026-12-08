@@ -500,11 +500,23 @@ Measured on the same Linux VPS (Intel Xeon Skylake, 2 physical / 4 logical cores
 | **2** | **off** | **load2** | **`51.9 / 60.2 / 67.3 / 113.7`** | **27.4** | **180** | **235.1** |
 | 4 | off | load2 | `59.2 / 69.3 / 76.1 / 96.7` | 32.4 | 217 | 234.6 |
 
-- **Automated `ModelBase` 2T spin-off parity check (`SherpaOnnxStreamingIntegrationTests`):** on the 3-clip FLEURS suite (`Release`, Linux VPS), 1T spin=off used `7,692 ms` process CPU time vs 2T spin=off `10,958 ms` (`1.42× <= 1.60×` bound) with byte-identical decoded transcripts.
-- **Flush-free RTF telemetry:** `StreamingCaptionEngine` now excludes look-ahead flush decodes (`recent: false`) from `AverageRealTimeFactor`, `LastRealTimeFactor`, and the bounded 64-chunk `ChunkMsP95` / `ChunkMsMax` ring, tracking flushes separately (`Flushes`, `FlushTime`). Session health logs report `RTF avg X last Y; chunk p95 Z ms max W ms; flushes N`, eliminating the flush-remainder RTF spike artefacts (previously median `0.40`, max `5.0`, vs live-chunk peak `0.26`).
-- **Post-P0-E Linux `ModelBase` verification (`RealAudioStreamingVerificationTests`, Release):**
-  - WER (clean / `-16 dB` music): FLEURS `11.83% / 8.60%` (`<= 12% / 18%`), Narrated Tech `5.49% / 6.59%` (`<= 12% / 18%`), Combined `8.70% / 7.61%`, AMI stress `10.99% / 14.29%` (`<= 20% / 24%`).
-  - Pipelined streaming remote SSE mock (`60 ms` TTFT, `300 ms` live, `2100 ms` refinement): `firstText = 709 ms`, `maxActiveSpeechGap = 1,306 ms` (`0` holes > 3 s), `matchingCommitToTr` (`n = 33`, `33/33` matched, `0` unrendered, `0` failed) `p50 / p95 / max = 304 / 1,201 / 1,617 ms`, `chunkDispatchToTr` `p50 / p95 = 304 / 306 ms`, `firstCommitToTr` (`n = 7`) `p50 / p95 = 664 / 1,063 ms`, `maxBehind = 1`, `peakConcurrent = 2`, `completedRefinements = 4`, `overlayRefined = 2`, `refineJumps = 0`.
+- **Automated `ModelBase` 2T spin-off parity check (`SherpaOnnxStreamingIntegrationTests`, Release, Linux VPS):** on the 3-clip FLEURS suite, 1T spin=off used `7,510 ms` process CPU time vs 2T spin=off `10,810 ms` (`1.44× <= 1.60×` bound) with byte-identical decoded transcripts.
+- **Flush-free RTF telemetry:** `StreamingCaptionEngine` excludes look-ahead flush decodes (`recent: false`) from `AverageRealTimeFactor`, `LastRealTimeFactor`, and the bounded 64-chunk `ChunkMsP95` / `ChunkMsMax` ring, tracking flushes separately (`Flushes`, `FlushTime`). Session health logs report `RTF avg X last Y; chunk p95 Z ms max W ms; flushes N`, eliminating the flush-remainder RTF spike artefacts (previously median `0.40`, max `5.0`, vs live-chunk peak `0.26`).
+- **Before-vs-after Linux VPS `ModelBase` verification (`RealAudioStreamingVerificationTests`, Release):** comparing the §8.1 baseline (`main @ 8891cf9e`) against the streaming-ASR smoothness path (`SoftResetSamples = 12 s`, `20/24 s` continuous rollover, blank-safe word-completion hold, punctuation-aware prefix commits, filler filtering, and 24,017 B prefix-collision guard):
+
+| Suite / Metric (Linux VPS, Release) | Baseline (`main @ 8891cf9e`, §8.1) | Updated Branch (Measured) | Gate |
+|---|---:|---:|---|
+| FLEURS 3-clip WER (clean / `-16 dB` music) | `8.60%` / `7.53%` | **`2.15%` / `3.23%`** *(WAV-tap suite: `3.23%` / `4.30%`)* | `<= 12%` / `<= 18%` |
+| Narrated Tech 4-clip WER (clean / `-16 dB` music) | `6.59%` / `6.59%` | **`6.59%` / `5.49%`** | `<= 12%` / `<= 18%` |
+| Combined FLEURS + Narrated Tech WER (clean / `-16 dB` music) | `7.61%` / `7.07%` | **`4.35%` / `4.35%`** | `<= 12%` / `<= 18%` |
+| AMI Conversational Stress 4-clip WER (clean / `-16 dB` music, filler-stripped) | `9.89%` / `18.68%` | **`10.99%` / `14.29%`** | `<= 20%` / `<= 24%` |
+| Pipelined remote SSE mock: `firstText` / `maxActiveSpeechGap` (`holes > 3 s`) | `702 ms` / `1,063 ms` (`0`) | **`711 ms` / `1,293 ms` (`0`)** | `<= 1,000 ms` / `<= 1,500 ms` (`0`) |
+| Pipelined remote SSE mock: `matchingCommitToTr` `p50 / p95 / max` (`n`, `failed`) | `304 / 1,298 / 1,304 ms` (`n=33, failed=0`) | **`304 / 1,003 / 1,515 ms`** (`n=32, 32/32, unrendered=0, failed=0`) | `p95 <= 1,500 ms`, `unrendered = 0`, `failed = 0` |
+| Pipelined remote SSE mock: `chunkDispatchToTr` `min / p50 / p95 / max` | `62 / 303 / 306 / 306 ms` | **`62 / 304 / 308 / 309 ms`** | `p95 <= 1,500 ms` |
+| Pipelined remote SSE mock: `firstCommitToTr` `p50 / p95` (`segs`, `untr`) | `1,185 / 1,365 ms` (`n=7, untr=0`) | **`1,077 / 1,367 ms`** (`n=5, untr=0`) | `p95 <= 1,500 ms`, `untr = 0` |
+| Pipelined remote SSE mock: `maxBehind` / `peakConcurrent` / refinements (done / applied / jumps) | `1` / `2` / `4 / 3 / 0` | **`1` / `2` / `4 / 4 / 0`** | `<= 1` / `>= 2` / `>= 1` (`0` jumps) |
+
+*Mock refinement timing note:* In the 5-clip pipelined remote mock, the baseline produced `7` segments (two clips hit the old 10 s rollover mid-sentence), so `1,100 ms` refinement overlapped immediately with the next continuation segment. With `20/24 s` continuous rollover and `12 s` pause resets, all 5 clips remain intact whole-sentence segments (`segs = 5`), leaving a `~1.39 s` gap from one clip's refinement start to the next clip's first committed prefix (exceeding `1,100 ms`, which yielded `peakConcurrent = 1` with `5/5` refinements applied). Setting the mock refinement duration to `2,100 ms` deterministically exercises multi-slot live+refinement overlap (`peakConcurrent = 2`, `4/4` refinements applied, `0` jumps) without altering any live latency gate.
 
 ---
 
