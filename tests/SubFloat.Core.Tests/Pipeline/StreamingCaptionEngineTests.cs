@@ -22,10 +22,45 @@ public sealed class StreamingCaptionEngineTests
 
         run.Play(milliseconds: 1_280);
 
-        Assert.Equal(4, run.Partials.Count);
-        Assert.Equal([320, 640, 960, 1_280], run.PartialAudioMs);
+        // P0-E word-completion hold: chunk 1 ("Good") is held until chunk 2 adds "evening"; then every chunk updates live.
+        Assert.Equal(3, run.Partials.Count);
+        Assert.Equal([640, 960, 1_280], run.PartialAudioMs);
         Assert.Equal(new PartialUpdatedEvent(1, string.Empty, "Good", "en"), run.Partials[0]);
-        Assert.Equal(("Good evening", "every one"), (run.Partials[3].Committed, run.Partials[3].Tail));
+        Assert.Equal(("Good evening", "every"), (run.Partials[^1].Committed, run.Partials[^1].Tail));
+    }
+
+    [Fact]
+    public void Word_completion_hold_releases_stable_last_word_on_first_unchanged_chunk_and_flushes_on_end_audio()
+    {
+        var recognizer = new ScriptedRawRecognizer(
+            "SURE ARTIFIC",
+            "SURE ARTIFICIAL",
+            "SURE ARTIFICIAL INTELLIGENCE",
+            "SURE ARTIFICIAL INTELLIGENCE");
+        using var run = new EngineRun(recognizer);
+
+        run.Play(milliseconds: 320); // "Sure artific" -> only "Sure" shown
+        Assert.Single(run.Partials);
+        Assert.Equal("Sure", run.Partials[0].Tail);
+
+        run.Play(milliseconds: 320); // "Sure artificial" -> still held, no half-word flicker
+        Assert.Single(run.Partials);
+
+        run.Play(milliseconds: 320); // "Sure artificial intelligence" -> "artificial" shown, "intelligence" held
+        Assert.Equal(2, run.Partials.Count);
+        Assert.Equal(("Sure", "artificial"), (run.Partials[1].Committed, run.Partials[1].Tail));
+
+        run.Play(milliseconds: 320); // 1 unchanged chunk -> "intelligence" released immediately
+        Assert.Equal(3, run.Partials.Count);
+        Assert.Equal(("Sure", "artificial intelligence"), (run.Partials[2].Committed, run.Partials[2].Tail));
+
+        // Single newly-arrived held word is flushed immediately by EndAudio without waiting for another chunk.
+        var single = new ScriptedRawRecognizer("DONE");
+        using var endRun = new EngineRun(single);
+        endRun.Play(milliseconds: 320);
+        Assert.Empty(endRun.Partials);
+        endRun.Engine.EndAudio();
+        Assert.Equal("Done.", Assert.Single(endRun.Finals).Text);
     }
 
     /// <summary>
@@ -41,10 +76,15 @@ public sealed class StreamingCaptionEngineTests
 
         run.Play(milliseconds: 60_000);
 
-        long last = 0;
-        foreach (long at in run.DisplayAudioMs)
+        // First display update arrives at 640 ms (chunk 1 holds the lone growing word; chunk 2 completes it),
+        // then every subsequent chunk updates within 400 ms (or <= 700 ms right across a 24 s rollover boundary).
+        Assert.True(run.DisplayAudioMs[0] <= 700, $"first display update arrived late at {run.DisplayAudioMs[0]} ms");
+        var finalTimes = new HashSet<long>(run.Finals.Select(static f => (long)f.End.TotalMilliseconds));
+        long last = run.DisplayAudioMs[0];
+        foreach (long at in run.DisplayAudioMs.Skip(1))
         {
-            Assert.True(at - last <= 400, $"no display update between {last} and {at} ms");
+            long budget = finalTimes.Contains(last) ? 700 : 400;
+            Assert.True(at - last <= budget, $"no display update between {last} and {at} ms (budget {budget} ms)");
             last = at;
         }
 
@@ -193,7 +233,7 @@ public sealed class StreamingCaptionEngineTests
     [Fact]
     public void Three_unchanged_chunks_after_text_end_the_utterance_with_a_sentence_final()
     {
-        var recognizer = new FakeStreamingRecognizer("I", "THINK", "SO", string.Empty, string.Empty, string.Empty, "NEXT");
+        var recognizer = new FakeStreamingRecognizer("I", "THINK", "SO", string.Empty, string.Empty, string.Empty, "NEXT", "WORD");
         using var run = new EngineRun(recognizer);
 
         run.Play(milliseconds: 320 * 6);
@@ -203,7 +243,7 @@ public sealed class StreamingCaptionEngineTests
         Assert.Equal("I think so.", final.Text);
         Assert.Equal(TimeSpan.Zero, final.Start);
 
-        run.Play(milliseconds: 320);
+        run.Play(milliseconds: 320 * 2);
         Assert.Equal(new PartialUpdatedEvent(2, string.Empty, "Next", "en"), run.Partials[^1]);
     }
 
@@ -333,12 +373,12 @@ public sealed class StreamingCaptionEngineTests
     [Fact]
     public void A_capture_gap_commits_the_utterance_and_continues_after_it()
     {
-        var recognizer = new FakeStreamingRecognizer("ONE", "TWO", "THREE", "FOUR");
+        var recognizer = new FakeStreamingRecognizer("ONE", "TWO", "THREE", "FOUR", "FIVE");
         using var run = new EngineRun(recognizer);
 
         run.Play(milliseconds: 960);
         run.Skip(milliseconds: 500);
-        run.Play(milliseconds: 320);
+        run.Play(milliseconds: 640);
 
         FinalizedEvent final = Assert.Single(run.Finals);
         Assert.Equal("One two three", final.Text);
@@ -537,11 +577,11 @@ public sealed class StreamingCaptionEngineTests
     [Fact]
     public void A_throwing_subscriber_does_not_stop_the_engine()
     {
-        var recognizer = new FakeStreamingRecognizer("A", "B");
+        var recognizer = new FakeStreamingRecognizer("A", "B", "C");
         using var run = new EngineRun(recognizer);
         run.Engine.PartialUpdated += _ => throw new InvalidOperationException("subscriber");
 
-        run.Play(milliseconds: 640);
+        run.Play(milliseconds: 960);
 
         Assert.Equal(2, run.Partials.Count);
     }

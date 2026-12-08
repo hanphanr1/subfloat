@@ -10,17 +10,58 @@ public sealed class StreamingDisplayStabilizerTests
     {
         var stabilizer = new StreamingDisplayStabilizer();
 
+        // P0-E word-completion hold: the newest hypothesis word stays held until followed by another word or unchanged 1 chunk,
+        // while still counting for LocalAgreement-2.
         DisplayStabilizerSnapshot s1 = stabilizer.Update("Good");
-        Assert.Equal((string.Empty, "Good", 0), (s1.Committed, s1.Tail, s1.CommittedWordCount));
+        Assert.Equal((string.Empty, string.Empty, 0), (s1.Committed, s1.Tail, s1.CommittedWordCount));
+        Assert.True(stabilizer.HasHeldTailWord);
 
         DisplayStabilizerSnapshot s2 = stabilizer.Update("Good evening");
-        Assert.Equal((string.Empty, "Good evening", 0), (s2.Committed, s2.Tail, s2.CommittedWordCount));
+        Assert.Equal((string.Empty, "Good", 0), (s2.Committed, s2.Tail, s2.CommittedWordCount));
 
         DisplayStabilizerSnapshot s3 = stabilizer.Update("Good evening every");
-        Assert.Equal(("Good", "evening every", 1), (s3.Committed, s3.Tail, s3.CommittedWordCount));
+        Assert.Equal(("Good", "evening", 1), (s3.Committed, s3.Tail, s3.CommittedWordCount));
 
         DisplayStabilizerSnapshot s4 = stabilizer.Update("Good evening every one");
-        Assert.Equal(("Good evening", "every one", 2), (s4.Committed, s4.Tail, s4.CommittedWordCount));
+        Assert.Equal(("Good evening", "every", 2), (s4.Committed, s4.Tail, s4.CommittedWordCount));
+
+        // One unchanged chunk releases the held last word ("one").
+        DisplayStabilizerSnapshot s5 = stabilizer.Update("Good evening every one");
+        Assert.Equal(("Good evening", "every one", 2), (s5.Committed, s5.Tail, s5.CommittedWordCount));
+        Assert.False(stabilizer.HasHeldTailWord);
+    }
+
+    [Fact]
+    public void Word_completion_hold_hides_growing_half_word_and_releases_stable_word_within_one_chunk()
+    {
+        var stabilizer = new StreamingDisplayStabilizer();
+
+        // Growing half-word "artific" is never displayed when next chunk completes it to "artificial".
+        DisplayStabilizerSnapshot s1 = stabilizer.Update("Sure artific");
+        Assert.Equal("Sure", s1.Tail);
+        Assert.DoesNotContain("artific", s1.Tail, StringComparison.Ordinal);
+
+        DisplayStabilizerSnapshot s2 = stabilizer.Update("Sure artificial");
+        Assert.Equal("Sure", s2.Tail);
+        Assert.False(s2.Changed);
+
+        // Once another word follows, "artificial" appears while the new last word "intelligence" is held.
+        DisplayStabilizerSnapshot s3 = stabilizer.Update("Sure artificial intelligence");
+        Assert.Equal("Sure", s3.Committed);
+        Assert.Equal("artificial", s3.Tail);
+        Assert.True(stabilizer.HasHeldTailWord);
+
+        // One unchanged chunk releases the stable last word "intelligence".
+        DisplayStabilizerSnapshot s4 = stabilizer.Update("Sure artificial intelligence");
+        Assert.Equal("Sure", s4.Committed);
+        Assert.Equal("artificial intelligence", s4.Tail);
+        Assert.True(s4.Changed);
+        Assert.False(stabilizer.HasHeldTailWord);
+
+        // BuildFinalText always includes a held last word immediately at endpoint.
+        DisplayStabilizerSnapshot s5 = stabilizer.Update("Sure artificial intelligence today");
+        Assert.True(stabilizer.HasHeldTailWord);
+        Assert.Equal("Sure artificial intelligence today", stabilizer.BuildFinalText("Sure artificial intelligence today"));
     }
 
     [Fact]
@@ -36,11 +77,11 @@ public sealed class StreamingDisplayStabilizerTests
         DisplayStabilizerSnapshot s4 = stabilizer.Update("Two pools of water");
         Assert.Equal("Two pools", s4.Committed);
 
-        // Beam revises already-committed "pools" -> "people" while continuing speech.
+        // Beam revises already-committed "pools" -> "people" while continuing speech ("here" held until next chunk).
         DisplayStabilizerSnapshot s5 = stabilizer.Update("Two people of water here");
         Assert.StartsWith("Two pools", s5.Committed, StringComparison.Ordinal);
         Assert.Equal("Two pools of", s5.Committed);
-        Assert.Equal("water here", s5.Tail);
+        Assert.Equal("water", s5.Tail);
     }
 
     [Fact]
@@ -52,7 +93,12 @@ public sealed class StreamingDisplayStabilizerTests
         string[] tailWords = burst.Tail.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         Assert.True(tailWords.Length <= StreamingDisplayStabilizer.MaxTailWords);
         Assert.Equal("One two three", burst.Committed);
-        Assert.Equal("four five six", burst.Tail);
+        Assert.Equal("four five", burst.Tail);
+
+        // Releasing the held last word commits "four" via LocalAgreement-2 and keeps tail <= 3 words ("five six").
+        DisplayStabilizerSnapshot settled = stabilizer.Update("One two three four five six");
+        Assert.Equal("One two three four", settled.Committed);
+        Assert.Equal("five six", settled.Tail);
     }
 
     [Fact]
@@ -63,6 +109,10 @@ public sealed class StreamingDisplayStabilizerTests
         stabilizer.Update("Hello world from streaming");
         string repeated = "Hello world from streaming engine";
         stabilizer.Update(repeated);
+        // First unchanged chunk releases the held last word ("engine"); all subsequent unchanged chunks allocate 0 bytes.
+        DisplayStabilizerSnapshot released = stabilizer.Update(repeated);
+        Assert.True(released.Changed);
+        Assert.False(stabilizer.HasHeldTailWord);
 
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 1_000; i++)
@@ -118,12 +168,12 @@ public sealed class StreamingDisplayStabilizerTests
         stabilizer.Update("The A I model is");
         DisplayStabilizerSnapshot beforeMerge = stabilizer.Update("The A I model is very fast");
         Assert.Equal("The A I model is", beforeMerge.Committed);
-        Assert.Equal("very fast", beforeMerge.Tail);
+        Assert.Equal("very", beforeMerge.Tail);
 
         // Beam merges "A I" -> "AI" inside the committed region while appending "today".
         DisplayStabilizerSnapshot afterMerge = stabilizer.Update("The AI model is very fast today");
         Assert.Equal("The A I model is very", afterMerge.Committed);
-        Assert.Equal("fast today", afterMerge.Tail);
+        Assert.Equal("fast", afterMerge.Tail);
 
         // Endpoint final preserves committed prefix and appends only the aligned remaining tail ("fast today and").
         string final = stabilizer.BuildFinalText("The AI model is very fast today and");
@@ -137,12 +187,12 @@ public sealed class StreamingDisplayStabilizerTests
         stabilizer.Update("Use postgres for");
         DisplayStabilizerSnapshot beforeSplit = stabilizer.Update("Use postgres for the data");
         Assert.Equal("Use postgres for", beforeSplit.Committed);
-        Assert.Equal("the data", beforeSplit.Tail);
+        Assert.Equal("the", beforeSplit.Tail);
 
         // Beam splits "postgres" -> "post gres" inside the committed region while appending "now".
         DisplayStabilizerSnapshot afterSplit = stabilizer.Update("Use post gres for the data now");
         Assert.Equal("Use postgres for the", afterSplit.Committed);
-        Assert.Equal("data now", afterSplit.Tail);
+        Assert.Equal("data", afterSplit.Tail);
 
         // Endpoint final must not duplicate "for" or drop any tail word.
         string final = stabilizer.BuildFinalText("Use post gres for the data now please");
@@ -185,14 +235,14 @@ public sealed class StreamingDisplayStabilizerTests
         stabilizer.Update("so we use post gres");
         DisplayStabilizerSnapshot beforeMerge = stabilizer.Update("so we use post gres for");
         Assert.Equal("so we use post", beforeMerge.Committed);
-        Assert.Equal("gres for", beforeMerge.Tail);
+        Assert.Equal("gres", beforeMerge.Tail);
 
         DisplayStabilizerSnapshot afterMerge = stabilizer.Update("so we use postgres for it");
         Assert.StartsWith("so we use post", afterMerge.Committed, StringComparison.Ordinal);
         Assert.Equal("so we use postgres", afterMerge.Committed);
-        Assert.Equal("for it", afterMerge.Tail);
+        Assert.Equal("for", afterMerge.Tail);
         Assert.False(afterMerge.TailAttached);
-        Assert.Equal(DeSpace("so we use postgres for it"), DeSpace(Combine(afterMerge)));
+        Assert.Equal(DeSpace("so we use postgres for"), DeSpace(Combine(afterMerge)));
 
         string final = stabilizer.BuildFinalText("so we use postgres for it now");
         Assert.Equal("so we use postgres for it now", final);
@@ -203,7 +253,7 @@ public sealed class StreamingDisplayStabilizerTests
         direct.Update("so we use post gres");
         DisplayStabilizerSnapshot pre = direct.Update("so we use post gres for");
         Assert.Equal("so we use post", pre.Committed);
-        Assert.Equal("gres for", pre.Tail);
+        Assert.Equal("gres", pre.Tail);
 
         string directFinal = direct.BuildFinalText("so we use postgres for it now");
         Assert.StartsWith("so we use post", directFinal, StringComparison.Ordinal);
@@ -215,11 +265,11 @@ public sealed class StreamingDisplayStabilizerTests
         dpBoundary.Update("Two pools of post gres");
         DisplayStabilizerSnapshot preDp = dpBoundary.Update("Two pools of post gres for");
         Assert.Equal("Two pools of post", preDp.Committed);
-        Assert.Equal("gres for", preDp.Tail);
+        Assert.Equal("gres", preDp.Tail);
 
         DisplayStabilizerSnapshot postDp = dpBoundary.Update("Two people of postgres for it");
         Assert.Equal("Two pools of postgres", postDp.Committed);
-        Assert.Equal("for it", postDp.Tail);
+        Assert.Equal("for", postDp.Tail);
         Assert.Equal("Two pools of postgres for it now", dpBoundary.BuildFinalText("Two people of postgres for it now"));
     }
 
@@ -230,10 +280,12 @@ public sealed class StreamingDisplayStabilizerTests
         stabilizer.Update("we heard a buzz today");
         DisplayStabilizerSnapshot before = stabilizer.Update("we heard a buzz today ok");
         Assert.Equal("we heard a buzz", before.Committed);
-        Assert.Equal("today ok", before.Tail);
+        Assert.Equal("today", before.Tail);
         Assert.False(before.TailAttached);
 
-        // Beam merges committed "buzz" with tail suffix "word" -> "buzzword"; suffix stays attached with no space.
+        // Beam merges committed "buzz" with tail suffix "word" -> "buzzword"; after one unchanged chunk (or a following word),
+        // the suffix surfaces attached with no space.
+        stabilizer.Update("we heard a buzzword");
         DisplayStabilizerSnapshot merged = stabilizer.Update("we heard a buzzword");
         Assert.Equal("we heard a buzz", merged.Committed);
         Assert.Equal("word", merged.Tail);
@@ -261,11 +313,12 @@ public sealed class StreamingDisplayStabilizerTests
         stabilizer.Update($"{committedPrefix} {firstTailWord}");
         DisplayStabilizerSnapshot before = stabilizer.Update($"{committedPrefix} {firstTailWord} now");
         Assert.Equal(committedPrefix, before.Committed);
-        Assert.Equal($"{firstTailWord} now", before.Tail);
+        Assert.Equal(firstTailWord, before.Tail);
 
         string[] prefixParts = committedPrefix.Split(' ');
         string beforeLast = string.Join(' ', prefixParts[..^1]);
         string mergedHyp = $"{beforeLast} {mergedWord} now {nextWord}";
+        stabilizer.Update(mergedHyp);
         DisplayStabilizerSnapshot after = stabilizer.Update(mergedHyp);
         Assert.StartsWith(committedPrefix, after.Committed, StringComparison.Ordinal);
         Assert.Equal(DeSpace(mergedHyp), DeSpace(Combine(after)));
@@ -284,8 +337,9 @@ public sealed class StreamingDisplayStabilizerTests
         interior.Update("start epsilon beta theta end");
         DisplayStabilizerSnapshot preInterior = interior.Update("start epsilon beta theta end next");
         Assert.Equal("start epsilon beta theta", preInterior.Committed);
-        Assert.Equal("end next", preInterior.Tail);
+        Assert.Equal("end", preInterior.Tail);
 
+        interior.Update("start epsilonbetatheta end next done");
         DisplayStabilizerSnapshot postInterior = interior.Update("start epsilonbetatheta end next done");
         Assert.StartsWith("start epsilon beta theta", postInterior.Committed, StringComparison.Ordinal);
         Assert.Equal(DeSpace("start epsilonbetatheta end next done"), DeSpace(Combine(postInterior)));
@@ -298,8 +352,9 @@ public sealed class StreamingDisplayStabilizerTests
         boundary.Update("prefix a b c");
         DisplayStabilizerSnapshot preBoundary = boundary.Update("prefix a b c d");
         Assert.Equal("prefix a b", preBoundary.Committed);
-        Assert.Equal("c d", preBoundary.Tail);
+        Assert.Equal("c", preBoundary.Tail);
 
+        boundary.Update("prefix abc d e");
         DisplayStabilizerSnapshot postBoundary = boundary.Update("prefix abc d e");
         Assert.StartsWith("prefix a b", postBoundary.Committed, StringComparison.Ordinal);
         Assert.Equal(DeSpace("prefix abc d e"), DeSpace(Combine(postBoundary)));
@@ -312,8 +367,9 @@ public sealed class StreamingDisplayStabilizerTests
         split.Update("use alphabetagamma here");
         DisplayStabilizerSnapshot preSplit = split.Update("use alphabetagamma here now");
         Assert.Equal("use alphabetagamma", preSplit.Committed);
-        Assert.Equal("here now", preSplit.Tail);
+        Assert.Equal("here", preSplit.Tail);
 
+        split.Update("use alpha beta gamma here now please");
         DisplayStabilizerSnapshot postSplit = split.Update("use alpha beta gamma here now please");
         Assert.StartsWith("use alphabetagamma", postSplit.Committed, StringComparison.Ordinal);
         Assert.Equal(DeSpace("use alpha beta gamma here now please"), DeSpace(Combine(postSplit)));
@@ -421,8 +477,16 @@ public sealed class StreamingDisplayStabilizerTests
 
                 lockedCommittedText = snap.Committed;
 
-                // Invariant 3: live displayed character content equals hypothesis (zero lost/duplicated chars).
-                Assert.Equal(DeSpace(text), DeSpace(Combine(snap)));
+                // Invariant 3: live displayed character content equals hypothesis (excluding the held last word while growing).
+                string combined = DeSpace(Combine(snap));
+                if (stabilizer.HasHeldTailWord && hypothesis.Count > 0)
+                {
+                    Assert.StartsWith(combined, DeSpace(text), StringComparison.Ordinal);
+                }
+                else
+                {
+                    Assert.Equal(DeSpace(text), combined);
+                }
             }
 
             if (lockedCommitted.Count > 0)

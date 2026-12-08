@@ -267,7 +267,10 @@ public sealed class CaptionPipelineLagGateTests
         using var folder = new TempDirectory();
         var clock = new PipelineClock();
         var history = new HistoryStore(folder.Path, clock);
-        var recognizer = new FakeStreamingRecognizer("WHEN", "THE", "GPU", "IS", "FULL", "THE", "JOB", "SLOWS", "DOWN");
+        // Realistic word pacing (~1.8 words/s) so a 20 s word-gap rollover stays within TranslationScheduler's 300-char sentence buffer.
+        var recognizer = new FakeStreamingRecognizer(
+            "WHEN", string.Empty, "THE", "GPU", string.Empty, "IS", "FULL", string.Empty,
+            "THE", "JOB", string.Empty, "SLOWS", "DOWN", string.Empty);
         var source = new FakeAudioSource();
         var translator = new RefinementTranslator();
         var options = new CaptionPipelineOptions
@@ -282,9 +285,9 @@ public sealed class CaptionPipelineLagGateTests
         using var probe = new PipelineProbe(pipeline);
         await pipeline.StartAsync(source);
 
-        // Feed a continuous run one model chunk at a time until the streaming engine rolls the utterance over (<= 12 s hard cap).
+        // Feed a continuous run one model chunk at a time until the streaming engine rolls the utterance over (<= 24 s hard cap).
         float[] chunk = Speech.Tone(320);
-        for (int index = 0; index < 42 && pipeline.EmittedFinals == 0; index++)
+        for (int index = 0; index < 80 && pipeline.EmittedFinals == 0; index++)
         {
             long expected = recognizer.Accepted + chunk.Length;
             source.Push(chunk);
