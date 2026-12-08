@@ -46,7 +46,7 @@ public sealed class HotwordListTests
 
         for (int i = 0; i < 300; i++)
         {
-            terms.Add(new GlossaryTerm($"CustomTerm{i:D3}", $"Target{i:D3}"));
+            terms.Add(new GlossaryTerm($"ZqxTerm{i:D3}", $"Target{i:D3}"));
         }
 
         Glossary glossary = Glossary.Create(terms);
@@ -67,5 +67,92 @@ public sealed class HotwordListTests
     {
         IReadOnlyList<string> list = HotwordList.Build(Glossary.Empty);
         Assert.Equal(HotwordList.BuiltInTerms, list);
+    }
+
+    [Theory]
+    [InlineData("TRANSFORMER", false)]
+    [InlineData("DATASET", false)]
+    [InlineData("DATASETS", false)]
+    [InlineData("NEXT JS", false)]
+    [InlineData("KUBERNETES", true)]
+    [InlineData("POSTGRESQL", true)]
+    [InlineData("SUBFLOAT", true)]
+    [InlineData("FASTAPI", true)]
+    public void Prefix_collision_guard_rejects_common_english_collisions_and_accepts_distinctive_terms(
+        string term,
+        bool expectedAccepted)
+    {
+        Assert.Equal(expectedAccepted, HotwordList.PassesPrefixCollisionGuard(term));
+    }
+
+    [Fact]
+    public void Build_filters_colliding_glossary_terms_while_keeping_distinctive_ones()
+    {
+        Glossary glossary = Glossary.Create(
+        [
+            new GlossaryTerm("Transformer", "Transformer"),
+            new GlossaryTerm("Dataset", "Dataset"),
+            new GlossaryTerm("Datasets", "Datasets"),
+            new GlossaryTerm("Next.js", "Next.js"),
+            new GlossaryTerm("SubFloat", "SubFloat"),
+            new GlossaryTerm("PyTorch", "PyTorch"),
+        ]);
+
+        IReadOnlyList<string> list = HotwordList.Build(glossary, includeBuiltIn: false);
+        Assert.DoesNotContain("TRANSFORMER", list);
+        Assert.DoesNotContain("DATASET", list);
+        Assert.DoesNotContain("DATASETS", list);
+        Assert.DoesNotContain("NEXT JS", list);
+        Assert.Contains("SUBFLOAT", list);
+        Assert.Contains("PYTORCH", list);
+    }
+
+    [Fact]
+    public void BuiltIn_terms_pass_prefix_collision_guard_except_documented_empirically_vetted_set()
+    {
+        // Shipped 45 built-in terms are frozen by spec (0 false positives on the 650 s benchmark);
+        // any future built-in addition must pass the common-English prefix-collision guard strictly.
+        var grandfatheredVettedBuiltIns = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "GRAPHQL",
+            "PYTHON",
+            "REACT",
+            "RUST",
+            "WINDOWS",
+            "WHISPER",
+            "MINIMAX",
+            "MACHINE LEARNING",
+            "OPEN SOURCE",
+            "NODE JS",
+            "TERRAFORM",
+            "INTERNET",
+            "DATABASE",
+        };
+
+        foreach (string term in HotwordList.BuiltInTerms)
+        {
+            bool passes = HotwordList.PassesPrefixCollisionGuard(term);
+            if (!passes)
+            {
+                Assert.Contains(term, grandfatheredVettedBuiltIns);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(0, 2.5f)]
+    [InlineData(45, 2.5f)]
+    [InlineData(60, 2.5f)]
+    [InlineData(61, 2.0f)]
+    [InlineData(200, 2.0f)]
+    public void ResolveScore_keeps_2_5_up_to_60_terms_and_scales_to_2_0_above(int count, float expected)
+    {
+        Assert.Equal(expected, HotwordList.ResolveScore(count));
+    }
+
+    [Fact]
+    public void Prefix_guard_embedded_resource_is_bounded_within_budget()
+    {
+        Assert.InRange(HotwordList.PrefixGuardResourceBytes, 1_024, 70 * 1024);
     }
 }

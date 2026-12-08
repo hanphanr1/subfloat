@@ -109,7 +109,7 @@ public sealed class WhisperTranscriberFactory : ITranscriberFactory
                 DecodingMethod = SherpaDecodingMethod.Beam,
                 MaxActivePaths = SherpaOnnxStreamingOptions.DefaultMaxActivePaths,
                 Hotwords = hotwords,
-                HotwordsScore = SherpaOnnxStreamingOptions.DefaultHotwordsScore,
+                HotwordsScore = HotwordList.ResolveScore(hotwords.Count),
             });
             try
             {
