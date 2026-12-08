@@ -3,6 +3,8 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using SubFloat.Core.Audio;
+using SubFloat.Core.Pipeline;
 
 namespace SubFloat.App.Tests.Overlay;
 
@@ -48,6 +50,13 @@ public sealed record FourMinuteMusicBedReport(
     double ChunkDispatchToOverlayTrP50Ms,
     double ChunkDispatchToOverlayTrP95Ms,
     double ChunkDispatchToOverlayTrMaxMs,
+    int MatchingCommitToOverlayTrSamples,
+    int MatchingCommitMatchedFromOverlay,
+    double MatchingCommitToOverlayTrP50Ms,
+    double MatchingCommitToOverlayTrP95Ms,
+    double MatchingCommitToOverlayTrMaxMs,
+    int FailedLiveChunks,
+    int FailedFinalLiveChunks,
     double FirstCommitToOverlayTrP50Ms,
     double FirstCommitToOverlayTrP95Ms,
     long FinalToTranslationSamples,
@@ -99,6 +108,12 @@ public sealed record PipelinedStreamingOverlayReport(
     double ChunkDispatchToOverlayTrP50Ms,
     double ChunkDispatchToOverlayTrP95Ms,
     double ChunkDispatchToOverlayTrMaxMs,
+    int MatchingCommitToOverlayTrSamples,
+    int MatchingCommitMatchedFromOverlay,
+    double MatchingCommitToOverlayTrP50Ms,
+    double MatchingCommitToOverlayTrP95Ms,
+    double MatchingCommitToOverlayTrMaxMs,
+    int FailedLiveChunks,
     double FirstCommitToOverlayTrP50Ms,
     double FirstCommitToOverlayTrP95Ms,
     long FinalToTranslationSamples,
@@ -201,11 +216,12 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
     public const double MaxAmiCleanWer = 0.20;
     public const double MaxAmiMusicBedWer = 0.24;
     public const double MaxChunkDispatchToOverlayTrP95Ms = 1_500.0;
+    public const double MaxMatchingCommitToOverlayTrP95Ms = 1_500.0;
     public const double MaxFirstCommitToOverlayTrP95Ms = 1_500.0;
     public const double MaxFinalToTranslationP95Ms = 1_500.0;
     public const int MaxAllowedCommittedChunksBehind = 1;
     public const int MinPipelinedConcurrentRequests = 2;
-    public const double MaxPipelinedOverlayUpdateGapMs = 2_500.0;
+    public const double MaxPipelinedOverlayUpdateGapMs = 1_500.0;
     public const double MaxPostUnloadPrivateMb = 140.0;
     public const double MinUnloadPrivateReleaseMb = 150.0;
     public const double MaxDualTranslationUpdateGapMs = 3_000.0;
@@ -351,6 +367,11 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
                 && bed.UnrenderedLiveChunks == 0
                 && !double.IsNaN(bed.ChunkDispatchToOverlayTrP95Ms)
                 && bed.ChunkDispatchToOverlayTrP95Ms <= MaxChunkDispatchToOverlayTrP95Ms;
+            bool matchingCommitOk = bed.MatchingCommitToOverlayTrSamples >= 20
+                && bed.UnrenderedLiveChunks == 0
+                && bed.FailedFinalLiveChunks == 0
+                && !double.IsNaN(bed.MatchingCommitToOverlayTrP95Ms)
+                && bed.MatchingCommitToOverlayTrP95Ms <= MaxMatchingCommitToOverlayTrP95Ms;
             bool finalLagOk = bed.FinalToTranslationSamples > 0
                 && !double.IsNaN(bed.FinalToTranslationP95Ms)
                 && bed.FinalToTranslationP95Ms <= MaxFinalToTranslationP95Ms;
@@ -381,10 +402,13 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
                 $"| Max overlay update gap during speech | {bed.MaxOverlayUpdateGapMs:F0} ms | <= 1500 ms | {(gapOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Source-to-translation lag (n={bed.TranslationLagSamples}, untr={bed.UntranslatedSegments}; p50/p95/max) | {bed.TranslationLagP50Ms:F0} / {bed.TranslationLagP95Ms:F0} / {bed.TranslationLagMaxMs:F0} ms (firstCommitToTr p50/p95: {bed.FirstCommitToOverlayTrP50Ms:F0}/{bed.FirstCommitToOverlayTrP95Ms:F0} ms) | n>=10, untr=0, p95<=2500 ms, max<=2500 ms | {(trLagOk ? "PASS" : "FAIL")} |"));
+                $"| Source-to-translation lag (n={bed.TranslationLagSamples}, untr={bed.UntranslatedSegments}; p50/p95/max) | {bed.TranslationLagP50Ms:F0} / {bed.TranslationLagP95Ms:F0} / {bed.TranslationLagMaxMs:F0} ms (firstCommitToTr p50/p95: {bed.FirstCommitToOverlayTrP50Ms:F0}/{bed.FirstCommitToOverlayTrP95Ms:F0} ms, incl. 6-word/1.5 s clause accumulation) | n>=10, untr=0, p95<=2500 ms, max<=2500 ms | {(trLagOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Chunk-dispatch-to-overlay Vi lag (n={bed.ChunkDispatchToOverlayTrSamples}, unrendered={bed.UnrenderedLiveChunks}; p50/p95/max) | {bed.ChunkDispatchToOverlayTrP50Ms:F0} / {bed.ChunkDispatchToOverlayTrP95Ms:F0} / {bed.ChunkDispatchToOverlayTrMaxMs:F0} ms | n>=20, unrendered=0, p95 <= {MaxChunkDispatchToOverlayTrP95Ms:F0} ms | {(chunkDispatchOk ? "PASS" : "FAIL")} |"));
+                $"| Matching-commit-to-overlay Vi lag (end-to-end incl. scheduler queue; n={bed.MatchingCommitToOverlayTrSamples}, overlayMatched={bed.MatchingCommitMatchedFromOverlay}/{bed.MatchingCommitToOverlayTrSamples}, unrendered={bed.UnrenderedLiveChunks}, failed={bed.FailedLiveChunks} [finals={bed.FailedFinalLiveChunks}]; p50/p95/max) | {bed.MatchingCommitToOverlayTrP50Ms:F0} / {bed.MatchingCommitToOverlayTrP95Ms:F0} / {bed.MatchingCommitToOverlayTrMaxMs:F0} ms | n>=20, unrendered=0, failedFinal=0, p95 <= {MaxMatchingCommitToOverlayTrP95Ms:F0} ms | {(matchingCommitOk ? "PASS" : "FAIL")} |"));
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| Chunk-dispatch-to-overlay Vi lag (provider + render latency, excludes scheduler queue; n={bed.ChunkDispatchToOverlayTrSamples}, unrendered={bed.UnrenderedLiveChunks}; p50/p95/max) | {bed.ChunkDispatchToOverlayTrP50Ms:F0} / {bed.ChunkDispatchToOverlayTrP95Ms:F0} / {bed.ChunkDispatchToOverlayTrMaxMs:F0} ms | n>=20, unrendered=0, p95 <= {MaxChunkDispatchToOverlayTrP95Ms:F0} ms | {(chunkDispatchOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
                 $"| Final-to-translation lag (VAD-onset finals, n={bed.FinalToTranslationSamples}; p50/p95) | {bed.FinalToTranslationP50Ms:F0} / {bed.FinalToTranslationP95Ms:F0} ms | n>0, p95 <= {MaxFinalToTranslationP95Ms:F0} ms | {(finalLagOk ? "PASS" : "FAIL")} |"));
@@ -432,8 +456,14 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
             bool concurrencyOk = remote.MaxConcurrentMockRequests >= MinPipelinedConcurrentRequests;
             bool chunkDispatchOk = remote.ChunkDispatchToOverlayTrSamples >= 8
                 && remote.UnrenderedLiveChunks == 0
+                && remote.FailedLiveChunks == 0
                 && !double.IsNaN(remote.ChunkDispatchToOverlayTrP95Ms)
                 && remote.ChunkDispatchToOverlayTrP95Ms <= MaxChunkDispatchToOverlayTrP95Ms;
+            bool matchingCommitOk = remote.MatchingCommitToOverlayTrSamples >= 8
+                && remote.UnrenderedLiveChunks == 0
+                && remote.FailedLiveChunks == 0
+                && !double.IsNaN(remote.MatchingCommitToOverlayTrP95Ms)
+                && remote.MatchingCommitToOverlayTrP95Ms <= MaxMatchingCommitToOverlayTrP95Ms;
             bool firstCommitOk = remote.TranslationLagSamples >= 4
                 && remote.UntranslatedSegments == 0
                 && !double.IsNaN(remote.FirstCommitToOverlayTrP95Ms)
@@ -445,7 +475,7 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
                 && remote.RefinementLineJumps == 0;
             bool ramOk = remote.PeakPrivateMb <= MaxSourceModePrivateMb;
 
-            sb.AppendLine("## 1c. Overlay-Level Pipelined Streaming Remote (Loopback SSE Mock, 3-Slot Pipelining + Sentence Refinement)");
+            sb.AppendLine("## 1c. Overlay-Level Pipelined Streaming Remote (Loopback SSE Mock, Live + Refinement Overlap & In-Place Refinement)");
             sb.AppendLine();
             sb.AppendLine("| Metric | Measured | Gate | Status |");
             sb.AppendLine("|---|---:|---:|:---:|");
@@ -454,10 +484,13 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
                 $"| Continuous music-bed speech & multi-slot overlap | {remote.SpeechDurationSec:F1} s (TTFT {remote.ConfiguredTtftMs:F0} ms, live {remote.ConfiguredChunkCompletionMs:F0} ms, refine {remote.ConfiguredRefinementCompletionMs:F0} ms, slots={remote.MaxConcurrency}, peakConcurrent={remote.MaxConcurrentMockRequests}) | peakConcurrent >= {MinPipelinedConcurrentRequests} | {(concurrencyOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| First overlay text / max gap (incl. 1.55 s sentence pauses) | {remote.FirstOverlayTextMs:F0} ms / {remote.MaxOverlayUpdateGapMs:F0} ms | 0..1000 ms / <= {MaxPipelinedOverlayUpdateGapMs:F0} ms | {(firstOk && gapOk ? "PASS" : "FAIL")} |"));
+                $"| First overlay text / max active-speech update gap (excl. silent pauses) | {remote.FirstOverlayTextMs:F0} ms / {remote.MaxOverlayUpdateGapMs:F0} ms | 0..1000 ms / <= {MaxPipelinedOverlayUpdateGapMs:F0} ms | {(firstOk && gapOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Chunk-dispatch-to-overlay Vi lag (n={remote.ChunkDispatchToOverlayTrSamples}, unrendered={remote.UnrenderedLiveChunks}; p50/p95/max) | {remote.ChunkDispatchToOverlayTrP50Ms:F0} / {remote.ChunkDispatchToOverlayTrP95Ms:F0} / {remote.ChunkDispatchToOverlayTrMaxMs:F0} ms | n>=8, unrendered=0, p95 <= {MaxChunkDispatchToOverlayTrP95Ms:F0} ms | {(chunkDispatchOk ? "PASS" : "FAIL")} |"));
+                $"| Matching-commit-to-overlay Vi lag (end-to-end incl. scheduler queue; n={remote.MatchingCommitToOverlayTrSamples}, overlayMatched={remote.MatchingCommitMatchedFromOverlay}/{remote.MatchingCommitToOverlayTrSamples}, unrendered={remote.UnrenderedLiveChunks}, failed={remote.FailedLiveChunks}; p50/p95/max) | {remote.MatchingCommitToOverlayTrP50Ms:F0} / {remote.MatchingCommitToOverlayTrP95Ms:F0} / {remote.MatchingCommitToOverlayTrMaxMs:F0} ms | n>=8, unrendered=0, failed=0, p95 <= {MaxMatchingCommitToOverlayTrP95Ms:F0} ms | {(matchingCommitOk ? "PASS" : "FAIL")} |"));
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| Chunk-dispatch-to-overlay Vi lag (provider + render latency, excludes scheduler queue; n={remote.ChunkDispatchToOverlayTrSamples}, unrendered={remote.UnrenderedLiveChunks}; p50/p95/max) | {remote.ChunkDispatchToOverlayTrP50Ms:F0} / {remote.ChunkDispatchToOverlayTrP95Ms:F0} / {remote.ChunkDispatchToOverlayTrMaxMs:F0} ms | n>=8, unrendered=0, failed=0, p95 <= {MaxChunkDispatchToOverlayTrP95Ms:F0} ms | {(chunkDispatchOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
                 $"| First-commit-to-overlay Vi lag (n={remote.TranslationLagSamples}, untr={remote.UntranslatedSegments}; p50/p95) | {remote.FirstCommitToOverlayTrP50Ms:F0} / {remote.FirstCommitToOverlayTrP95Ms:F0} ms (srcToTr p50/p95: {remote.SourceToTranslationP50Ms:F0}/{remote.SourceToTranslationP95Ms:F0} ms) | untr=0, p95 <= {MaxFirstCommitToOverlayTrP95Ms:F0} ms | {(firstCommitOk ? "PASS" : "FAIL")} |"));
@@ -659,6 +692,121 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
         Array.Sort(sorted);
         int index = Math.Clamp((int)Math.Ceiling(sorted.Length * percentile) - 1, 0, sorted.Length - 1);
         return sorted[index];
+    }
+
+    /// <summary>
+    /// Computes the maximum overlay update gap strictly during active <paramref name="speechSpans"/>, catching freezes
+    /// at clip onset, inside active speech, or at clip tail while ignoring silent pauses between clips.
+    /// </summary>
+    public static double ComputeMaxUpdateGapDuringSpeechSpans(
+        IReadOnlyList<TimeSpan> updateTimes,
+        IReadOnlyList<SpeechSpan> speechSpans,
+        out int holesOver3s)
+    {
+        ArgumentNullException.ThrowIfNull(updateTimes);
+        ArgumentNullException.ThrowIfNull(speechSpans);
+
+        double maxGapMs = 0;
+        holesOver3s = 0;
+
+        for (int s = 0; s < speechSpans.Count; s++)
+        {
+            SpeechSpan span = speechSpans[s];
+            if (span.End <= span.Start)
+            {
+                continue;
+            }
+
+            TimeSpan? prev = null;
+            for (int u = 0; u < updateTimes.Count; u++)
+            {
+                TimeSpan ts = updateTimes[u];
+                if (ts < span.Start)
+                {
+                    continue;
+                }
+
+                if (ts > span.End)
+                {
+                    break;
+                }
+
+                double gapMs = prev.HasValue
+                    ? (ts - prev.Value).TotalMilliseconds
+                    : (ts - span.Start).TotalMilliseconds;
+                if (gapMs > maxGapMs)
+                {
+                    maxGapMs = gapMs;
+                }
+
+                if (gapMs > 3_000)
+                {
+                    holesOver3s++;
+                }
+
+                prev = ts;
+            }
+
+            double tailGapMs = prev.HasValue
+                ? Math.Max(0, (span.End - prev.Value).TotalMilliseconds)
+                : (span.End - span.Start).TotalMilliseconds;
+            if (tailGapMs > maxGapMs)
+            {
+                maxGapMs = tailGapMs;
+            }
+
+            if (tailGapMs > 3_000)
+            {
+                holesOver3s++;
+            }
+        }
+
+        return maxGapMs;
+    }
+
+    /// <summary>
+    /// Computes the active speech span of a 16 kHz clip starting at <paramref name="clipOffset"/> by excluding
+    /// leading and trailing dead-silence frames below <paramref name="rmsThreshold"/>.
+    /// </summary>
+    public static SpeechSpan ComputeActiveSpeechSpan(
+        TimeSpan clipOffset,
+        ReadOnlySpan<float> samples16k,
+        float rmsThreshold = 0.005f)
+    {
+        int frameSamples = AudioFormat.CaptionSampleRate / 50; // 20 ms = 320 samples
+        int frameCount = samples16k.Length / frameSamples;
+        int firstActive = -1;
+        int lastActive = -1;
+
+        for (int f = 0; f < frameCount; f++)
+        {
+            ReadOnlySpan<float> frame = samples16k.Slice(f * frameSamples, frameSamples);
+            double sumSq = 0;
+            for (int i = 0; i < frame.Length; i++)
+            {
+                sumSq += frame[i] * frame[i];
+            }
+
+            float rms = MathF.Sqrt((float)(sumSq / frame.Length));
+            if (rms >= rmsThreshold)
+            {
+                if (firstActive < 0)
+                {
+                    firstActive = f;
+                }
+
+                lastActive = f;
+            }
+        }
+
+        if (firstActive < 0)
+        {
+            return new SpeechSpan(clipOffset, clipOffset);
+        }
+
+        TimeSpan activeStart = clipOffset + TimeSpan.FromMilliseconds(firstActive * 20.0);
+        TimeSpan activeEnd = clipOffset + TimeSpan.FromMilliseconds(Math.Min(samples16k.Length / (AudioFormat.CaptionSampleRate / 1_000.0), (lastActive + 1) * 20.0));
+        return new SpeechSpan(activeStart, activeEnd);
     }
 
     internal static string[] Tokenize(string text, bool stripFillers = false)

@@ -1,6 +1,8 @@
 using System.IO;
 using System.Text.Json;
+using SubFloat.Core.Audio;
 using SubFloat.Core.Captions.Presentation;
+using SubFloat.Core.Pipeline;
 using SubFloat.Core.Translation.Primitives;
 using SubFloat.Engines.Translation.Remote;
 using Xunit;
@@ -82,6 +84,13 @@ public sealed class OverlayRealtimeGateReportTests
                 ChunkDispatchToOverlayTrP50Ms: 680,
                 ChunkDispatchToOverlayTrP95Ms: 1120,
                 ChunkDispatchToOverlayTrMaxMs: 1290,
+                MatchingCommitToOverlayTrSamples: 45,
+                MatchingCommitMatchedFromOverlay: 45,
+                MatchingCommitToOverlayTrP50Ms: 740,
+                MatchingCommitToOverlayTrP95Ms: 1280,
+                MatchingCommitToOverlayTrMaxMs: 1410,
+                FailedLiveChunks: 0,
+                FailedFinalLiveChunks: 0,
                 FirstCommitToOverlayTrP50Ms: 1180,
                 FirstCommitToOverlayTrP95Ms: 1620,
                 FinalToTranslationSamples: 30,
@@ -113,16 +122,22 @@ public sealed class OverlayRealtimeGateReportTests
                 ConfiguredRefinementCompletionMs: 1100,
                 MaxConcurrency: 3,
                 FirstOverlayTextMs: 690,
-                MaxOverlayUpdateGapMs: 1850,
+                MaxOverlayUpdateGapMs: 1120,
                 TranslationLagSamples: 7,
                 UntranslatedSegments: 0,
                 SourceToTranslationP50Ms: 980,
                 SourceToTranslationP95Ms: 1340,
                 ChunkDispatchToOverlayTrSamples: 32,
                 UnrenderedLiveChunks: 0,
-                ChunkDispatchToOverlayTrP50Ms: 402,
-                ChunkDispatchToOverlayTrP95Ms: 520,
-                ChunkDispatchToOverlayTrMaxMs: 610,
+                ChunkDispatchToOverlayTrP50Ms: 305,
+                ChunkDispatchToOverlayTrP95Ms: 380,
+                ChunkDispatchToOverlayTrMaxMs: 410,
+                MatchingCommitToOverlayTrSamples: 32,
+                MatchingCommitMatchedFromOverlay: 32,
+                MatchingCommitToOverlayTrP50Ms: 330,
+                MatchingCommitToOverlayTrP95Ms: 440,
+                MatchingCommitToOverlayTrMaxMs: 520,
+                FailedLiveChunks: 0,
                 FirstCommitToOverlayTrP50Ms: 1120,
                 FirstCommitToOverlayTrP95Ms: 1360,
                 FinalToTranslationSamples: 1,
@@ -162,11 +177,14 @@ public sealed class OverlayRealtimeGateReportTests
 
         string md = OverlayRealtimeGateFixture.FormatMarkdown(report);
         Assert.Contains("4-Minute Continuous Talk + Continuous Music Bed", md, StringComparison.Ordinal);
-        Assert.Contains("Chunk-dispatch-to-overlay Vi lag (n=45, unrendered=0; p50/p95/max)", md, StringComparison.Ordinal);
+        Assert.Contains("Matching-commit-to-overlay Vi lag (end-to-end incl. scheduler queue; n=45, overlayMatched=45/45, unrendered=0, failed=0 [finals=0]; p50/p95/max)", md, StringComparison.Ordinal);
+        Assert.Contains("Chunk-dispatch-to-overlay Vi lag (provider + render latency, excludes scheduler queue; n=45, unrendered=0; p50/p95/max)", md, StringComparison.Ordinal);
+        Assert.Contains("Matching-commit-to-overlay Vi lag (end-to-end incl. scheduler queue; n=32, overlayMatched=32/32, unrendered=0, failed=0; p50/p95/max)", md, StringComparison.Ordinal);
         Assert.Contains("First-commit-to-overlay Vi lag (n=7, untr=0; p50/p95)", md, StringComparison.Ordinal);
         Assert.Contains("| Max committed chunks behind Vietnamese | 1 | <= 1 | PASS |", md, StringComparison.Ordinal);
         Assert.Contains("peakConcurrent >= 2 | PASS |", md, StringComparison.Ordinal);
-        Assert.Contains("Overlay-Level Pipelined Streaming Remote", md, StringComparison.Ordinal);
+        Assert.Contains("Live + Refinement Overlap & In-Place Refinement", md, StringComparison.Ordinal);
+        Assert.Contains("max active-speech update gap (excl. silent pauses)", md, StringComparison.Ordinal);
         Assert.Contains("Sentence-end refinements (completed / applied / line jumps)", md, StringComparison.Ordinal);
         Assert.Contains("Google FLEURS", md, StringComparison.Ordinal);
         Assert.Contains("Real Human Narrated Tech/Science Speech", md, StringComparison.Ordinal);
@@ -188,6 +206,8 @@ public sealed class OverlayRealtimeGateReportTests
             {
                 TranslationLagSamples = 0,
                 ChunkDispatchToOverlayTrP95Ms = 1_750,
+                MatchingCommitToOverlayTrP95Ms = 1_680,
+                FailedFinalLiveChunks = 1,
                 FinalToTranslationP95Ms = 1_800,
                 MaxCommittedChunksBehind = 2,
                 CommittedTextRewrites = 2,
@@ -201,7 +221,10 @@ public sealed class OverlayRealtimeGateReportTests
             PipelinedStreamingOverlay = report.PipelinedStreamingOverlay with
             {
                 FirstOverlayTextMs = 1_150,
+                MaxOverlayUpdateGapMs = 1_750,
                 ChunkDispatchToOverlayTrP95Ms = 1_620,
+                MatchingCommitToOverlayTrP95Ms = 1_610,
+                FailedLiveChunks = 1,
                 FirstCommitToOverlayTrP95Ms = 1_650,
                 MaxCommittedChunksBehind = 2,
                 MaxConcurrentMockRequests = 1,
@@ -238,7 +261,9 @@ public sealed class OverlayRealtimeGateReportTests
             },
         };
         string failMd = OverlayRealtimeGateFixture.FormatMarkdown(failing);
-        Assert.Contains("| Chunk-dispatch-to-overlay Vi lag (n=45, unrendered=0; p50/p95/max) | 680 / 1750 / 1290 ms | n>=20, unrendered=0, p95 <= 1500 ms | FAIL |", failMd, StringComparison.Ordinal);
+        Assert.Contains("| Matching-commit-to-overlay Vi lag (end-to-end incl. scheduler queue; n=45, overlayMatched=45/45, unrendered=0, failed=0 [finals=1]; p50/p95/max) | 740 / 1680 / 1410 ms | n>=20, unrendered=0, failedFinal=0, p95 <= 1500 ms | FAIL |", failMd, StringComparison.Ordinal);
+        Assert.Contains("| Chunk-dispatch-to-overlay Vi lag (provider + render latency, excludes scheduler queue; n=45, unrendered=0; p50/p95/max) | 680 / 1750 / 1290 ms | n>=20, unrendered=0, p95 <= 1500 ms | FAIL |", failMd, StringComparison.Ordinal);
+        Assert.Contains("| Matching-commit-to-overlay Vi lag (end-to-end incl. scheduler queue; n=32, overlayMatched=32/32, unrendered=0, failed=1; p50/p95/max) | 330 / 1610 / 520 ms | n>=8, unrendered=0, failed=0, p95 <= 1500 ms | FAIL |", failMd, StringComparison.Ordinal);
         Assert.Contains("| Final-to-translation lag (VAD-onset finals, n=30; p50/p95) | 260 / 1800 ms | n>0, p95 <= 1500 ms | FAIL |", failMd, StringComparison.Ordinal);
         Assert.Contains("peakConcurrent >= 2 | FAIL |", failMd, StringComparison.Ordinal);
         Assert.Contains("| Max committed chunks behind Vietnamese | 2 | <= 1 | FAIL |", failMd, StringComparison.Ordinal);
@@ -382,5 +407,80 @@ public sealed class OverlayRealtimeGateReportTests
         Assert.EndsWith(OverlayRealtimeProofGateTests.LoopbackSseMockServer.DraftSentenceSuffix, repeatedDraft.Text!, StringComparison.Ordinal);
         Assert.EndsWith(OverlayRealtimeProofGateTests.LoopbackSseMockServer.RefinedSentenceSuffix, refined.Text!, StringComparison.Ordinal);
         Assert.Equal(firstDraft.Text!.Length, refined.Text!.Length);
+    }
+
+    [Fact]
+    public void ComputeMaxUpdateGapDuringSpeechSpans_catches_intra_speech_freeze_and_ignores_inter_clip_silence()
+    {
+        // Two active speech spans separated by a 2.5 s silent inter-clip pause (s1: 2..8 s, s2: 10.5..16 s).
+        SpeechSpan[] spans =
+        [
+            new(TimeSpan.FromSeconds(2.0), TimeSpan.FromSeconds(8.0)),
+            new(TimeSpan.FromSeconds(10.5), TimeSpan.FromSeconds(16.0)),
+        ];
+
+        // Healthy updates every ~0.8 s inside speech; the 2.5 s silent inter-clip gap must NOT inflate maxGapMs.
+        TimeSpan[] healthyUpdates =
+        [
+            TimeSpan.FromSeconds(2.6),
+            TimeSpan.FromSeconds(3.4),
+            TimeSpan.FromSeconds(4.3),
+            TimeSpan.FromSeconds(5.2),
+            TimeSpan.FromSeconds(6.1),
+            TimeSpan.FromSeconds(7.0),
+            TimeSpan.FromSeconds(7.7),
+            TimeSpan.FromSeconds(11.1),
+            TimeSpan.FromSeconds(12.0),
+            TimeSpan.FromSeconds(12.9),
+            TimeSpan.FromSeconds(13.8),
+            TimeSpan.FromSeconds(14.7),
+            TimeSpan.FromSeconds(15.6),
+        ];
+
+        double healthyMaxGap = OverlayRealtimeGateFixture.ComputeMaxUpdateGapDuringSpeechSpans(healthyUpdates, spans, out int healthyHoles);
+        Assert.InRange(healthyMaxGap, 899, 901);
+        Assert.Equal(0, healthyHoles);
+
+        // A 1.9 s freeze INSIDE the second speech span (12.0 s -> 13.9 s) MUST be caught (> 1500 ms).
+        TimeSpan[] frozenUpdates =
+        [
+            TimeSpan.FromSeconds(2.6),
+            TimeSpan.FromSeconds(3.5),
+            TimeSpan.FromSeconds(4.4),
+            TimeSpan.FromSeconds(5.3),
+            TimeSpan.FromSeconds(6.2),
+            TimeSpan.FromSeconds(7.1),
+            TimeSpan.FromSeconds(7.8),
+            TimeSpan.FromSeconds(11.1),
+            TimeSpan.FromSeconds(12.0),
+            TimeSpan.FromSeconds(13.9),
+            TimeSpan.FromSeconds(14.8),
+            TimeSpan.FromSeconds(15.6),
+        ];
+
+        double frozenMaxGap = OverlayRealtimeGateFixture.ComputeMaxUpdateGapDuringSpeechSpans(frozenUpdates, spans, out int frozenHoles);
+        Assert.InRange(frozenMaxGap, 1_899, 1_901);
+        Assert.Equal(0, frozenHoles);
+
+        // A completely silent/dropped span (> 3 s with 0 updates) must be counted as both a freeze and a > 3 s hole.
+        double missingSpanMaxGap = OverlayRealtimeGateFixture.ComputeMaxUpdateGapDuringSpeechSpans(
+            healthyUpdates.Take(7).ToArray(),
+            spans,
+            out int missingSpanHoles);
+        Assert.InRange(missingSpanMaxGap, 5_499, 5_501);
+        Assert.Equal(1, missingSpanHoles);
+
+        // ComputeActiveSpeechSpan trims leading (600 ms) and trailing (400 ms) dead silence while keeping audible speech.
+        var clip = new float[AudioFormat.CaptionSampleRate * 2]; // 2.0 s total
+        int activeStartSample = AudioFormat.CaptionSampleRate * 600 / 1_000;
+        int activeEndSample = AudioFormat.CaptionSampleRate * 1_600 / 1_000;
+        for (int i = activeStartSample; i < activeEndSample; i++)
+        {
+            clip[i] = 0.25f * MathF.Sin(2f * MathF.PI * 440f * i / AudioFormat.CaptionSampleRate);
+        }
+
+        SpeechSpan activeSpan = OverlayRealtimeGateFixture.ComputeActiveSpeechSpan(TimeSpan.FromSeconds(10.0), clip);
+        Assert.Equal(TimeSpan.FromSeconds(10.6), activeSpan.Start);
+        Assert.Equal(TimeSpan.FromSeconds(11.6), activeSpan.End);
     }
 }

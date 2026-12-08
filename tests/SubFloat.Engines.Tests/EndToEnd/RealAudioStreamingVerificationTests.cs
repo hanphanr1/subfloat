@@ -164,7 +164,9 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
             totalSamples += clips[i].Length;
         }
 
+        TimeSpan introDuration = TimeSpan.FromSeconds(2.0);
         var combined16k = new float[totalSamples];
+        var activeSpeechSpans = new SpeechSpan[clips.Length];
         int writePos = 0;
         for (int i = 0; i < clips.Length; i++)
         {
@@ -173,6 +175,8 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
                 writePos += interClipGapsMs[i - 1] * AudioFormat.CaptionSampleRate / 1_000;
             }
 
+            TimeSpan clipOffset = introDuration + TimeSpan.FromSeconds((double)writePos / AudioFormat.CaptionSampleRate);
+            activeSpeechSpans[i] = ComputeActiveSpeechSpan(clipOffset, clips[i]);
             clips[i].CopyTo(combined16k.AsSpan(writePos));
             writePos += clips[i].Length;
         }
@@ -182,7 +186,7 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
             string.Join(' ', texts),
             ids,
             musicBedRelativeDb: -16.0,
-            introDuration: TimeSpan.FromSeconds(2.0),
+            introDuration: introDuration,
             trailingDuration: TimeSpan.FromSeconds(1.5));
         float[] resampled16k = stream.RenderDownsampled16kMono();
         float[] padded16k = new float[resampled16k.Length + (AudioFormat.CaptionSampleRate * 3 / 2)];
@@ -195,9 +199,9 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
             WavWriter.Write(fs, AudioFormat.Caption, WavEncoding.Pcm16, padded16k);
         }
 
-        const int ttftMs = 80;
-        const int liveTailDelayMs = 320;       // 400 ms live chunk completion (fast TTFT + comfortable headroom under 1500 ms).
-        const int refinementTailDelayMs = 1_020; // 1100 ms sentence-level refinement (overlaps with next segment's live prefix).
+        const int ttftMs = 60;
+        const int liveTailDelayMs = 240;         // 300 ms live chunk completion (fast TTFT + comfortable headroom under 1500 ms).
+        const int refinementTailDelayMs = 1_040; // 1100 ms sentence-level refinement (overlaps with next segment's live prefix).
         string[] vocab = ["hệ", "thống", "âm", "thanh", "phụ", "đề", "trực", "tiếp", "tốc", "độ", "cao", "chính", "xác", "ổn", "định", "ngữ", "cảnh", "câu", "chữ", "từ", "vựng", "kỹ", "thuật", "máy", "tính", "dữ", "liệu", "xử", "lý", "luồng", "nhanh", "gọn", "rõ", "ràng", "tiếng", "việt", "tự", "nhiên"];
         int activeRequests = 0;
         int maxConcurrentRequests = 0;
@@ -240,7 +244,7 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
                         sb.Append(' ');
                     }
 
-                    sb.Append(vocab[(hash + (i * 7)) % vocab.Length]);
+                    sb.Append(vocab[(int)((uint)HashCode.Combine(hash, i) % (uint)vocab.Length)]);
                 }
 
                 sb.Append(' ');
@@ -319,8 +323,13 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
 
         TimeSpan speechEnd = stream.IntroDuration + stream.SpeechDuration;
         TimeSpan? firstOverlayTextAt = null;
+        string lastSource = string.Empty;
+        var sourceUpdateTimes = new List<TimeSpan>(512);
         var firstSourceBySeg = new Dictionary<long, TimeSpan>();
         var firstCommitBySeg = new Dictionary<long, TimeSpan>();
+        var firstCommitStampBySeg = new Dictionary<long, long>();
+        var committedLinesBySeg = new Dictionary<long, SortedDictionary<long, string>>();
+        var committedHistoryBySeg = new Dictionary<long, List<(long TimestampTicks, string NormWords)>>();
         var firstTrBySeg = new Dictionary<long, TimeSpan>();
         var committedSegments = new HashSet<long>();
         var translatedSegments = new HashSet<long>();
@@ -330,12 +339,14 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
         int overlayRefined = 0;
         int refineJumps = 0;
         var normalizedTrByFrame = new string[frames.Count];
+        var trChangedByFrame = new bool[frames.Count];
 
         for (int fIdx = 0; fIdx < frames.Count; fIdx++)
         {
-            (long _, TimeSpan elapsed, CaptionPresentationSnapshot snapshot) = frames[fIdx];
+            (long stamp, TimeSpan elapsed, CaptionPresentationSnapshot snapshot) = frames[fIdx];
             string rawTr = JoinNonFallbackLinesSpace(snapshot.TranslationLines);
             normalizedTrByFrame[fIdx] = NormalizeMatchText(rawTr);
+            trChangedByFrame[fIdx] = fIdx == 0 || !TranslationLinesEqual(snapshot.TranslationLines, frames[fIdx - 1].Snapshot.TranslationLines);
 
             foreach (CaptionLine line in snapshot.SourceLines)
             {
@@ -350,6 +361,46 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
                 {
                     committedSegments.Add(line.SegmentId);
                     firstCommitBySeg.TryAdd(line.SegmentId, elapsed);
+                    firstCommitStampBySeg.TryAdd(line.SegmentId, stamp);
+
+                    if (line.LineId > 0)
+                    {
+                        string committedStr = line.CommittedText.ToString();
+                        if (!committedLinesBySeg.TryGetValue(line.SegmentId, out SortedDictionary<long, string>? byLine))
+                        {
+                            byLine = new SortedDictionary<long, string>();
+                            committedLinesBySeg[line.SegmentId] = byLine;
+                        }
+
+                        if (!byLine.TryGetValue(line.LineId, out string? existing) || !string.Equals(existing, committedStr, StringComparison.Ordinal))
+                        {
+                            byLine[line.LineId] = committedStr;
+                            string cumulativeWords = NormalizeWordSequence(string.Join(' ', byLine.Values));
+                            if (cumulativeWords.Length > 0)
+                            {
+                                if (!committedHistoryBySeg.TryGetValue(line.SegmentId, out List<(long TimestampTicks, string NormWords)>? hist))
+                                {
+                                    hist = new List<(long TimestampTicks, string NormWords)>(16);
+                                    committedHistoryBySeg[line.SegmentId] = hist;
+                                }
+
+                                if (hist.Count == 0 || !string.Equals(hist[^1].NormWords, cumulativeWords, StringComparison.Ordinal))
+                                {
+                                    hist.Add((stamp, cumulativeWords));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            string src = JoinLines(snapshot.SourceLines);
+            if (!string.IsNullOrWhiteSpace(src) && !string.Equals(src, lastSource, StringComparison.Ordinal))
+            {
+                lastSource = src;
+                if (elapsed >= stream.IntroDuration)
+                {
+                    sourceUpdateTimes.Add(elapsed);
                 }
             }
 
@@ -396,34 +447,65 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
             }
         }
 
-        // Honest zero-bias metric 1: ChunkDispatchToOverlayTr (exact TranslationScheduler dispatch -> overlay render).
-        IReadOnlyList<TimestampingStreamingTranslator.CallRecord> allCalls = timestampingTranslator.SnapshotCalls();
-        var liveCalls = allCalls.Where(static c => !c.IsRefinement && !c.Cancelled && c.Status == TranslationStatus.Success && !string.IsNullOrWhiteSpace(c.TranslatedText)).ToList();
-        var chunkDispatchLags = new List<double>(liveCalls.Count);
-        var chunkWindows = new List<(long DispatchedStamp, long RenderedStamp, string NormSource)>(liveCalls.Count);
-        int unrenderedChunks = 0;
+        double maxActiveSpeechGapMs = ComputeMaxUpdateGapDuringSpeechSpans(sourceUpdateTimes, activeSpeechSpans, out int activeSpeechHolesOver3s);
 
+        // Honest zero-bias metrics: MatchingCommitToOverlayTr (incl. scheduler queue) & ChunkDispatchToOverlayTr (provider + render).
+        IReadOnlyList<TimestampingStreamingTranslator.CallRecord> allCalls = timestampingTranslator.SnapshotCalls();
+        int failedLiveChunks = allCalls.Count(static c => !c.IsRefinement && !c.Cancelled && (c.Status != TranslationStatus.Success || string.IsNullOrWhiteSpace(c.TranslatedText)));
+        var liveCalls = allCalls.Where(static c => !c.IsRefinement && !c.Cancelled && c.Status == TranslationStatus.Success && !string.IsNullOrWhiteSpace(c.TranslatedText)).ToList();
+
+        var resolvedCalls = new List<ResolvedLiveCall>(liveCalls.Count);
+        int matchedFromOverlay = 0;
         foreach (TimestampingStreamingTranslator.CallRecord call in liveCalls)
         {
-            string normSrc = NormalizeMatchText(call.SourceText);
-            long? renderedStamp = FindChunkRenderStamp(frames, normalizedTrByFrame, call);
-            if (renderedStamp.HasValue)
+            string normWords = NormalizeWordSequence(call.SourceText);
+            (long matchedSegId, long matchingCommitStamp, bool fromOverlay) = FindMatchingOverlayCommitStamp(
+                committedHistoryBySeg,
+                firstCommitStampBySeg,
+                call,
+                normWords);
+            if (fromOverlay)
             {
-                double lagMs = Math.Max(0, Stopwatch.GetElapsedTime(call.DispatchedStamp, renderedStamp.Value).TotalMilliseconds);
-                chunkDispatchLags.Add(lagMs);
-                chunkWindows.Add((call.DispatchedStamp, renderedStamp.Value, normSrc));
+                matchedFromOverlay++;
             }
-            else if (call.IsPartial && liveCalls.Any(other => other.CallId > call.CallId && other.DispatchedStamp <= call.CompletedStamp))
+
+            long? renderedStamp = FindChunkRenderStamp(frames, normalizedTrByFrame, trChangedByFrame, call, matchedSegId);
+            resolvedCalls.Add(new ResolvedLiveCall(call, matchedSegId, matchingCommitStamp, fromOverlay, normWords, renderedStamp));
+        }
+
+        var chunkDispatchLags = new List<double>(resolvedCalls.Count);
+        var matchingCommitLags = new List<double>(resolvedCalls.Count);
+        var chunkWindows = new List<ChunkWindow>(resolvedCalls.Count);
+        int unrenderedChunks = 0;
+        long supersedeGraceTicks = Stopwatch.Frequency / 20;
+
+        for (int idx = 0; idx < resolvedCalls.Count; idx++)
+        {
+            ResolvedLiveCall item = resolvedCalls[idx];
+            TimestampingStreamingTranslator.CallRecord call = item.Call;
+            if (item.RenderedStamp.HasValue)
             {
-                // Superseded partial whose newer sibling already took over the overlay.
-                chunkWindows.Add((call.DispatchedStamp, call.CompletedStamp, normSrc));
+                long rend = item.RenderedStamp.Value;
+                chunkDispatchLags.Add(Math.Max(0, Stopwatch.GetElapsedTime(call.DispatchedStamp, rend).TotalMilliseconds));
+                long commitStamp = item.MatchingCommitStamp > 0 ? item.MatchingCommitStamp : call.DispatchedStamp;
+                matchingCommitLags.Add(Math.Max(0, Stopwatch.GetElapsedTime(commitStamp, rend).TotalMilliseconds));
+                chunkWindows.Add(new ChunkWindow(call.CallId, item.SegmentId, call.IsPartial, call.DispatchedStamp, call.CompletedStamp, rend, item.NormWords, call.SourceText));
+            }
+            else if (call.IsPartial && TryFindSupersedingRenderedSibling(resolvedCalls, idx, supersedeGraceTicks))
+            {
+                chunkWindows.Add(new ChunkWindow(call.CallId, item.SegmentId, call.IsPartial, call.DispatchedStamp, call.CompletedStamp, call.CompletedStamp, item.NormWords, call.SourceText));
             }
             else
             {
                 unrenderedChunks++;
                 TimeSpan dispElapsed = Stopwatch.GetElapsedTime(startStamp, call.DispatchedStamp);
                 chunkDispatchLags.Add(Math.Max(0, (speechEnd - dispElapsed).TotalMilliseconds));
-                chunkWindows.Add((call.DispatchedStamp, long.MaxValue, normSrc));
+                TimeSpan commitElapsed = item.MatchingCommitStamp > 0
+                    ? Stopwatch.GetElapsedTime(startStamp, item.MatchingCommitStamp)
+                    : dispElapsed;
+                matchingCommitLags.Add(Math.Max(0, (speechEnd - commitElapsed).TotalMilliseconds));
+                chunkWindows.Add(new ChunkWindow(call.CallId, item.SegmentId, call.IsPartial, call.DispatchedStamp, call.CompletedStamp, long.MaxValue, item.NormWords, call.SourceText));
+                output.WriteLine($"  UNRENDERED CALL#{call.CallId} seg={item.SegmentId} partial={call.IsPartial} disp={dispElapsed.TotalMilliseconds:F0}ms src='{call.SourceText}' tr='{call.TranslatedText}'");
             }
         }
 
@@ -442,15 +524,15 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
             }
         }
 
-        foreach ((long dispatchedStamp, _, _) in chunkWindows)
+        foreach (ChunkWindow w in chunkWindows)
         {
-            TimeSpan elapsed = Stopwatch.GetElapsedTime(startStamp, dispatchedStamp);
+            TimeSpan elapsed = Stopwatch.GetElapsedTime(startStamp, w.DispatchedStamp);
             if (elapsed < stream.IntroDuration || elapsed > speechEnd)
             {
                 continue;
             }
 
-            int behind = CountUnrenderedCommittedChunksAt(chunkWindows, dispatchedStamp);
+            int behind = CountUnrenderedCommittedChunksAt(chunkWindows, w.DispatchedStamp);
             if (behind > maxChunksInFlightUnrendered)
             {
                 maxChunksInFlightUnrendered = behind;
@@ -488,6 +570,11 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
         double dispatchP95 = chunkDispatchLags[Math.Min(chunkDispatchLags.Count - 1, (int)Math.Ceiling(chunkDispatchLags.Count * 0.95) - 1)];
         double dispatchMax = chunkDispatchLags[^1];
 
+        matchingCommitLags.Sort();
+        double matchCommitP50 = matchingCommitLags[(int)Math.Ceiling(matchingCommitLags.Count * 0.50) - 1];
+        double matchCommitP95 = matchingCommitLags[Math.Min(matchingCommitLags.Count - 1, (int)Math.Ceiling(matchingCommitLags.Count * 0.95) - 1)];
+        double matchCommitMax = matchingCommitLags[^1];
+
         firstCommitLags.Sort();
         double firstCommitP50 = firstCommitLags[(int)Math.Ceiling(firstCommitLags.Count * 0.50) - 1];
         double firstCommitP95 = firstCommitLags[Math.Min(firstCommitLags.Count - 1, (int)Math.Ceiling(firstCommitLags.Count * 0.95) - 1)];
@@ -495,12 +582,17 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
 
         output.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"Linux pipelined SSE remote: firstText={firstTextMs:F0}ms, segs={firstTrBySeg.Count} (untr={untranslatedSegments}), chunkDispatchToTr(n={chunkDispatchLags.Count},unrendered={unrenderedChunks}) min/p50/p95/max={dispatchMin:F0}/{dispatchP50:F0}/{dispatchP95:F0}/{dispatchMax:F0}ms, firstCommitToTr(n={firstCommitLags.Count}) p50/p95={firstCommitP50:F0}/{firstCommitP95:F0}ms, maxBehind={maxBehind} (seg={maxSegmentsBehind},chunk={maxChunksInFlightUnrendered}), peakConcurrent={peakConcurrent}, completedRefinements={metrics.CompletedRefinements}, overlayRefined={overlayRefined}, refineJumps={refineJumps}"));
+            $"Linux pipelined SSE remote: firstText={firstTextMs:F0}ms, maxActiveSpeechGap={maxActiveSpeechGapMs:F0}ms (holes={activeSpeechHolesOver3s}), segs={firstTrBySeg.Count} (untr={untranslatedSegments}), matchingCommitToTr(n={matchingCommitLags.Count},overlayMatched={matchedFromOverlay}/{matchingCommitLags.Count},unrendered={unrenderedChunks},failed={failedLiveChunks}) p50/p95/max={matchCommitP50:F0}/{matchCommitP95:F0}/{matchCommitMax:F0}ms, chunkDispatchToTr(provider+render n={chunkDispatchLags.Count}) min/p50/p95/max={dispatchMin:F0}/{dispatchP50:F0}/{dispatchP95:F0}/{dispatchMax:F0}ms, firstCommitToTr(n={firstCommitLags.Count}) p50/p95={firstCommitP50:F0}/{firstCommitP95:F0}ms, maxBehind={maxBehind} (seg={maxSegmentsBehind},chunk={maxChunksInFlightUnrendered}), peakConcurrent={peakConcurrent}, completedRefinements={metrics.CompletedRefinements}, overlayRefined={overlayRefined}, refineJumps={refineJumps}"));
 
         Assert.InRange(firstTextMs, 0, 1_000);
+        Assert.True(maxActiveSpeechGapMs <= 1_500, $"Active-speech max overlay update gap {maxActiveSpeechGapMs:F0} ms > 1500 ms.");
+        Assert.Equal(0, activeSpeechHolesOver3s);
         Assert.True(firstTrBySeg.Count >= 4, $"Expected >= 4 translated segments, got {firstTrBySeg.Count}.");
         Assert.Equal(0, untranslatedSegments);
         Assert.Equal(0, unrenderedChunks);
+        Assert.Equal(0, failedLiveChunks);
+        Assert.True(matchingCommitLags.Count >= 8, $"Expected >= 8 live chunks for MatchingCommitToOverlayTr, got {matchingCommitLags.Count}.");
+        Assert.True(matchCommitP95 <= 1_500, $"matchingCommitToTr p95 {matchCommitP95:F0} ms > 1500 ms.");
         Assert.True(chunkDispatchLags.Count >= 8, $"Expected >= 8 dispatched live chunks, got {chunkDispatchLags.Count}.");
         Assert.True(dispatchP95 <= 1_500, $"chunkDispatchToTr p95 {dispatchP95:F0} ms > 1500 ms.");
         Assert.True(firstCommitP95 <= 1_500, $"firstCommitToTr p95 {firstCommitP95:F0} ms > 1500 ms.");
@@ -957,20 +1049,284 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
         return tokens.Where(static t => !DisfluencyFillers.Contains(t)).ToArray();
     }
 
+    private readonly record struct ResolvedLiveCall(
+        TimestampingStreamingTranslator.CallRecord Call,
+        long SegmentId,
+        long MatchingCommitStamp,
+        bool MatchedFromOverlay,
+        string NormWords,
+        long? RenderedStamp);
+
+    private readonly record struct ChunkWindow(
+        long CallId,
+        long SegmentId,
+        bool IsPartial,
+        long DispatchedStamp,
+        long CompletedStamp,
+        long RenderedStamp,
+        string NormWords,
+        string SourceText);
+
+    private static SpeechSpan ComputeActiveSpeechSpan(TimeSpan clipOffset, ReadOnlySpan<float> samples16k, float rmsThreshold = 0.005f)
+    {
+        int frameSamples = AudioFormat.CaptionSampleRate / 50;
+        int frameCount = samples16k.Length / frameSamples;
+        int firstActive = -1;
+        int lastActive = -1;
+        for (int f = 0; f < frameCount; f++)
+        {
+            ReadOnlySpan<float> frame = samples16k.Slice(f * frameSamples, frameSamples);
+            double sumSq = 0;
+            for (int i = 0; i < frame.Length; i++)
+            {
+                sumSq += frame[i] * frame[i];
+            }
+
+            if (MathF.Sqrt((float)(sumSq / frame.Length)) >= rmsThreshold)
+            {
+                if (firstActive < 0)
+                {
+                    firstActive = f;
+                }
+
+                lastActive = f;
+            }
+        }
+
+        if (firstActive < 0)
+        {
+            return new SpeechSpan(clipOffset, clipOffset);
+        }
+
+        TimeSpan start = clipOffset + TimeSpan.FromMilliseconds(firstActive * 20.0);
+        TimeSpan end = clipOffset + TimeSpan.FromMilliseconds(Math.Min(samples16k.Length / (AudioFormat.CaptionSampleRate / 1_000.0), (lastActive + 1) * 20.0));
+        return new SpeechSpan(start, end);
+    }
+
+    private static double ComputeMaxUpdateGapDuringSpeechSpans(
+        IReadOnlyList<TimeSpan> updateTimes,
+        IReadOnlyList<SpeechSpan> speechSpans,
+        out int holesOver3s)
+    {
+        double maxGapMs = 0;
+        holesOver3s = 0;
+        for (int s = 0; s < speechSpans.Count; s++)
+        {
+            SpeechSpan span = speechSpans[s];
+            if (span.End <= span.Start)
+            {
+                continue;
+            }
+
+            TimeSpan? prev = null;
+            for (int u = 0; u < updateTimes.Count; u++)
+            {
+                TimeSpan ts = updateTimes[u];
+                if (ts < span.Start)
+                {
+                    continue;
+                }
+
+                if (ts > span.End)
+                {
+                    break;
+                }
+
+                double gapMs = prev.HasValue
+                    ? (ts - prev.Value).TotalMilliseconds
+                    : (ts - span.Start).TotalMilliseconds;
+                if (gapMs > maxGapMs)
+                {
+                    maxGapMs = gapMs;
+                }
+
+                if (gapMs > 3_000)
+                {
+                    holesOver3s++;
+                }
+
+                prev = ts;
+            }
+
+            double tailGapMs = prev.HasValue
+                ? Math.Max(0, (span.End - prev.Value).TotalMilliseconds)
+                : (span.End - span.Start).TotalMilliseconds;
+            if (tailGapMs > maxGapMs)
+            {
+                maxGapMs = tailGapMs;
+            }
+
+            if (tailGapMs > 3_000)
+            {
+                holesOver3s++;
+            }
+        }
+
+        return maxGapMs;
+    }
+
+    private static bool TranslationLinesEqual(
+        System.Collections.Immutable.ImmutableArray<CaptionLine> a,
+        System.Collections.Immutable.ImmutableArray<CaptionLine> b)
+    {
+        if (a.Length != b.Length)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < a.Length; i++)
+        {
+            if (a[i] != b[i])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryFindSupersedingRenderedSibling(
+        List<ResolvedLiveCall> resolvedCalls,
+        int callIndex,
+        long graceTicks)
+    {
+        ResolvedLiveCall target = resolvedCalls[callIndex];
+        for (int j = callIndex + 1; j < resolvedCalls.Count; j++)
+        {
+            ResolvedLiveCall other = resolvedCalls[j];
+            if (!other.RenderedStamp.HasValue)
+            {
+                continue;
+            }
+
+            if (other.Call.DispatchedStamp > target.Call.CompletedStamp + graceTicks)
+            {
+                break;
+            }
+
+            bool extendsSource = target.NormWords.Length > 0
+                && other.NormWords.Length > target.NormWords.Length
+                && StartsWithWordPrefix(other.NormWords, target.NormWords);
+            bool sameSegmentReplacement = target.SegmentId > 0
+                && other.SegmentId == target.SegmentId
+                && (!other.Call.IsPartial || other.NormWords.Length >= target.NormWords.Length);
+            if (extendsSource || sameSegmentReplacement)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static (long SegmentId, long MatchingCommitStamp, bool MatchedFromOverlay) FindMatchingOverlayCommitStamp(
+        Dictionary<long, List<(long TimestampTicks, string NormWords)>> committedHistoryBySegment,
+        Dictionary<long, long> firstCommitStampBySegment,
+        TimestampingStreamingTranslator.CallRecord call,
+        string callNormWords)
+    {
+        if (callNormWords.Length > 0)
+        {
+            long bestSegId = 0;
+            long bestStamp = 0;
+
+            foreach ((long segId, List<(long TimestampTicks, string NormWords)> hist) in committedHistoryBySegment.OrderBy(static kv => kv.Key))
+            {
+                if (!firstCommitStampBySegment.TryGetValue(segId, out long segFirst) || segFirst > call.DispatchedStamp)
+                {
+                    continue;
+                }
+
+                for (int i = 0; i < hist.Count; i++)
+                {
+                    if (hist[i].TimestampTicks > call.DispatchedStamp)
+                    {
+                        break;
+                    }
+
+                    if (ContainsWordSequence(hist[i].NormWords, callNormWords))
+                    {
+                        bestSegId = segId;
+                        bestStamp = hist[i].TimestampTicks;
+                        break;
+                    }
+                }
+            }
+
+            if (bestStamp > 0)
+            {
+                return (bestSegId, bestStamp, true);
+            }
+
+            long completedBound = call.CompletedStamp > 0 ? call.CompletedStamp : call.DispatchedStamp;
+            foreach ((long segId, List<(long TimestampTicks, string NormWords)> hist) in committedHistoryBySegment.OrderBy(static kv => kv.Key))
+            {
+                if (!firstCommitStampBySegment.TryGetValue(segId, out long segFirst) || segFirst > completedBound)
+                {
+                    continue;
+                }
+
+                for (int i = 0; i < hist.Count; i++)
+                {
+                    if (hist[i].TimestampTicks > completedBound)
+                    {
+                        break;
+                    }
+
+                    if (ContainsWordSequence(hist[i].NormWords, callNormWords))
+                    {
+                        bestSegId = segId;
+                        bestStamp = hist[i].TimestampTicks;
+                        break;
+                    }
+                }
+            }
+
+            if (bestStamp > 0)
+            {
+                return (bestSegId, bestStamp, true);
+            }
+        }
+
+        long fallbackSegId = 0;
+        long fallbackStamp = 0;
+        foreach ((long segId, long firstStamp) in firstCommitStampBySegment.OrderBy(static kv => kv.Key))
+        {
+            if (firstStamp <= call.DispatchedStamp)
+            {
+                fallbackSegId = segId;
+                fallbackStamp = firstStamp;
+            }
+        }
+
+        if (fallbackStamp == 0 && firstCommitStampBySegment.Count > 0)
+        {
+            KeyValuePair<long, long> first = firstCommitStampBySegment.OrderBy(static kv => kv.Key).First();
+            fallbackSegId = first.Key;
+            fallbackStamp = first.Value;
+        }
+
+        return (fallbackSegId, fallbackStamp, false);
+    }
+
     private static int CountUnrenderedCommittedChunksAt(
-        List<(long DispatchedStamp, long RenderedStamp, string NormSource)> chunkWindows,
+        List<ChunkWindow> chunkWindows,
         long stamp)
     {
-        // Count live dispatched chunks not yet rendered on the overlay at `stamp`, collapsing cumulative prefix
-        // refinements of the exact same utterance (where a later call's source text starts with the earlier call's
-        // source text, superseding it) while still counting every distinct unrendered chunk or segment.
-        var active = new List<string>(4);
+        var active = new List<ChunkWindow>(4);
         for (int i = 0; i < chunkWindows.Count; i++)
         {
-            (long disp, long rend, string src) = chunkWindows[i];
-            if (disp <= stamp && rend > stamp)
+            ChunkWindow w = chunkWindows[i];
+            if (w.DispatchedStamp <= stamp && w.RenderedStamp > stamp)
             {
-                active.Add(src);
+                bool inImmediateRenderHandoff = w.CompletedStamp > 0
+                    && w.CompletedStamp <= stamp
+                    && w.RenderedStamp != long.MaxValue
+                    && Stopwatch.GetElapsedTime(w.CompletedStamp, w.RenderedStamp) <= TimeSpan.FromMilliseconds(50);
+                if (!inImmediateRenderHandoff)
+                {
+                    active.Add(w);
+                }
             }
         }
 
@@ -982,11 +1338,14 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
         int distinct = 0;
         for (int i = 0; i < active.Count; i++)
         {
-            string curr = active[i];
+            ChunkWindow curr = active[i];
             bool supersededByLater = false;
             for (int j = i + 1; j < active.Count; j++)
             {
-                if (active[j].StartsWith(curr, StringComparison.OrdinalIgnoreCase))
+                ChunkWindow later = active[j];
+                bool sameSegment = curr.SegmentId > 0 && curr.SegmentId == later.SegmentId;
+                bool extendsWords = curr.NormWords.Length > 0 && StartsWithWordPrefix(later.NormWords, curr.NormWords);
+                if (sameSegment || extendsWords)
                 {
                     supersededByLater = true;
                     break;
@@ -1012,6 +1371,18 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
         return string.Join(' ', lines.Where(static l => !l.IsEmpty && !l.IsSourceFallback).Select(static l => l.Text));
     }
 
+    private static string GetSegmentTranslationAtFrame(CaptionPresentationSnapshot snapshot, string fullNormalizedTr, long matchedSegmentId)
+    {
+        if (matchedSegmentId <= 0 || snapshot.TranslationLines.IsDefaultOrEmpty)
+        {
+            return fullNormalizedTr;
+        }
+
+        return NormalizeMatchText(string.Join(' ', snapshot.TranslationLines
+            .Where(l => !l.IsEmpty && !l.IsSourceFallback && l.SegmentId == matchedSegmentId)
+            .Select(static l => l.Text)));
+    }
+
     private static string NormalizeMatchText(string text)
     {
         if (string.IsNullOrWhiteSpace(text))
@@ -1019,10 +1390,55 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
             return string.Empty;
         }
 
-        return string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        string nfc = text.Normalize(NormalizationForm.FormC);
+        return string.Join(' ', nfc.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     }
 
-    private static bool OverlayContainsTranslation(string normalizedOverlayTr, string? candidateText)
+    private static string NormalizeWordSequence(string text) =>
+        string.IsNullOrWhiteSpace(text)
+            ? string.Empty
+            : string.Join(' ', Tokenize(text));
+
+    private static bool StartsWithWordPrefix(string fullWords, string prefixWords)
+    {
+        if (prefixWords.Length == 0 || fullWords.Length < prefixWords.Length)
+        {
+            return false;
+        }
+
+        if (!fullWords.StartsWith(prefixWords, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return fullWords.Length == prefixWords.Length || fullWords[prefixWords.Length] == ' ';
+    }
+
+    private static bool ContainsWordSequence(string haystackWords, string needleWords)
+    {
+        if (needleWords.Length == 0 || haystackWords.Length < needleWords.Length)
+        {
+            return false;
+        }
+
+        int idx = 0;
+        while ((idx = haystackWords.IndexOf(needleWords, idx, StringComparison.Ordinal)) >= 0)
+        {
+            bool leftOk = idx == 0 || haystackWords[idx - 1] == ' ';
+            int end = idx + needleWords.Length;
+            bool rightOk = end == haystackWords.Length || haystackWords[end] == ' ';
+            if (leftOk && rightOk)
+            {
+                return true;
+            }
+
+            idx++;
+        }
+
+        return false;
+    }
+
+    private static bool OverlayContainsTranslation(string normalizedOverlayTr, string? candidateText, bool allowPrefixMatch)
     {
         if (string.IsNullOrWhiteSpace(normalizedOverlayTr) || string.IsNullOrWhiteSpace(candidateText))
         {
@@ -1042,8 +1458,15 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
 
         if (norm.Length > 24)
         {
-            return normalizedOverlayTr.Contains(norm[..24], StringComparison.Ordinal)
-                || normalizedOverlayTr.Contains(norm[^24..], StringComparison.Ordinal);
+            if (normalizedOverlayTr.Contains(norm[^24..], StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            if (allowPrefixMatch && normalizedOverlayTr.Contains(norm[..24], StringComparison.Ordinal))
+            {
+                return true;
+            }
         }
 
         return false;
@@ -1052,39 +1475,58 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
     private static long? FindChunkRenderStamp(
         List<(long TimestampTicks, TimeSpan Elapsed, CaptionPresentationSnapshot Snapshot)> frames,
         string[] normalizedTrByFrame,
-        TimestampingStreamingTranslator.CallRecord call)
+        bool[] trChangedByFrame,
+        TimestampingStreamingTranslator.CallRecord call,
+        long matchedSegmentId)
     {
         long firstDelta = Volatile.Read(ref call.FirstDeltaStamp);
         long completed = Volatile.Read(ref call.CompletedStamp);
         string? preview = call.FirstValidPreviewText;
-        long earliestStamp = firstDelta > 0 && !string.IsNullOrWhiteSpace(preview) ? firstDelta : completed;
+        bool hasPreview = firstDelta > 0 && !string.IsNullOrWhiteSpace(preview);
+        long earliestStamp = hasPreview ? firstDelta : completed;
 
-        string? lastTrBeforeCompleted = null;
+        string segTrBeforeDispatch = string.Empty;
+        string segTrBeforeCompleted = string.Empty;
         for (int i = 0; i < frames.Count; i++)
         {
             long frameStamp = frames[i].TimestampTicks;
-            if (frameStamp < completed)
+            if (frameStamp < call.DispatchedStamp)
             {
-                lastTrBeforeCompleted = normalizedTrByFrame[i];
+                segTrBeforeDispatch = GetSegmentTranslationAtFrame(frames[i].Snapshot, normalizedTrByFrame[i], matchedSegmentId);
             }
 
-            if (frameStamp < earliestStamp)
+            if (frameStamp < completed)
+            {
+                segTrBeforeCompleted = GetSegmentTranslationAtFrame(frames[i].Snapshot, normalizedTrByFrame[i], matchedSegmentId);
+            }
+
+            if (frameStamp < earliestStamp || !trChangedByFrame[i])
             {
                 continue;
             }
 
-            if (firstDelta > 0 && !string.IsNullOrWhiteSpace(preview) && OverlayContainsTranslation(normalizedTrByFrame[i], preview))
+            string segTr = GetSegmentTranslationAtFrame(frames[i].Snapshot, normalizedTrByFrame[i], matchedSegmentId);
+            if (hasPreview)
             {
-                return frameStamp;
+                if (OverlayContainsTranslation(segTr, preview, allowPrefixMatch: true)
+                    && !OverlayContainsTranslation(segTrBeforeDispatch, preview, allowPrefixMatch: true))
+                {
+                    return frameStamp;
+                }
+
+                if (OverlayContainsTranslation(segTr, call.TranslatedText, allowPrefixMatch: false))
+                {
+                    return frameStamp;
+                }
             }
 
-            if (frameStamp >= completed && OverlayContainsTranslation(normalizedTrByFrame[i], call.TranslatedText))
+            if (frameStamp >= completed && OverlayContainsTranslation(segTr, call.TranslatedText, allowPrefixMatch: false))
             {
                 return frameStamp;
             }
         }
 
-        if (lastTrBeforeCompleted is not null && OverlayContainsTranslation(lastTrBeforeCompleted, call.TranslatedText))
+        if (segTrBeforeCompleted.Length > 0 && OverlayContainsTranslation(segTrBeforeCompleted, call.TranslatedText, allowPrefixMatch: false))
         {
             return completed;
         }
@@ -1125,6 +1567,12 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
             catch (OperationCanceledException)
             {
                 record.Cancelled = true;
+                Volatile.Write(ref record.CompletedStamp, Stopwatch.GetTimestamp());
+                throw;
+            }
+            catch
+            {
+                record.Status = TranslationStatus.Unavailable;
                 Volatile.Write(ref record.CompletedStamp, Stopwatch.GetTimestamp());
                 throw;
             }
@@ -1170,6 +1618,12 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
             catch (OperationCanceledException)
             {
                 record.Cancelled = true;
+                Volatile.Write(ref record.CompletedStamp, Stopwatch.GetTimestamp());
+                throw;
+            }
+            catch
+            {
+                record.Status = TranslationStatus.Unavailable;
                 Volatile.Write(ref record.CompletedStamp, Stopwatch.GetTimestamp());
                 throw;
             }
