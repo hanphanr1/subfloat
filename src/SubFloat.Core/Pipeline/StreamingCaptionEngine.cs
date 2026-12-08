@@ -27,11 +27,11 @@ namespace SubFloat.Core.Pipeline;
 /// IDs count up from 1 per run.
 /// </para>
 /// <para>
-/// Bounds: after <see cref="MaxUtteranceSamples"/> (10 s) of audio in one session, the first chunk that adds no text
-/// (a gap between words) rolls the session over; without a gap, <see cref="HardCapSamples"/> (12 s) rolls it over
+/// Bounds: after <see cref="MaxUtteranceSamples"/> (20 s) of audio in one session, the first chunk that adds no text
+/// (a gap between words) rolls the session over; without a gap, <see cref="HardCapSamples"/> (24 s) rolls it over
 /// whatever the text. A rollover flushes the model, publishes every word not yet published as a continuation final,
 /// and resets the session; the speech continues under a negative continuation ID. Every word is published once, and
-/// the native session never holds more than twelve seconds of audio state.
+/// the native session never holds more than twenty-four seconds of audio state.
 /// </para>
 /// <para>
 /// Translation: the stable words of a partial (all but the last) are committed for translation by
@@ -51,18 +51,18 @@ namespace SubFloat.Core.Pipeline;
 /// <para>
 /// Memory: one native session per run (opened on the first audible frame, so a silent run allocates nothing native),
 /// the detector's 320 ms pre-roll ring and a matching scratch buffer, one ring of <see cref="RecentDecodes"/> decode
-/// records, and the last model text (the words of at most twelve seconds). Frames between model chunks allocate nothing;
+/// records, and the last model text (the words of at most twenty-four seconds). Frames between model chunks allocate nothing;
 /// a decoded chunk reads the text once and allocates partial strings only when the text changed. No timers, no
 /// worker, no queue.
 /// </para>
 /// </remarks>
 internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 {
-    /// <summary>After ten seconds of audio in one session, the first chunk that adds no text rolls it over at a word gap.</summary>
-    public const int MaxUtteranceSamples = 10 * AudioFormat.CaptionSampleRate;
+    /// <summary>After twenty seconds of audio in one session, the first chunk that adds no text rolls it over at a word gap.</summary>
+    public const int MaxUtteranceSamples = 20 * AudioFormat.CaptionSampleRate;
 
-    /// <summary>The session rolls over after twelve seconds of audio whatever its text (native left-context stays bounded).</summary>
-    public const int HardCapSamples = 12 * AudioFormat.CaptionSampleRate;
+    /// <summary>The session rolls over after twenty-four seconds of audio whatever its text (native left-context stays bounded).</summary>
+    public const int HardCapSamples = 24 * AudioFormat.CaptionSampleRate;
 
     /// <summary>Unchanged chunks after text that end an utterance (about 0.96 s with 320 ms chunks).</summary>
     public const int EndpointChunks = 3;

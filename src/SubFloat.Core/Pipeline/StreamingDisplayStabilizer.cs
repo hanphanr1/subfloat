@@ -25,13 +25,13 @@ internal readonly record struct DisplayStabilizerSnapshot(
 /// segment endpoint.
 /// </para>
 /// <para>
-/// Resource bounds: fixed pre-allocated word arrays sized for a <= 12 s utterance (<see cref="MaxWords"/> = 128 words);
+/// Resource bounds: fixed pre-allocated word arrays sized for a <= 24 s utterance (<see cref="MaxWords"/> = 128 words);
 /// zero LINQ; zero allocations on unchanged chunks; allocates only when words actually change.
 /// </para>
 /// </summary>
 internal sealed class StreamingDisplayStabilizer
 {
-    /// <summary>Fixed capacity sized for a <= 12 s utterance (~48 words at fast speech, 2.5x headroom).</summary>
+    /// <summary>Fixed capacity sized for a <= 24 s utterance (~96 words at fast speech, 33%+ headroom).</summary>
     public const int MaxWords = 128;
 
     /// <summary>Minimum number of newest words held back from LocalAgreement-2 commit.</summary>
