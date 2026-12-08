@@ -374,19 +374,124 @@ public sealed class StreamingCaptionEngineTests
     }
 
     [Fact]
-    public void Soft_endpoints_still_enforce_24s_native_hard_cap()
+    public void Soft_endpoints_reset_cleanly_at_pauses_past_soft_reset_cap_and_enforce_session_bounds()
     {
-        // Repeat 5-chunk sentences (2 words + 3 pause chunks = 1.6 s each) across 26 s -> soft endpoints keep the
-        // stream alive until the 24 s HardCapSamples bound forces a native reset.
+        // Repeat 5-chunk sentences (2 words + 3 pause chunks = 1.6 s each) across 26 s -> short pauses stay warm,
+        // and the first pause once samplesInSession >= SoftResetSamples (12 s) resets cleanly with zero continuations.
         string[] pattern = ["HELLO", "WORLD", string.Empty, string.Empty, string.Empty];
         var recognizer = new FakeStreamingRecognizer(pattern);
         using var run = new EngineRun(recognizer);
 
         run.Play(milliseconds: 26_000);
 
-        Assert.True(run.Finals.Count >= 14);
-        Assert.True(recognizer.Resets >= 1, "Expected 24 s HardCapSamples to force a native reset.");
-        Assert.True(recognizer.MaxSessionSamples <= StreamingCaptionEngine.HardCapSamples);
+        Assert.True(run.Finals.Count >= 15);
+        Assert.InRange(recognizer.Resets, 1, 3);
+        Assert.All(run.Finals, static f =>
+        {
+            Assert.True(f.SegmentId > 0, $"Unexpected continuation segment {f.SegmentId}: '{f.Text}'");
+            Assert.EndsWith(".", f.Text, StringComparison.Ordinal);
+        });
+        Assert.True(recognizer.MaxSessionSamples < StreamingCaptionEngine.MaxUtteranceSamples);
+    }
+
+    [Fact]
+    public void Soft_endpoints_over_sixty_seconds_of_paused_speech_produce_zero_false_continuations()
+    {
+        // 4-word sentences + 3-chunk pauses (2.24 s each) over 60 s: verifies pauses past SoftResetSamples (12 s)
+        // reset cleanly so speech never accumulates into mid-sentence 20 s / 24 s rollovers.
+        string[] pattern = ["THIS", "IS", "A", "SENTENCE", string.Empty, string.Empty, string.Empty];
+        var recognizer = new FakeStreamingRecognizer(pattern);
+        using var run = new EngineRun(recognizer);
+
+        run.Play(milliseconds: 60_000);
+        run.Engine.EndAudio();
+
+        Assert.True(run.Finals.Count >= 25);
+        Assert.All(run.Finals, static f =>
+        {
+            Assert.True(f.SegmentId > 0, $"False continuation ID {f.SegmentId} for '{f.Text}'");
+            Assert.EndsWith(".", f.Text, StringComparison.Ordinal);
+        });
+        Assert.InRange(recognizer.Resets, 4, 7);
+        Assert.True(recognizer.MaxSessionSamples < StreamingCaptionEngine.MaxUtteranceSamples);
+    }
+
+    [Fact]
+    public void Soft_endpoint_core_char_fallback_handles_beam_substitution_and_merge_inside_published_span()
+    {
+        // Utterance 1 publishes "THE A I WORKS" (4 tokens, 10 core chars). Utterance 2 revises "A I WORKS" ->
+        // "AI WORKED" (both a merge and a substitution, breaking exact core-char prefix match) and adds "NEXT STEP".
+        // Token-count fallback would start at token 4 ("STEP") and drop "NEXT"; core-char fallback lands before "NEXT".
+        var recognizer = new ScriptedRawRecognizer(
+            "THE",
+            "THE A",
+            "THE A I",
+            "THE A I WORKS",
+            "THE A I WORKS",
+            "THE A I WORKS",
+            "THE A I WORKS", // 3rd unchanged -> soft endpoint #1: "The AI works."
+            "THE AI WORKED NEXT",
+            "THE AI WORKED NEXT STEP");
+
+        using var run = new EngineRun(recognizer);
+        run.Play(milliseconds: 320 * 9);
+        run.Engine.EndAudio();
+
+        Assert.Equal(2, run.Finals.Count);
+        Assert.Equal("The AI works.", run.Finals[0].Text);
+        Assert.Equal("Next step.", run.Finals[1].Text);
+
+        // Also verify shorter substitution ("WORKS" -> "WORK") lands before "LATER".
+        var shorter = new ScriptedRawRecognizer(
+            "THE A I WORKS",
+            "THE A I WORKS",
+            "THE A I WORKS",
+            "THE A I WORKS",
+            "THE AI WORK LATER");
+        using var run2 = new EngineRun(shorter);
+        run2.Play(milliseconds: 320 * 5);
+        run2.Engine.EndAudio();
+
+        Assert.Equal(2, run2.Finals.Count);
+        Assert.Equal("The AI works.", run2.Finals[0].Text);
+        Assert.Equal("Later.", run2.Finals[1].Text);
+    }
+
+    [Fact]
+    public void Dwell_commit_punctuates_before_prefix_evaluation_and_caps_calls_at_one_per_chunk()
+    {
+        // Slow 1-word-per-chunk cadence so dwell (1.5 s) fires when CommittedWordCount increases by +1
+        // (e.g. from 2 to 3 or 4 to 5) and ensures punctuation runs before prefix evaluation.
+        var recognizer = new FakeStreamingRecognizer(
+            "WHEN", "THE", "GPU", "IS", "FULL", "THE", "JOB", "SLOWS", "DOWN", "TODAY",
+            string.Empty, string.Empty, string.Empty);
+        var punctuator = new ClausePunctuator();
+        using var run = new EngineRun(recognizer, punctuator: punctuator);
+
+        int previousCalls = 0;
+        for (int i = 0; i < 13; i++)
+        {
+            run.Play(milliseconds: 320);
+            int delta = punctuator.Calls - previousCalls;
+            Assert.True(delta <= 1, $"Expected <= 1 punctuator call per chunk, saw {delta} on chunk {i}.");
+            previousCalls = punctuator.Calls;
+        }
+
+        List<string> prefixes = run.Partials
+            .Where(static p => p.CommittedPrefix is not null)
+            .Select(static p => p.CommittedPrefix!)
+            .ToList();
+
+        Assert.NotEmpty(prefixes);
+        // Every emitted prefix must be a strict word-count-increasing prefix of the corresponding Committed text.
+        int prevWords = 0;
+        foreach (PartialUpdatedEvent p in run.Partials.Where(static p => p.CommittedPrefix is not null))
+        {
+            Assert.StartsWith(p.CommittedPrefix!, p.Committed, StringComparison.Ordinal);
+            int words = PunctuationGuard.CountWords(p.CommittedPrefix!);
+            Assert.True(words > prevWords, $"Prefix word count regressed: '{p.CommittedPrefix}' after {prevWords} words.");
+            prevWords = words;
+        }
     }
 
     [Fact]
