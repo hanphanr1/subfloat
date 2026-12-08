@@ -40,8 +40,32 @@ internal sealed class CaptionWordWidthMeasurer
             IDictionary<int, ushort> charToGlyph = glyphTypeface.CharacterToGlyphMap;
             IDictionary<ushort, double> advanceWidths = glyphTypeface.AdvanceWidths;
 
+            // Populate ASCII first via direct lookup so ASCII metrics are always complete even after breaking early
+            // at the non-ASCII cap on large multi-script/CJK fallback fonts.
+            for (int codePoint = 0; codePoint < ascii.Length; codePoint++)
+            {
+                if (charToGlyph.TryGetValue(codePoint, out ushort glyphIndex)
+                    && advanceWidths.TryGetValue(glyphIndex, out double advanceEm)
+                    && double.IsFinite(advanceEm)
+                    && advanceEm >= 0)
+                {
+                    ascii[codePoint] = advanceEm * clampedSize;
+                }
+            }
+
             foreach (KeyValuePair<int, ushort> entry in charToGlyph)
             {
+                int codePoint = entry.Key;
+                if ((uint)codePoint < (uint)ascii.Length)
+                {
+                    continue;
+                }
+
+                if (nonAscii is not null && nonAscii.Count >= MaxSnapshottedNonAsciiGlyphs)
+                {
+                    break;
+                }
+
                 if (!advanceWidths.TryGetValue(entry.Value, out double advanceEm)
                     || !double.IsFinite(advanceEm)
                     || advanceEm < 0)
@@ -49,20 +73,8 @@ internal sealed class CaptionWordWidthMeasurer
                     continue;
                 }
 
-                double widthPx = advanceEm * clampedSize;
-                int codePoint = entry.Key;
-                if ((uint)codePoint < (uint)ascii.Length)
-                {
-                    ascii[codePoint] = widthPx;
-                }
-                else
-                {
-                    nonAscii ??= new Dictionary<int, double>(256);
-                    if (nonAscii.Count < MaxSnapshottedNonAsciiGlyphs)
-                    {
-                        nonAscii[codePoint] = widthPx;
-                    }
-                }
+                nonAscii ??= new Dictionary<int, double>(256);
+                nonAscii[codePoint] = advanceEm * clampedSize;
             }
         }
 
