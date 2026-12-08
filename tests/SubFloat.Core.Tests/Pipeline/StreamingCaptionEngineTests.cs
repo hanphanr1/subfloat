@@ -208,6 +208,71 @@ public sealed class StreamingCaptionEngineTests
     }
 
     [Fact]
+    public void Soft_endpoints_publish_three_sentences_without_resetting_the_native_stream()
+    {
+        var recognizer = new FakeStreamingRecognizer(
+            "FIRST", "SENTENCE", string.Empty, string.Empty, string.Empty,
+            "SECOND", "SENTENCE", string.Empty, string.Empty, string.Empty,
+            "THIRD", "SENTENCE", string.Empty, string.Empty, string.Empty);
+        using var run = new EngineRun(recognizer);
+
+        run.Play(milliseconds: 320 * 15);
+
+        Assert.Equal(3, run.Finals.Count);
+        Assert.Equal(["First sentence.", "Second sentence.", "Third sentence."], run.Finals.Select(static f => f.Text));
+        Assert.Equal([1, 2, 3], run.Finals.Select(static f => f.SegmentId));
+        Assert.Equal(1, recognizer.Created);
+        Assert.Equal(0, recognizer.Resets);
+        Assert.Equal(0, recognizer.Flushes);
+    }
+
+    [Fact]
+    public void Soft_endpoint_handles_beam_resegmentation_across_published_offset_without_dropping_or_duplicating()
+    {
+        // Scripted native raw text: utterance 1 ends at "THE A I" (3 words), then utterance 2 re-segments
+        // "A I" -> "AI" and appends "WORKS", followed by a boundary merge "BUZZ" -> "BUZZWORD NEXT".
+        var recognizer = new ScriptedRawRecognizer(
+            "THE",
+            "THE A",
+            "THE A I",
+            "THE A I",
+            "THE A I",
+            "THE A I", // 3rd unchanged -> soft endpoint #1: "The a i."
+            "THE AI WORKS",
+            "THE AI WORKS BUZZ",
+            "THE AI WORKS BUZZ",
+            "THE AI WORKS BUZZ",
+            "THE AI WORKS BUZZ", // 3rd unchanged -> soft endpoint #2: "Works buzz."
+            "THE AI WORKS BUZZWORD NEXT");
+
+        using var run = new EngineRun(recognizer);
+        run.Play(milliseconds: 320 * 12);
+        run.Engine.EndAudio();
+
+        Assert.Equal(3, run.Finals.Count);
+        Assert.Equal("The AI.", run.Finals[0].Text);
+        Assert.Equal("Works buzz.", run.Finals[1].Text);
+        Assert.Equal("Word next.", run.Finals[2].Text);
+        Assert.Equal(1, recognizer.Resets); // only on EndAudio
+    }
+
+    [Fact]
+    public void Soft_endpoints_still_enforce_24s_native_hard_cap()
+    {
+        // Repeat 5-chunk sentences (2 words + 3 pause chunks = 1.6 s each) across 26 s -> soft endpoints keep the
+        // stream alive until the 24 s HardCapSamples bound forces a native reset.
+        string[] pattern = ["HELLO", "WORLD", string.Empty, string.Empty, string.Empty];
+        var recognizer = new FakeStreamingRecognizer(pattern);
+        using var run = new EngineRun(recognizer);
+
+        run.Play(milliseconds: 26_000);
+
+        Assert.True(run.Finals.Count >= 14);
+        Assert.True(recognizer.Resets >= 1, "Expected 24 s HardCapSamples to force a native reset.");
+        Assert.True(recognizer.MaxSessionSamples <= StreamingCaptionEngine.HardCapSamples);
+    }
+
+    [Fact]
     public void Music_the_model_hears_as_nothing_is_reset_silently()
     {
         var recognizer = new FakeStreamingRecognizer(string.Empty);
@@ -530,7 +595,7 @@ public sealed class StreamingCaptionEngineTests
         private readonly float[] silence = new float[Frame];
         private long sample;
 
-        public EngineRun(FakeStreamingRecognizer recognizer, PipelineClock? clock = null, IOnlinePunctuator? punctuator = null)
+        public EngineRun(IStreamingRecognizer recognizer, PipelineClock? clock = null, IOnlinePunctuator? punctuator = null)
         {
             var noise = new Random(7);
             for (int i = 0; i < bed.Length; i++)
@@ -658,6 +723,54 @@ public sealed class StreamingCaptionEngineTests
 
         public void Dispose()
         {
+        }
+    }
+
+    private sealed class ScriptedRawRecognizer(params string[] chunks) : IStreamingRecognizer
+    {
+        public string Language => "en";
+
+        public int Resets { get; private set; }
+
+        public IStreamingRecognizerSession CreateSession() => new Session(this, chunks);
+
+        private sealed class Session(ScriptedRawRecognizer owner, string[] chunks) : IStreamingRecognizerSession
+        {
+            private int buffered;
+            private int index = -1;
+
+            public bool Accept(ReadOnlySpan<float> samples)
+            {
+                buffered += samples.Length;
+                bool decoded = false;
+                while (buffered >= Chunk)
+                {
+                    buffered -= Chunk;
+                    decoded = true;
+                    if (index + 1 < chunks.Length)
+                    {
+                        index++;
+                    }
+                }
+
+                return decoded;
+            }
+
+            public void Flush()
+            {
+            }
+
+            public string ReadText() => index >= 0 ? chunks[index] : string.Empty;
+
+            public void Reset()
+            {
+                owner.Resets++;
+                buffered = 0;
+            }
+
+            public void Dispose()
+            {
+            }
         }
     }
 }

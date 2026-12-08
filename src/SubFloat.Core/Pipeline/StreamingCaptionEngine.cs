@@ -1,3 +1,4 @@
+using System.Text;
 using SubFloat.Core.Audio;
 using SubFloat.Core.Captions.Engine;
 using SubFloat.Core.Text;
@@ -87,6 +88,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 
     private const double SlowFactor = 0.8;
     private const double RecoveredFactor = 0.7;
+    private const int MaxPublishedRawWords = 256;
 
     private readonly IStreamingRecognizer recognizer;
     private readonly TimeProvider time;
@@ -98,6 +100,10 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private readonly PrefixCommitTracker prefixes = new();
     private readonly StreamingDisplayStabilizer stabilizer = new();
     private readonly float[] preRoll;
+    private readonly string[] publishedRawWords = new string[MaxPublishedRawWords];
+    private readonly string[] rawTokensScratch = new string[MaxPublishedRawWords + StreamingDisplayStabilizer.MaxWords];
+    private readonly StringBuilder rawSliceBuilder = new(256);
+    private int publishedRawWordCount;
 
     // Owned by the feeding thread.
     private IStreamingRecognizerSession? session;
@@ -398,12 +404,19 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             {
                 if (unchangedChunks >= EndpointChunks)
                 {
-                    // A pause after speech: the decoder heard the end of the utterance.
-                    EndUtterance(flush: true, endSentence: true, continuation: false);
+                    // A pause after speech: publish the sentence final and keep the native stream warm unless at hard cap.
+                    if (samplesInSession >= HardCapSamples)
+                    {
+                        EndUtterance(flush: true, endSentence: true, continuation: false);
+                    }
+                    else
+                    {
+                        EndSoftUtterance();
+                    }
                 }
                 else if (samplesInSession >= MaxUtteranceSamples)
                 {
-                    // A gap between words in long speech: the best place to roll over.
+                    // A gap between words in long speech: the best place to roll over and reset the native stream.
                     EndUtterance(flush: true, endSentence: false, continuation: true);
                 }
             }
@@ -418,7 +431,8 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 
         unchangedChunks = 0;
         lastRaw = raw;
-        string text = StreamingCaptionText.Format(raw, 0, sentenceStart: !midSentence, endSentence: false);
+        string utteranceRaw = ExtractRawAfterPublished(raw);
+        string text = StreamingCaptionText.Format(utteranceRaw, 0, sentenceStart: !midSentence, endSentence: false);
         if (text.Length == 0)
         {
             return;
@@ -508,7 +522,8 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             RecordDecode(recent: false);
         }
 
-        string text = FormatFinalUtterance(raw, sentenceStart: !midSentence, endSentence);
+        string utteranceRaw = ExtractRawAfterPublished(raw);
+        string text = FormatFinalUtterance(utteranceRaw, sentenceStart: !midSentence, endSentence);
         int id = publishId;
         TimeSpan start = utteranceStart;
         bool published = text.Length > 0;
@@ -519,6 +534,46 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 
         idUsed |= published;
         ResetState(continuation: published && continuation);
+        if (published)
+        {
+            ClearFailure();
+            Raise(Finalized, new FinalizedEvent(id, text, start, audioEnd, language));
+        }
+    }
+
+    /// <summary>
+    /// Publishes a sentence final at a natural pause without resetting the native stream, recording the published raw
+    /// prefix so subsequent utterances slice cleanly after it and avoid the ~0.94 s cold-restart stall.
+    /// Falls back to a hard reset if the published raw word buffer would overflow <see cref="MaxPublishedRawWords"/>.
+    /// </summary>
+    private void EndSoftUtterance()
+    {
+        if (session is null)
+        {
+            ResetState(continuation: false);
+            return;
+        }
+
+        int totalRawTokens = CountRawTokens(lastRaw);
+        if (totalRawTokens > MaxPublishedRawWords)
+        {
+            EndUtterance(flush: true, endSentence: true, continuation: false);
+            return;
+        }
+
+        string utteranceRaw = ExtractRawAfterPublished(lastRaw);
+        string text = FormatFinalUtterance(utteranceRaw, sentenceStart: !midSentence, endSentence: true);
+        int id = publishId;
+        TimeSpan start = utteranceStart;
+        bool published = text.Length > 0;
+        if (published)
+        {
+            UpdatePunctuationContext(text);
+            RecordPublishedRawWords(lastRaw);
+        }
+
+        idUsed |= published;
+        ResetUtteranceState(continuation: false);
         if (published)
         {
             ClearFailure();
@@ -545,9 +600,20 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private void ResetState(bool continuation, bool keepId = false)
     {
         samplesInSession = 0;
+        lastRaw = string.Empty;
+        if (publishedRawWordCount > 0)
+        {
+            Array.Clear(publishedRawWords, 0, publishedRawWordCount);
+            publishedRawWordCount = 0;
+        }
+
+        ResetUtteranceState(continuation, keepId);
+    }
+
+    private void ResetUtteranceState(bool continuation, bool keepId = false)
+    {
         samplesSinceCommit = 0;
         unchangedChunks = 0;
-        lastRaw = string.Empty;
         lastPartial = string.Empty;
         prefixes.Reset();
         stabilizer.Reset();
@@ -573,6 +639,132 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         }
 
         idUsed = false;
+    }
+
+    private string ExtractRawAfterPublished(string fullRaw)
+    {
+        if (publishedRawWordCount == 0 || string.IsNullOrEmpty(fullRaw))
+        {
+            return fullRaw;
+        }
+
+        int tokenCount = TokenizeRaw(fullRaw, rawTokensScratch, publishedRawWords, publishedRawWordCount);
+        if (tokenCount == 0)
+        {
+            return string.Empty;
+        }
+
+        string? boundarySuffix;
+        int startIndex;
+        if (!StreamingDisplayStabilizer.TryAlignPrefixByCoreCharacters(
+                publishedRawWords,
+                publishedRawWordCount,
+                rawTokensScratch,
+                tokenCount,
+                reusableFirstTail: null,
+                out startIndex,
+                out boundarySuffix))
+        {
+            startIndex = Math.Min(publishedRawWordCount, tokenCount);
+            boundarySuffix = null;
+        }
+
+        rawSliceBuilder.Clear();
+        if (!string.IsNullOrEmpty(boundarySuffix))
+        {
+            rawSliceBuilder.Append(boundarySuffix);
+        }
+
+        for (int i = startIndex; i < tokenCount; i++)
+        {
+            if (rawSliceBuilder.Length > 0)
+            {
+                rawSliceBuilder.Append(' ');
+            }
+
+            rawSliceBuilder.Append(rawTokensScratch[i]);
+        }
+
+        Array.Clear(rawTokensScratch, 0, tokenCount);
+        return rawSliceBuilder.ToString();
+    }
+
+    private void RecordPublishedRawWords(string fullRaw)
+    {
+        int previous = publishedRawWordCount;
+        int count = TokenizeRaw(fullRaw, publishedRawWords, publishedRawWords, previous);
+        if (previous > count)
+        {
+            Array.Clear(publishedRawWords, count, previous - count);
+        }
+
+        publishedRawWordCount = count;
+    }
+
+    private static int CountRawTokens(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return 0;
+        }
+
+        ReadOnlySpan<char> span = text.AsSpan();
+        int count = 0;
+        int pos = 0;
+        while (pos < span.Length)
+        {
+            while (pos < span.Length && char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            if (pos >= span.Length)
+            {
+                break;
+            }
+
+            while (pos < span.Length && !char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            count++;
+        }
+
+        return count;
+    }
+
+    private static int TokenizeRaw(string text, string[] destination, string[] existingPrefix, int existingCount)
+    {
+        ReadOnlySpan<char> span = text.AsSpan();
+        int count = 0;
+        int pos = 0;
+        while (pos < span.Length && count < destination.Length)
+        {
+            while (pos < span.Length && char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            if (pos >= span.Length)
+            {
+                break;
+            }
+
+            int start = pos;
+            while (pos < span.Length && !char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            ReadOnlySpan<char> token = span[start..pos];
+            destination[count] = count < existingCount && token.Equals(existingPrefix[count].AsSpan(), StringComparison.Ordinal)
+                ? existingPrefix[count]
+                : token.ToString();
+            count++;
+        }
+
+        return count;
     }
 
     /// <summary>Reports the failure as state and drops the session; a new one opens after a short delay.</summary>

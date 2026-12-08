@@ -660,6 +660,28 @@ internal sealed class StreamingDisplayStabilizer
         string[] hypothesis,
         int hypothesisCount,
         out int tailStart,
+        out string? boundarySuffix) =>
+        TryAlignPrefixByCoreCharacters(
+            _committed,
+            _committedCount,
+            hypothesis,
+            hypothesisCount,
+            _previousTailCount > 0 ? _previousTail[0] : null,
+            out tailStart,
+            out boundarySuffix);
+
+    /// <summary>
+    /// Exact character-prefix alignment ignoring whitespace, letter case, and attached punctuation.
+    /// Shared by display stabilization and soft-endpoint raw-offset slicing so beam re-segmentation
+    /// across an offset never drops or duplicates words.
+    /// </summary>
+    internal static bool TryAlignPrefixByCoreCharacters(
+        string[] prefix,
+        int prefixCount,
+        string[] hypothesis,
+        int hypothesisCount,
+        string? reusableFirstTail,
+        out int tailStart,
         out string? boundarySuffix)
     {
         tailStart = 0;
@@ -670,9 +692,9 @@ internal sealed class StreamingDisplayStabilizer
         int hCoreEnd = 0;
         int hPos = 0;
 
-        for (int cIdx = 0; cIdx < _committedCount; cIdx++)
+        for (int cIdx = 0; cIdx < prefixCount; cIdx++)
         {
-            ReadOnlySpan<char> cCore = StripPunctuation(_committed[cIdx].AsSpan());
+            ReadOnlySpan<char> cCore = StripPunctuation(prefix[cIdx].AsSpan());
             if (cCore.IsEmpty)
             {
                 return false;
@@ -713,8 +735,8 @@ internal sealed class StreamingDisplayStabilizer
         if (hIdx > 0 && hPos < hCoreEnd)
         {
             ReadOnlySpan<char> suffixSpan = hypothesis[hIdx - 1].AsSpan(hPos);
-            boundarySuffix = _previousTailCount > 0 && suffixSpan.Equals(_previousTail[0].AsSpan(), StringComparison.Ordinal)
-                ? _previousTail[0]
+            boundarySuffix = reusableFirstTail is not null && suffixSpan.Equals(reusableFirstTail.AsSpan(), StringComparison.Ordinal)
+                ? reusableFirstTail
                 : suffixSpan.ToString();
         }
 
