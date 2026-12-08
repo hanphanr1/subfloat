@@ -177,9 +177,9 @@ public sealed class OverlayRealtimeGateReportTests
 
         string md = OverlayRealtimeGateFixture.FormatMarkdown(report);
         Assert.Contains("4-Minute Continuous Talk + Continuous Music Bed", md, StringComparison.Ordinal);
-        Assert.Contains("Matching-commit-to-overlay Vi lag (end-to-end incl. scheduler queue; n=45, overlayMatched=45/45, unrendered=0, failed=0 [finals=0]; p50/p95/max)", md, StringComparison.Ordinal);
+        Assert.Contains("Matching-commit-to-overlay Vi lag (end-to-end from dispatched clause commit (includes slot wait; excludes coalesced-prefix wait); n=45, overlayMatched=45/45, unrendered=0, failed=0 [finals=0]; p50/p95/max)", md, StringComparison.Ordinal);
         Assert.Contains("Chunk-dispatch-to-overlay Vi lag (provider + render latency, excludes scheduler queue; n=45, unrendered=0; p50/p95/max)", md, StringComparison.Ordinal);
-        Assert.Contains("Matching-commit-to-overlay Vi lag (end-to-end incl. scheduler queue; n=32, overlayMatched=32/32, unrendered=0, failed=0; p50/p95/max)", md, StringComparison.Ordinal);
+        Assert.Contains("Matching-commit-to-overlay Vi lag (end-to-end from dispatched clause commit (includes slot wait; excludes coalesced-prefix wait); n=32, overlayMatched=32/32, unrendered=0, failed=0; p50/p95/max)", md, StringComparison.Ordinal);
         Assert.Contains("First-commit-to-overlay Vi lag (n=7, untr=0; p50/p95)", md, StringComparison.Ordinal);
         Assert.Contains("| Max committed chunks behind Vietnamese | 1 | <= 1 | PASS |", md, StringComparison.Ordinal);
         Assert.Contains("peakConcurrent >= 2 | PASS |", md, StringComparison.Ordinal);
@@ -261,9 +261,9 @@ public sealed class OverlayRealtimeGateReportTests
             },
         };
         string failMd = OverlayRealtimeGateFixture.FormatMarkdown(failing);
-        Assert.Contains("| Matching-commit-to-overlay Vi lag (end-to-end incl. scheduler queue; n=45, overlayMatched=45/45, unrendered=0, failed=0 [finals=1]; p50/p95/max) | 740 / 1680 / 1410 ms | n>=20, unrendered=0, failedFinal=0, p95 <= 1500 ms | FAIL |", failMd, StringComparison.Ordinal);
+        Assert.Contains("| Matching-commit-to-overlay Vi lag (end-to-end from dispatched clause commit (includes slot wait; excludes coalesced-prefix wait); n=45, overlayMatched=45/45, unrendered=0, failed=0 [finals=1]; p50/p95/max) | 740 / 1680 / 1410 ms | n>=20, unrendered=0, failedFinal=0, p95 <= 1500 ms | FAIL |", failMd, StringComparison.Ordinal);
         Assert.Contains("| Chunk-dispatch-to-overlay Vi lag (provider + render latency, excludes scheduler queue; n=45, unrendered=0; p50/p95/max) | 680 / 1750 / 1290 ms | n>=20, unrendered=0, p95 <= 1500 ms | FAIL |", failMd, StringComparison.Ordinal);
-        Assert.Contains("| Matching-commit-to-overlay Vi lag (end-to-end incl. scheduler queue; n=32, overlayMatched=32/32, unrendered=0, failed=1; p50/p95/max) | 330 / 1610 / 520 ms | n>=8, unrendered=0, failed=0, p95 <= 1500 ms | FAIL |", failMd, StringComparison.Ordinal);
+        Assert.Contains("| Matching-commit-to-overlay Vi lag (end-to-end from dispatched clause commit (includes slot wait; excludes coalesced-prefix wait); n=32, overlayMatched=32/32, unrendered=0, failed=1; p50/p95/max) | 330 / 1610 / 520 ms | n>=8, unrendered=0, failed=0, p95 <= 1500 ms | FAIL |", failMd, StringComparison.Ordinal);
         Assert.Contains("| Final-to-translation lag (VAD-onset finals, n=30; p50/p95) | 260 / 1800 ms | n>0, p95 <= 1500 ms | FAIL |", failMd, StringComparison.Ordinal);
         Assert.Contains("peakConcurrent >= 2 | FAIL |", failMd, StringComparison.Ordinal);
         Assert.Contains("| Max committed chunks behind Vietnamese | 2 | <= 1 | FAIL |", failMd, StringComparison.Ordinal);
@@ -482,5 +482,163 @@ public sealed class OverlayRealtimeGateReportTests
         SpeechSpan activeSpan = OverlayRealtimeGateFixture.ComputeActiveSpeechSpan(TimeSpan.FromSeconds(10.0), clip);
         Assert.Equal(TimeSpan.FromSeconds(10.6), activeSpan.Start);
         Assert.Equal(TimeSpan.FromSeconds(11.6), activeSpan.End);
+    }
+
+    [Fact]
+    public void FindChunkRenderStamp_accepts_changed_word_boundary_rolling_tail_and_rejects_false_matches()
+    {
+        static CaptionLine TrLine(long lineId, long segId, string text, bool isFallback = false) =>
+            new(lineId, text, new CaptionTextSpan(0, text.Length), default, text.Length, segId, IsSourceFallback: isFallback);
+
+        static OverlayRealtimeProofGateTests.OverlayFrameRecord Frame(long stamp, CaptionLine tr0, CaptionLine tr1) =>
+            new(stamp, CaptionLine.Empty, CaptionLine.Empty, tr0, tr1, IsBadgeVisible: false);
+
+        const string call149Translation = "Khách hàng có thể mượn 5 cuốn sách bằng thẻ chuẩn...";
+        var call149 = new OverlayRealtimeProofGateTests.TimestampingTranslator.CallRecord
+        {
+            CallId = 149,
+            DispatchedStamp = 233_355,
+            IsPartial = true,
+            SourceText = "customers may borrow up to five books using a standard card... Good evening,. Everyone tomorrow, morning brings clear skies,",
+            FirstDeltaStamp = 0,
+            CompletedStamp = 233_577,
+            Status = TranslationStatus.Success,
+            TranslatedText = call149Translation,
+        };
+
+        // 1. Exact CALL#149 frame pair from Windows CI 48055052720:
+        //    pre-completion frame shows earlier rolling lines for seg=20, completion frame updates tr0(seg=20) to 8-char word-boundary tail "chuẩn...".
+        List<OverlayRealtimeProofGateTests.OverlayFrameRecord> exactFrames =
+        [
+            Frame(
+                233_355,
+                TrLine(100, 20, "một thẻ chuẩn. xin chào, xin chào tất cả"),
+                TrLine(101, 20, "mọi người ngày mai,")),
+            Frame(
+                233_577,
+                TrLine(102, 20, "chuẩn..."),
+                CaptionLine.Empty),
+        ];
+        string[] exactNorm =
+        [
+            OverlayRealtimeProofGateTests.NormalizeMatchText("một thẻ chuẩn. xin chào, xin chào tất cả mọi người ngày mai,"),
+            OverlayRealtimeProofGateTests.NormalizeMatchText("chuẩn..."),
+        ];
+        bool[] exactChanged = [false, true];
+
+        long? matchedStamp = OverlayRealtimeProofGateTests.FindChunkRenderStamp(
+            exactFrames,
+            exactNorm,
+            exactChanged,
+            call149,
+            matchedSegmentId: 20);
+        Assert.Equal(233_577L, matchedStamp);
+
+        // 2. Streaming preview call: short word-boundary rolling tail arriving just before CompletedStamp (>= FirstDeltaStamp) also matches when changed.
+        var streamingCall = new OverlayRealtimeProofGateTests.TimestampingTranslator.CallRecord
+        {
+            CallId = 150,
+            DispatchedStamp = 233_355,
+            IsPartial = true,
+            SourceText = call149.SourceText,
+            FirstDeltaStamp = 233_450,
+            FirstValidPreviewText = "Khách hàng có thể mượn",
+            CompletedStamp = 233_577,
+            Status = TranslationStatus.Success,
+            TranslatedText = call149Translation,
+        };
+        List<OverlayRealtimeProofGateTests.OverlayFrameRecord> streamingFrames =
+        [
+            Frame(233_300, TrLine(100, 20, "một thẻ chuẩn. xin chào"), CaptionLine.Empty),
+            Frame(233_575, TrLine(102, 20, "chuẩn..."), CaptionLine.Empty),
+        ];
+        string[] streamingNorm =
+        [
+            OverlayRealtimeProofGateTests.NormalizeMatchText("một thẻ chuẩn. xin chào"),
+            OverlayRealtimeProofGateTests.NormalizeMatchText("chuẩn..."),
+        ];
+        long? streamingMatched = OverlayRealtimeProofGateTests.FindChunkRenderStamp(
+            streamingFrames,
+            streamingNorm,
+            [false, true],
+            streamingCall,
+            matchedSegmentId: 20);
+        Assert.Equal(233_575L, streamingMatched);
+
+        // 3. Negative: mid-word suffix ("uẩn...") MUST be rejected.
+        List<OverlayRealtimeProofGateTests.OverlayFrameRecord> midWordFrames =
+        [
+            exactFrames[0],
+            Frame(233_577, TrLine(102, 20, "uẩn..."), CaptionLine.Empty),
+        ];
+        Assert.Null(OverlayRealtimeProofGateTests.FindChunkRenderStamp(
+            midWordFrames,
+            [exactNorm[0], OverlayRealtimeProofGateTests.NormalizeMatchText("uẩn...")],
+            [false, true],
+            call149,
+            matchedSegmentId: 20));
+
+        // 4. Negative: unchanged frame (trChanged=False) MUST be rejected.
+        Assert.Null(OverlayRealtimeProofGateTests.FindChunkRenderStamp(
+            exactFrames,
+            exactNorm,
+            [false, false],
+            call149,
+            matchedSegmentId: 20));
+
+        // 5. Negative: identical pre-completion text on seg=20 (trChanged=True caused only by another segment on tr1) MUST be rejected.
+        List<OverlayRealtimeProofGateTests.OverlayFrameRecord> stalePreCompFrames =
+        [
+            Frame(233_355, TrLine(100, 20, "chuẩn..."), CaptionLine.Empty),
+            Frame(233_577, TrLine(100, 20, "chuẩn..."), TrLine(103, 21, "câu tiếp theo")),
+        ];
+        Assert.Null(OverlayRealtimeProofGateTests.FindChunkRenderStamp(
+            stalePreCompFrames,
+            [
+                OverlayRealtimeProofGateTests.NormalizeMatchText("chuẩn..."),
+                OverlayRealtimeProofGateTests.NormalizeMatchText("chuẩn... câu tiếp theo"),
+            ],
+            [false, true],
+            call149,
+            matchedSegmentId: 20));
+
+        // 6. Negative: wrong SegmentId (seg=21 instead of matchedSegmentId=20) MUST be rejected.
+        List<OverlayRealtimeProofGateTests.OverlayFrameRecord> wrongSegFrames =
+        [
+            exactFrames[0],
+            Frame(233_577, TrLine(102, 21, "chuẩn..."), CaptionLine.Empty),
+        ];
+        Assert.Null(OverlayRealtimeProofGateTests.FindChunkRenderStamp(
+            wrongSegFrames,
+            exactNorm,
+            [false, true],
+            call149,
+            matchedSegmentId: 20));
+
+        // 7. Negative: source-fallback line on the matched segment MUST be rejected.
+        List<OverlayRealtimeProofGateTests.OverlayFrameRecord> fallbackLineFrames =
+        [
+            exactFrames[0],
+            Frame(233_577, TrLine(102, 20, "chuẩn...", isFallback: true), CaptionLine.Empty),
+        ];
+        Assert.Null(OverlayRealtimeProofGateTests.FindChunkRenderStamp(
+            fallbackLineFrames,
+            exactNorm,
+            [false, true],
+            call149,
+            matchedSegmentId: 20));
+
+        // 8. Negative: frame timestamp before completion (no streaming preview) MUST be rejected.
+        List<OverlayRealtimeProofGateTests.OverlayFrameRecord> beforeCompFrames =
+        [
+            exactFrames[0],
+            Frame(233_576, TrLine(102, 20, "chuẩn..."), CaptionLine.Empty),
+        ];
+        Assert.Null(OverlayRealtimeProofGateTests.FindChunkRenderStamp(
+            beforeCompFrames,
+            exactNorm,
+            [false, true],
+            call149,
+            matchedSegmentId: 20));
     }
 }

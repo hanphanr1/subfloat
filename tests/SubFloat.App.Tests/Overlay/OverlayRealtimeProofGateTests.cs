@@ -2693,7 +2693,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         return distinct;
     }
 
-    private static long? FindChunkRenderStamp(
+    internal static long? FindChunkRenderStamp(
         List<OverlayFrameRecord> frames,
         string[] normalizedTrByFrame,
         bool[] trChangedByFrame,
@@ -2711,14 +2711,18 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         for (int i = 0; i < frames.Count; i++)
         {
             long frameStamp = frames[i].TimestampTicks;
+            string segTrBeforeThisFrame = segTrBeforeCompleted;
+            string? currentSegTr = null;
             if (frameStamp < call.DispatchedStamp)
             {
-                segTrBeforeDispatch = GetSegmentTranslationAtFrame(frames[i], normalizedTrByFrame[i], matchedSegmentId);
+                currentSegTr = GetSegmentTranslationAtFrame(frames[i], normalizedTrByFrame[i], matchedSegmentId);
+                segTrBeforeDispatch = currentSegTr;
             }
 
             if (frameStamp < completed)
             {
-                segTrBeforeCompleted = GetSegmentTranslationAtFrame(frames[i], normalizedTrByFrame[i], matchedSegmentId);
+                currentSegTr ??= GetSegmentTranslationAtFrame(frames[i], normalizedTrByFrame[i], matchedSegmentId);
+                segTrBeforeCompleted = currentSegTr;
             }
 
             if (frameStamp < earliestStamp || !trChangedByFrame[i])
@@ -2726,24 +2730,28 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
                 continue;
             }
 
-            string segTr = GetSegmentTranslationAtFrame(frames[i], normalizedTrByFrame[i], matchedSegmentId);
+            currentSegTr ??= GetSegmentTranslationAtFrame(frames[i], normalizedTrByFrame[i], matchedSegmentId);
             if (hasPreview)
             {
                 // Guard against stale text already visible for this segment before dispatch.
-                if (OverlayContainsTranslation(segTr, preview, allowPrefixMatch: true)
+                if (OverlayContainsTranslation(currentSegTr, preview, allowPrefixMatch: true)
                     && !OverlayContainsTranslation(segTrBeforeDispatch, preview, allowPrefixMatch: true))
                 {
                     return frameStamp;
                 }
 
                 // Streaming providers emit the final delta ~0.5 ms before TranslateStreamingAsync returns CompletedStamp.
-                if (OverlayContainsTranslation(segTr, call.TranslatedText, allowPrefixMatch: false))
+                if (OverlayContainsTranslation(currentSegTr, call.TranslatedText, allowPrefixMatch: false)
+                    || (IsChangedRollingTailMatch(currentSegTr, segTrBeforeDispatch, call.TranslatedText, matchedSegmentId)
+                        && !string.Equals(currentSegTr, segTrBeforeThisFrame, StringComparison.Ordinal)))
                 {
                     return frameStamp;
                 }
             }
 
-            if (frameStamp >= completed && OverlayContainsTranslation(segTr, call.TranslatedText, allowPrefixMatch: false))
+            if (frameStamp >= completed
+                && (OverlayContainsTranslation(currentSegTr, call.TranslatedText, allowPrefixMatch: false)
+                    || IsChangedRollingTailMatch(currentSegTr, segTrBeforeCompleted, call.TranslatedText, matchedSegmentId)))
             {
                 return frameStamp;
             }
@@ -2787,7 +2795,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         return ok1 ? $"{line0.Text} {line1.Text}" : line0.Text;
     }
 
-    private static string NormalizeMatchText(string text)
+    internal static string NormalizeMatchText(string text)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -2876,6 +2884,66 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         return false;
     }
 
+    private static bool IsChangedRollingTailMatch(
+        string normalizedSegTr,
+        string previousNormalizedSegTr,
+        string? candidateText,
+        long matchedSegmentId)
+    {
+        if (matchedSegmentId <= 0
+            || normalizedSegTr.Length == 0
+            || string.Equals(normalizedSegTr, previousNormalizedSegTr, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return IsWordBoundarySuffixMatch(normalizedSegTr, candidateText);
+    }
+
+    internal static bool IsWordBoundarySuffixMatch(string normalizedOverlayTr, string? candidateText)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedOverlayTr) || string.IsNullOrWhiteSpace(candidateText))
+        {
+            return false;
+        }
+
+        string normOverlay = NormalizeMatchText(normalizedOverlayTr);
+        string normCandidate = NormalizeMatchText(candidateText);
+        if (normOverlay.Length == 0
+            || normCandidate.Length == 0
+            || normOverlay.Length > normCandidate.Length
+            || !ContainsLetterOrDigit(normOverlay))
+        {
+            return false;
+        }
+
+        if (!normCandidate.EndsWith(normOverlay, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (normCandidate.Length == normOverlay.Length)
+        {
+            return true;
+        }
+
+        char preceding = normCandidate[normCandidate.Length - normOverlay.Length - 1];
+        return char.IsWhiteSpace(preceding) || char.IsPunctuation(preceding);
+    }
+
+    private static bool ContainsLetterOrDigit(string text)
+    {
+        foreach (char c in text)
+        {
+            if (char.IsLetterOrDigit(c))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static string RequireModelDirectory()
     {
         string? modelDir = Environment.GetEnvironmentVariable(ModelStore.ModelDirEnvironmentVariable);
@@ -2933,7 +3001,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         text.Contains('đ', StringComparison.OrdinalIgnoreCase)
         || text.Normalize(NormalizationForm.FormD).Any(static c => CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark);
 
-    private readonly record struct OverlayFrameRecord(
+    internal readonly record struct OverlayFrameRecord(
         long TimestampTicks,
         CaptionLine Src0,
         CaptionLine Src1,

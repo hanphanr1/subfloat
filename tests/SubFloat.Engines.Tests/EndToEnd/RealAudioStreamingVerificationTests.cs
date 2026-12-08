@@ -449,7 +449,7 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
 
         double maxActiveSpeechGapMs = ComputeMaxUpdateGapDuringSpeechSpans(sourceUpdateTimes, activeSpeechSpans, out int activeSpeechHolesOver3s);
 
-        // Honest zero-bias metrics: MatchingCommitToOverlayTr (incl. scheduler queue) & ChunkDispatchToOverlayTr (provider + render).
+        // Honest zero-bias metrics: MatchingCommitToOverlayTr (end-to-end from dispatched clause commit; includes slot wait, excludes coalesced-prefix wait) & ChunkDispatchToOverlayTr (provider + render).
         IReadOnlyList<TimestampingStreamingTranslator.CallRecord> allCalls = timestampingTranslator.SnapshotCalls();
         int failedLiveChunks = allCalls.Count(static c => !c.IsRefinement && !c.Cancelled && (c.Status != TranslationStatus.Success || string.IsNullOrWhiteSpace(c.TranslatedText)));
         var liveCalls = allCalls.Where(static c => !c.IsRefinement && !c.Cancelled && c.Status == TranslationStatus.Success && !string.IsNullOrWhiteSpace(c.TranslatedText)).ToList();
@@ -1472,6 +1472,66 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
         return false;
     }
 
+    private static bool IsChangedRollingTailMatch(
+        string normalizedSegTr,
+        string previousNormalizedSegTr,
+        string? candidateText,
+        long matchedSegmentId)
+    {
+        if (matchedSegmentId <= 0
+            || normalizedSegTr.Length == 0
+            || string.Equals(normalizedSegTr, previousNormalizedSegTr, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return IsWordBoundarySuffixMatch(normalizedSegTr, candidateText);
+    }
+
+    private static bool IsWordBoundarySuffixMatch(string normalizedOverlayTr, string? candidateText)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedOverlayTr) || string.IsNullOrWhiteSpace(candidateText))
+        {
+            return false;
+        }
+
+        string normOverlay = NormalizeMatchText(normalizedOverlayTr);
+        string normCandidate = NormalizeMatchText(candidateText);
+        if (normOverlay.Length == 0
+            || normCandidate.Length == 0
+            || normOverlay.Length > normCandidate.Length
+            || !ContainsLetterOrDigit(normOverlay))
+        {
+            return false;
+        }
+
+        if (!normCandidate.EndsWith(normOverlay, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (normCandidate.Length == normOverlay.Length)
+        {
+            return true;
+        }
+
+        char preceding = normCandidate[normCandidate.Length - normOverlay.Length - 1];
+        return char.IsWhiteSpace(preceding) || char.IsPunctuation(preceding);
+    }
+
+    private static bool ContainsLetterOrDigit(string text)
+    {
+        foreach (char c in text)
+        {
+            if (char.IsLetterOrDigit(c))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static long? FindChunkRenderStamp(
         List<(long TimestampTicks, TimeSpan Elapsed, CaptionPresentationSnapshot Snapshot)> frames,
         string[] normalizedTrByFrame,
@@ -1490,14 +1550,18 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
         for (int i = 0; i < frames.Count; i++)
         {
             long frameStamp = frames[i].TimestampTicks;
+            string segTrBeforeThisFrame = segTrBeforeCompleted;
+            string? currentSegTr = null;
             if (frameStamp < call.DispatchedStamp)
             {
-                segTrBeforeDispatch = GetSegmentTranslationAtFrame(frames[i].Snapshot, normalizedTrByFrame[i], matchedSegmentId);
+                currentSegTr = GetSegmentTranslationAtFrame(frames[i].Snapshot, normalizedTrByFrame[i], matchedSegmentId);
+                segTrBeforeDispatch = currentSegTr;
             }
 
             if (frameStamp < completed)
             {
-                segTrBeforeCompleted = GetSegmentTranslationAtFrame(frames[i].Snapshot, normalizedTrByFrame[i], matchedSegmentId);
+                currentSegTr ??= GetSegmentTranslationAtFrame(frames[i].Snapshot, normalizedTrByFrame[i], matchedSegmentId);
+                segTrBeforeCompleted = currentSegTr;
             }
 
             if (frameStamp < earliestStamp || !trChangedByFrame[i])
@@ -1505,22 +1569,26 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
                 continue;
             }
 
-            string segTr = GetSegmentTranslationAtFrame(frames[i].Snapshot, normalizedTrByFrame[i], matchedSegmentId);
+            currentSegTr ??= GetSegmentTranslationAtFrame(frames[i].Snapshot, normalizedTrByFrame[i], matchedSegmentId);
             if (hasPreview)
             {
-                if (OverlayContainsTranslation(segTr, preview, allowPrefixMatch: true)
+                if (OverlayContainsTranslation(currentSegTr, preview, allowPrefixMatch: true)
                     && !OverlayContainsTranslation(segTrBeforeDispatch, preview, allowPrefixMatch: true))
                 {
                     return frameStamp;
                 }
 
-                if (OverlayContainsTranslation(segTr, call.TranslatedText, allowPrefixMatch: false))
+                if (OverlayContainsTranslation(currentSegTr, call.TranslatedText, allowPrefixMatch: false)
+                    || (IsChangedRollingTailMatch(currentSegTr, segTrBeforeDispatch, call.TranslatedText, matchedSegmentId)
+                        && !string.Equals(currentSegTr, segTrBeforeThisFrame, StringComparison.Ordinal)))
                 {
                     return frameStamp;
                 }
             }
 
-            if (frameStamp >= completed && OverlayContainsTranslation(segTr, call.TranslatedText, allowPrefixMatch: false))
+            if (frameStamp >= completed
+                && (OverlayContainsTranslation(currentSegTr, call.TranslatedText, allowPrefixMatch: false)
+                    || IsChangedRollingTailMatch(currentSegTr, segTrBeforeCompleted, call.TranslatedText, matchedSegmentId)))
             {
                 return frameStamp;
             }
