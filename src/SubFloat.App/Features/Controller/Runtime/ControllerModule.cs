@@ -47,6 +47,8 @@ internal sealed class ControllerModule : IFeatureModule
                 context.Paths.HistoryDirectory,
                 () => CreatePunctuatorIfInstalled(store, catalog));
         });
+        services.AddSingleton<IProcessPowerThrottling>(sp => new WindowsProcessPowerThrottling(
+            sp.GetService<ILogger<WindowsProcessPowerThrottling>>()));
         services.AddSingleton(sp => new AppController(
             sp.GetRequiredService<IControllerSettings>(),
             sp.GetRequiredService<IModelInventory>(),
@@ -68,7 +70,8 @@ internal sealed class ControllerModule : IFeatureModule
                     NativeHeap.Trim();
                 }
             },
-            HardwareProfile.Detect(null)));
+            HardwareProfile.Detect(null),
+            sp.GetRequiredService<IProcessPowerThrottling>()));
         services.AddSingleton(sp => new LocalizedAppState(
             sp.GetRequiredService<Core.Localization.Localizer>(), sp.GetRequiredService<AppController>()));
     }

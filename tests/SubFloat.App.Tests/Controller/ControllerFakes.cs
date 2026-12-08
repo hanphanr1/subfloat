@@ -24,7 +24,8 @@ internal sealed class ControllerRig : IAsyncDisposable
         ILogger<AppController>? logger = null,
         Action<bool>? releaseMemory = null,
         TimeProvider? time = null,
-        bool sourceChosen = true)
+        bool sourceChosen = true,
+        IProcessPowerThrottling? powerThrottling = null)
     {
         settings ??= new AppSettings();
 
@@ -45,7 +46,7 @@ internal sealed class ControllerRig : IAsyncDisposable
             }
         }
 
-        Controller = new AppController(Settings, Models, Catalog, Transcribers, Translators, Sources, Pipelines, logger, time, releaseMemory);
+        Controller = new AppController(Settings, Models, Catalog, Transcribers, Translators, Sources, Pipelines, logger, time, releaseMemory, powerThrottling: powerThrottling);
         Controller.StateChanged += s =>
         {
             lock (History)
