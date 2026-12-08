@@ -124,6 +124,7 @@ public static partial class SettingsValidator
     private static void ValidateTranslation(TranslationSettings translation, TranslationSettings defaults, SettingsCorrections corrections)
     {
         translation.Provider = Defined(translation.Provider, defaults.Provider, "translation.provider", corrections);
+        translation.OfflineTier = Defined(translation.OfflineTier, defaults.OfflineTier, "translation.offlineTier", corrections);
         translation.ModelId = Required(translation.ModelId, defaults.ModelId, "translation.modelId", corrections);
         translation.Endpoint = Section(translation.Endpoint, "translation.endpoint", corrections);
         translation.Endpoint.Preset = Defined(translation.Endpoint.Preset, defaults.Endpoint.Preset, "translation.endpoint.preset", corrections);

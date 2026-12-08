@@ -59,6 +59,14 @@ public enum TranslationProvider
     OpenAiCompatible,
 }
 
+[JsonConverter(typeof(TolerantEnumConverter<OfflineTranslationTier>))]
+public enum OfflineTranslationTier
+{
+    Auto,
+    Light,
+    Standard,
+}
+
 /// <summary>Built-in preset for the remote OpenAI-compatible translation endpoint.</summary>
 [JsonConverter(typeof(TolerantEnumConverter<RemoteTranslationPreset>))]
 public enum RemoteTranslationPreset

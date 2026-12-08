@@ -32,7 +32,8 @@ internal sealed class ControllerModule : IFeatureModule
             sp.GetRequiredService<ModelStore>(), sp.GetRequiredService<ModelCatalog>(),
             sp.GetRequiredService<TimeProvider>()));
         services.AddSingleton<ITranslatorFactory>(sp => new EngineTranslatorFactory(
-            sp.GetRequiredService<ModelStore>(), sp.GetService<ISecretStore>(), sp.GetRequiredService<TimeProvider>()));
+            sp.GetRequiredService<ModelStore>(), sp.GetService<ISecretStore>(), sp.GetRequiredService<TimeProvider>(),
+            logger: sp.GetService<ILogger<EngineTranslatorFactory>>()));
         services.AddSingleton<IAudioSourceFactory>(sp => new WindowsAudioSourceFactory(
             sp.GetRequiredService<TimeProvider>(),
             context.Options.Demo ? context.Options.DemoSource ?? WindowsAudioSourceFactory.BuiltInDemoFile : null,

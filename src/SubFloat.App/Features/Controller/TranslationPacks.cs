@@ -24,7 +24,9 @@ public static class TranslationPacks
     /// other detected languages load on demand and a missing one shows the translation badge. Empty when no pack is
     /// needed (same language, or a pair no pack covers).
     /// </summary>
-    public static IReadOnlyList<string> Required(string? translationModelId, string? sourceLanguage, string targetLanguage, ModelCatalog catalog)
+    public static IReadOnlyList<string> Required(
+        string? translationModelId, string? sourceLanguage, string targetLanguage, ModelCatalog catalog,
+        string englishToVietnamesePack = OfflineTranslationModelAdvisor.LightPack)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         string? id = translationModelId?.Trim();
@@ -36,7 +38,18 @@ public static class TranslationPacks
         }
 
         string? source = IsAuto(sourceLanguage) ? PivotLanguage : sourceLanguage!.Trim();
-        return OpusMtRoute.TryCreate(source, targetLanguage, out OpusMtRoute? route) ? route.PackIds : [];
+        if (!OpusMtRoute.TryCreate(source, targetLanguage, out OpusMtRoute? route))
+        {
+            return [];
+        }
+
+        if (englishToVietnamesePack != OfflineTranslationModelAdvisor.StandardPack
+            || route.PackIds[^1] != OfflineTranslationModelAdvisor.LightPack)
+        {
+            return route.PackIds;
+        }
+
+        return route.IsPivot ? [route.PackIds[0], englishToVietnamesePack] : [englishToVietnamesePack];
     }
 
     /// <summary>

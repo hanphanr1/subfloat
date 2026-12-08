@@ -869,7 +869,9 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
             _currentSettings.Translation.ModelId,
             source,
             _currentSettings.Languages.Target,
-            _catalog);
+            _catalog,
+            OfflineTranslationModelAdvisor.SelectEnglishToVietnamese(
+                _currentSettings.Translation.OfflineTier, HardwareProfile.Detect(_currentSettings.Compute).TotalMemoryBytes));
         var requiredSet = new HashSet<string>(requiredPacks, StringComparer.OrdinalIgnoreCase);
 
         foreach (ModelItemViewModel item in _itemsById.Values)

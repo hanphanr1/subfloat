@@ -37,7 +37,19 @@
     <value>Bộ dịch</value>
   </data>
   <data name="Provider_Local" xml:space="preserve">
-    <value>Ngoại tuyến (Cơ bản)</value>
+    <value>Ngoại tuyến</value>
+  </data>
+  <data name="Offline_Quality" xml:space="preserve">
+    <value>Chất lượng dịch ngoại tuyến</value>
+  </data>
+  <data name="Offline_Auto" xml:space="preserve">
+    <value>Tự động (khuyến nghị)</value>
+  </data>
+  <data name="Offline_Standard" xml:space="preserve">
+    <value>Ngoại tuyến (Tiêu chuẩn)</value>
+  </data>
+  <data name="Offline_Light" xml:space="preserve">
+    <value>Ngoại tuyến (Nhẹ)</value>
   </data>
   <data name="Provider_LocalDescription" xml:space="preserve">
     <value>Miễn phí, dùng được khi không có mạng. Không có gì rời khỏi máy.</value>

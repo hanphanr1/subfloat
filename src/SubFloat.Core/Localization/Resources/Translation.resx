@@ -37,7 +37,19 @@
     <value>Translator</value>
   </data>
   <data name="Provider_Local" xml:space="preserve">
-    <value>Offline (Basic)</value>
+    <value>Offline</value>
+  </data>
+  <data name="Offline_Quality" xml:space="preserve">
+    <value>Offline quality</value>
+  </data>
+  <data name="Offline_Auto" xml:space="preserve">
+    <value>Automatic (recommended)</value>
+  </data>
+  <data name="Offline_Standard" xml:space="preserve">
+    <value>Offline (Standard)</value>
+  </data>
+  <data name="Offline_Light" xml:space="preserve">
+    <value>Offline (Light)</value>
   </data>
   <data name="Provider_LocalDescription" xml:space="preserve">
     <value>Free and works offline. Nothing leaves this device.</value>

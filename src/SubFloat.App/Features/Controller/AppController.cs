@@ -679,7 +679,9 @@ public sealed class AppController : IAsyncDisposable
         if (kind == TranslatorKind.Local)
         {
             string? missing = null;
-            foreach (string pack in TranslationPacks.Required(settings.Translation.ModelId, options.SourceLanguage, options.TargetLanguage, catalog))
+            string selectedPack = OfflinePack(settings, IsReady(OfflineTranslationModelAdvisor.StandardPack));
+            foreach (string pack in TranslationPacks.Required(
+                settings.Translation.ModelId, options.SourceLanguage, options.TargetLanguage, catalog, selectedPack))
             {
                 if (!IsReady(pack))
                 {
@@ -1065,7 +1067,11 @@ public sealed class AppController : IAsyncDisposable
         if (settings.Translation.Provider == TranslationProvider.Local || settings.Translation.DownloadOfflineFallback)
         {
             string? spoken = OptionsFor(settings).SourceLanguage;
-            foreach (string pack in TranslationPacks.Required(settings.Translation.ModelId, spoken, settings.Languages.Target, catalog))
+            string downloadPack = settings.Translation.Provider == TranslationProvider.Local
+                ? OfflinePack(settings)
+                : OfflineTranslationModelAdvisor.LightPack;
+            foreach (string pack in TranslationPacks.Required(
+                settings.Translation.ModelId, spoken, settings.Languages.Target, catalog, downloadPack))
             {
                 if (Readiness(pack) is not (ModelReadiness.Ready or ModelReadiness.Unavailable) && LicenceAccepted(pack))
                 {
@@ -1822,6 +1828,10 @@ public sealed class AppController : IAsyncDisposable
     }
 
     /// <summary>The model of the running session, or the one the next start would load.</summary>
+    private string OfflinePack(AppSettings s, bool standardAvailable = true) =>
+        OfflineTranslationModelAdvisor.SelectEnglishToVietnamese(
+            s.Translation.OfflineTier, (hardware ?? HardwareProfile.Detect(s.Compute)).TotalMemoryBytes, standardAvailable);
+
     private string CurrentSpeechModel() => session?.AsrModelId ?? SpeechModel(settings);
 
     private string AsrKey(AppSettings s) => $"{SpeechModel(s)}|{s.Compute.Mode}|{s.Asr.Threads}";
@@ -1829,7 +1839,7 @@ public sealed class AppController : IAsyncDisposable
     private static string TranslationKey(AppSettings s)
     {
         TranslationSettings t = s.Translation;
-        return $"{t.Provider}|{t.ModelId}|{t.ConsentGiven}|{t.Endpoint.Preset}|{t.Endpoint.BaseUrl}|{t.Endpoint.Model}|{t.Endpoint.UseDedicatedMiniMaxAccount}|{s.Languages.Source}|{s.Languages.Target}";
+        return $"{t.Provider}|{t.ModelId}|{t.OfflineTier}|{t.ConsentGiven}|{t.Endpoint.Preset}|{t.Endpoint.BaseUrl}|{t.Endpoint.Model}|{t.Endpoint.UseDedicatedMiniMaxAccount}|{s.Languages.Source}|{s.Languages.Target}";
     }
 
     /// <summary>What identifies the capture: only the fields the chosen source kind uses (see <see cref="AudioRouting"/>).</summary>

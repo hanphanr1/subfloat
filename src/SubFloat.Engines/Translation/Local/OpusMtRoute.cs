@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using SubFloat.Core.Catalog;
 
 namespace SubFloat.Engines.Translation.Local;
 
@@ -30,7 +31,7 @@ public sealed class OpusMtRoute
 
     // Enhanced packs, best first, keyed by the light pack they can replace. Never required: the light pack is the fallback.
     private static readonly Dictionary<string, OpusMtPackSpec[]> LegCandidates = BuildLegCandidates(
-        ("opus-mt-en-vi", new OpusMtPackSpec("opus-mt-tc-big-en-vi", ">>vie<<")));
+        (OfflineTranslationModelAdvisor.LightPack, new OpusMtPackSpec(OfflineTranslationModelAdvisor.StandardPack, ">>vie<<")));
 
     private OpusMtRoute(string sourceLanguage, string targetLanguage, string[] packIds)
     {

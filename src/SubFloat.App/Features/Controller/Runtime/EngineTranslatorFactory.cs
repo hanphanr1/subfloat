@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using SubFloat.Core.Catalog;
 using SubFloat.Core.Settings;
 using SubFloat.Core.Translation.Primitives;
@@ -11,7 +12,9 @@ namespace SubFloat.App.Features.Controller.Runtime;
 /// optional OpenAI-compatible API translator (only reached when the settings carry an endpoint and consent; its key is
 /// read from the secret store when one is registered).
 /// </summary>
-public sealed class EngineTranslatorFactory(ModelStore store, ISecretStore? secrets = null, TimeProvider? time = null) : ITranslatorFactory
+public sealed class EngineTranslatorFactory(
+    ModelStore store, ISecretStore? secrets = null, TimeProvider? time = null, HardwareProfile? hardware = null,
+    ILogger<EngineTranslatorFactory>? logger = null) : ITranslatorFactory
 {
     private readonly ModelStore store = store ?? throw new ArgumentNullException(nameof(store));
 
@@ -41,7 +44,7 @@ public sealed class EngineTranslatorFactory(ModelStore store, ISecretStore? secr
             {
                 // Lazy fallback: OpusMtTranslator loads zero weights until a remote failure or >1.8 s TTFT triggers fallback,
                 // and unloads automatically after consecutive primary successes so RAM returns to baseline.
-                var localFallback = new OpusMtTranslator(new OpusMtTranslatorOptions(store.RootDirectory));
+                var localFallback = new OpusMtTranslator(new OpusMtTranslatorOptions(store.RootDirectory, preferEnhancedPacks: false));
                 var wrapped = new FallbackTranslator(
                     remote,
                     localFallback,
@@ -59,7 +62,17 @@ public sealed class EngineTranslatorFactory(ModelStore store, ISecretStore? secr
             });
         }
 
-        var local = new OpusMtTranslator(new OpusMtTranslatorOptions(store.RootDirectory));
+        bool preferStandard = OfflineTranslationModelAdvisor.SelectEnglishToVietnamese(
+            settings.Translation.OfflineTier, (hardware ?? HardwareProfile.Detect(settings.Compute)).TotalMemoryBytes)
+            == OfflineTranslationModelAdvisor.StandardPack;
+        var local = new OpusMtTranslator(new OpusMtTranslatorOptions(
+            store.RootDirectory, preferEnhancedPacks: preferStandard, log: entry =>
+            {
+                if (entry.EventName == "load.fallback")
+                {
+                    logger?.LogWarning("Offline Standard could not load. Trying Offline Light.");
+                }
+            }));
         try
         {
             if (sourceLanguage is not null)

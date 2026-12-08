@@ -209,6 +209,15 @@
                 <TextBlock Text="{Binding Copy.ProviderLocalDescription}" Style="{StaticResource Text.CaptionMuted}" TextWrapping="Wrap" />
               </StackPanel>
             </RadioButton>
+            <StackPanel Margin="{StaticResource Margin.Bottom.8}"
+                        Visibility="{Binding IsLocalSelected, Converter={StaticResource BoolToVisibility}}">
+              <TextBlock Text="{Binding OfflineTierLabel}" Style="{StaticResource Translation.FieldLabel}" />
+              <ComboBox ItemsSource="{Binding OfflineTiers}"
+                        SelectedValuePath="Code"
+                        SelectedValue="{Binding SelectedOfflineTierCode, Mode=TwoWay}"
+                        DisplayMemberPath="Label"
+                        AutomationProperties.Name="{Binding OfflineTierLabel}" />
+            </StackPanel>
             <RadioButton GroupName="TranslationProvider"
                          Style="{StaticResource Translation.ChoiceCard}"
                          IsChecked="{Binding IsRemoteSelected, Mode=OneWay}"

@@ -118,6 +118,12 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         TargetLanguages = new ObservableCollection<LanguageOptionViewModel>(
             LanguageCatalog.TargetLanguages.Select(l => new LanguageOptionViewModel(l.Code, l.GetDisplayName(_localizer))));
         MiniMaxModelOptions = new ObservableCollection<ModelPresetOptionViewModel>(BuildMiniMaxModelOptions(_copy));
+        OfflineTiers =
+        [
+            new(nameof(OfflineTranslationTier.Auto), _localizer[Area, "Offline_Auto"]),
+            new(nameof(OfflineTranslationTier.Standard), _localizer[Area, "Offline_Standard"]),
+            new(nameof(OfflineTranslationTier.Light), _localizer[Area, "Offline_Light"]),
+        ];
         RefreshDerivedText();
 
         _localizer.CultureChanged += OnLocalizerCultureChanged;
@@ -129,6 +135,13 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
     public ObservableCollection<LanguageOptionViewModel> TargetLanguages { get; }
 
     public ObservableCollection<ModelPresetOptionViewModel> MiniMaxModelOptions { get; }
+
+    public IReadOnlyList<LanguageOptionViewModel> OfflineTiers { get; }
+
+    public string OfflineTierLabel => _localizer[Area, "Offline_Quality"];
+
+    [ObservableProperty]
+    private string _selectedOfflineTierCode = nameof(OfflineTranslationTier.Auto);
 
     public ObservableCollection<GlossaryRowViewModel> GlossaryEntries { get; } = [];
 
@@ -395,6 +408,12 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             Copy = TranslationPageCopy.Create(_localizer);
             OnPropertyChanged(nameof(KeySaveLabel));
             RefreshLanguageLabels();
+            foreach (LanguageOptionViewModel tier in OfflineTiers)
+            {
+                tier.Label = _localizer[Area, "Offline_" + tier.Code];
+            }
+
+            OnPropertyChanged(nameof(OfflineTierLabel));
             RefreshMiniMaxModelOptionLabels();
             RefreshDerivedText();
             RefreshKeyText();
@@ -585,6 +604,14 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         _remoteSelectionPending = remote && _persisted.Provider != TranslationProvider.OpenAiCompatible;
         IsRemoteSelected = remote;
         IsLocalSelected = !remote;
+    }
+
+    partial void OnSelectedOfflineTierCodeChanged(string value)
+    {
+        if (!_suppressWrites && Enum.TryParse(value, out OfflineTranslationTier tier) && tier != _persisted.OfflineTier)
+        {
+            PendingWrite = WriteAsync(s => s.Translation.OfflineTier = tier);
+        }
     }
 
     partial void OnEndpointUrlChanged(string value)
@@ -1239,6 +1266,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         {
             SelectedSourceCode = _persistedSource;
             SelectedTargetCode = _persistedTarget;
+            SelectedOfflineTierCode = _persisted.OfflineTier.ToString();
         }
         finally
         {
@@ -1308,6 +1336,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         {
             Provider = translation.Provider,
             ModelId = translation.ModelId,
+            OfflineTier = translation.OfflineTier,
             ConsentGiven = translation.ConsentGiven,
             Endpoint = new TranslationEndpoint
             {
@@ -1328,6 +1357,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         {
             SelectedSourceCode = _persistedSource;
             SelectedTargetCode = _persistedTarget;
+            SelectedOfflineTierCode = _persisted.OfflineTier.ToString();
             if (formWasClean)
             {
                 SelectedPreset = _persisted.Endpoint.Preset;

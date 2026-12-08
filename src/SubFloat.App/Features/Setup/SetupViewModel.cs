@@ -186,6 +186,10 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
 
     public ObservableCollection<SetupTranslationPackViewModel> RequiredTranslationPacks { get; }
 
+    private string PreferredOfflinePack => OfflineTranslationModelAdvisor.SelectEnglishToVietnamese(
+        _controller.CurrentSettings.Translation.OfflineTier,
+        (_hardware ?? HardwareProfile.Detect(_controller.CurrentSettings.Compute)).TotalMemoryBytes);
+
     public ObservableCollection<SetupLicenceItemViewModel> LicenceEntries { get; }
 
     public IAsyncRelayCommand SelectVietnameseCommand { get; }
@@ -1342,7 +1346,8 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
                 Controller.TranslationPacks.FamilyId,
                 effectiveSource,
                 SelectedTargetLanguage,
-                _catalog);
+                _catalog,
+                UseMiniMaxTranslation ? OfflineTranslationModelAdvisor.LightPack : PreferredOfflinePack);
 
             foreach (string packId in packIds)
             {

@@ -169,6 +169,8 @@ public sealed class TranslationSettings
     /// <summary>Local translation model id from the model catalog.</summary>
     public string ModelId { get; set; } = "opus-mt-ct2-int8";
 
+    public OfflineTranslationTier OfflineTier { get; set; }
+
     /// <summary>OpenAI-compatible API endpoint. <see cref="SecretNames.ForTranslationEndpoint"/> selects its key in <see cref="ISecretStore"/>.</summary>
     public TranslationEndpoint Endpoint { get; set; } = new();
 
