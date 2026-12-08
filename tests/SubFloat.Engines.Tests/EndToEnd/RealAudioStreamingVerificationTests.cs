@@ -201,7 +201,7 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
 
         const int ttftMs = 60;
         const int liveTailDelayMs = 240;         // 300 ms live chunk completion (fast TTFT + comfortable headroom under 1500 ms).
-        const int refinementTailDelayMs = 1_040; // 1100 ms sentence-level refinement (overlaps with next segment's live prefix).
+        const int refinementTailDelayMs = 2_040; // 2100 ms sentence-level refinement (overlaps next segment's live prefix even after 0 ms soft endpoints).
         string[] vocab = ["hệ", "thống", "âm", "thanh", "phụ", "đề", "trực", "tiếp", "tốc", "độ", "cao", "chính", "xác", "ổn", "định", "ngữ", "cảnh", "câu", "chữ", "từ", "vựng", "kỹ", "thuật", "máy", "tính", "dữ", "liệu", "xử", "lý", "luồng", "nhanh", "gọn", "rõ", "ràng", "tiếng", "việt", "tự", "nhiên"];
         int activeRequests = 0;
         int maxConcurrentRequests = 0;
