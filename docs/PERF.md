@@ -479,8 +479,32 @@ Measured on the Linux VPS CPU (Intel Xeon Skylake, 4 logical / 2 physical cores,
 ### Online punctuation and hotword observations (Linux VPS)
 
 - **Online punctuation (`sherpa-online-punct-en`):** adds **+7.9 MB** Linux `VmRSS` and **15–16 ms** per `<= 12 s` utterance on 1 CPU thread, reducing cased WER on the 4-minute continuous talk stream from `98.6%` (uncased) to `14.1%` clean / `15.5%` music-bed while leaving case-insensitive WER unchanged at `3.8%`.
-- **Single-thread efficiency:** on 2 physical cores, 1 ONNX Runtime thread (`RTF 0.157`) matches 2 threads (`0.154`) and avoids the 4-thread contention regression (`0.289`), so `SherpaOnnxStreamingOptions.DefaultThreads` remains `1`.
+- **Thread count & ONNX Runtime spinning (P0-E):** ONNX Runtime's default intra-op spinning (`allow_spinning=1`) causes 2+ threads to busy-wait (`56.9%` CPU at 2T vs `18.3%` at 1T on 2 physical cores). Disabling intra/inter-op spinning via `Provider = "cpu:<config-path>"` keeps 2T CPU bounded (`26.0%` idle, `27.4%` under 2-process load) while cutting worst-case chunk latency under contention from `264.1 ms` to `113.7 ms` with unchanged RSS (`234–235 MB`). `SherpaOnnxStreamingOptions.ResolveAutoThreads(physicalCores)` therefore defaults to `Math.Clamp(physicalCores / 2, 1, 2)` with `DisableSpinning = true`, plus an explicit `Asr.Threads` user override (`0` = auto, `1–4`).
 - **Synthetic tech-term recall (non-WER diagnostic only):** with 45 built-in technical hotwords at score `2.5` (`modified_beam_search`, 4 paths), synthetic technical-term recall rose from `20/31` clean (`24/31` music) with plain beam-4 to `25/31` clean (`27/31` music) with hotwords (synthetic WER `15.5% -> 10.1%` clean, `12.2% -> 6.8%` music). Spelled-out acronyms (`O N N X`, `C U D A`, `POSTGRES Q L`, `NODE J S`) are normalized post-commit by `StreamingCaptionText.ApplyCommittedRewrites`.
+
+### 7.1 Streaming English ASR Threading, ORT Spin-Off & Flush-Free Telemetry (Linux VPS, P0-E)
+
+Measured on the same Linux VPS (Intel Xeon Skylake, 2 physical / 4 logical cores, `.NET 10`, `sherpa-onnx 1.13.8`, `sherpa-zipformer-en-giga-int8`, beam 4 + 45 hotwords + `sherpa-online-punct-en`, 224.3 s continuous speech + `-15 dB` music bed; `load2` = 2 extra CPU contention processes):
+
+| Threads | ORT Spinning | Host | Chunk p50 / p95 / p99 / max (ms) | CPU % of 1 core | Max Backlog (ms) | Δ Linux RSS (MB) |
+|---:|---|---|---|---:|---:|---:|
+| 1 | n/a | idle | `47.5 / 54.4 / 64.4 / 202.7` | **18.3** | 203 | 234.1 |
+| 2 | on (ORT default) | idle | `42.2 / 50.5 / 62.0 / 74.4` | 56.9 | 153 | 234.9 |
+| 3 | on | idle | `67.8 / 129.4 / 221.6 / 291.7` | 90.2 | 571 | 234.5 |
+| 4 | on | idle | `83.7 / 137.5 / 166.8 / 312.0` | 122.3 | 394 | 234.7 |
+| 1 | n/a | load2 | `49.0 / 65.5 / 72.0 / 264.1` | 19.2 | 264 | 234.2 |
+| 2 | on | load2 | `66.5 / 100.5 / 122.9 / 151.6` | 58.6 | 278 | 234.2 |
+| 4 | on | load2 | `117.4 / 176.8 / 207.7 / 243.6` | 119.4 | 506 | 235.1 |
+| 2 | **off** | idle | `46.4 / 56.8 / 60.1 / 210.4` | 26.0 | 210 | 234.4 |
+| 4 | off | idle | `47.8 / 58.5 / 61.8 / 91.6` | 33.3 | 179 | 235.1 |
+| **2** | **off** | **load2** | **`51.9 / 60.2 / 67.3 / 113.7`** | **27.4** | **180** | **235.1** |
+| 4 | off | load2 | `59.2 / 69.3 / 76.1 / 96.7` | 32.4 | 217 | 234.6 |
+
+- **Automated `ModelBase` 2T spin-off parity check (`SherpaOnnxStreamingIntegrationTests`):** on the 3-clip FLEURS suite (`Release`, Linux VPS), 1T spin=off used `7,692 ms` process CPU time vs 2T spin=off `10,958 ms` (`1.42× <= 1.60×` bound) with byte-identical decoded transcripts.
+- **Flush-free RTF telemetry:** `StreamingCaptionEngine` now excludes look-ahead flush decodes (`recent: false`) from `AverageRealTimeFactor`, `LastRealTimeFactor`, and the bounded 64-chunk `ChunkMsP95` / `ChunkMsMax` ring, tracking flushes separately (`Flushes`, `FlushTime`). Session health logs report `RTF avg X last Y; chunk p95 Z ms max W ms; flushes N`, eliminating the flush-remainder RTF spike artefacts (previously median `0.40`, max `5.0`, vs live-chunk peak `0.26`).
+- **Post-P0-E Linux `ModelBase` verification (`RealAudioStreamingVerificationTests`, Release):**
+  - WER (clean / `-16 dB` music): FLEURS `11.83% / 8.60%` (`<= 12% / 18%`), Narrated Tech `5.49% / 6.59%` (`<= 12% / 18%`), Combined `8.70% / 7.61%`, AMI stress `10.99% / 14.29%` (`<= 20% / 24%`).
+  - Pipelined streaming remote SSE mock (`60 ms` TTFT, `300 ms` live, `2100 ms` refinement): `firstText = 709 ms`, `maxActiveSpeechGap = 1,306 ms` (`0` holes > 3 s), `matchingCommitToTr` (`n = 33`, `33/33` matched, `0` unrendered, `0` failed) `p50 / p95 / max = 304 / 1,201 / 1,617 ms`, `chunkDispatchToTr` `p50 / p95 = 304 / 306 ms`, `firstCommitToTr` (`n = 7`) `p50 / p95 = 664 / 1,063 ms`, `maxBehind = 1`, `peakConcurrent = 2`, `completedRefinements = 4`, `overlayRefined = 2`, `refineJumps = 0`.
 
 ---
 

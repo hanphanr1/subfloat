@@ -77,29 +77,31 @@ The energy VAD's noise floor follows the windowed minimum of frame energy while 
 
 ### 3.2 Streaming engine (English)
 
-`StreamingCaptionEngine` drives a streaming Zipformer transducer. Each 320 ms chunk is decoded once on a single ONNX Runtime thread (`RTF ≈ 0.157`).
+`StreamingCaptionEngine` drives a streaming Zipformer transducer. Each 320 ms chunk is decoded once on CPU using `SherpaOnnxStreamingOptions.ResolveAutoThreads(physicalCores) = Math.Clamp(physicalCores / 2, 1, 2)` ONNX Runtime threads by default (1–4 override via `Asr.Threads`, Advanced settings) with ONNX Runtime intra/inter-op thread-pool spinning disabled via an atomic 2-line config file (`Provider = "cpu:<asciiSafeConfigPath>"`, falling back safely to `"cpu"` with a warning if no ASCII-safe path exists). On Windows, `AppController` also opts out of process EcoQoS power throttling (`ProcessPowerThrottling`, `StateMask = 0`) while captions run and restores default scheduling on pause/stop.
 
-- **Decoding:** `modified_beam_search`, 4 active paths, BPE contextual biasing with up to 200 hotwords (built-in technical terms + user `Glossary.Entries[].Source`, buffer `≤ 8 KB`), hotwords score `2.5`. If `bpe.vocab` is absent or fails conversion from `bpe.model`, the recognizer automatically falls back to `greedy_search` without hotwords so captions still start.
+- **Decoding:** `modified_beam_search`, 4 active paths, BPE contextual biasing with up to 200 hotwords (45 built-in technical terms + prefix-guarded user `Glossary.Entries[].Source`, buffer `≤ 8 KB`), score `2.5` for `≤ 60` terms and `2.0` above. Glossary-derived terms are filtered at build time against an embedded 32,300-byte Public Domain common-English prefix-collision hash table (`HotwordList.PassesPrefixCollisionGuard`) so common-word prefixes (e.g. `TRANSFORMER`/`transportation`, `DATASET`/`data`, `NEXT`) cannot distort everyday speech. If `bpe.vocab` is absent or fails conversion from `bpe.model`, the recognizer automatically falls back to `greedy_search` without hotwords so captions still start.
 - **Display stabilization:** `StreamingDisplayStabilizer` applies word-level LocalAgreement-2 to keep committed words append-only for the life of a segment and hold the unstable tail to at most 3 words. Any beam revision of an already-committed word is ignored during partials and preserved across endpoint finalization so viewers never see committed text rewrite.
+- **Word-completion hold & glue suffix rendering:** The newest hypothesis word is held back from the displayed tail until another word follows it or it stays unchanged for one chunk (still counting for LocalAgreement-2, flushed immediately on endpoint/`EndAudio`, and capped at 1 consecutive blank hold on an empty segment so long opening words never stall first text). When a beam revision merges the last committed word with the first tail token (e.g. `buzz` + `word` → `buzzword`), `DisplayStabilizerSnapshot.TailAttached` propagates through `PartialUpdatedEvent` and `CaptionLineLayouter` so committed and tail join with zero space, and `BuildFinalText` glues the suffix directly onto the committed prefix while preserving strict character-prefix stability.
+- **Filler filter:** Behind `Asr.HideFillers` (default `true`), `StreamingCaptionText.RemoveFillers` drops standalone English hesitation fillers (`um`, `uh`, `er`, `ah`, `hmm`, `mm`, case-insensitive with attached punctuation, preserving sentence capitalization and leaving words like `umbrella` untouched) from committed text (before translation keying) and finals, never touching the live changing tail.
+- **Honest decode telemetry:** Flush decodes (`recent: false`) are tracked separately (`Flushes`, `FlushTime`) and excluded from `LastRealTimeFactor` and `AverageRealTimeFactor`; a fixed zero-allocation 64-slot ring reports live chunk `ChunkMsP95` and `ChunkMsMax` in the session health log (`RTF avg X last Y; chunk p95 Z ms max W ms; flushes N`).
 
 | Rule | Value |
 |---|---|
-| Display commit | word identical across ≥ 2 consecutive decoded chunks and not among the last 2 words (tail ≤ 3 words) |
-| Prefix commit | every ≥ 6 new stabilized words, or ≥ 1.5 s with ≥ 2 new words, or at clause or sentence punctuation |
-| Endpoint (rule 2) | ≥ 3 unchanged chunks after text → final |
+| Display commit | word identical across ≥ 2 consecutive decoded chunks and not among the last 2 words (tail ≤ 3 words); newest growing word held ≤ 1 chunk |
+| Prefix commit | punctuation-aware: bounded punctuation runs every ≥ 2 committed words before `SimultaneousPrefixPolicy.Evaluate`, preferring clause/sentence punctuation with ≥ 3 new words; fallback every ≥ 6 new stabilized words or ≥ 1.5 s with ≥ 2 new words |
+| Soft endpoint (rule 2) | ≥ 3 unchanged chunks after text → publish sentence final and keep the native stream warm (slicing subsequent raw text via core-character alignment across the published word offset); native `Reset` runs only on digital silence, `ResetChunks`, `SkipAudio`, errors, or ≥ 24 s hard cap |
 | Reset (rule 1) | ≥ 8 unchanged chunks with no text → silent reset |
-| Maximum utterance | after 10 s, the first chunk that adds no word (a gap between words) → final and a continuation segment |
-| Hard cap | 12 s → final and a fresh model session before more audio is accepted, even when the text stopped changing (native state is bounded by the encoder's left context, so only the text grows) |
+| Maximum utterance | after 20 s, the first chunk that adds no word (a gap between words) → final, native reset, and a continuation segment |
+| Hard cap | 24 s → final and a fresh model session before more audio is accepted, even when the text stopped changing (native state stays bounded) |
 
 A dropped capture buffer commits what is on screen and resets the model state without ending the "speaking" state, so a short overflow does not split the caption visually.
 
 #### 3.2.1 Punctuation and casing
 
-The default English streaming path pairs Zipformer with an optional CNN-BiLSTM online punctuation and true-casing model (`sherpa-online-punct-en`, `Edge-Punct-Casing`, Apache-2.0, ~7.5 MB int8 ONNX, 1 thread).
+The default English streaming path pairs Zipformer with an optional CNN-BiLSTM online punctuation and true-casing model (`sherpa-online-punct-en`, `Edge-Punct-Casing`, Apache-2.0, ~7.5 MB int8 ONNX, 1 thread, ORT spinning off).
 
-- Runs on committed prefixes only at prefix-commit cadence (~every 6 words / 1.5 s) and once at utterance endpoint (~15 ms per call on CPU), never on the unstable tail and never on unchanged chunks.
-- Passes up to 2 previous sentences (`≤ 400` characters) as left context so utterance boundaries keep natural capitalisation; a continuation word following a non-terminal word is never capitalised.
-- Strict word-sequence guard (`PunctuationGuard`): accepts only changes to letter casing and attached punctuation that preserve the exact lowercase word count and order; any mismatch is discarded.
+- **Bare-word input sanitizing & casing guard:** `SherpaOnnxPunctuator.Restore` strips attached punctuation and lowercases both `committedText` and `leftContext` before invoking the model so re-punctuating never stacks repeated marks (`sure..`, `,,,,`). `PunctuationGuard.ValidateAndExtract` rejects any token with more than one trailing punctuation character and allows ALL-CAPS only for allowlisted acronyms (`HotwordList`, user glossary 2–5-letter ALL-CAPS tokens, and `StreamingCaptionText` rewrites; words like `us`, `it`, `um` are never upper-cased).
+- **Formatting freeze:** `StreamingDisplayStabilizer` freezes committed words older than `FormatWindow = 4` (`i < CommittedWordCount - 4`). Both live prefix punctuation (at ≥ 2 committed-word cadence, at most 1 call per decoded chunk) and `FormatFinalUtterance` send only the unfrozen suffix plus bounded bare left context (`≤ 2` prior sentences + frozen prefix, `≤ 400` chars), keeping frozen words verbatim with no second-pass re-punctuation at endpoint.
 - Single-pass committed-prefix rewrites normalize spelled-out acronyms (`O N N X` → `ONNX`, `C U D A` → `CUDA`, `NODE J S` → `Node.js`, `POSTGRES Q L` → `PostgreSQL`) and canonical technical/glossary casing without regular expressions on the hot path.
 - Lazy-loaded when English captions start and disposed on stop (followed by native heap trim). If the punctuation pack is missing or fails to load, the engine falls back cleanly to rule-based sentence/glossary casing without interrupting captions.
 
@@ -156,9 +158,10 @@ A finished sentence that spans multiple committed chunks can be translated again
 | Whisper finals waiting | 1 (merged, at most 16 s of audio) |
 | Streaming ASR model (`sherpa-zipformer-en-giga-int8`) | ≈ 240 MB RSS on Linux (Source-mode private working set `≤ 400 MB`, Dual + local Opus-MT private working set `≤ 550 MB` enforced on Windows CI) |
 | Online punctuation model (`sherpa-online-punct-en`) | ≈ 8 MB RSS; `≤ 2` sentences / `400` chars left context; disposed on stop |
-| Contextual biasing hotwords | `≤ 200` terms (`≤ 8 KB` UTF-8 buffer), rebuilt only on session start |
-| Display stabilizer (`StreamingDisplayStabilizer`) | fixed `128`-word pre-allocated arrays for a `≤ 12 s` utterance; zero allocations on unchanged chunks |
-| Streaming utterance | 10 s word-gap rollover, 12 s hard cap |
+| Contextual biasing hotwords | `≤ 200` terms (`≤ 8 KB` UTF-8 buffer), rebuilt only on session start; 32,300 B Public Domain prefix-collision hash table |
+| Display stabilizer (`StreamingDisplayStabilizer`) | fixed `128`-word pre-allocated arrays for a `≤ 24 s` utterance; `FormatWindow = 4` unfrozen words; zero allocations on settled unchanged chunks |
+| Streaming utterance | 20 s word-gap rollover, 24 s hard cap; soft pause endpoints keep the native stream alive up to 24 s (`≤ 256` published raw words) |
+| Live chunk decode latency ring | fixed `long[64]` ring + pre-allocated scratch (zero hot-path allocations); flush decodes excluded from live RTF |
 | Pending live work | 1 final and 1 prefix |
 | In-flight translations | 1 local or 3 remote |
 | Coalesced final request | 180 characters |
