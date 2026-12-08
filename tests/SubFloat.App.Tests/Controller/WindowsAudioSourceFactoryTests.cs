@@ -110,7 +110,9 @@ public sealed class WindowsAudioSourceFactoryTests
                 SynthesizedSilenceFrames: 5,
                 DiscontinuityPackets: 4,
                 DeviceSwitchCount: 1,
-                UsingPollingFallback: true));
+                UsingPollingFallback: true,
+                DiscontinuityGapMs: 1_250,
+                MaxDiscontinuityGapMs: 800));
 
         Assert.Equal(4, logger.Entries.Count);
         Assert.Equal(LogLevel.Information, logger.Entries[0].Level);
@@ -126,6 +128,8 @@ public sealed class WindowsAudioSourceFactoryTests
         Assert.Contains("dropped=3", logger.Entries[3].Message, StringComparison.Ordinal);
         Assert.Contains("silenceFrames=5", logger.Entries[3].Message, StringComparison.Ordinal);
         Assert.Contains("discontinuities=4", logger.Entries[3].Message, StringComparison.Ordinal);
+        Assert.Contains("discontinuityGapMs=1250", logger.Entries[3].Message, StringComparison.Ordinal);
+        Assert.Contains("maxDiscontinuityGapMs=800", logger.Entries[3].Message, StringComparison.Ordinal);
         Assert.Contains("switches=1", logger.Entries[3].Message, StringComparison.Ordinal);
     }
 

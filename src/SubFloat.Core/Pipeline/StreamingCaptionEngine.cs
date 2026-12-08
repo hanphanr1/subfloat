@@ -79,6 +79,9 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     /// <summary>Decode records in the recent real-time factor.</summary>
     public const int RecentDecodes = 16;
 
+    /// <summary>Bounded ring size for live-chunk latency p95/max reporting (zero heap allocations).</summary>
+    public const int ChunkStatsWindow = 64;
+
     /// <summary><see cref="PrefixCommitIntervalSamples"/> as a duration.</summary>
     public static readonly TimeSpan PrefixCommitInterval = SampleTime(PrefixCommitIntervalSamples);
 
@@ -124,8 +127,12 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private readonly Lock statsGate = new();
     private readonly long[] recentTicks = new long[RecentDecodes];
     private readonly long[] recentSamples = new long[RecentDecodes];
+    private readonly long[] chunkTicksRing = new long[ChunkStatsWindow];
+    private readonly long[] chunkTicksScratch = new long[ChunkStatsWindow];
     private int recentCount;
     private int recentNext;
+    private int chunkCount;
+    private int chunkNext;
     private bool warmedUp;
     private bool slow;
     private long decodes;
@@ -133,6 +140,8 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private long decodedSamples;
     private long lastTicks;
     private long lastSamples;
+    private long flushes;
+    private long flushTicks;
     private double recentFactor;
 
     public StreamingCaptionEngine(
@@ -168,8 +177,18 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         {
             lock (statsGate)
             {
-                return new CaptionDecodeStats(decodes, TimeSpan.FromTicks(decodeTicks), SampleTime(decodedSamples),
-                    TimeSpan.FromTicks(lastTicks), SampleTime(lastSamples), recentFactor);
+                ComputeChunkPercentilesLocked(out double chunkMsP95, out double chunkMsMax);
+                return new CaptionDecodeStats(
+                    decodes,
+                    TimeSpan.FromTicks(decodeTicks),
+                    SampleTime(decodedSamples),
+                    TimeSpan.FromTicks(lastTicks),
+                    SampleTime(lastSamples),
+                    recentFactor,
+                    flushes,
+                    TimeSpan.FromTicks(flushTicks),
+                    chunkMsP95,
+                    chunkMsMax);
             }
         }
     }
@@ -598,7 +617,11 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         }
     }
 
-    /// <summary>Counts one decode: the time spent since the previous one against the audio fed since then.</summary>
+    /// <summary>
+    /// Counts one decode: live chunks (<paramref name="recent"/> = true) update live totals, last RTF, recent speed
+    /// check, and the 64-slot chunk latency ring; flushes (<paramref name="recent"/> = false) are tracked separately so
+    /// tail-padding flushes never inflate average or last RTF.
+    /// </summary>
     private void RecordDecode(bool recent)
     {
         long samples = pendingSamples;
@@ -608,14 +631,24 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         CaptionEngineState? change = null;
         lock (statsGate)
         {
+            if (!recent)
+            {
+                flushes++;
+                flushTicks += ticks;
+                return;
+            }
+
             decodes++;
             decodeTicks += ticks;
             decodedSamples += samples;
             lastTicks = ticks;
             lastSamples = samples;
-            if (!recent)
+
+            chunkTicksRing[chunkNext] = ticks;
+            chunkNext = (chunkNext + 1) % ChunkStatsWindow;
+            if (chunkCount < ChunkStatsWindow)
             {
-                return;
+                chunkCount++;
             }
 
             if (!warmedUp)
@@ -706,6 +739,23 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             ? finalizedText
             : string.Concat(recentPunctuationContext, " ", finalizedText);
         recentPunctuationContext = PunctuationGuard.BoundLeftContext(combined);
+    }
+
+    private void ComputeChunkPercentilesLocked(out double p95Ms, out double maxMs)
+    {
+        int count = chunkCount;
+        if (count == 0)
+        {
+            p95Ms = 0;
+            maxMs = 0;
+            return;
+        }
+
+        Array.Copy(chunkTicksRing, chunkTicksScratch, count);
+        Array.Sort(chunkTicksScratch, 0, count);
+        int p95Index = Math.Clamp((int)Math.Ceiling(count * 0.95) - 1, 0, count - 1);
+        p95Ms = chunkTicksScratch[p95Index] * 1_000.0 / TimeSpan.TicksPerSecond;
+        maxMs = chunkTicksScratch[count - 1] * 1_000.0 / TimeSpan.TicksPerSecond;
     }
 
     private static TimeSpan SampleTime(long samples) =>

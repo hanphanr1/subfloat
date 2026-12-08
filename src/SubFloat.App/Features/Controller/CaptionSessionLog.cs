@@ -142,12 +142,16 @@ internal sealed class CaptionSessionLog : IDisposable
             LatencyStageSnapshot translation = current.Latency.FinalToTranslation;
             logger.LogInformation(
                 "Captions health ({Seconds} s): {Decodes} decodes, RTF avg {AverageRtf:0.00} last {LastRtf:0.00}; " +
+                "chunk p95 {ChunkP95Ms:0} ms max {ChunkMaxMs:0} ms; flushes {Flushes}; " +
                 "{AudioFrames} audio frames; translations {Translations} via {Translator}, final-to-translation p50 {TranslationP50Ms} ms " +
                 "last {TranslationLastMs} ms, failures {TranslationFailures}.",
                 seconds,
                 delta.Decodes.Decodes,
                 delta.Decodes.AverageRealTimeFactor,
                 current.Decodes.LastRealTimeFactor,
+                current.Decodes.ChunkMsP95,
+                current.Decodes.ChunkMsMax,
+                delta.Decodes.Flushes,
                 delta.ProcessedFrames,
                 delta.Translations,
                 translator,
@@ -194,7 +198,7 @@ internal sealed class CaptionSessionLog : IDisposable
         long Translations,
         long TranslationFailures)
     {
-        public bool IsQuiet => Decodes.Decodes == 0 && Translations == 0 && TranslationFailures == 0
+        public bool IsQuiet => Decodes.Decodes == 0 && Decodes.Flushes == 0 && Translations == 0 && TranslationFailures == 0
             && DroppedFrames == 0 && DroppedFinals == 0 && DroppedNotices == 0;
 
         public static Counters From(CaptionPipelineMetrics metrics) => new(
@@ -212,7 +216,12 @@ internal sealed class CaptionSessionLog : IDisposable
                 now.Decodes.DecodeTime - before.Decodes.DecodeTime,
                 now.Decodes.Audio - before.Decodes.Audio,
                 now.Decodes.LastDecodeTime,
-                now.Decodes.LastAudio),
+                now.Decodes.LastAudio,
+                now.Decodes.RecentRealTimeFactor,
+                now.Decodes.Flushes - before.Decodes.Flushes,
+                now.Decodes.FlushTime - before.Decodes.FlushTime,
+                now.Decodes.ChunkMsP95,
+                now.Decodes.ChunkMsMax),
             now.ProcessedFrames - before.ProcessedFrames,
             now.DroppedFrames - before.DroppedFrames,
             now.DroppedFinals - before.DroppedFinals,

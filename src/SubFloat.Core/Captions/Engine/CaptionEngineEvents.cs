@@ -20,12 +20,22 @@ public enum CaptionEngineState
 public sealed record CaptionEngineStateChange(CaptionEngineState State, int? SegmentId = null, Exception? Error = null);
 
 /// <summary>
-/// Cumulative decode statistics: completed decodes, their wall time and the audio they covered, plus the last one.
-/// Real-time factor is decode time / audio duration (below 1 keeps up with live audio).
-/// <see cref="RecentRealTimeFactor"/> covers the last four decodes of the newest run (0 until they complete).
+/// Cumulative decode statistics: completed live-chunk decodes, their wall time and the audio they covered, plus the last
+/// live chunk, separate flush totals, and bounded last-64 live chunk p95/max latencies in milliseconds.
+/// Real-time factor is decode time / audio duration (below 1 keeps up with live audio) and covers live chunks only.
+/// <see cref="RecentRealTimeFactor"/> covers the last <c>RecentDecodes</c> live decodes of the newest run (0 until warmup completes).
 /// </summary>
 public readonly record struct CaptionDecodeStats(
-    long Decodes, TimeSpan DecodeTime, TimeSpan Audio, TimeSpan LastDecodeTime, TimeSpan LastAudio, double RecentRealTimeFactor = 0)
+    long Decodes,
+    TimeSpan DecodeTime,
+    TimeSpan Audio,
+    TimeSpan LastDecodeTime,
+    TimeSpan LastAudio,
+    double RecentRealTimeFactor = 0,
+    long Flushes = 0,
+    TimeSpan FlushTime = default,
+    double ChunkMsP95 = 0,
+    double ChunkMsMax = 0)
 {
     public double AverageRealTimeFactor => Audio > TimeSpan.Zero ? DecodeTime / Audio : 0;
 
@@ -37,5 +47,9 @@ public readonly record struct CaptionDecodeStats(
         left.Audio + right.Audio,
         right.Decodes > 0 ? right.LastDecodeTime : left.LastDecodeTime,
         right.Decodes > 0 ? right.LastAudio : left.LastAudio,
-        right.Decodes > 0 ? right.RecentRealTimeFactor : left.RecentRealTimeFactor);
+        right.Decodes > 0 ? right.RecentRealTimeFactor : left.RecentRealTimeFactor,
+        left.Flushes + right.Flushes,
+        left.FlushTime + right.FlushTime,
+        right.Decodes > 0 ? right.ChunkMsP95 : left.ChunkMsP95,
+        right.Decodes > 0 ? right.ChunkMsMax : left.ChunkMsMax);
 }

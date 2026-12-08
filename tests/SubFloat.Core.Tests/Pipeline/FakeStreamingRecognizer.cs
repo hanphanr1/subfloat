@@ -39,6 +39,12 @@ internal sealed class FakeStreamingRecognizer : IStreamingRecognizer, ITranscrib
 
     public double DecodeCost { get; set; }
 
+    /// <summary>Optional per-chunk decode duration hook (argument is 0-based decode index); overrides <see cref="DecodeCost"/>.</summary>
+    public Func<int, TimeSpan>? ChunkDecodeDuration { get; set; }
+
+    /// <summary>Optional clock advance on every <see cref="IStreamingRecognizerSession.Flush"/> call.</summary>
+    public TimeSpan FlushCost { get; set; }
+
     /// <summary>Clock advance on every accept, decoded or not (feature extraction).</summary>
     public TimeSpan AcceptCost { get; init; }
 
@@ -98,6 +104,7 @@ internal sealed class FakeStreamingRecognizer : IStreamingRecognizer, ITranscrib
         private int length;
         private int buffered;
         private int nextWord;
+        private int decodeIndex;
         private long sessionSamples;
         private float chunkPeak;
         private bool disposed;
@@ -141,7 +148,10 @@ internal sealed class FakeStreamingRecognizer : IStreamingRecognizer, ITranscrib
                 }
 
                 chunkPeak = 0;
-                owner.Clock?.Advance(TimeSpan.FromTicks((long)(owner.DecodeCost * TimeSpan.TicksPerSecond * ChunkSamples / AudioFormat.CaptionSampleRate)));
+                TimeSpan cost = owner.ChunkDecodeDuration is { } hook
+                    ? hook(decodeIndex++)
+                    : TimeSpan.FromTicks((long)(owner.DecodeCost * TimeSpan.TicksPerSecond * ChunkSamples / AudioFormat.CaptionSampleRate));
+                owner.Clock?.Advance(cost);
             }
 
             return decoded;
@@ -151,6 +161,11 @@ internal sealed class FakeStreamingRecognizer : IStreamingRecognizer, ITranscrib
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             Interlocked.Increment(ref owner.flushes);
+            if (owner.FlushCost > TimeSpan.Zero)
+            {
+                owner.Clock?.Advance(owner.FlushCost);
+            }
+
             if (buffered > 0 && chunkPeak >= QuietPeak)
             {
                 Emit();
