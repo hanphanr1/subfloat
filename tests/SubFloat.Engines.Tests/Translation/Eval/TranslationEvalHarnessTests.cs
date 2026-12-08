@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using SubFloat.Core.Settings;
 using SubFloat.Core.Translation.Primitives;
@@ -50,6 +51,68 @@ public sealed class TranslationEvalHarnessTests
                 Assert.Contains(noun, seg.ReferenceVi, StringComparison.OrdinalIgnoreCase);
             }
         }
+    }
+
+    [Theory]
+    [InlineData("1", true)]
+    [InlineData("true", true)]
+    [InlineData("TRUE", true)]
+    [InlineData("yes", true)]
+    [InlineData("0", false)]
+    [InlineData("false", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void RequireLocalMt_flag_parsing_matches_strict_ci_semantics(string? value, bool expected)
+    {
+        Assert.Equal(expected, TranslationEvalHarness.IsTruthyFlag(value));
+    }
+
+    [Fact]
+    public void Deterministic_rubric_scores_exact_reference_at_five_and_penalizes_failures_and_degeneration()
+    {
+        EvalRubricScores perfect = TranslationEvalHarness.ScoreSegmentRubric(
+            source: "You can use FFmpeg to convert stereo audio to PCM for SubFloat.",
+            referenceVi: "Bạn có thể dùng FFmpeg để chuyển âm thanh stereo sang PCM cho SubFloat.",
+            status: TranslationStatus.Success,
+            output: "Bạn có thể dùng FFmpeg để chuyển âm thanh stereo sang PCM cho SubFloat.",
+            isPassthrough: false,
+            isDegenerated: false,
+            hasReasoningLeak: false,
+            hasDiacritics: true,
+            properNounsExpected: 3,
+            properNounsPreserved: 3);
+        Assert.Equal(5.0, perfect.Adequacy);
+        Assert.Equal(5.0, perfect.Fluency);
+        Assert.Equal(5.0, perfect.TechnicalTerms);
+        Assert.Equal(5.0, perfect.Overall);
+
+        EvalRubricScores rejected = TranslationEvalHarness.ScoreSegmentRubric(
+            source: "what people are owed",
+            referenceVi: "những gì mọi người xứng đáng được nhận",
+            status: TranslationStatus.ValidationFailed,
+            output: null,
+            isPassthrough: false,
+            isDegenerated: false,
+            hasReasoningLeak: false,
+            hasDiacritics: false,
+            properNounsExpected: 0,
+            properNounsPreserved: 0);
+        Assert.Equal(0.0, rejected.Overall);
+
+        EvalRubricScores passthrough = TranslationEvalHarness.ScoreSegmentRubric(
+            source: "Docker Compose spins up PostgreSQL.",
+            referenceVi: "Docker Compose khởi chạy PostgreSQL.",
+            status: TranslationStatus.Success,
+            output: "Docker Compose spins up PostgreSQL.",
+            isPassthrough: true,
+            isDegenerated: false,
+            hasReasoningLeak: false,
+            hasDiacritics: false,
+            properNounsExpected: 2,
+            properNounsPreserved: 2);
+        Assert.True(passthrough.Adequacy < 2.0);
+        Assert.True(passthrough.Fluency < 1.0);
+        Assert.True(passthrough.Overall < 2.5);
     }
 
     [Fact]
@@ -127,37 +190,60 @@ public sealed class TranslationEvalHarnessTests
         Assert.Equal(2, opusResult.Summary.ValidationFailedCount);
         Assert.Equal(0.0, opusResult.Summary.PassthroughRate);
         Assert.Equal(0.0, opusResult.Summary.DegenerationRate);
+        Assert.True(opusResult.Summary.LatencyMaxMs >= opusResult.Summary.LatencyP95Ms);
+        Assert.Equal(5, opusResult.Summary.ChunkedRefinement.ChunkedSegmentCount);
+        Assert.Equal(10, opusResult.Summary.ChunkedRefinement.TotalChunksEvaluated);
+        Assert.Equal(10, opusResult.Summary.ChunkedRefinement.ChunkSuccessCount);
+        Assert.Equal(5, opusResult.Summary.ChunkedRefinement.RefinementSuccessCount);
 
-        // Verify MiniMax streaming mock metrics: 30/30 success, 0% passthrough, 0 reasoning leaks, 100% proper nouns & TTFT recorded!
+        // Verify MiniMax streaming mock metrics: 30/30 success, 0% passthrough, 0 reasoning leaks, 100% proper nouns, >= 4.0/5 rubric & TTFT recorded!
         Assert.Equal(30, remoteResult.Summary.TotalSegments);
         Assert.Equal(30, remoteResult.Summary.SuccessCount);
         Assert.Equal(0.0, remoteResult.Summary.PassthroughRate);
         Assert.Equal(0, remoteResult.Summary.ReasoningLeakCount);
         Assert.Equal(1.0, remoteResult.Summary.ProperNounPreservationRate);
+        Assert.Equal(1.0, remoteResult.Summary.ProperNounPreservationAllSegmentsRate);
         Assert.Equal(1.0, remoteResult.Summary.VietnameseDiacriticRate);
+        Assert.True(remoteResult.Summary.Rubric.Overall >= 4.0, $"Expected rubric >= 4.0, got {remoteResult.Summary.Rubric.Overall:F2}.");
         Assert.NotNull(remoteResult.Summary.TtftP50Ms);
         Assert.NotNull(remoteResult.Summary.TtftP95Ms);
+        Assert.Equal(5, remoteResult.Summary.ChunkedRefinement.ChunkedSegmentCount);
+        Assert.Equal(5, remoteResult.Summary.ChunkedRefinement.RefinementSuccessCount);
         Assert.All(remoteResult.Outcomes.Skip(25), outcome => Assert.InRange(outcome.Chunks.Count, 2, 3));
         Assert.All(opusResult.Outcomes.Skip(25), outcome => Assert.InRange(outcome.Chunks.Count, 2, 3));
 
-        // Verify comparison report and LLM-judge prompt payload.
+        // Verify comparison report, detailed report, structured JSON, and LLM-judge prompt payload.
         string report = TranslationEvalHarness.FormatComparisonReport(opusResult, remoteResult);
+        Assert.Contains("30 Segments", report, StringComparison.Ordinal);
         Assert.Contains("Opus-MT (local)", report, StringComparison.Ordinal);
         Assert.Contains("MiniMax-M3.1-Flash (SSE mock)", report, StringComparison.Ordinal);
         Assert.Contains("### Segment 1", report, StringComparison.Ordinal);
-        Assert.Contains("### Segment 25", report, StringComparison.Ordinal);
+        Assert.Contains("### Segment 30", report, StringComparison.Ordinal);
         Assert.Contains("Proper-noun preservation", report, StringComparison.Ordinal);
+        Assert.Contains("Deterministic rubric", report, StringComparison.Ordinal);
 
         string judgePrompt = TranslationEvalHarness.BuildLlmJudgePrompt(dataset, opusResult, remoteResult);
         Assert.Contains("[1] (tool-intro)", judgePrompt, StringComparison.Ordinal);
-        Assert.Contains("[25] (closing)", judgePrompt, StringComparison.Ordinal);
+        Assert.Contains("[30] (video-transition)", judgePrompt, StringComparison.Ordinal);
         Assert.Contains("proper_nouns", judgePrompt, StringComparison.Ordinal);
         Assert.DoesNotContain("<think", judgePrompt, StringComparison.OrdinalIgnoreCase);
 
         string detailed = TranslationEvalHarness.FormatDetailedEvalReport(dataset, opusResult);
         Assert.Contains("## Ready-to-Score LLM-Judge Prompt", detailed, StringComparison.Ordinal);
+        Assert.Contains("Chunked-sentence refinement", detailed, StringComparison.Ordinal);
+        Assert.Contains("Deterministic rubric", detailed, StringComparison.Ordinal);
         Assert.Contains("### Segment 1", detailed, StringComparison.Ordinal);
-        Assert.Contains("### Segment 25", detailed, StringComparison.Ordinal);
+        Assert.Contains("### Segment 30", detailed, StringComparison.Ordinal);
+
+        string jsonReport = TranslationEvalHarness.FormatJsonReport(dataset, remoteResult);
+        using JsonDocument parsed = JsonDocument.Parse(jsonReport);
+        JsonElement summary = parsed.RootElement.GetProperty("summary");
+        Assert.Equal(30, summary.GetProperty("totalSegments").GetInt32());
+        Assert.Equal(30, summary.GetProperty("successCount").GetInt32());
+        Assert.Equal(0, summary.GetProperty("reasoningLeakCount").GetInt32());
+        Assert.True(summary.GetProperty("rubric").GetProperty("overall").GetDouble() >= 4.0);
+        Assert.Equal(5, summary.GetProperty("chunkedRefinement").GetProperty("chunkedSegmentCount").GetInt32());
+        Assert.Equal(30, parsed.RootElement.GetProperty("outcomes").GetArrayLength());
 
         TestContext.Current.TestOutputHelper?.WriteLine(report);
     }
@@ -174,33 +260,37 @@ public sealed class TranslationEvalHarnessTests
 
         if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(Path.Combine(root, "opus-mt-en-vi")) || !nativeAvailable)
         {
-            Assert.Skip("Local Opus-MT packs or native shim not available in this environment.");
+            string reason = $"Local Opus-MT packs or native shim not available in this environment (SUBFLOAT_CT2_MODEL_DIR='{root ?? "<unset>"}', nativeAvailable={nativeAvailable}).";
+            if (TranslationEvalHarness.IsTruthyFlag(Environment.GetEnvironmentVariable(TranslationEvalHarness.RequireLocalMtEnvVar)))
+            {
+                Assert.Fail($"{TranslationEvalHarness.RequireLocalMtEnvVar} is enabled: {reason}");
+            }
+
+            Assert.Skip(reason);
         }
 
         EvalDataset dataset = TranslationEvalHarness.LoadDataset();
         await using var translator = new OpusMtTranslator(new OpusMtTranslatorOptions(root));
         EvalRunResult result = await TranslationEvalHarness.EvaluateAsync("Opus-MT CTranslate2 int8 (real)", translator, dataset, TestContext.Current.CancellationToken);
 
+        string detailedReport = TranslationEvalHarness.FormatDetailedEvalReport(dataset, result);
+        WriteOptionalArtifact(Environment.GetEnvironmentVariable(TranslationEvalHarness.ReportOutEnvVar), detailedReport);
+        WriteOptionalArtifact(
+            Environment.GetEnvironmentVariable(TranslationEvalHarness.JsonOutEnvVar),
+            TranslationEvalHarness.FormatJsonReport(dataset, result));
+
+        TestContext.Current.TestOutputHelper?.WriteLine(detailedReport);
+
         Assert.Equal(30, result.Summary.TotalSegments);
         Assert.Equal(0.0, result.Summary.PassthroughRate);
         Assert.Equal(0.0, result.Summary.DegenerationRate);
-        string detailedReport = TranslationEvalHarness.FormatDetailedEvalReport(dataset, result);
-        string? reportOutPath = Environment.GetEnvironmentVariable("SUBFLOAT_EVAL_REPORT_OUT");
-        if (!string.IsNullOrWhiteSpace(reportOutPath))
-        {
-            string? dir = Path.GetDirectoryName(reportOutPath);
-            if (!string.IsNullOrWhiteSpace(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
-
-            File.WriteAllText(reportOutPath, detailedReport, System.Text.Encoding.UTF8);
-        }
-
-        TestContext.Current.TestOutputHelper?.WriteLine(detailedReport);
-        Assert.True(result.Summary.ValidationFailedCount / (double)result.Summary.TotalSegments <= 0.05,
+        Assert.Equal(0, result.Summary.ReasoningLeakCount);
+        Assert.True(
+            result.Summary.ValidationFailedCount / (double)result.Summary.TotalSegments <= 0.05,
             $"{result.Summary.ValidationFailedCount} captions rejected");
-        Assert.True(TermPreservationAcrossAllSegments(result) >= 0.90);
+        Assert.True(
+            result.Summary.ProperNounPreservationAllSegmentsRate >= 0.90,
+            $"Proper-noun preservation across all 30 segments {result.Summary.ProperNounPreservationAllSegmentsRate:P2} < 90%.");
         EvalSegmentOutcome media = Assert.Single(result.Outcomes, static outcome => outcome.SegmentId == 23);
         Assert.Equal(TranslationStatus.Success, media.Status);
         Assert.Contains("FFmpeg", media.Output, StringComparison.Ordinal);
@@ -209,10 +299,6 @@ public sealed class TranslationEvalHarnessTests
         Assert.DoesNotContain("âm đạo", media.Output, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("FFrmprg", media.Output, StringComparison.OrdinalIgnoreCase);
     }
-
-    private static double TermPreservationAcrossAllSegments(EvalRunResult result) =>
-        result.Outcomes.Sum(static outcome => outcome.ProperNounsPreserved) /
-            (double)result.Outcomes.Sum(static outcome => outcome.ProperNounsExpected);
 
     [Fact]
     [Trait("Category", "MiniMaxLive")]
@@ -230,13 +316,41 @@ public sealed class TranslationEvalHarnessTests
         EvalDataset dataset = TranslationEvalHarness.LoadDataset();
         EvalRunResult result = await TranslationEvalHarness.EvaluateAsync("MiniMax (live)", translator, dataset,
             TestContext.Current.CancellationToken);
-        TestContext.Current.TestOutputHelper?.WriteLine(TranslationEvalHarness.FormatDetailedEvalReport(dataset, result));
+
+        string detailedReport = TranslationEvalHarness.FormatDetailedEvalReport(dataset, result);
+        WriteOptionalArtifact(Environment.GetEnvironmentVariable(TranslationEvalHarness.ReportOutEnvVar), detailedReport);
+        WriteOptionalArtifact(
+            Environment.GetEnvironmentVariable(TranslationEvalHarness.JsonOutEnvVar),
+            TranslationEvalHarness.FormatJsonReport(dataset, result));
+        TestContext.Current.TestOutputHelper?.WriteLine(detailedReport);
+
         Assert.Equal(dataset.Segments.Count, result.Summary.SuccessCount);
-        Assert.True(TermPreservationAcrossAllSegments(result) >= 0.95);
+        Assert.True(result.Summary.ProperNounPreservationAllSegmentsRate >= 0.95);
         Assert.Equal(0, result.Summary.ReasoningLeakCount);
         Assert.Equal(0, result.Summary.PassthroughRate);
+        Assert.True(
+            result.Summary.Rubric.Overall >= 4.0,
+            $"Live MiniMax deterministic rubric overall {result.Summary.Rubric.Overall:F2}/5 < 4.0/5.");
         Assert.InRange(Assert.IsType<double>(result.Summary.TtftP95Ms), 0, 800);
         Assert.InRange(result.Summary.LatencyP95Ms, 0, 1_500);
+    }
+
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    private static void WriteOptionalArtifact(string? path, string content)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+
+        string? dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        File.WriteAllText(path, content, Utf8NoBom);
     }
 
     private static string ExtractTranscriptBody(string userMessage)

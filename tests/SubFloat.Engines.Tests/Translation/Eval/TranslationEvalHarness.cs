@@ -86,6 +86,20 @@ internal sealed class EvalSegment
 
 internal sealed record EvalChunkOutcome(string Source, TranslationStatus Status, string? Output, double LatencyMs, double? TtftMs);
 
+internal sealed record EvalRubricScores(
+    double Adequacy,
+    double Fluency,
+    double TechnicalTerms,
+    double Overall);
+
+internal sealed record EvalChunkedRefinementSummary(
+    int ChunkedSegmentCount,
+    int TotalChunksEvaluated,
+    int ChunkSuccessCount,
+    int RefinementSuccessCount,
+    double ChunkLatencyP50Ms,
+    double ChunkLatencyP95Ms);
+
 internal sealed record EvalSegmentOutcome(
     int SegmentId,
     string Source,
@@ -100,7 +114,8 @@ internal sealed record EvalSegmentOutcome(
     bool HasVietnameseDiacritics,
     int ProperNounsExpected,
     int ProperNounsPreserved,
-    IReadOnlyList<EvalChunkOutcome> Chunks);
+    IReadOnlyList<EvalChunkOutcome> Chunks,
+    EvalRubricScores Rubric);
 
 internal sealed record EvalSummary(
     string SystemName,
@@ -112,23 +127,52 @@ internal sealed record EvalSummary(
     double DegenerationRate,
     int ReasoningLeakCount,
     double ProperNounPreservationRate,
+    double ProperNounPreservationAllSegmentsRate,
     double VietnameseDiacriticRate,
     double LatencyP50Ms,
     double LatencyP95Ms,
+    double LatencyMaxMs,
     double? TtftP50Ms,
-    double? TtftP95Ms);
+    double? TtftP95Ms,
+    EvalChunkedRefinementSummary ChunkedRefinement,
+    EvalRubricScores Rubric);
 
 internal sealed record EvalRunResult(EvalSummary Summary, IReadOnlyList<EvalSegmentOutcome> Outcomes);
 
+internal sealed record EvalJsonReport(
+    DateTimeOffset GeneratedAtUtc,
+    string DatasetName,
+    string SourceLanguage,
+    string TargetLanguage,
+    EvalSummary Summary,
+    IReadOnlyList<EvalSegmentOutcome> Outcomes);
+
 /// <summary>
 /// Deterministic automated evaluation harness for comparing local Opus-MT against OpenAI-compatible LLM
-/// translators across the 25-segment en-&gt;vi developer/tech-video benchmark. Computes TTFT, p50/p95 latency,
-/// passthrough/degeneration rates, proper-noun preservation, and emits a structured comparison report plus a
-/// ready-to-run LLM-judge prompt payload.
+/// translators across the 30-segment en-&gt;vi developer/tech-video benchmark (including 5 chunked-sentence
+/// refinement segments). Computes TTFT, p50/p95/max latency, passthrough/degeneration rates, proper-noun
+/// preservation, deterministic 0-5 rubric scores, and emits structured JSON, Markdown, and LLM-judge payloads.
 /// </summary>
 internal static class TranslationEvalHarness
 {
+    public const string RequireLocalMtEnvVar = "SUBFLOAT_REQUIRE_LOCAL_MT";
+    public const string ReportOutEnvVar = "SUBFLOAT_EVAL_REPORT_OUT";
+    public const string JsonOutEnvVar = "SUBFLOAT_EVAL_JSON_OUT";
+
     private const int RollingContextLimit = 3;
+
+    private static readonly JsonSerializerOptions ReportJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = true,
+        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
+        Converters = { new JsonStringEnumConverter() },
+    };
+
+    public static bool IsTruthyFlag(string? value) =>
+        !string.IsNullOrWhiteSpace(value)
+        && (string.Equals(value.Trim(), "1", StringComparison.Ordinal)
+            || string.Equals(value.Trim(), "true", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value.Trim(), "yes", StringComparison.OrdinalIgnoreCase));
 
     public static string LocateFixturePath()
     {
@@ -229,6 +273,18 @@ internal static class TranslationEvalHarness
                 }
             }
 
+            EvalRubricScores rubric = ScoreSegmentRubric(
+                segment.Source,
+                segment.ReferenceVi,
+                result.Status,
+                output,
+                isPassthrough,
+                isDegenerated,
+                hasReasoningLeak,
+                hasDiacritics,
+                segment.ProperNouns.Count,
+                preservedNouns);
+
             outcomes.Add(new EvalSegmentOutcome(
                 segment.Id,
                 segment.Source,
@@ -243,7 +299,8 @@ internal static class TranslationEvalHarness
                 hasDiacritics,
                 segment.ProperNouns.Count,
                 preservedNouns,
-                chunkOutcomes));
+                chunkOutcomes,
+                rubric));
 
             if (!string.Equals(segment.ContextGroup, "standalone", StringComparison.OrdinalIgnoreCase))
             {
@@ -266,6 +323,21 @@ internal static class TranslationEvalHarness
         }
 
         return new EvalRunResult(Summarize(systemName, outcomes), outcomes);
+    }
+
+    public static string FormatJsonReport(EvalDataset dataset, EvalRunResult result)
+    {
+        ArgumentNullException.ThrowIfNull(dataset);
+        ArgumentNullException.ThrowIfNull(result);
+
+        var payload = new EvalJsonReport(
+            GeneratedAtUtc: DateTimeOffset.UtcNow,
+            DatasetName: dataset.Name,
+            SourceLanguage: dataset.SourceLanguage,
+            TargetLanguage: dataset.TargetLanguage,
+            Summary: result.Summary,
+            Outcomes: result.Outcomes);
+        return JsonSerializer.Serialize(payload, ReportJsonOptions) + "\n";
     }
 
     private static async Task<(TranslationResult Result, double Latency, double? Ttft)> TranslateTimedAsync(
@@ -298,7 +370,7 @@ internal static class TranslationEvalHarness
         ArgumentNullException.ThrowIfNull(candidate);
 
         var sb = new StringBuilder(4_096);
-        sb.AppendLine("# En -> Vi Tech-Video Translation Evaluation Report (25 Segments)");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"# En -> Vi Tech-Video Translation Evaluation Report ({baseline.Summary.TotalSegments} Segments)");
         sb.AppendLine();
         sb.AppendLine("| Metric | " + baseline.Summary.SystemName + " | " + candidate.Summary.SystemName + " |");
         sb.AppendLine("|---|---:|---:|");
@@ -308,8 +380,9 @@ internal static class TranslationEvalHarness
         AppendRow(sb, "Reasoning leaks", baseline.Summary.ReasoningLeakCount.ToString(CultureInfo.InvariantCulture), candidate.Summary.ReasoningLeakCount.ToString(CultureInfo.InvariantCulture));
         AppendRow(sb, "Proper-noun preservation", FormatPercent(baseline.Summary.ProperNounPreservationRate), FormatPercent(candidate.Summary.ProperNounPreservationRate));
         AppendRow(sb, "Vietnamese diacritics", FormatPercent(baseline.Summary.VietnameseDiacriticRate), FormatPercent(candidate.Summary.VietnameseDiacriticRate));
+        AppendRow(sb, "Deterministic rubric (Adeq / Flu / Terms / Overall)", FormatRubric(baseline.Summary.Rubric), FormatRubric(candidate.Summary.Rubric));
         AppendRow(sb, "TTFT p50 / p95 (ms)", FormatOptionalPair(baseline.Summary.TtftP50Ms, baseline.Summary.TtftP95Ms), FormatOptionalPair(candidate.Summary.TtftP50Ms, candidate.Summary.TtftP95Ms));
-        AppendRow(sb, "Latency p50 / p95 (ms)", FormatPair(baseline.Summary.LatencyP50Ms, baseline.Summary.LatencyP95Ms), FormatPair(candidate.Summary.LatencyP50Ms, candidate.Summary.LatencyP95Ms));
+        AppendRow(sb, "Latency p50 / p95 / max (ms)", FormatTriple(baseline.Summary.LatencyP50Ms, baseline.Summary.LatencyP95Ms, baseline.Summary.LatencyMaxMs), FormatTriple(candidate.Summary.LatencyP50Ms, candidate.Summary.LatencyP95Ms, candidate.Summary.LatencyMaxMs));
         sb.AppendLine();
         sb.AppendLine("## Per-segment outputs");
         sb.AppendLine();
@@ -330,7 +403,7 @@ internal static class TranslationEvalHarness
     }
 
     /// <summary>
-    /// Builds a deterministic, blind A/B LLM-judge prompt payload for scoring translation quality across all 25 segments.
+    /// Builds a deterministic, blind A/B LLM-judge prompt payload for scoring translation quality across all segments.
     /// </summary>
     public static string BuildLlmJudgePrompt(EvalDataset dataset, EvalRunResult systemA, EvalRunResult systemB)
     {
@@ -340,7 +413,7 @@ internal static class TranslationEvalHarness
 
         var sb = new StringBuilder(8_192);
         sb.AppendLine("You are an impartial bilingual English-to-Vietnamese subtitle quality evaluator.");
-        sb.AppendLine("Evaluate System A and System B across all 25 developer/tech-video segments below against the English source and reference Vietnamese.");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"Evaluate System A and System B across all {dataset.Segments.Count} developer/tech-video segments below against the English source and reference Vietnamese.");
         sb.AppendLine();
         sb.AppendLine("Score each system from 1 to 5 on:");
         sb.AppendLine("1. accuracy: faithful meaning without hallucinations, omissions, or untranslated English passthrough.");
@@ -369,8 +442,8 @@ internal static class TranslationEvalHarness
     }
 
     /// <summary>
-    /// Formats a detailed single-system evaluation report (summary metrics, per-segment table with latencies and
-    /// outputs, and a ready-to-score bilingual LLM-judge prompt).
+    /// Formats a detailed single-system evaluation report (summary metrics, deterministic 0-5 rubric breakdown,
+    /// chunked-sentence refinement metrics, per-segment table with latencies and outputs, and LLM-judge prompt).
     /// </summary>
     public static string FormatDetailedEvalReport(EvalDataset dataset, EvalRunResult result)
     {
@@ -401,22 +474,24 @@ internal static class TranslationEvalHarness
         sb.AppendLine(CultureInfo.InvariantCulture, $"| Degeneration (on succeeded outputs) | {degenerationCount}/{s.SuccessCount} ({FormatPercent(s.DegenerationRate)}) |");
         sb.AppendLine(CultureInfo.InvariantCulture, $"| Reasoning leaks | {s.ReasoningLeakCount} |");
         sb.AppendLine(CultureInfo.InvariantCulture, $"| Proper-noun preservation (on succeeded) | {totalPreservedNouns}/{totalExpectedNouns} ({FormatPercent(s.ProperNounPreservationRate)}) |");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"| Proper-noun preservation (all {s.TotalSegments} segments) | {allPreservedNouns}/{allExpectedNouns} ({FormatPercent(allExpectedNouns == 0 ? 1.0 : (double)allPreservedNouns / allExpectedNouns)}) |");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"| Proper-noun preservation (all {s.TotalSegments} segments) | {allPreservedNouns}/{allExpectedNouns} ({FormatPercent(s.ProperNounPreservationAllSegmentsRate)}) |");
         sb.AppendLine(CultureInfo.InvariantCulture, $"| Vietnamese diacritics (on succeeded) | {diacriticCount}/{s.SuccessCount} ({FormatPercent(s.VietnameseDiacriticRate)}) |");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"| Latency p50 / p95 (ms) | {FormatPair(s.LatencyP50Ms, s.LatencyP95Ms)} |");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"| Latency p50 / p95 / max (ms) | {FormatTriple(s.LatencyP50Ms, s.LatencyP95Ms, s.LatencyMaxMs)} |");
         sb.AppendLine(CultureInfo.InvariantCulture, $"| TTFT p50 / p95 (ms) | {FormatOptionalPair(s.TtftP50Ms, s.TtftP95Ms)} |");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"| Chunked-sentence refinement (segs / chunks ok / refined ok) | {s.ChunkedRefinement.ChunkedSegmentCount} / {s.ChunkedRefinement.ChunkSuccessCount}/{s.ChunkedRefinement.TotalChunksEvaluated} / {s.ChunkedRefinement.RefinementSuccessCount}/{s.ChunkedRefinement.ChunkedSegmentCount} (chunk p50/p95: {FormatPair(s.ChunkedRefinement.ChunkLatencyP50Ms, s.ChunkedRefinement.ChunkLatencyP95Ms)} ms) |");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"| Deterministic rubric (0-5: Adequacy / Fluency / Tech Terms / Overall) | {FormatRubric(s.Rubric)} |");
         sb.AppendLine();
         sb.AppendLine("## Per-Segment Real Outputs");
         sb.AppendLine();
-        sb.AppendLine("| # | Category | Status | Latency (ms) | Nouns | Output |");
-        sb.AppendLine("|---:|---|---|---:|---:|---|");
+        sb.AppendLine("| # | Category | Status | Latency (ms) | Nouns | Rubric (0-5) | Output |");
+        sb.AppendLine("|---:|---|---|---:|---:|---:|---|");
 
         for (int i = 0; i < result.Outcomes.Count && i < dataset.Segments.Count; i++)
         {
             EvalSegment seg = dataset.Segments[i];
             EvalSegmentOutcome o = result.Outcomes[i];
             string cellOutput = (o.Output ?? $"[{o.Status}]").Replace("|", "\\|", StringComparison.Ordinal);
-            sb.AppendLine(CultureInfo.InvariantCulture, $"| {o.SegmentId} | {seg.Category} | {o.Status} | {o.LatencyMs:F1} | {o.ProperNounsPreserved}/{o.ProperNounsExpected} | {cellOutput} |");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"| {o.SegmentId} | {seg.Category} | {o.Status} | {o.LatencyMs:F1} | {o.ProperNounsPreserved}/{o.ProperNounsExpected} | {o.Rubric.Overall:F2} | {cellOutput} |");
         }
 
         sb.AppendLine();
@@ -427,7 +502,7 @@ internal static class TranslationEvalHarness
         {
             EvalSegment seg = dataset.Segments[i];
             EvalSegmentOutcome o = result.Outcomes[i];
-            sb.AppendLine(CultureInfo.InvariantCulture, $"### Segment {o.SegmentId} (`{seg.Category}`, `{o.Status}`, `{o.LatencyMs:F1} ms`)");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"### Segment {o.SegmentId} (`{seg.Category}`, `{o.Status}`, `{o.LatencyMs:F1} ms`, rubric `{o.Rubric.Overall:F2}/5`)");
             sb.AppendLine($"- **Source (en):** {o.Source}");
             sb.AppendLine($"- **Reference (vi):** {o.ReferenceVi}");
             sb.AppendLine($"- **{s.SystemName}:** {(o.Output ?? $"[{o.Status}]")}");
@@ -472,6 +547,97 @@ internal static class TranslationEvalHarness
         return sb.ToString();
     }
 
+    internal static EvalRubricScores ScoreSegmentRubric(
+        string source,
+        string referenceVi,
+        TranslationStatus status,
+        string? output,
+        bool isPassthrough,
+        bool isDegenerated,
+        bool hasReasoningLeak,
+        bool hasDiacritics,
+        int properNounsExpected,
+        int properNounsPreserved)
+    {
+        if (status != TranslationStatus.Success || string.IsNullOrWhiteSpace(output))
+        {
+            return new EvalRubricScores(0.0, 0.0, 0.0, 0.0);
+        }
+
+        double tokenF1 = ComputeTokenF1(referenceVi, output);
+        double lengthRatio = source.Length == 0 ? 1.0 : (double)output.Length / source.Length;
+
+        // Adequacy (0..5): rewards semantic/lexical alignment with reference Vietnamese and penalizes passthrough/degeneration/leaks.
+        double adequacy = 1.5 + (3.5 * Math.Min(1.0, tokenF1 / 0.70));
+        if (isPassthrough)
+        {
+            adequacy -= 4.0;
+        }
+
+        if (isDegenerated)
+        {
+            adequacy -= 3.5;
+        }
+
+        if (hasReasoningLeak)
+        {
+            adequacy -= 2.0;
+        }
+
+        if (lengthRatio < 0.35 || lengthRatio > 2.8)
+        {
+            adequacy -= 1.25;
+        }
+
+        adequacy = Math.Clamp(adequacy, 0.0, 5.0);
+
+        // Fluency (0..5): rewards Vietnamese diacritics, balanced subtitle length, and non-repetitive phrasing.
+        double fluency = 5.0;
+        if (!hasDiacritics)
+        {
+            fluency -= 3.0;
+        }
+
+        if (isPassthrough)
+        {
+            fluency -= 3.5;
+        }
+
+        if (isDegenerated)
+        {
+            fluency -= 3.5;
+        }
+
+        if (hasReasoningLeak)
+        {
+            fluency -= 2.5;
+        }
+
+        if (lengthRatio < 0.40 || lengthRatio > 2.5)
+        {
+            fluency -= 1.0;
+        }
+
+        if (HasAdjacentTokenRepetition(output))
+        {
+            fluency -= 1.0;
+        }
+
+        fluency = Math.Clamp(fluency, 0.0, 5.0);
+
+        // Technical terms (0..5): exact proper-noun preservation ratio (5.0 when a segment has no proper nouns and succeeded cleanly).
+        double terms = properNounsExpected == 0
+            ? (isPassthrough || isDegenerated ? 1.0 : 5.0)
+            : Math.Clamp(5.0 * properNounsPreserved / properNounsExpected, 0.0, 5.0);
+
+        double overall = Math.Clamp((adequacy * 0.40) + (fluency * 0.30) + (terms * 0.30), 0.0, 5.0);
+        return new EvalRubricScores(
+            Math.Round(adequacy, 2),
+            Math.Round(fluency, 2),
+            Math.Round(terms, 2),
+            Math.Round(overall, 2));
+    }
+
     private static EvalSummary Summarize(string systemName, IReadOnlyList<EvalSegmentOutcome> outcomes)
     {
         int total = outcomes.Count;
@@ -484,6 +650,19 @@ internal static class TranslationEvalHarness
         int diacritics = 0;
         int expectedNouns = 0;
         int preservedNouns = 0;
+        int allExpectedNouns = 0;
+        int allPreservedNouns = 0;
+
+        int chunkedSegments = 0;
+        int totalChunks = 0;
+        int chunkSuccess = 0;
+        int refinementSuccess = 0;
+        var chunkLatencies = new List<double>();
+
+        double sumAdeq = 0;
+        double sumFlu = 0;
+        double sumTerms = 0;
+        double sumOverall = 0;
 
         var latencies = new List<double>(total);
         var ttfts = new List<double>(total);
@@ -494,6 +673,33 @@ internal static class TranslationEvalHarness
             if (item.TtftMs is double ttft)
             {
                 ttfts.Add(ttft);
+            }
+
+            allExpectedNouns += item.ProperNounsExpected;
+            allPreservedNouns += item.ProperNounsPreserved;
+
+            sumAdeq += item.Rubric.Adequacy;
+            sumFlu += item.Rubric.Fluency;
+            sumTerms += item.Rubric.TechnicalTerms;
+            sumOverall += item.Rubric.Overall;
+
+            if (item.Chunks.Count > 0)
+            {
+                chunkedSegments++;
+                if (item.Status == TranslationStatus.Success)
+                {
+                    refinementSuccess++;
+                }
+
+                foreach (EvalChunkOutcome chunk in item.Chunks)
+                {
+                    totalChunks++;
+                    chunkLatencies.Add(chunk.LatencyMs);
+                    if (chunk.Status == TranslationStatus.Success)
+                    {
+                        chunkSuccess++;
+                    }
+                }
             }
 
             if (item.Status == TranslationStatus.Success)
@@ -532,6 +738,21 @@ internal static class TranslationEvalHarness
             }
         }
 
+        double denom = Math.Max(1, total);
+        var meanRubric = new EvalRubricScores(
+            Math.Round(sumAdeq / denom, 2),
+            Math.Round(sumFlu / denom, 2),
+            Math.Round(sumTerms / denom, 2),
+            Math.Round(sumOverall / denom, 2));
+
+        var chunkedSummary = new EvalChunkedRefinementSummary(
+            ChunkedSegmentCount: chunkedSegments,
+            TotalChunksEvaluated: totalChunks,
+            ChunkSuccessCount: chunkSuccess,
+            RefinementSuccessCount: refinementSuccess,
+            ChunkLatencyP50Ms: Percentile(chunkLatencies, 0.50),
+            ChunkLatencyP95Ms: Percentile(chunkLatencies, 0.95));
+
         return new EvalSummary(
             systemName,
             total,
@@ -542,11 +763,76 @@ internal static class TranslationEvalHarness
             DegenerationRate: success == 0 ? 0.0 : (double)degenerated / success,
             ReasoningLeakCount: reasoningLeaks,
             ProperNounPreservationRate: expectedNouns == 0 ? 1.0 : (double)preservedNouns / expectedNouns,
+            ProperNounPreservationAllSegmentsRate: allExpectedNouns == 0 ? 1.0 : (double)allPreservedNouns / allExpectedNouns,
             VietnameseDiacriticRate: success == 0 ? 0.0 : (double)diacritics / success,
             LatencyP50Ms: Percentile(latencies, 0.50),
             LatencyP95Ms: Percentile(latencies, 0.95),
+            LatencyMaxMs: latencies.Count > 0 ? latencies.Max() : 0.0,
             TtftP50Ms: ttfts.Count > 0 ? Percentile(ttfts, 0.50) : null,
-            TtftP95Ms: ttfts.Count > 0 ? Percentile(ttfts, 0.95) : null);
+            TtftP95Ms: ttfts.Count > 0 ? Percentile(ttfts, 0.95) : null,
+            ChunkedRefinement: chunkedSummary,
+            Rubric: meanRubric);
+    }
+
+    private static double ComputeTokenF1(string reference, string candidate)
+    {
+        string[] refTokens = TokenizeWords(reference);
+        string[] candTokens = TokenizeWords(candidate);
+        if (refTokens.Length == 0 || candTokens.Length == 0)
+        {
+            return 0.0;
+        }
+
+        var refCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (string tok in refTokens)
+        {
+            refCounts[tok] = refCounts.GetValueOrDefault(tok) + 1;
+        }
+
+        int overlap = 0;
+        foreach (string tok in candTokens)
+        {
+            if (refCounts.TryGetValue(tok, out int count) && count > 0)
+            {
+                overlap++;
+                refCounts[tok] = count - 1;
+            }
+        }
+
+        if (overlap == 0)
+        {
+            return 0.0;
+        }
+
+        double precision = (double)overlap / candTokens.Length;
+        double recall = (double)overlap / refTokens.Length;
+        return 2.0 * precision * recall / (precision + recall);
+    }
+
+    private static bool HasAdjacentTokenRepetition(string text)
+    {
+        string[] tokens = TokenizeWords(text);
+        int repeats = 0;
+        for (int i = 1; i < tokens.Length; i++)
+        {
+            if (tokens[i].Length >= 2 && string.Equals(tokens[i], tokens[i - 1], StringComparison.Ordinal))
+            {
+                repeats++;
+            }
+        }
+
+        return repeats >= 2;
+    }
+
+    private static string[] TokenizeWords(string text)
+    {
+        var sb = new StringBuilder(text.Length);
+        foreach (char c in text)
+        {
+            sb.Append(char.IsLetterOrDigit(c) ? char.ToLowerInvariant(c) : ' ');
+        }
+
+        return sb.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries);
     }
 
     private static bool ContainsReasoningLeak(string text) =>
@@ -576,6 +862,12 @@ internal static class TranslationEvalHarness
 
     private static string FormatPair(double p50, double p95) =>
         string.Create(CultureInfo.InvariantCulture, $"{p50:F1} / {p95:F1}");
+
+    private static string FormatTriple(double p50, double p95, double max) =>
+        string.Create(CultureInfo.InvariantCulture, $"{p50:F1} / {p95:F1} / {max:F1}");
+
+    private static string FormatRubric(EvalRubricScores r) =>
+        string.Create(CultureInfo.InvariantCulture, $"{r.Adequacy:F2} / {r.Fluency:F2} / {r.TechnicalTerms:F2} / **{r.Overall:F2}**");
 
     private static string FormatOptionalPair(double? p50, double? p95) =>
         p50.HasValue && p95.HasValue ? FormatPair(p50.Value, p95.Value) : "n/a";

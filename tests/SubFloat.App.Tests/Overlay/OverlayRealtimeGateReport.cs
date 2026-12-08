@@ -306,8 +306,9 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
         string jsonPath = Path.Combine(outDir, "report.json");
         string mdPath = Path.Combine(outDir, "report.md");
 
-        File.WriteAllText(jsonPath, JsonSerializer.Serialize(_report, JsonOptions) + "\n", Encoding.UTF8);
-        File.WriteAllText(mdPath, FormatMarkdown(_report), Encoding.UTF8);
+        var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        File.WriteAllText(jsonPath, JsonSerializer.Serialize(_report, JsonOptions) + "\n", utf8NoBom);
+        File.WriteAllText(mdPath, FormatMarkdown(_report), utf8NoBom);
     }
 
     public static string FormatMarkdown(OverlayRealtimeGateReport report)

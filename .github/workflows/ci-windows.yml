@@ -875,6 +875,40 @@ jobs:
           }
           exit $gateExit
 
+      - name: Build SubFloat.Engines.Tests (Release)
+        shell: pwsh
+        run: dotnet build tests/SubFloat.Engines.Tests -c Release
+
+      - name: Run 30-segment tech-speech translation quality gate (real Opus-MT + streaming mock)
+        shell: pwsh
+        timeout-minutes: 10
+        env:
+          SUBFLOAT_CT2_MODEL_DIR: ${{ runner.temp }}/subfloat-models
+          SUBFLOAT_CT2_NATIVE: ${{ github.workspace }}/native/subfloat-ct2/out/win-x64/subfloat_ct2.dll
+          SUBFLOAT_REQUIRE_LOCAL_MT: "1"
+          SUBFLOAT_EVAL_REPORT_OUT: ${{ github.workspace }}/artifacts/overlay-realtime-gate/translation-eval-opus-mt.md
+          SUBFLOAT_EVAL_JSON_OUT: ${{ github.workspace }}/artifacts/overlay-realtime-gate/translation-eval-opus-mt.json
+        run: |
+          New-Item -ItemType Directory -Path artifacts/overlay-realtime-gate -Force | Out-Null
+          dotnet test tests/SubFloat.Engines.Tests -c Release --no-build `
+            --filter "FullyQualifiedName~TranslationEvalHarnessTests.Eval_harness_runs_real_opus_mt_when_local_packs_and_native_shim_are_present|FullyQualifiedName~TranslationEvalHarnessTests.Eval_harness_evaluates_local_opus_mt_and_streaming_minimax_mock_and_emits_report_and_judge_prompt" `
+            --blame-hang-timeout 5m `
+            --logger "trx;LogFileName=translation-quality-gate.trx" `
+            --logger "console;verbosity=detailed"
+          $evalExit = $LASTEXITCODE
+          if (Test-Path -LiteralPath artifacts/overlay-realtime-gate/translation-eval-opus-mt.md) {
+            $lines = Get-Content -LiteralPath artifacts/overlay-realtime-gate/translation-eval-opus-mt.md
+            $summaryEnd = ($lines | Select-String -Pattern '^## Detailed Side-by-Side Comparison' | Select-Object -First 1).LineNumber
+            $summaryBlock = if ($summaryEnd -and $summaryEnd -gt 1) { ($lines[0..($summaryEnd - 2)] -join "`n") } else { ($lines -join "`n") }
+            "`n$summaryBlock`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8NoBOM -Append
+          }
+          if ($evalExit -ne 0) {
+            exit $evalExit
+          }
+          if (-not (Test-Path -LiteralPath artifacts/overlay-realtime-gate/translation-eval-opus-mt.md -PathType Leaf) -or -not (Test-Path -LiteralPath artifacts/overlay-realtime-gate/translation-eval-opus-mt.json -PathType Leaf)) {
+            throw "Expected translation-eval-opus-mt.md and translation-eval-opus-mt.json artifacts to be generated."
+          }
+
       - name: Upload overlay realtime proof gate report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -889,6 +923,8 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: overlay-realtime-gate-trx
-          path: tests/SubFloat.App.Tests/TestResults/*.trx
+          path: |
+            tests/SubFloat.App.Tests/TestResults/*.trx
+            tests/SubFloat.Engines.Tests/TestResults/*.trx
           retention-days: 14
           if-no-files-found: warn
