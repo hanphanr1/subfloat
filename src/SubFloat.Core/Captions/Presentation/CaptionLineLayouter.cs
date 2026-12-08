@@ -51,6 +51,7 @@ internal sealed class CaptionLineLayouter : IDisposable
     private string? _lastCommittedNfc;
     private string? _lastTailNfc;
     private string? _lastLanguage;
+    private bool _lastTailAttached;
     private bool _disposed;
 
     internal CaptionLineLayouter(int cellsPerLine, CaptionTextWidthMeasurer? measureWidth = null, double maxLineWidth = 0)
@@ -132,7 +133,8 @@ internal sealed class CaptionLineLayouter : IDisposable
         string? tailText,
         string? language,
         bool isFinal,
-        out long segmentLastLineId)
+        out long segmentLastLineId,
+        bool tailAttached = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(segmentId);
@@ -146,10 +148,12 @@ internal sealed class CaptionLineLayouter : IDisposable
 
         string committedNfc = TextUnits.NormalizeNfc(committedText);
         string tailNfc = isFinal ? string.Empty : TextUnits.NormalizeNfc(tailText);
+        bool effectiveTailAttached = !isFinal && tailAttached && committedNfc.Length > 0 && tailNfc.Length > 0;
 
         if ((committedNfc.Length == 0 && tailNfc.Length == 0)
             || (segmentId == _activeSegmentId
                 && isFinal == _activeWasFinal
+                && effectiveTailAttached == _lastTailAttached
                 && string.Equals(committedNfc, _lastCommittedNfc, StringComparison.Ordinal)
                 && string.Equals(tailNfc, _lastTailNfc, StringComparison.Ordinal)
                 && string.Equals(language, _lastLanguage, StringComparison.Ordinal)))
@@ -180,8 +184,7 @@ internal sealed class CaptionLineLayouter : IDisposable
             && _committedSnapshotSegmentId == segmentId
             && _committedSnapshotPrefix is { Length: > 0 } prevCommitted
             && committedNfc.Length >= prevCommitted.Length
-            && committedNfc.StartsWith(prevCommitted, StringComparison.Ordinal)
-            && (committedNfc.Length == prevCommitted.Length || char.IsWhiteSpace(committedNfc[prevCommitted.Length])))
+            && committedNfc.StartsWith(prevCommitted, StringComparison.Ordinal))
         {
             CopyBuffers(_committedSnapshot, _committedSnapshotCount, _working, out _workingCount);
             hasCommittedTokens = true;
@@ -191,7 +194,9 @@ internal sealed class CaptionLineLayouter : IDisposable
             if (committedNfc.Length > prevCommitted.Length)
             {
                 string delta = committedNfc[prevCommitted.Length..];
-                bool spaceBeforeDelta = _workingCount > 0 && _working[_workingCount - 1].Length > 0;
+                bool spaceBeforeDelta = _workingCount > 0
+                    && _working[_workingCount - 1].Length > 0
+                    && char.IsWhiteSpace(committedNfc[prevCommitted.Length]);
                 ProcessTokens(delta, isCharLang: false, isCommitted: true, segmentId, spaceBeforeDelta, out bool deltaPlaced);
                 placedAny |= deltaPlaced;
                 if (isFinal)
@@ -259,9 +264,11 @@ internal sealed class CaptionLineLayouter : IDisposable
         if (tailNfc.Length > 0)
         {
             bool hasContentBeforeTail = _workingCount > 0 && _working[_workingCount - 1].Length > 0;
-            bool spaceBeforeTail = hasContentBeforeTail && (!isCharLang || (hasCommittedTokens
-                ? committedEndsWithSpace || tailStartsWithSpace
-                : !_checkpointEndedInCharLang || committedStartsWithSpace || committedEndsWithSpace || tailStartsWithSpace));
+            bool spaceBeforeTail = hasContentBeforeTail
+                && !effectiveTailAttached
+                && (!isCharLang || (hasCommittedTokens
+                    ? committedEndsWithSpace || tailStartsWithSpace
+                    : !_checkpointEndedInCharLang || committedStartsWithSpace || committedEndsWithSpace || tailStartsWithSpace));
             ProcessTokens(tailNfc, isCharLang, isCommitted: false, segmentId, spaceBeforeTail, out bool hasTailTokens);
             placedAny |= hasTailTokens;
         }
@@ -282,6 +289,7 @@ internal sealed class CaptionLineLayouter : IDisposable
         _lastCommittedNfc = committedNfc;
         _lastTailNfc = tailNfc;
         _lastLanguage = language;
+        _lastTailAttached = effectiveTailAttached;
 
         if (isFinal)
         {
@@ -1065,6 +1073,7 @@ internal sealed class CaptionLineLayouter : IDisposable
         _lastCommittedNfc = null;
         _lastTailNfc = null;
         _lastLanguage = null;
+        _lastTailAttached = false;
     }
 
     private static string ReuseOrAllocateString(ReadOnlySpan<char> candidate, ImmutableArray<CaptionLine> existingLines)

@@ -130,11 +130,11 @@ public sealed class CaptionPresenter : IDisposable
 
     /// <summary>Applies a streaming partial source hypothesis update.</summary>
     public CaptionSourceUpdateResult UpdatePartial(CaptionPartialUpdate update) =>
-        ApplySourceUpdate(update.SegmentId, update.CommittedText, update.TailText, update.Language, isFinal: false);
+        ApplySourceUpdate(update.SegmentId, update.CommittedText, update.TailText, update.Language, isFinal: false, update.TailAttached);
 
     /// <summary>Applies a finalized source segment.</summary>
     public CaptionSourceUpdateResult ApplyFinal(CaptionFinalUpdate update) =>
-        ApplySourceUpdate(update.SegmentId, update.Text, string.Empty, update.Language, isFinal: true);
+        ApplySourceUpdate(update.SegmentId, update.Text, string.Empty, update.Language, isFinal: true, tailAttached: false);
 
     /// <summary>
     /// Applies a partial or final translation update for <see cref="CaptionTranslationUpdate.SegmentId"/>.
@@ -452,7 +452,8 @@ public sealed class CaptionPresenter : IDisposable
         string committedText,
         string tailText,
         string? language,
-        bool isFinal)
+        bool isFinal,
+        bool tailAttached)
     {
         CaptionPresentationSnapshot? changedSnapshot;
         CaptionPresentationSnapshot current;
@@ -476,7 +477,7 @@ public sealed class CaptionPresenter : IDisposable
                     || (!isFinal && !string.IsNullOrWhiteSpace(tailText));
                 requiresTranslation = !sameLang && hasText;
 
-                bool layoutChanged = _source.Layouter.Apply(segmentId, committedText, tailText, language, isFinal, out long lastLineId);
+                bool layoutChanged = _source.Layouter.Apply(segmentId, committedText, tailText, language, isFinal, out long lastLineId, tailAttached);
 
                 if (!layoutChanged)
                 {
@@ -488,7 +489,7 @@ public sealed class CaptionPresenter : IDisposable
                 }
                 else
                 {
-                    UpsertSegmentLocked(segmentId, committedText, tailText, language, isFinal, sameLang, lastLineId, now);
+                    UpsertSegmentLocked(segmentId, committedText, tailText, language, isFinal, tailAttached, sameLang, lastLineId, now);
                     _silencePillActive = false;
                     _silencePillEndsAtUtc = null;
                     _isSameLanguageActive = sameLang;
@@ -641,7 +642,8 @@ public sealed class CaptionPresenter : IDisposable
                     seg.IsFinal ? string.Empty : seg.SourceTailText,
                     seg.SourceLanguage,
                     seg.IsFinal,
-                    out long srcLastLine);
+                    out long srcLastLine,
+                    !seg.IsFinal && seg.SourceTailAttached);
                 seg.LastVisibleLineId = srcLastLine;
             }
             else
@@ -957,6 +959,7 @@ public sealed class CaptionPresenter : IDisposable
         string tailText,
         string? language,
         bool isFinal,
+        bool tailAttached,
         bool isSameLanguageSkip,
         long lastVisibleLineId,
         DateTimeOffset now)
@@ -970,6 +973,7 @@ public sealed class CaptionPresenter : IDisposable
             existing.SourceTailText = tailText;
             existing.SourceLanguage = language;
             existing.IsFinal = isFinal;
+            existing.SourceTailAttached = !isFinal && tailAttached;
             existing.IsSameLanguageSkip = isSameLanguageSkip;
             if (lastVisibleLineId > 0)
             {
@@ -998,6 +1002,7 @@ public sealed class CaptionPresenter : IDisposable
             SourceTailText = tailText,
             SourceLanguage = language,
             IsFinal = isFinal,
+            SourceTailAttached = !isFinal && tailAttached,
             IsSameLanguageSkip = isSameLanguageSkip,
             LastVisibleLineId = lastVisibleLineId,
             SourceUpdatedAtUtc = now,
@@ -1473,6 +1478,7 @@ public sealed class CaptionPresenter : IDisposable
         public string SourceTailText;
         public string? SourceLanguage;
         public bool IsFinal;
+        public bool SourceTailAttached;
         public bool IsSameLanguageSkip;
         public long LastVisibleLineId;
         public string? TranslationText;

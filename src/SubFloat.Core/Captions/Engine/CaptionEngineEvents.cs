@@ -5,7 +5,17 @@ namespace SubFloat.Core.Captions.Engine;
 /// Set when the engine commits a stable prefix of the utterance for translation (a word cadence, a pause or
 /// punctuation): the text to translate now. Null on partials that only update the display.
 /// </param>
-public sealed record PartialUpdatedEvent(int SegmentId, string Committed, string Tail, string? Language, string? CommittedPrefix = null);
+/// <param name="TailAttached">
+/// True when <paramref name="Tail"/> begins with a glued suffix continuing the last word of <paramref name="Committed"/>
+/// without an intervening space (e.g. <c>"buzz"</c> + <c>"word"</c> -> <c>"buzzword"</c>).
+/// </param>
+public sealed record PartialUpdatedEvent(
+    int SegmentId,
+    string Committed,
+    string Tail,
+    string? Language,
+    string? CommittedPrefix = null,
+    bool TailAttached = false);
 
 public sealed record FinalizedEvent(int SegmentId, string Text, TimeSpan Start, TimeSpan End, string? Language);
 

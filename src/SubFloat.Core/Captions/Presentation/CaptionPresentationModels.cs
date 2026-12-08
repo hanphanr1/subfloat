@@ -94,7 +94,8 @@ public readonly record struct CaptionPartialUpdate(
     long SegmentId,
     string CommittedText,
     string TailText,
-    string? Language);
+    string? Language,
+    bool TailAttached = false);
 
 /// <summary>Presenter input corresponding to a finalized speech segment.</summary>
 public readonly record struct CaptionFinalUpdate(

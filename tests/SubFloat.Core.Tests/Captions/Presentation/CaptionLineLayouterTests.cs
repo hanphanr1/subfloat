@@ -509,6 +509,26 @@ public sealed class CaptionLineLayouterTests
         Assert.True(recall >= 0.98, $"Expected >= 98% overlay word recall across 21 rollovers, got {recall:P2} ({matched}/{expectedWords.Count}).");
     }
 
+    [Fact]
+    public void TailAttached_joins_committed_and_tail_with_no_space_and_keeps_committed_prefix_on_promotion()
+    {
+        using CaptionPresenter presenter = CreateSourceLayouterPresenter(cellsPerLine: 32);
+
+        CaptionPresentationSnapshot initial = presenter.UpdatePartial(
+            new CaptionPartialUpdate(1, "we heard a buzz", "word now", "en", TailAttached: true)).Snapshot;
+        Assert.Equal("we heard a buzzword now", initial.SourceLines[0].Text);
+        Assert.Equal("we heard a buzz", initial.SourceLines[0].CommittedText.ToString());
+        Assert.Equal("word now", initial.SourceLines[0].TailText.ToString());
+
+        // When the glued suffix promotes into committed text, no space is inserted and line identity is preserved.
+        CaptionPresentationSnapshot promoted = presenter.UpdatePartial(
+            new CaptionPartialUpdate(1, "we heard a buzzword", "now", "en", TailAttached: false)).Snapshot;
+        Assert.Equal(initial.SourceLines[0].LineId, promoted.SourceLines[0].LineId);
+        Assert.Equal("we heard a buzzword now", promoted.SourceLines[0].Text);
+        Assert.Equal("we heard a buzzword", promoted.SourceLines[0].CommittedText.ToString());
+        Assert.Equal(" now", promoted.SourceLines[0].TailText.ToString());
+    }
+
     private static string[] TokenizeLower(string text)
     {
         var sb = new System.Text.StringBuilder(text.Length);
