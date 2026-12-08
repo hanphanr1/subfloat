@@ -538,13 +538,23 @@ public sealed class StreamingCaptionEngineTests
     [Fact]
     public void Dwell_commit_punctuates_before_prefix_evaluation_and_caps_calls_at_one_per_chunk()
     {
-        // Slow 1-word-per-chunk cadence so dwell (1.5 s) fires when CommittedWordCount increases by +1
-        // (e.g. from 2 to 3 or 4 to 5) and ensures punctuation runs before prefix evaluation.
+        // Slow 1-word-per-chunk cadence so dwell (1.5 s) fires at chunk 5 (1,600 ms) when CommittedWordCount
+        // increases by exactly +1 (2 -> 3: "When the gpu" -> "When the GPU"). Punctuation must run BEFORE
+        // PrefixCommitTracker.Evaluate so emitted CommittedPrefix and PrefixCommitTracker.LastPrefix never diverge.
         var recognizer = new FakeStreamingRecognizer(
             "WHEN", "THE", "GPU", "IS", "FULL", "THE", "JOB", "SLOWS", "DOWN", "TODAY",
             string.Empty, string.Empty, string.Empty);
-        var punctuator = new ClausePunctuator();
+        var punctuator = new StubOnlinePunctuator();
         using var run = new EngineRun(recognizer, punctuator: punctuator);
+
+        var emittedWithTracker = new List<(string Emitted, string TrackerLastPrefix)>();
+        run.Engine.PartialUpdated += p =>
+        {
+            if (p.CommittedPrefix is not null)
+            {
+                emittedWithTracker.Add((p.CommittedPrefix, run.Engine.LastCommittedPrefix));
+            }
+        };
 
         int previousCalls = 0;
         for (int i = 0; i < 13; i++)
@@ -555,12 +565,11 @@ public sealed class StreamingCaptionEngineTests
             previousCalls = punctuator.Calls;
         }
 
-        List<string> prefixes = run.Partials
-            .Where(static p => p.CommittedPrefix is not null)
-            .Select(static p => p.CommittedPrefix!)
-            .ToList();
+        Assert.NotEmpty(emittedWithTracker);
+        // On every commit (specifically the +1-word dwell commit "When the GPU"), tracker LastPrefix must match emitted prefix.
+        Assert.Contains(emittedWithTracker, static r => r.Emitted == "When the GPU");
+        Assert.All(emittedWithTracker, static r => Assert.Equal(r.Emitted, r.TrackerLastPrefix));
 
-        Assert.NotEmpty(prefixes);
         // Every emitted prefix must be a strict word-count-increasing prefix of the corresponding Committed text.
         int prevWords = 0;
         foreach (PartialUpdatedEvent p in run.Partials.Where(static p => p.CommittedPrefix is not null))
