@@ -978,9 +978,10 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             }
         }
 
+        IReadOnlyList<TimestampingTranslator.CallRecord> allCalls = timestampingTranslator.SnapshotCalls();
         ChunkDispatchMetrics chunkMetrics = ComputeChunkDispatchMetrics(
             "dual",
-            timestampingTranslator.SnapshotCalls(),
+            allCalls,
             recordedFrames,
             normalizedTrByFrame,
             trChangedByFrame,
@@ -1010,6 +1011,9 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         // Dual-pass Vietnamese max update gap across speech body (including tail up to speechEnd).
         List<TimeSpan> postOnsetTrTimes = translationUpdateTimes.Where(t => t >= stream.IntroDuration).ToList();
         double maxTranslationUpdateGapMs = double.PositiveInfinity;
+        TimeSpan worstTrGapStart = TimeSpan.Zero;
+        TimeSpan worstTrGapEnd = TimeSpan.Zero;
+        bool worstTrGapIsTail = false;
         if (postOnsetTrTimes.Count >= 2 && postOnsetTrTimes[0] <= speechEnd)
         {
             maxTranslationUpdateGapMs = 0;
@@ -1026,6 +1030,9 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
                 if (gapMs > maxTranslationUpdateGapMs)
                 {
                     maxTranslationUpdateGapMs = gapMs;
+                    worstTrGapStart = prevTr;
+                    worstTrGapEnd = ts;
+                    worstTrGapIsTail = false;
                 }
 
                 prevTr = ts;
@@ -1035,6 +1042,58 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             if (trTailGap > maxTranslationUpdateGapMs)
             {
                 maxTranslationUpdateGapMs = trTailGap;
+                worstTrGapStart = prevTr;
+                worstTrGapEnd = speechEnd;
+                worstTrGapIsTail = true;
+            }
+        }
+
+        if (!double.IsInfinity(maxTranslationUpdateGapMs) && worstTrGapEnd > worstTrGapStart)
+        {
+            double gapStartMs = worstTrGapStart.TotalMilliseconds;
+            double gapEndMs = worstTrGapEnd.TotalMilliseconds;
+            var activeSegs = new SortedSet<long>();
+            foreach (OverlayFrameRecord frame in recordedFrames)
+            {
+                double atMs = Stopwatch.GetElapsedTime(streamStartStamp, frame.TimestampTicks).TotalMilliseconds;
+                if (atMs >= gapStartMs - 500 && atMs <= gapEndMs + 500)
+                {
+                    if (frame.Src0.SegmentId > 0)
+                    {
+                        activeSegs.Add(frame.Src0.SegmentId);
+                    }
+
+                    if (frame.Src1.SegmentId > 0)
+                    {
+                        activeSegs.Add(frame.Src1.SegmentId);
+                    }
+                }
+            }
+
+            output.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"  [dual] worst-tr-gap={maxTranslationUpdateGapMs:F0}ms ({gapStartMs:F0}->{gapEndMs:F0}ms, tail={worstTrGapIsTail}, activeSegs=[{string.Join(',', activeSegs)}])"));
+
+            int printedGapCalls = 0;
+            foreach (TimestampingTranslator.CallRecord call in allCalls)
+            {
+                double dispMs = Stopwatch.GetElapsedTime(streamStartStamp, call.DispatchedStamp).TotalMilliseconds;
+                double compMs = call.CompletedStamp > 0
+                    ? Stopwatch.GetElapsedTime(streamStartStamp, call.CompletedStamp).TotalMilliseconds
+                    : dispMs;
+                if (compMs >= gapStartMs - 500 && dispMs <= gapEndMs + 500)
+                {
+                    string kind = call.IsRefinement ? "refine" : (call.IsPartial ? "live" : "final");
+                    double durMs = call.CompletedStamp > 0 ? Math.Max(0, compMs - dispMs) : -1;
+                    string srcPreview = call.SourceText.Length <= 120 ? call.SourceText : call.SourceText[..120] + "...";
+                    output.WriteLine(string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"    [dual] gap-call CALL#{call.CallId} kind={kind} {dispMs:F0}->{compMs:F0}ms (dur={durMs:F0}ms) status={call.Status} cancelled={call.Cancelled} len={call.SourceText.Length} src='{srcPreview}'"));
+                    if (++printedGapCalls >= 8)
+                    {
+                        break;
+                    }
+                }
             }
         }
 
