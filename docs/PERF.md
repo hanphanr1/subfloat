@@ -481,3 +481,63 @@ Measured on the Linux VPS CPU (Intel Xeon Skylake, 4 logical / 2 physical cores,
 - **Online punctuation (`sherpa-online-punct-en`):** adds **+7.9 MB** Linux `VmRSS` and **15–16 ms** per `<= 12 s` utterance on 1 CPU thread, reducing cased WER on the 4-minute continuous talk stream from `98.6%` (uncased) to `14.1%` clean / `15.5%` music-bed while leaving case-insensitive WER unchanged at `3.8%`.
 - **Single-thread efficiency:** on 2 physical cores, 1 ONNX Runtime thread (`RTF 0.157`) matches 2 threads (`0.154`) and avoids the 4-thread contention regression (`0.289`), so `SherpaOnnxStreamingOptions.DefaultThreads` remains `1`.
 - **Synthetic tech-term recall (non-WER diagnostic only):** with 45 built-in technical hotwords at score `2.5` (`modified_beam_search`, 4 paths), synthetic technical-term recall rose from `20/31` clean (`24/31` music) with plain beam-4 to `25/31` clean (`27/31` music) with hotwords (synthetic WER `15.5% -> 10.1%` clean, `12.2% -> 6.8%` music). Spelled-out acronyms (`O N N X`, `C U D A`, `POSTGRES Q L`, `NODE J S`) are normalized post-commit by `StreamingCaptionText.ApplyCommittedRewrites`.
+
+---
+
+## 8. Overlay-Level Realtime Proof Gate & 30-Segment Translation Quality Gate
+
+### 8.1 Linux VPS Verification Measurements (Intel Xeon Skylake, 4 logical / 2 physical cores, Release)
+
+Measured on the Linux VPS CPU (`.NET 10.0.15`, `Release`, `sherpa-zipformer-en-giga-int8` with `modified_beam_search` 4 paths + 45 technical hotwords, and `opus-mt-en-vi` CTranslate2 `int8` with technical-term masking and input shaping):
+
+#### Real human speech WER through `CaptionPipeline` (`RealAudioStreamingVerificationTests`)
+
+| Suite (CC-BY-4.0 real human speech) | Clips / Audio (s) / Ref Words | Clean WER (Measured) | `-16 dB` Music-Bed WER (Measured) | Gate (Clean / Music) | Status |
+|---|---:|---:|---:|---:|:---:|
+| Google FLEURS (`fleurs`) | 3 / 45.48 s / 93 | **8.60%** | **7.53%** | `<= 12%` / `<= 18%` | PASS |
+| Narrated Tech/Science (`narrated-tech`) | 4 / 39.56 s / 91 | **6.59%** | **6.59%** | `<= 12%` / `<= 18%` | PASS |
+| Combined FLEURS + Narrated Tech | 7 / 85.04 s / 184 | **7.61%** | **7.07%** | `<= 12%` / `<= 18%` | PASS |
+| AMI Conversational Stress (`ami-conversational`, filler-stripped) | 4 / 34.91 s / 91 | **9.89%** | **18.68%** | `<= 20%` / `<= 24%` | PASS |
+
+#### Pipelined streaming remote SSE mock (`OpenAiCompatibleTranslator`, 3-slot pipelining, 200 ms TTFT / 450 ms chunk completion)
+
+| Metric | Measured (Linux VPS, 6 real human sentences over `-16 dB` music bed) | Gate | Status |
+|---|---:|---:|:---:|
+| Commit-to-translation lag `p50 / p95` | `1002 / 1404 ms` | `p95 <= 1500 ms` | PASS |
+| Max committed chunks behind Vietnamese | `1` | `<= 1` | PASS |
+| Sentence-end refinements (completed / applied in place / line jumps) | `3 / 3 / 0` | `>= 1` applied, `0` jumps | PASS |
+
+#### 30-segment En -> Vi tech-speech translation quality gate (`TranslationEvalHarness`, `en-vi-tech-youtube-eval.json` v2)
+
+| Metric | Local Opus-MT CTranslate2 `int8` (Measured, Linux VPS) | Remote OpenAI-Compatible Streaming LLM |
+|---|---:|---|
+| Segments evaluated | `30` (incl. `5` chunked-sentence refinement segments #26–#30) | *Not yet measured (requires user API key)* |
+| Succeeded | **`29/30` (`96.7%`)** | *To be measured on live API* |
+| Rejected by `OpusMtDegenerationGuard` (`ValidationFailed`) | **`1/30` (`3.3%`, gate `<= 5%`)** | - |
+| Passthrough / Degeneration (on succeeded) / Reasoning leaks | **`0/29` (`0.0%`) / `0/29` (`0.0%`) / `0`** | Gate: `0%` / `0%` / `0` |
+| Proper-noun preservation (all 30 segments) | **`39/39` (`100.0%`, gate `>= 90%`)** | Gate: `>= 95%` |
+| Vietnamese diacritics (on succeeded) | `29/29` (`100.0%`) | - |
+| Segment latency `p50 / p95 / max` | **`768.9 / 1208.8 / 1310.4 ms`** | Gate: TTFT `p95 <= 800 ms`, lat `p95 <= 1500 ms` |
+| Chunked-sentence refinement (chunks ok / refined ok / chunk `p50`/`p95`) | **`10/10` / `5/5` (`324.9 / 526.4 ms`)** | - |
+| Automatic heuristic rubric (`0–5` lexical proxy: Adeq / Flu / Terms / Overall) | `3.68 / 4.83 / 4.83 / 4.37` *(non-semantic proxy; see §6.3 for semantic caveats)* | Gate: `>= 4.0 / 5` when live key supplied |
+
+### 8.2 Windows CI Overlay Proof Gate (`windows-latest`, 4 vCPU, Release)
+
+Baseline numbers below are verified from `CI Windows` run `48013080310` (`main @ 3c3e3ea`, 2026-12-08, `Microsoft Windows NT 10.0.26100.0`, 4 logical CPUs). Newly added gates (Narrated Tech WER, Combined FLEURS+Tech WER, AMI conversational stress WER, `MaxCommittedChunksBehind`, strict `commitToTr p95 <= 1500 ms`, pipelined streaming remote mock overlay pass, and strict `SUBFLOAT_REQUIRE_LOCAL_MT=1` 30-segment Opus-MT translation gate) await their first `CI Windows` run on this branch:
+
+| Gate / Scenario | Verified Baseline (`48013080310` @ `3c3e3ea`) | Upgraded Windows CI Gate Ceiling | Status |
+|---|---:|---:|:---:|
+| 4-min Dual + `-16 dB` music bed: first text / max update gap | `691 ms` / `707 ms` | `<= 1000 ms` / `<= 1500 ms` | Baseline PASS |
+| 4-min Dual: `srcToTr` `p50 / p95 / max` (`untr`) | `1280 / 1995 / 2011 ms` (`0`) | `p95 <= 2500 ms`, `max <= 2500 ms`, `untr = 0` | Baseline PASS |
+| 4-min Dual: `commitToTr` `p95` (translatable committed chunk) | *Awaiting CI Windows run (re-instrumented at commit boundary)* | `<= 1500 ms` | Pending CI |
+| 4-min Dual: `finalToTr` `p95` | `1015 ms` (`n=1`) | `<= 1500 ms` | Baseline PASS |
+| 4-min Dual: `maxCommittedChunksBehind` | *Awaiting CI Windows run* | `<= 1` | Pending CI |
+| 4-min Dual: coverage holes / recall / overlay WER / committed rewrites | `0` / `97.83%` / `4.91%` / `0` | `0` / `>= 90%` / `<= 25%` / `0` | Baseline PASS |
+| 4-min Dual+Opus-MT peak RAM (WS / Private) -> post-unload Private (release) | `442.1 / 438.5 MB` -> `69.2 MB` (`369.3 MB`) | `<= 550 / <= 550 MB` -> `<= 140 MB` (`>= 150 MB`) | Baseline PASS |
+| 30 s Translation-only mode: blank holes / max Vi gap | `0` / `1791 ms` | `0` / `<= 2500 ms` | Baseline PASS |
+| Pipelined streaming remote SSE mock overlay pass (48 s, 3-slot, refinement) | *Awaiting CI Windows run* | `commitToTr p95 <= 1500 ms`, `<= 1` behind, `>= 1` refinement (`0` jumps), Private `<= 400 MB` | Pending CI |
+| FLEURS 3-clip clean / `-16 dB` music WER & Source RAM Private | `9.68%` / `7.53%`, `305.9 MB` | `<= 12%` / `<= 18%`, `<= 400 MB` | Baseline PASS |
+| Narrated Tech 4-clip & Combined FLEURS+Tech WER (clean / music) | *Awaiting CI Windows run* | `<= 12%` / `<= 18%`, Source Private `<= 400 MB` | Pending CI |
+| AMI Conversational Stress 4-clip WER (clean / music, filler-stripped) | *Awaiting CI Windows run* | `<= 20%` / `<= 24%`, Source Private `<= 400 MB` | Pending CI |
+| 30-segment real Opus-MT + streaming mock translation quality gate (`SUBFLOAT_REQUIRE_LOCAL_MT=1`) | *Awaiting CI Windows run* | `<= 5%` rejected, `0%` passthrough/degen/leaks, `>= 90%` proper nouns, JSON + MD artifacts | Pending CI |
+| Fresh-install Setup defaults & `source=auto` streaming lock | `lockLatency 8064 ms`, `postLockFirstText 798 ms`, `postLockMaxGap 647 ms` | `<= 15000 ms`, `<= 2000 ms`, `<= 1500 ms` | Baseline PASS |
