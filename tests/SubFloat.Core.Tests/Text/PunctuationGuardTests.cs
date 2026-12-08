@@ -88,5 +88,30 @@ public sealed class PunctuationGuardTests
         Assert.Equal("Hello world. How are you", PunctuationGuard.StripTrailingTerminalPunctuation("Hello world. How are you?"));
         Assert.Equal("Watch out", PunctuationGuard.StripTrailingTerminalPunctuation("Watch out!"));
         Assert.Equal("We use Docker, and", PunctuationGuard.StripTrailingTerminalPunctuation("We use Docker, and"));
+        Assert.Equal("Wait", PunctuationGuard.StripTrailingTerminalPunctuation("Wait..."));
+    }
+
+    [Theory]
+    [InlineData("We met in the U.S.", "We met in the U.S.")]
+    [InlineData("At nine a.m.", "At nine a.m.")]
+    [InlineData("At five p.m.", "At five p.m.")]
+    [InlineData("For tools e.g.", "For tools e.g.")]
+    [InlineData("That is i.e.", "That is i.e.")]
+    [InlineData("Ask Mr.", "Ask Mr.")]
+    [InlineData("Ask Mrs.", "Ask Mrs.")]
+    [InlineData("Ask Ms.", "Ask Ms.")]
+    [InlineData("Call Dr.", "Call Dr.")]
+    [InlineData("Martin Jr.", "Martin Jr.")]
+    [InlineData("Martin Sr.", "Martin Sr.")]
+    [InlineData("CPU vs.", "CPU vs.")]
+    [InlineData("Docker, Kubernetes, etc.", "Docker, Kubernetes, etc.")]
+    [InlineData("Acme Inc.", "Acme Inc.")]
+    [InlineData("Acme Ltd.", "Acme Ltd.")]
+    [InlineData("Meet Prof.", "Meet Prof.")]
+    [InlineData("Main St.", "Main St.")]
+    [InlineData("Are you in the U.S.?", "Are you in the U.S.")]
+    public void StripTrailingTerminalPunctuation_preserves_abbreviation_periods(string input, string expected)
+    {
+        Assert.Equal(expected, PunctuationGuard.StripTrailingTerminalPunctuation(input));
     }
 }

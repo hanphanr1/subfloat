@@ -40,6 +40,12 @@ public static class PunctuationGuard
     /// <summary>Maximum number of characters supplied as left context.</summary>
     public const int MaxContextChars = 400;
 
+    // Common short abbreviations whose trailing period is part of the token rather than a provisional sentence stop.
+    private static readonly HashSet<string> PreservedAbbreviations = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Mr", "Mrs", "Ms", "Dr", "Jr", "Sr", "vs", "etc", "Inc", "Ltd", "Prof", "St",
+    };
+
     /// <summary>Trims <paramref name="leftContext"/> to at most 2 trailing sentences and 400 characters aligned to a word boundary.</summary>
     public static string BoundLeftContext(string? leftContext)
     {
@@ -148,7 +154,8 @@ public static class PunctuationGuard
     /// <summary>
     /// Strips provisional sentence-terminal punctuation (<c>.</c>, <c>?</c>, <c>!</c>) attached to the final word of a
     /// non-endpoint committed prefix so mid-sentence prefixes never display a period that later flips when more words arrive.
-    /// Interior sentence-terminal punctuation is preserved.
+    /// Interior sentence-terminal punctuation and abbreviation periods (e.g. <c>U.S.</c>, <c>a.m.</c>, <c>Mr.</c>, <c>Dr.</c>)
+    /// are preserved.
     /// </summary>
     public static string StripTrailingTerminalPunctuation(string text)
     {
@@ -183,6 +190,28 @@ public static class PunctuationGuard
         }
 
         if (tokenStart == trimmedEnd)
+        {
+            return text;
+        }
+
+        // Preserve a single trailing period on tokens containing an interior period (U.S., a.m., e.g.)
+        // or matching common short honorific/title abbreviations (Mr., Dr., etc.).
+        if (text[trimmedEnd] == '.' && (trimmedEnd + 1 == end || text[trimmedEnd + 1] != '.'))
+        {
+            ReadOnlySpan<char> body = text.AsSpan(tokenStart, trimmedEnd - tokenStart);
+            while (!body.IsEmpty && IsAttachedPunctuation(body[0]))
+            {
+                body = body[1..];
+            }
+
+            if (!body.IsEmpty
+                && (body.Contains('.') || PreservedAbbreviations.GetAlternateLookup<ReadOnlySpan<char>>().Contains(body)))
+            {
+                trimmedEnd++;
+            }
+        }
+
+        if (trimmedEnd == end)
         {
             return text;
         }
