@@ -267,10 +267,7 @@ public sealed class CaptionPipelineLagGateTests
         using var folder = new TempDirectory();
         var clock = new PipelineClock();
         var history = new HistoryStore(folder.Path, clock);
-        // Realistic word pacing (~1.8 words/s) so a 20 s word-gap rollover stays within TranslationScheduler's 300-char sentence buffer.
-        var recognizer = new FakeStreamingRecognizer(
-            "WHEN", string.Empty, "THE", "GPU", string.Empty, "IS", "FULL", string.Empty,
-            "THE", "JOB", string.Empty, "SLOWS", "DOWN", string.Empty);
+        var recognizer = new FakeStreamingRecognizer("WHEN", "THE", "GPU", "IS", "FULL", "THE", "JOB", "SLOWS", "DOWN");
         var source = new FakeAudioSource();
         var translator = new RefinementTranslator();
         var options = new CaptionPipelineOptions
