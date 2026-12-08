@@ -19,7 +19,13 @@ public sealed class OverlayRealtimeGateReport
 
     public TranslationModePassReport? TranslationModePass { get; set; }
 
+    public PipelinedStreamingOverlayReport? PipelinedStreamingOverlay { get; set; }
+
     public RealFleursWerReport? RealFleursWer { get; set; }
+
+    public RealNarratedTechWerReport? RealNarratedTechWer { get; set; }
+
+    public AmiStressWerReport? AmiStressWer { get; set; }
 
     public FreshInstallProofReport? FreshInstallProof { get; set; }
 }
@@ -42,6 +48,7 @@ public sealed record FourMinuteMusicBedReport(
     long FinalToTranslationSamples,
     double FinalToTranslationP50Ms,
     double FinalToTranslationP95Ms,
+    int MaxCommittedChunksBehind,
     double MaxTranslationUpdateGapMs,
     int CoverageHolesOver3s,
     double SpeechCoverageRatio,
@@ -70,6 +77,32 @@ public sealed record TranslationModePassReport(
     double MaxTranslationUpdateGapMs,
     bool Passed);
 
+public sealed record PipelinedStreamingOverlayReport(
+    double SpeechDurationSec,
+    double ConfiguredTtftMs,
+    double ConfiguredChunkCompletionMs,
+    int MaxConcurrency,
+    double FirstOverlayTextMs,
+    double MaxOverlayUpdateGapMs,
+    int TranslationLagSamples,
+    int UntranslatedSegments,
+    double SourceToTranslationP50Ms,
+    double SourceToTranslationP95Ms,
+    double CommitToTranslationP50Ms,
+    double CommitToTranslationP95Ms,
+    long FinalToTranslationSamples,
+    double FinalToTranslationP95Ms,
+    int MaxCommittedChunksBehind,
+    int CoverageHolesOver3s,
+    int CommittedTextRewrites,
+    long CompletedRefinements,
+    int OverlayRefinementsApplied,
+    int RefinementLineJumps,
+    int MaxConcurrentMockRequests,
+    double PeakWorkingSetMb,
+    double PeakPrivateMb,
+    bool Passed);
+
 public sealed record RealFleursWerReport(
     double TotalAudioSec,
     double CleanWer,
@@ -81,6 +114,35 @@ public sealed record RealFleursWerReport(
     float CleanWavTapPeak,
     double MusicWavTapDurationSec,
     float MusicWavTapPeak,
+    int CleanOverlayUpdates,
+    int MusicOverlayUpdates,
+    double SourceModePeakWorkingSetMb,
+    double SourceModePeakPrivateMb,
+    bool Passed);
+
+public sealed record RealNarratedTechWerReport(
+    double TotalAudioSec,
+    double CleanWer,
+    double MusicBedWer,
+    int ReferenceWords,
+    int CleanHypothesisWords,
+    int MusicBedHypothesisWords,
+    double CombinedFleursAndTechCleanWer,
+    double CombinedFleursAndTechMusicBedWer,
+    int CombinedReferenceWords,
+    int CleanOverlayUpdates,
+    int MusicOverlayUpdates,
+    double SourceModePeakWorkingSetMb,
+    double SourceModePeakPrivateMb,
+    bool Passed);
+
+public sealed record AmiStressWerReport(
+    double TotalAudioSec,
+    double CleanWer,
+    double MusicBedWer,
+    int ReferenceWords,
+    int CleanHypothesisWords,
+    int MusicBedHypothesisWords,
     int CleanOverlayUpdates,
     int MusicOverlayUpdates,
     double SourceModePeakWorkingSetMb,
@@ -111,7 +173,8 @@ public readonly record struct WordAlignmentResult(
     double WordRecall,
     int ReferenceWords,
     int HypothesisWords,
-    int MatchedWords);
+    int MatchedWords,
+    int Edits = 0);
 
 /// <summary>Accumulates metrics across all tests in the overlay proof gate and writes JSON + Markdown summaries.</summary>
 public sealed class OverlayRealtimeGateFixture : IDisposable
@@ -122,13 +185,25 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
     public const double MaxSourceModePrivateMb = 400.0;
     public const double MaxFleursCleanWer = 0.12;
     public const double MaxFleursMusicBedWer = 0.18;
-    public const double MaxPostUnloadPrivateMb = 200.0;
+    public const double MaxNarratedTechCleanWer = 0.12;
+    public const double MaxNarratedTechMusicBedWer = 0.18;
+    public const double MaxAmiCleanWer = 0.20;
+    public const double MaxAmiMusicBedWer = 0.24;
+    public const double MaxCommitToTranslationP95Ms = 1_500.0;
+    public const double MaxFinalToTranslationP95Ms = 1_500.0;
+    public const int MaxAllowedCommittedChunksBehind = 1;
+    public const double MaxPostUnloadPrivateMb = 140.0;
     public const double MinUnloadPrivateReleaseMb = 150.0;
     public const double MaxDualTranslationUpdateGapMs = 3_000.0;
     public const double MaxAutoPostLockFirstTextDelayMs = 2_000.0;
 
     // WindowedWhisper waits ~5-6 s for consecutive confident English windows + decode, then cold-loads Zipformer ONNX (~9.9 s measured on 4-vCPU Windows CI).
     public const double MaxAutoLockLatencyMs = 15_000.0;
+
+    private static readonly HashSet<string> ConversationalFillers = new(StringComparer.Ordinal)
+    {
+        "uh", "um", "umm", "uhm", "mm", "hmm", "mhm", "uhhuh", "ah", "er", "erm", "eh",
+    };
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -157,11 +232,38 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
         }
     }
 
+    public void RecordPipelinedStreamingOverlay(PipelinedStreamingOverlayReport result)
+    {
+        lock (_gate)
+        {
+            _report.PipelinedStreamingOverlay = result;
+            WriteReportsLocked();
+        }
+    }
+
     public void RecordRealFleursWer(RealFleursWerReport result)
     {
         lock (_gate)
         {
             _report.RealFleursWer = result;
+            WriteReportsLocked();
+        }
+    }
+
+    public void RecordRealNarratedTechWer(RealNarratedTechWerReport result)
+    {
+        lock (_gate)
+        {
+            _report.RealNarratedTechWer = result;
+            WriteReportsLocked();
+        }
+    }
+
+    public void RecordAmiStressWer(AmiStressWerReport result)
+    {
+        lock (_gate)
+        {
+            _report.AmiStressWer = result;
             WriteReportsLocked();
         }
     }
@@ -230,7 +332,13 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
                 && bed.UntranslatedSegments == 0
                 && bed.TranslationLagP95Ms <= 2_500
                 && bed.TranslationLagMaxMs <= 2_500;
-            bool finalLagOk = bed.FinalToTranslationSamples > 0 && bed.FinalToTranslationP95Ms <= 2_500;
+            bool commitLagOk = bed.TranslationLagSamples >= 10
+                && !double.IsNaN(bed.CommitToTranslationP95Ms)
+                && bed.CommitToTranslationP95Ms <= MaxCommitToTranslationP95Ms;
+            bool finalLagOk = bed.FinalToTranslationSamples > 0
+                && !double.IsNaN(bed.FinalToTranslationP95Ms)
+                && bed.FinalToTranslationP95Ms <= MaxFinalToTranslationP95Ms;
+            bool backlogOk = bed.MaxCommittedChunksBehind <= MaxAllowedCommittedChunksBehind;
             bool trGapOk = bed.MaxTranslationUpdateGapMs <= MaxDualTranslationUpdateGapMs;
             bool holesOk = bed.CoverageHolesOver3s == 0;
             bool coverageOk = bed.SpeechCoverageRatio >= 0.95 && bed.OverlayWordRecall >= 0.90 && bed.OverlayWer <= 0.25;
@@ -257,10 +365,16 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
                 $"| Max overlay update gap during speech | {bed.MaxOverlayUpdateGapMs:F0} ms | <= 1500 ms | {(gapOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Source-to-translation lag (n={bed.TranslationLagSamples}, untr={bed.UntranslatedSegments}; p50/p95/max) | {bed.TranslationLagP50Ms:F0} / {bed.TranslationLagP95Ms:F0} / {bed.TranslationLagMaxMs:F0} ms (commit p50/p95: {bed.CommitToTranslationP50Ms:F0}/{bed.CommitToTranslationP95Ms:F0} ms) | n>=10, untr=0, p95<=2500 ms, max<=2500 ms | {(trLagOk ? "PASS" : "FAIL")} |"));
+                $"| Source-to-translation lag (n={bed.TranslationLagSamples}, untr={bed.UntranslatedSegments}; p50/p95/max) | {bed.TranslationLagP50Ms:F0} / {bed.TranslationLagP95Ms:F0} / {bed.TranslationLagMaxMs:F0} ms | n>=10, untr=0, p95<=2500 ms, max<=2500 ms | {(trLagOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Final-to-translation lag (n={bed.FinalToTranslationSamples}; p50/p95) | {bed.FinalToTranslationP50Ms:F0} / {bed.FinalToTranslationP95Ms:F0} ms | n>0, p95<=2500 ms | {(finalLagOk ? "PASS" : "FAIL")} |"));
+                $"| Commit-to-translation lag (p50/p95) | {bed.CommitToTranslationP50Ms:F0} / {bed.CommitToTranslationP95Ms:F0} ms | p95 <= {MaxCommitToTranslationP95Ms:F0} ms | {(commitLagOk ? "PASS" : "FAIL")} |"));
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| Final-to-translation lag (n={bed.FinalToTranslationSamples}; p50/p95) | {bed.FinalToTranslationP50Ms:F0} / {bed.FinalToTranslationP95Ms:F0} ms | n>0, p95 <= {MaxFinalToTranslationP95Ms:F0} ms | {(finalLagOk ? "PASS" : "FAIL")} |"));
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| Max committed chunks behind Vietnamese | {bed.MaxCommittedChunksBehind} | <= {MaxAllowedCommittedChunksBehind} | {(backlogOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
                 $"| Max Vietnamese update gap during speech | {bed.MaxTranslationUpdateGapMs:F0} ms | <= {MaxDualTranslationUpdateGapMs:F0} ms | {(trGapOk ? "PASS" : "FAIL")} |"));
@@ -295,10 +409,48 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
             sb.AppendLine();
         }
 
+        if (report.PipelinedStreamingOverlay is { } remote)
+        {
+            bool commitOk = remote.TranslationLagSamples >= 4
+                && remote.UntranslatedSegments == 0
+                && !double.IsNaN(remote.CommitToTranslationP95Ms)
+                && remote.CommitToTranslationP95Ms <= MaxCommitToTranslationP95Ms;
+            bool backlogOk = remote.MaxCommittedChunksBehind <= MaxAllowedCommittedChunksBehind;
+            bool holesOk = remote.CoverageHolesOver3s == 0 && remote.CommittedTextRewrites == 0;
+            bool refineOk = remote.CompletedRefinements >= 1
+                && remote.OverlayRefinementsApplied >= 1
+                && remote.RefinementLineJumps == 0;
+            bool ramOk = remote.PeakPrivateMb <= MaxSourceModePrivateMb;
+
+            sb.AppendLine("## 1c. Overlay-Level Pipelined Streaming Remote (Loopback SSE Mock, 3-Slot Pipelining + Sentence Refinement)");
+            sb.AppendLine();
+            sb.AppendLine("| Metric | Measured | Gate | Status |");
+            sb.AppendLine("|---|---:|---:|:---:|");
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| Continuous music-bed speech & mock profile | {remote.SpeechDurationSec:F1} s (TTFT {remote.ConfiguredTtftMs:F0} ms, chunk {remote.ConfiguredChunkCompletionMs:F0} ms, slots={remote.MaxConcurrency}, peakConcurrent={remote.MaxConcurrentMockRequests}) | streaming SSE, 3 slots | PASS |"));
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| Commit-to-translation lag (n={remote.TranslationLagSamples}, untr={remote.UntranslatedSegments}; p50/p95) | {remote.CommitToTranslationP50Ms:F0} / {remote.CommitToTranslationP95Ms:F0} ms (srcToTr p50/p95: {remote.SourceToTranslationP50Ms:F0}/{remote.SourceToTranslationP95Ms:F0} ms) | untr=0, p95 <= {MaxCommitToTranslationP95Ms:F0} ms | {(commitOk ? "PASS" : "FAIL")} |"));
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| Max committed chunks behind Vietnamese | {remote.MaxCommittedChunksBehind} | <= {MaxAllowedCommittedChunksBehind} | {(backlogOk ? "PASS" : "FAIL")} |"));
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| Coverage holes (> 3.0 s) / committed rewrites | {remote.CoverageHolesOver3s} / {remote.CommittedTextRewrites} | 0 / 0 | {(holesOk ? "PASS" : "FAIL")} |"));
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| Sentence-end refinements (completed / applied / line jumps) | {remote.CompletedRefinements} / {remote.OverlayRefinementsApplied} / {remote.RefinementLineJumps} | >= 1 applied, 0 line jumps | {(refineOk ? "PASS" : "FAIL")} |"));
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| Peak RAM (WS / Private) | {remote.PeakWorkingSetMb:F1} / {remote.PeakPrivateMb:F1} MB | Private <= {MaxSourceModePrivateMb:F0} MB | {(ramOk ? "PASS" : "FAIL")} |"));
+            sb.AppendLine();
+        }
+
         if (report.RealFleursWer is { } fleurs)
         {
-            bool cleanOk = fleurs.CleanWer < MaxFleursCleanWer;
-            bool musicOk = fleurs.MusicBedWer < MaxFleursMusicBedWer;
+            bool cleanOk = fleurs.CleanWer <= MaxFleursCleanWer;
+            bool musicOk = fleurs.MusicBedWer <= MaxFleursMusicBedWer;
             bool sourceRamOk = fleurs.SourceModePeakPrivateMb <= MaxSourceModePrivateMb;
 
             sb.AppendLine("## 2. Real Human Speech (Google FLEURS 3-Clip Tech/Science) WER, Source-Mode RAM & `--dump-asr-wav`");
@@ -307,14 +459,68 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
             sb.AppendLine("|---|---:|---:|:---:|---:|---|");
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Clean (48 kHz loopback) | {fleurs.CleanWer * 100:F2}% ({fleurs.CleanHypothesisWords}/{fleurs.ReferenceWords} words) | < {MaxFleursCleanWer * 100:F0}% | {(cleanOk ? "PASS" : "FAIL")} | {fleurs.CleanOverlayUpdates} | {fleurs.CleanWavTapDurationSec:F2} s / peak {fleurs.CleanWavTapPeak:F4} |"));
+                $"| Clean (48 kHz loopback) | {fleurs.CleanWer * 100:F2}% ({fleurs.CleanHypothesisWords}/{fleurs.ReferenceWords} words) | <= {MaxFleursCleanWer * 100:F0}% | {(cleanOk ? "PASS" : "FAIL")} | {fleurs.CleanOverlayUpdates} | {fleurs.CleanWavTapDurationSec:F2} s / peak {fleurs.CleanWavTapPeak:F4} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| -16 dB continuous music bed | {fleurs.MusicBedWer * 100:F2}% ({fleurs.MusicBedHypothesisWords}/{fleurs.ReferenceWords} words) | < {MaxFleursMusicBedWer * 100:F0}% | {(musicOk ? "PASS" : "FAIL")} | {fleurs.MusicOverlayUpdates} | {fleurs.MusicWavTapDurationSec:F2} s / peak {fleurs.MusicWavTapPeak:F4} |"));
+                $"| -16 dB continuous music bed | {fleurs.MusicBedWer * 100:F2}% ({fleurs.MusicBedHypothesisWords}/{fleurs.ReferenceWords} words) | <= {MaxFleursMusicBedWer * 100:F0}% | {(musicOk ? "PASS" : "FAIL")} | {fleurs.MusicOverlayUpdates} | {fleurs.MusicWavTapDurationSec:F2} s / peak {fleurs.MusicWavTapPeak:F4} |"));
             sb.AppendLine();
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
                 $"- **Source-mode peak RAM (WS / Private):** `{fleurs.SourceModePeakWorkingSetMb:F1} / {fleurs.SourceModePeakPrivateMb:F1} MB` (gate: Private <= `{MaxSourceModePrivateMb:F0} MB`) — **{(sourceRamOk ? "PASS" : "FAIL")}**"));
+            sb.AppendLine();
+        }
+
+        if (report.RealNarratedTechWer is { } tech)
+        {
+            bool cleanOk = tech.CleanWer <= MaxNarratedTechCleanWer;
+            bool musicOk = tech.MusicBedWer <= MaxNarratedTechMusicBedWer;
+            bool combCleanOk = tech.CombinedFleursAndTechCleanWer <= MaxNarratedTechCleanWer;
+            bool combMusicOk = tech.CombinedFleursAndTechMusicBedWer <= MaxNarratedTechMusicBedWer;
+            bool sourceRamOk = tech.SourceModePeakPrivateMb <= MaxSourceModePrivateMb;
+
+            sb.AppendLine("## 2b. Real Human Narrated Tech/Science Speech (4-Clip Subset & Combined FLEURS + Narrated Tech WER)");
+            sb.AppendLine();
+            sb.AppendLine("| Suite / Condition | Measured WER | Gate | Status | Overlay updates |");
+            sb.AppendLine("|---|---:|---:|:---:|---:|");
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| Narrated Tech clean ({tech.TotalAudioSec:F1} s) | {tech.CleanWer * 100:F2}% ({tech.CleanHypothesisWords}/{tech.ReferenceWords} words) | <= {MaxNarratedTechCleanWer * 100:F0}% | {(cleanOk ? "PASS" : "FAIL")} | {tech.CleanOverlayUpdates} |"));
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| Narrated Tech -16 dB music bed | {tech.MusicBedWer * 100:F2}% ({tech.MusicBedHypothesisWords}/{tech.ReferenceWords} words) | <= {MaxNarratedTechMusicBedWer * 100:F0}% | {(musicOk ? "PASS" : "FAIL")} | {tech.MusicOverlayUpdates} |"));
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| Combined FLEURS + Narrated Tech clean ({tech.CombinedReferenceWords} ref words) | {tech.CombinedFleursAndTechCleanWer * 100:F2}% | <= {MaxNarratedTechCleanWer * 100:F0}% | {(combCleanOk ? "PASS" : "FAIL")} | - |"));
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| Combined FLEURS + Narrated Tech -16 dB music bed | {tech.CombinedFleursAndTechMusicBedWer * 100:F2}% | <= {MaxNarratedTechMusicBedWer * 100:F0}% | {(combMusicOk ? "PASS" : "FAIL")} | - |"));
+            sb.AppendLine();
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"- **Source-mode peak RAM (WS / Private):** `{tech.SourceModePeakWorkingSetMb:F1} / {tech.SourceModePeakPrivateMb:F1} MB` (gate: Private <= `{MaxSourceModePrivateMb:F0} MB`) — **{(sourceRamOk ? "PASS" : "FAIL")}**"));
+            sb.AppendLine();
+        }
+
+        if (report.AmiStressWer is { } ami)
+        {
+            bool cleanOk = ami.CleanWer <= MaxAmiCleanWer;
+            bool musicOk = ami.MusicBedWer <= MaxAmiMusicBedWer;
+            bool sourceRamOk = ami.SourceModePeakPrivateMb <= MaxSourceModePrivateMb;
+
+            sb.AppendLine("## 2c. AMI Conversational Stress Gate (4-Clip Multi-Speaker `ihm/test`, Filler-Stripped)");
+            sb.AppendLine();
+            sb.AppendLine("| Condition | Measured WER | Gate | Status | Overlay updates |");
+            sb.AppendLine("|---|---:|---:|:---:|---:|");
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| Clean ({ami.TotalAudioSec:F1} s, 48 kHz loopback) | {ami.CleanWer * 100:F2}% ({ami.CleanHypothesisWords}/{ami.ReferenceWords} words) | <= {MaxAmiCleanWer * 100:F0}% | {(cleanOk ? "PASS" : "FAIL")} | {ami.CleanOverlayUpdates} |"));
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"| -16 dB continuous music bed | {ami.MusicBedWer * 100:F2}% ({ami.MusicBedHypothesisWords}/{ami.ReferenceWords} words) | <= {MaxAmiMusicBedWer * 100:F0}% | {(musicOk ? "PASS" : "FAIL")} | {ami.MusicOverlayUpdates} |"));
+            sb.AppendLine();
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"- **Source-mode peak RAM (WS / Private):** `{ami.SourceModePeakWorkingSetMb:F1} / {ami.SourceModePeakPrivateMb:F1} MB` (gate: Private <= `{MaxSourceModePrivateMb:F0} MB`) — **{(sourceRamOk ? "PASS" : "FAIL")}**"));
             sb.AppendLine();
         }
 
@@ -341,13 +547,13 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
     }
 
     /// <summary>Word error rate and exact reference word recall over lower-cased words (letters, digits, apostrophes).</summary>
-    public static WordAlignmentResult ComputeWordAlignment(string referenceText, string hypothesisText)
+    public static WordAlignmentResult ComputeWordAlignment(string referenceText, string hypothesisText, bool stripFillers = false)
     {
-        string[] reference = Tokenize(referenceText);
-        string[] hypothesis = Tokenize(hypothesisText);
+        string[] reference = Tokenize(referenceText, stripFillers);
+        string[] hypothesis = Tokenize(hypothesisText, stripFillers);
         if (reference.Length == 0)
         {
-            return new WordAlignmentResult(hypothesis.Length == 0 ? 0.0 : 1.0, 1.0, 0, hypothesis.Length, 0);
+            return new WordAlignmentResult(hypothesis.Length == 0 ? 0.0 : 1.0, 1.0, 0, hypothesis.Length, 0, hypothesis.Length);
         }
 
         int n = reference.Length;
@@ -403,12 +609,13 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
             WordRecall: (double)prevMatches[m] / n,
             ReferenceWords: n,
             HypothesisWords: m,
-            MatchedWords: prevMatches[m]);
+            MatchedWords: prevMatches[m],
+            Edits: prevCost[m]);
     }
 
-    public static (double Wer, int RefWords, int HypWords) ComputeWer(string referenceText, string hypothesisText)
+    public static (double Wer, int RefWords, int HypWords) ComputeWer(string referenceText, string hypothesisText, bool stripFillers = false)
     {
-        WordAlignmentResult aligned = ComputeWordAlignment(referenceText, hypothesisText);
+        WordAlignmentResult aligned = ComputeWordAlignment(referenceText, hypothesisText, stripFillers);
         return (aligned.Wer, aligned.ReferenceWords, aligned.HypothesisWords);
     }
 
@@ -425,7 +632,7 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
         return sorted[index];
     }
 
-    internal static string[] Tokenize(string text)
+    internal static string[] Tokenize(string text, bool stripFillers = false)
     {
         var sb = new StringBuilder(text.Length);
         foreach (char c in text)
@@ -434,6 +641,12 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
             sb.Append(char.IsLetterOrDigit(mapped) || mapped == '\'' ? char.ToLowerInvariant(mapped) : ' ');
         }
 
-        return sb.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        string[] tokens = sb.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (!stripFillers)
+        {
+            return tokens;
+        }
+
+        return tokens.Where(static t => !ConversationalFillers.Contains(t)).ToArray();
     }
 }

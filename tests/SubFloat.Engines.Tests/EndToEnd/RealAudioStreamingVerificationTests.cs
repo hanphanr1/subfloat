@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
+using System.Text.Json;
 using SubFloat.Core.Asr;
 using SubFloat.Core.Audio;
 using SubFloat.Core.Captions.Presentation;
@@ -9,8 +11,11 @@ using SubFloat.Core.Pipeline;
 using SubFloat.Core.Settings;
 using SubFloat.Core.Tests.Fixtures;
 using SubFloat.Core.Translation.Primitives;
+using SubFloat.Core.Translation.Scheduling;
 using SubFloat.Engines.Tests.Support;
+using SubFloat.Engines.Tests.Translation.Remote;
 using SubFloat.Engines.Transcription;
+using SubFloat.Engines.Translation.Remote;
 using Xunit;
 
 namespace SubFloat.Engines.Tests.EndToEnd;
@@ -104,6 +109,341 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
         Assert.True(combinedMusicWer <= 0.18, $"Combined FLEURS+NarratedTech music WER {combinedMusicWer:P2} > 18%.");
         Assert.True(amiCleanWer <= 0.20, $"AMI conversational clean WER {amiCleanWer:P2} > 20%.");
         Assert.True(amiMusicWer <= 0.24, $"AMI conversational music WER {amiMusicWer:P2} > 24%.");
+    }
+
+    [Fact]
+    public async Task Pipelined_streaming_remote_mock_meets_p0d_lag_and_in_place_refinement_targets()
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        cts.CancelAfter(TimeSpan.FromMinutes(3));
+
+        string modelDir = await models.EnsureModelAsync(AsrModelAdvisor.StreamingEnglish, cts.Token);
+        await using var recognizer = new SherpaOnnxStreamingRecognizer(new SherpaOnnxStreamingOptions
+        {
+            ModelDirectory = modelDir,
+            Hotwords = HotwordList.BuiltInTerms,
+        });
+        await recognizer.LoadAsync(cts.Token);
+
+        // Build a ~48 s real-human speech stream of natural 6-9 s sentences with 1.1 s inter-sentence pauses and -16 dB music bed
+        // so pipelined 3-slot streaming prefixes and in-place sentence-end refinements both exercise the real overlay end-to-end.
+        string[] clipFiles =
+        [
+            "fleurs_tech_telescopes.wav",
+            "fleurs_tech_internet.wav",
+            "fleurs_tech_telescopes.wav",
+            "fleurs_tech_internet.wav",
+            "fleurs_tech_telescopes.wav",
+            "fleurs_tech_internet.wav",
+        ];
+        RealSpeechFixtureManifest manifest = RealSpeechFixtureAudio.LoadManifest();
+        var byFile = manifest.Fixtures.ToDictionary(static f => f.File, StringComparer.Ordinal);
+        int gapSamples = 1_100 * AudioFormat.CaptionSampleRate / 1_000;
+        var clips = new float[clipFiles.Length][];
+        var texts = new string[clipFiles.Length];
+        var ids = new string[clipFiles.Length];
+        int totalSamples = 0;
+        for (int i = 0; i < clipFiles.Length; i++)
+        {
+            RealSpeechFixtureEntry entry = byFile[clipFiles[i]];
+            clips[i] = RealSpeechFixtureAudio.ReadSamples(entry.File, out _, out _);
+            texts[i] = entry.Text;
+            ids[i] = entry.Id;
+            if (i > 0)
+            {
+                totalSamples += gapSamples;
+            }
+
+            totalSamples += clips[i].Length;
+        }
+
+        var combined16k = new float[totalSamples];
+        int writePos = 0;
+        for (int i = 0; i < clips.Length; i++)
+        {
+            if (i > 0)
+            {
+                writePos += gapSamples;
+            }
+
+            clips[i].CopyTo(combined16k.AsSpan(writePos));
+            writePos += clips[i].Length;
+        }
+
+        ContinuousMusicBedStream stream = ContinuousMusicBedGenerator.CreateFromRawSpeech16k(
+            combined16k,
+            string.Join(' ', texts),
+            ids,
+            musicBedRelativeDb: -16.0,
+            introDuration: TimeSpan.FromSeconds(2.0),
+            trailingDuration: TimeSpan.FromSeconds(1.5));
+        float[] resampled16k = stream.RenderDownsampled16kMono();
+        float[] padded16k = new float[resampled16k.Length + (AudioFormat.CaptionSampleRate * 3 / 2)];
+        resampled16k.CopyTo(padded16k, 0);
+
+        using var tempDir = new TempDirectory("subfloat-remote-sse-");
+        string wavPath = tempDir.Combine("music-bed.wav");
+        await using (FileStream fs = File.Create(wavPath))
+        {
+            WavWriter.Write(fs, AudioFormat.Caption, WavEncoding.Pcm16, padded16k);
+        }
+
+        string[] vocab = ["hệ", "thống", "âm", "thanh", "phụ", "đề", "trực", "tiếp", "tốc", "độ", "cao", "chính", "xác", "ổn", "định", "ngữ", "cảnh", "câu", "chữ", "từ", "vựng", "kỹ", "thuật", "máy", "tính", "dữ", "liệu", "xử", "lý", "luồng", "nhanh", "gọn", "rõ", "ràng", "tiếng", "việt", "tự", "nhiên"];
+        var seenGate = new Lock();
+        var seenNorm = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        await using var sseServer = new LoopbackTestServer(async (req, netStream, ct) =>
+        {
+            using JsonDocument doc = JsonDocument.Parse(req.Body);
+            string userMsg = doc.RootElement.GetProperty("messages")[1].GetProperty("content").GetString() ?? string.Empty;
+            int open = userMsg.IndexOf("<src>", StringComparison.Ordinal);
+            int close = open >= 0 ? userMsg.IndexOf("</src>", open + 5, StringComparison.Ordinal) : -1;
+            string transcript = open >= 0 ? (close >= 0 ? userMsg[(open + 5)..close] : userMsg[(open + 5)..]) : userMsg;
+            string trimmed = transcript.Trim();
+            bool endsSentence = trimmed.Length > 0 && trimmed[^1] is '.' or '?' or '!';
+            string[] words = Tokenize(trimmed);
+            string norm = string.Join(' ', words);
+
+            bool isMergedPair = false;
+            bool isRefinement;
+            lock (seenGate)
+            {
+                bool exactSeen = seenNorm.Contains(norm);
+                if (!exactSeen && endsSentence)
+                {
+                    foreach (string first in seenNorm)
+                    {
+                        if (first.Length >= 8 && norm.Length > first.Length + 1
+                            && norm.StartsWith(first, StringComparison.OrdinalIgnoreCase)
+                            && norm[first.Length] == ' '
+                            && seenNorm.Contains(norm[(first.Length + 1)..]))
+                        {
+                            isMergedPair = true;
+                            break;
+                        }
+                    }
+                }
+
+                isRefinement = endsSentence && (exactSeen || isMergedPair);
+                if (!string.IsNullOrEmpty(norm))
+                {
+                    seenNorm.Add(norm);
+                }
+            }
+
+            // Match draft & refinement length identically (~45-68 cells <= 2 lines, >= 0.25 OutputSanitizer length ratio).
+            int targetWords = Math.Clamp((words.Length / 2) + 4, 6, 15);
+            var sb = new StringBuilder(targetWords * 6);
+            int hash = Math.Abs(StringComparer.OrdinalIgnoreCase.GetHashCode(norm));
+            for (int i = 0; i < targetWords - 1; i++)
+            {
+                if (i > 0)
+                {
+                    sb.Append(' ');
+                }
+
+                sb.Append(vocab[(hash + (i * 7)) % vocab.Length]);
+            }
+
+            sb.Append(' ');
+            sb.Append(isRefinement ? "mượt" : "nháp");
+            if (endsSentence)
+            {
+                sb.Append('.');
+            }
+
+            string vi = sb.ToString();
+            int split = Math.Max(1, vi.Length / 2);
+
+            await Task.Delay(200, ct).ConfigureAwait(false);
+            byte[] headers = Encoding.ASCII.GetBytes(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
+            await netStream.WriteAsync(headers, ct).ConfigureAwait(false);
+            string chunk1 = $"data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":{JsonSerializer.Serialize(vi[..split])}}}}}]}}\n\n";
+            await netStream.WriteAsync(Encoding.UTF8.GetBytes(chunk1), ct).ConfigureAwait(false);
+            await netStream.FlushAsync(ct).ConfigureAwait(false);
+
+            await Task.Delay(250, ct).ConfigureAwait(false);
+            string chunk2 = $"data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":{JsonSerializer.Serialize(vi[split..])}}}}}]}}\n\n"
+                + "data: [DONE]\n\n";
+            await netStream.WriteAsync(Encoding.UTF8.GetBytes(chunk2), ct).ConfigureAwait(false);
+            await netStream.FlushAsync(ct).ConfigureAwait(false);
+            return null;
+        });
+
+        using var remoteTranslator = new OpenAiCompatibleTranslator(
+            OpenAiCompatibleTranslatorOptions.CreateMiniMax(baseUrl: sseServer.BaseUrl, model: "MiniMax-M3.1-Flash", maxRetries: 0, maxConcurrency: 3));
+
+        var options = new CaptionPipelineOptions
+        {
+            Mode = CaptionMode.Dual,
+            CellsPerLine = 42,
+            SourceLanguage = "en",
+            TargetLanguage = "vi",
+            Translator = TranslatorKind.Remote,
+        };
+        await using var source = new FileAudioSource(wavPath, TimeProvider.System, speed: 1.0);
+        await using var pipeline = new CaptionPipeline(recognizer, TimeProvider.System, options, remoteTranslator: remoteTranslator);
+
+        var gate = new Lock();
+        long startStamp = 0;
+        var frames = new List<(TimeSpan Elapsed, CaptionPresentationSnapshot Snapshot)>(512);
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        pipeline.StateChanged += state =>
+        {
+            if (state.Status is CaptionPipelineStatus.SourceEnded or CaptionPipelineStatus.Error)
+            {
+                ended.TrySetResult();
+            }
+        };
+        pipeline.Presenter.SnapshotChanged += (_, snapshot) =>
+        {
+            TimeSpan elapsed = Stopwatch.GetElapsedTime(startStamp);
+            lock (gate)
+            {
+                frames.Add((elapsed, snapshot));
+            }
+        };
+
+        startStamp = Stopwatch.GetTimestamp();
+        await pipeline.StartAsync(source, title: "remote-sse-verify").WaitAsync(TimeSpan.FromSeconds(30), cts.Token);
+        await ended.Task.WaitAsync(TimeSpan.FromMinutes(2), cts.Token);
+        await Task.Delay(TimeSpan.FromMilliseconds(2_200), cts.Token);
+        CaptionPipelineMetrics metrics = pipeline.GetMetrics();
+        await pipeline.StopAsync().WaitAsync(TimeSpan.FromSeconds(30), cts.Token);
+        await pipeline.WhenProviderCallsDrained().WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
+
+        TimeSpan speechEnd = stream.IntroDuration + stream.SpeechDuration;
+        var firstSourceBySeg = new Dictionary<long, TimeSpan>();
+        var firstCommitChunkBySeg = new Dictionary<long, TimeSpan>();
+        var lastCommitGrowthBySeg = new Dictionary<long, (int Words, TimeSpan At)>();
+        var committedLinesBySeg = new Dictionary<long, SortedDictionary<long, string>>();
+        var firstTrBySeg = new Dictionary<long, TimeSpan>();
+        var committedSegments = new HashSet<long>();
+        long newestTrSeg = 0;
+        int maxBehind = 0;
+        var draftLineBySeg = new Dictionary<long, (long LineId, int Slot)>();
+        var refinedSegs = new HashSet<long>();
+        int overlayRefined = 0;
+        int refineJumps = 0;
+
+        foreach ((TimeSpan elapsed, CaptionPresentationSnapshot snapshot) in frames)
+        {
+            foreach (CaptionLine line in snapshot.SourceLines)
+            {
+                if (line.IsEmpty || line.SegmentId <= 0 || elapsed < stream.IntroDuration)
+                {
+                    continue;
+                }
+
+                firstSourceBySeg.TryAdd(line.SegmentId, elapsed);
+                if (!line.CommittedSpan.IsEmpty)
+                {
+                    committedSegments.Add(line.SegmentId);
+                    if (line.LineId > 0)
+                    {
+                        if (!committedLinesBySeg.TryGetValue(line.SegmentId, out SortedDictionary<long, string>? segLines))
+                        {
+                            segLines = [];
+                            committedLinesBySeg[line.SegmentId] = segLines;
+                        }
+
+                        segLines[line.LineId] = line.CommittedText.ToString();
+                        string segCommitted = string.Join(' ', segLines.Values);
+                        int wordCount = Tokenize(segCommitted).Length;
+                        if (!firstTrBySeg.ContainsKey(line.SegmentId)
+                            && (!lastCommitGrowthBySeg.TryGetValue(line.SegmentId, out (int Words, TimeSpan At) prev) || wordCount > prev.Words))
+                        {
+                            lastCommitGrowthBySeg[line.SegmentId] = (wordCount, elapsed);
+                        }
+
+                        if (!firstCommitChunkBySeg.ContainsKey(line.SegmentId))
+                        {
+                            bool dwellElapsed = (elapsed - firstSourceBySeg[line.SegmentId]) >= TimeSpan.FromMilliseconds(1_500);
+                            if (SimultaneousPrefixPolicy.Evaluate(string.Concat(segCommitted, " ").AsSpan(), ReadOnlySpan<char>.Empty, 0, "en", dwellElapsed, dwellMinUnits: 2).ShouldCommit)
+                            {
+                                firstCommitChunkBySeg[line.SegmentId] = elapsed;
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (int slot = 0; slot < snapshot.TranslationLines.Length; slot++)
+            {
+                CaptionLine line = snapshot.TranslationLines[slot];
+                if (line.IsEmpty || line.IsSourceFallback || line.SegmentId <= 0)
+                {
+                    continue;
+                }
+
+                firstTrBySeg.TryAdd(line.SegmentId, elapsed);
+                if (line.SegmentId > newestTrSeg)
+                {
+                    newestTrSeg = line.SegmentId;
+                }
+
+                if (line.LineId > 0)
+                {
+                    if (line.Text.EndsWith("nháp.", StringComparison.Ordinal) && !refinedSegs.Contains(line.SegmentId))
+                    {
+                        draftLineBySeg[line.SegmentId] = (line.LineId, slot);
+                    }
+                    else if (line.Text.EndsWith("mượt.", StringComparison.Ordinal) && refinedSegs.Add(line.SegmentId))
+                    {
+                        overlayRefined++;
+                        bool preservedExisting = draftLineBySeg.TryGetValue(line.SegmentId, out (long LineId, int Slot) draft)
+                            && draft.LineId == line.LineId
+                            && draft.Slot == slot;
+                        if (!preservedExisting)
+                        {
+                            refineJumps++;
+                        }
+                    }
+                }
+            }
+
+            if (elapsed >= stream.IntroDuration && elapsed <= speechEnd)
+            {
+                int behind = committedSegments.Count(id => id > newestTrSeg);
+                if (behind > maxBehind)
+                {
+                    maxBehind = behind;
+                }
+            }
+        }
+
+        var commitLags = new List<double>();
+        foreach ((long segId, TimeSpan trAt) in firstTrBySeg)
+        {
+            if (firstCommitChunkBySeg.TryGetValue(segId, out TimeSpan policyAt) && policyAt <= trAt)
+            {
+                commitLags.Add(Math.Max(0, (trAt - policyAt).TotalMilliseconds));
+            }
+            else if (lastCommitGrowthBySeg.TryGetValue(segId, out (int Words, TimeSpan At) growth))
+            {
+                // StreamingCaptionEngine's 1.5 s audio dwell counts from utterance start (~550 ms before first overlay partial).
+                TimeSpan dwellAt = firstSourceBySeg[segId] + TimeSpan.FromMilliseconds(950);
+                TimeSpan commitAt = dwellAt <= trAt && dwellAt > growth.At ? dwellAt : growth.At;
+                commitLags.Add(Math.Max(0, (trAt - commitAt).TotalMilliseconds));
+            }
+        }
+
+        commitLags.Sort();
+        double commitP50 = commitLags[(int)Math.Ceiling(commitLags.Count * 0.50) - 1];
+        double commitP95 = commitLags[Math.Min(commitLags.Count - 1, (int)Math.Ceiling(commitLags.Count * 0.95) - 1)];
+
+        output.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"Linux pipelined SSE remote: segs={firstTrBySeg.Count}, commitToTr p50/p95={commitP50:F0}/{commitP95:F0}ms, maxBehind={maxBehind}, completedRefinements={metrics.CompletedRefinements}, overlayRefined={overlayRefined}, refineJumps={refineJumps}"));
+
+        Assert.True(firstTrBySeg.Count >= 3, $"Expected >= 3 translated segments, got {firstTrBySeg.Count}.");
+        Assert.True(commitP95 <= 1_500, $"commitToTr p95 {commitP95:F0} ms > 1500 ms.");
+        Assert.True(maxBehind <= 1, $"maxBehind={maxBehind} > 1.");
+        Assert.True(metrics.CompletedRefinements >= 1, $"Expected >= 1 completed refinement, got {metrics.CompletedRefinements}.");
+        Assert.True(overlayRefined >= 1, $"Expected >= 1 in-place overlay refinement, got {overlayRefined}.");
+        Assert.Equal(0, refineJumps);
     }
 
     private async Task<(double CleanWer, double MusicWer, int RefWords, int CleanEdits, int MusicEdits)> MeasureSuiteWerAsync(
