@@ -101,39 +101,30 @@ A dropped capture buffer commits what is on screen and resets the model state wi
 
 ### 3.4 Fresh install
 
-Setup preselects English as the spoken language and the streaming English model, and queues the English → target translation pack with it. Captions start once both are installed, so the first caption a new user sees is already translated. Auto-detect stays one click away. An auto-detect source that was never chosen by the user (older versions preselected it) moves to English once the streaming model is installed. At start the log records one line such as `ASR engine active: StreamingZipformer (sherpa-zipformer-en-int8); source en.`
+Setup preselects English as the spoken language and the streaming English model. Auto-detect stays one click away. An auto-detect source that was never chosen by the user (older versions preselected it) moves to English once the streaming model is installed. At start the log records one line such as `ASR engine active: StreamingZipformer (sherpa-zipformer-en-int8); source en.`
 
-### 3.5 Translation: one prefix path for every translator
+Setup recommends MiniMax Cloud for live Vietnamese translation when connected. Enter a key and optionally test it before confirming. The app saves the key in the Windows secret store and sends recognized caption text to the MiniMax API. Audio stays on the PC. With a downloaded offline pack, translation can continue locally when the remote request fails or stalls. Skip or continue without a key to use Offline (Basic) with the Opus-MT pack.
 
-`TranslationScheduler` treats the local Opus-MT translator and remote providers the same way: committed source prefixes are translated while the speaker continues, and finals replace them.
+### 3.5 Translation
 
-**Local (one model instance):**
+The local and remote translators receive committed source prefixes while the speaker continues. The scheduler keeps one pending prefix and one pending final. A pending final merges with the next final when both use the same language, the pending text is at most 800 ms old, and the joined text fits in 180 characters. Otherwise the latest final takes the slot. Pending work older than 1.2 s expires when a newer segment exists. The pipeline reports dropped and merged work in its metrics.
 
-- One prefix in flight and one pending; a newer prefix replaces the pending one (latest wins).
-- A local prefix call is never cancelled; its result is still the best translation available when it lands.
-- Prefix calls start no closer together than `max(1.5 s, 1.25 × average call time)`, measured from live call times.
+Local translation uses one in-flight call and a zero minimum pacing interval. The measured local call time guides prefix pacing. A final covering the same words as a completed prefix reuses its translation.
 
-**Remote:**
+Remote providers use up to three concurrent requests. Two accommodate overlapping live segments and the third absorbs a burst or an idle-capacity refinement. A fresh streaming result can advance the overlay before an earlier request completes. Earlier completions remain available in history.
 
-- Tokens are streamed to the overlay as they arrive.
-- An in-flight prefix is cancelled for a newer one only if it has produced no tokens and is younger than 400 ms.
-- The second concurrent slot is reserved for finals.
+MiniMax uses a compact subtitle prompt with up to three recent bilingual pairs and only glossary entries matched in the current text. User terms take precedence over the built-in technical glossary. The client requests low reasoning effort, split reasoning, and a 256-token completion limit. With an installed fallback pack, the primary gets 1.8 s to produce its first visible text and a 5 s total streaming window.
 
-**Finals:**
+English-to-Vietnamese Opus-MT inference replaces up to eight glossary terms and version identifiers with short placeholders per input sentence. The decoder runs greedily with per-token cancellation. The adapter restores technical spellings and removes duplicate placeholder echoes before validation.
 
-- Translated in order. Two or more queued finals are coalesced into one request of at most 400 characters.
-- A final whose text matches the last translated prefix reuses that translation without a call.
-- A new final does not cancel the prefix translation that is producing output for it.
-- A failure reported for a segment older than one already showing its translation raises no "translation unavailable" badge.
-
-There is no partial-translation latency budget, no throughput gate and no debounce: pacing comes from the in-flight limit and the interval above.
+A finished sentence that spans multiple committed chunks can be translated again on spare capacity. The scheduler keeps just one refinement pending, expires stale work, and uses local refinement only at idle with a measured mean call time of 450 ms or less.
 
 ### 3.6 Presentation
 
 - **Translation mode is never blank.** If a segment has no translation 600 ms after its source first appeared, its source text is shown dimmed in the translation line and swapped in place when the translation arrives.
-- **Provisional translations are replaced, never duplicated.** A provisional translation, streamed or from the local model, is retracted before a later segment's translation (or a final covering both segments) is shown, and when its own final fails.
-- **Dual mode** accepts translations for the last four segments that are still within the display expiry; a late translation of an older segment is placed before the live one.
-- **Monotonic per segment.** A translation never replaces a newer translation of the same segment.
+- A newer translation replaces a provisional line within a single snapshot. If a provisional translation fails without a replacement, the presenter retracts it.
+- In Dual mode, live translation advances as soon as matching text is ready and accepts recent translations within the display expiry. Late results behind the live watermark are written to history.
+- A sentence refinement can replace the visible final once if it fits the current lines. The presenter preserves the line IDs and publishes a zero-scroll update. The overlay uses `CaptionMotionKind.None` for the text change, and history receives the refined translation patch.
 
 ---
 
@@ -145,8 +136,12 @@ There is no partial-translation latency budget, no throughput gate and no deboun
 | Whisper window | 8 s |
 | Whisper finals waiting | 1 (merged, at most 16 s of audio) |
 | Streaming utterance | 10 s hard cap |
-| Prefix translations | 1 in flight + 1 pending (local) |
-| Coalesced final request | 400 characters |
+| Pending live work | 1 final and 1 prefix |
+| In-flight translations | 1 local or 3 remote |
+| Coalesced final request | 180 characters |
+| Pending sentence refinement | 1 |
+| Sentence buffer | 4 chunks and 300 characters |
+| Bilingual prompt context | 3 completed pairs |
 | Translations shown in Dual mode | last 4 segments |
 
 The audio hot path (`FeedAudio`, `DigitalSilenceDetector`, `SimultaneousPrefixPolicy`) allocates no managed memory per frame. Timers are armed only for a pending deadline and disarmed when idle, so a silent session has no active timers. Events are raised outside locks.
@@ -156,3 +151,5 @@ The audio hot path (`FeedAudio`, `DigitalSilenceDetector`, `SimultaneousPrefixPo
 ## 5. Verification
 
 Tests run on fake clocks with no sleeps and are deterministic across repeated runs. They cover: continuous speech over music with no pause producing prefix translations before any final; endpoint, reset, rollover and hard-cap rules; buffer overflow without losing the speaking state; the fixed Whisper step and the single merged final; one-shot language identification and the lock to the streaming engine; the unified prefix scheduling rules for local and remote translators; never-blank Translation mode; late translations in Dual mode; the fresh-install Setup path; zero hot-path allocations; and no active timers when idle.
+
+The translation lag gate measures time from committed English to matching Vietnamese at the presenter snapshot. Its fake-clock budget is 1.5 s at p95. Stall tests verify one pending final and exercise drop and merge counters. Streaming tests check remote overlap and late-history delivery. The refinement tests check line identity, scroll delta, and history patches. A 30-segment English-to-Vietnamese corpus covers technical terms and five chunked sentences. The Opus-MT gate checks term preservation, validation failures, and output integrity when the native pack is available.

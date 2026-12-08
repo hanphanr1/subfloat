@@ -253,7 +253,10 @@ public sealed class CaptionPresenter : IDisposable
                     _segments[index].TranslationStart = start;
                     _highestTranslatedSegmentId = update.SegmentId;
 
-                    _translation.SyncDisplay(now, _options.MinDisplayDuration, out CaptionTrackTransition transition, out int scrollDelta, out bool displayChanged);
+                    // A ready live translation advances the overlay even when the source track is holding a line.
+                    TimeSpan hold = replaceOlderProvisional && _options.Mode == CaptionMode.Dual
+                        ? TimeSpan.Zero : _options.MinDisplayDuration;
+                    _translation.SyncDisplay(now, hold, out CaptionTrackTransition transition, out int scrollDelta, out bool displayChanged);
                     if (displayChanged)
                     {
                         ResetExpiryLocked(now);

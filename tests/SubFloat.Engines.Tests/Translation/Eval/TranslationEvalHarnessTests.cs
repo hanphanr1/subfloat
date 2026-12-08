@@ -12,14 +12,14 @@ namespace SubFloat.Engines.Tests.Translation.Eval;
 public sealed class TranslationEvalHarnessTests
 {
     [Fact]
-    public void Eval_dataset_has_25_valid_synthetic_tech_segments_with_vietnamese_references_and_proper_nouns()
+    public void Eval_dataset_has_thirty_segments_and_five_chunked_sentences()
     {
         EvalDataset dataset = TranslationEvalHarness.LoadDataset();
 
-        Assert.Equal(1, dataset.SchemaVersion);
+        Assert.Equal(2, dataset.SchemaVersion);
         Assert.Equal("en", dataset.SourceLanguage);
         Assert.Equal("vi", dataset.TargetLanguage);
-        Assert.Equal(25, dataset.Segments.Count);
+        Assert.Equal(30, dataset.Segments.Count);
         Assert.NotEmpty(dataset.Glossary);
 
         var seenSources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -37,6 +37,12 @@ public sealed class TranslationEvalHarnessTests
             Assert.NotEqual(
                 OpusMtDegenerationReason.UntranslatedSourcePassthrough,
                 OpusMtDegenerationGuard.Detect(seg.Source, seg.ReferenceVi, "en", "vi"));
+
+            if (seg.Id > 25)
+            {
+                Assert.InRange(seg.Chunks.Count, 2, 3);
+                Assert.Equal(seg.Source, string.Join(' ', seg.Chunks));
+            }
 
             foreach (string noun in seg.ProperNouns)
             {
@@ -116,21 +122,23 @@ public sealed class TranslationEvalHarnessTests
         EvalRunResult remoteResult = await TranslationEvalHarness.EvaluateAsync("MiniMax-M3.1-Flash (SSE mock)", miniMaxMock, dataset, ct);
 
         // Verify Opus-MT metrics: 0% untranslated passthrough, rejected the 2 bad segments cleanly!
-        Assert.Equal(25, opusResult.Summary.TotalSegments);
-        Assert.Equal(23, opusResult.Summary.SuccessCount);
+        Assert.Equal(30, opusResult.Summary.TotalSegments);
+        Assert.Equal(28, opusResult.Summary.SuccessCount);
         Assert.Equal(2, opusResult.Summary.ValidationFailedCount);
         Assert.Equal(0.0, opusResult.Summary.PassthroughRate);
         Assert.Equal(0.0, opusResult.Summary.DegenerationRate);
 
-        // Verify MiniMax streaming mock metrics: 25/25 success, 0% passthrough, 0 reasoning leaks, 100% proper nouns & TTFT recorded!
-        Assert.Equal(25, remoteResult.Summary.TotalSegments);
-        Assert.Equal(25, remoteResult.Summary.SuccessCount);
+        // Verify MiniMax streaming mock metrics: 30/30 success, 0% passthrough, 0 reasoning leaks, 100% proper nouns & TTFT recorded!
+        Assert.Equal(30, remoteResult.Summary.TotalSegments);
+        Assert.Equal(30, remoteResult.Summary.SuccessCount);
         Assert.Equal(0.0, remoteResult.Summary.PassthroughRate);
         Assert.Equal(0, remoteResult.Summary.ReasoningLeakCount);
         Assert.Equal(1.0, remoteResult.Summary.ProperNounPreservationRate);
         Assert.Equal(1.0, remoteResult.Summary.VietnameseDiacriticRate);
         Assert.NotNull(remoteResult.Summary.TtftP50Ms);
         Assert.NotNull(remoteResult.Summary.TtftP95Ms);
+        Assert.All(remoteResult.Outcomes.Skip(25), outcome => Assert.InRange(outcome.Chunks.Count, 2, 3));
+        Assert.All(opusResult.Outcomes.Skip(25), outcome => Assert.InRange(outcome.Chunks.Count, 2, 3));
 
         // Verify comparison report and LLM-judge prompt payload.
         string report = TranslationEvalHarness.FormatComparisonReport(opusResult, remoteResult);
@@ -173,8 +181,9 @@ public sealed class TranslationEvalHarnessTests
         await using var translator = new OpusMtTranslator(new OpusMtTranslatorOptions(root));
         EvalRunResult result = await TranslationEvalHarness.EvaluateAsync("Opus-MT CTranslate2 int8 (real)", translator, dataset, TestContext.Current.CancellationToken);
 
-        Assert.Equal(25, result.Summary.TotalSegments);
+        Assert.Equal(30, result.Summary.TotalSegments);
         Assert.Equal(0.0, result.Summary.PassthroughRate);
+        Assert.Equal(0.0, result.Summary.DegenerationRate);
         string detailedReport = TranslationEvalHarness.FormatDetailedEvalReport(dataset, result);
         string? reportOutPath = Environment.GetEnvironmentVariable("SUBFLOAT_EVAL_REPORT_OUT");
         if (!string.IsNullOrWhiteSpace(reportOutPath))
@@ -189,6 +198,45 @@ public sealed class TranslationEvalHarnessTests
         }
 
         TestContext.Current.TestOutputHelper?.WriteLine(detailedReport);
+        Assert.True(result.Summary.ValidationFailedCount / (double)result.Summary.TotalSegments <= 0.05,
+            $"{result.Summary.ValidationFailedCount} captions rejected");
+        Assert.True(TermPreservationAcrossAllSegments(result) >= 0.90);
+        EvalSegmentOutcome media = Assert.Single(result.Outcomes, static outcome => outcome.SegmentId == 23);
+        Assert.Equal(TranslationStatus.Success, media.Status);
+        Assert.Contains("FFmpeg", media.Output, StringComparison.Ordinal);
+        Assert.Contains("PCM", media.Output, StringComparison.Ordinal);
+        Assert.Contains("SubFloat", media.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain("âm đạo", media.Output, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("FFrmprg", media.Output, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static double TermPreservationAcrossAllSegments(EvalRunResult result) =>
+        result.Outcomes.Sum(static outcome => outcome.ProperNounsPreserved) /
+            (double)result.Outcomes.Sum(static outcome => outcome.ProperNounsExpected);
+
+    [Fact]
+    [Trait("Category", "MiniMaxLive")]
+    public async Task Live_MiniMax_meets_streaming_latency_and_quality_gates_when_a_key_is_supplied()
+    {
+        string? key = Environment.GetEnvironmentVariable("SUBFLOAT_MINIMAX_API_KEY");
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            Assert.Skip("MiniMax live evaluation requires an API key.");
+        }
+
+        var secrets = new InMemorySecretStore();
+        secrets.Set(SecretNames.TranslationApiKey, new Secret(key));
+        using var translator = new OpenAiCompatibleTranslator(OpenAiCompatibleTranslatorOptions.CreateMiniMax(maxRetries: 0), secrets);
+        EvalDataset dataset = TranslationEvalHarness.LoadDataset();
+        EvalRunResult result = await TranslationEvalHarness.EvaluateAsync("MiniMax (live)", translator, dataset,
+            TestContext.Current.CancellationToken);
+        TestContext.Current.TestOutputHelper?.WriteLine(TranslationEvalHarness.FormatDetailedEvalReport(dataset, result));
+        Assert.Equal(dataset.Segments.Count, result.Summary.SuccessCount);
+        Assert.True(TermPreservationAcrossAllSegments(result) >= 0.95);
+        Assert.Equal(0, result.Summary.ReasoningLeakCount);
+        Assert.Equal(0, result.Summary.PassthroughRate);
+        Assert.InRange(Assert.IsType<double>(result.Summary.TtftP95Ms), 0, 800);
+        Assert.InRange(result.Summary.LatencyP95Ms, 0, 1_500);
     }
 
     private static string ExtractTranscriptBody(string userMessage)

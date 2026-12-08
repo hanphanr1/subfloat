@@ -79,7 +79,12 @@ internal sealed class EvalSegment
 
     [JsonPropertyName("properNouns")]
     public List<string> ProperNouns { get; set; } = [];
+
+    [JsonPropertyName("chunks")]
+    public List<string> Chunks { get; set; } = [];
 }
+
+internal sealed record EvalChunkOutcome(string Source, TranslationStatus Status, string? Output, double LatencyMs, double? TtftMs);
 
 internal sealed record EvalSegmentOutcome(
     int SegmentId,
@@ -94,7 +99,8 @@ internal sealed record EvalSegmentOutcome(
     bool HasReasoningLeak,
     bool HasVietnameseDiacritics,
     int ProperNounsExpected,
-    int ProperNounsPreserved);
+    int ProperNounsPreserved,
+    IReadOnlyList<EvalChunkOutcome> Chunks);
 
 internal sealed record EvalSummary(
     string SystemName,
@@ -162,6 +168,7 @@ internal static class TranslationEvalHarness
         Glossary glossary = dataset.BuildGlossary();
         var outcomes = new List<EvalSegmentOutcome>(dataset.Segments.Count);
         var rollingContext = new Queue<string>(RollingContextLimit);
+        var rollingPairs = new Queue<TranslationContextPair>(RollingContextLimit);
         string? activeGroup = null;
 
         foreach (EvalSegment segment in dataset.Segments)
@@ -172,40 +179,26 @@ internal static class TranslationEvalHarness
                 || !string.Equals(segment.ContextGroup, activeGroup, StringComparison.OrdinalIgnoreCase))
             {
                 rollingContext.Clear();
+                rollingPairs.Clear();
                 activeGroup = segment.ContextGroup;
             }
 
             string[] contextSnapshot = [.. rollingContext];
-            var request = new TranslationRequest(
-                segment.Source,
-                dataset.SourceLanguage,
-                dataset.TargetLanguage,
-                contextFinals: contextSnapshot,
-                glossary: glossary);
-
-            long started = Stopwatch.GetTimestamp();
-            double? ttftMs = null;
-            TranslationResult result;
-
-            if (translator is IStreamingTranslator streaming)
+            TranslationContextPair[] pairSnapshot = [.. rollingPairs];
+            var chunkOutcomes = new EvalChunkOutcome[segment.Chunks.Count];
+            for (int index = 0; index < segment.Chunks.Count; index++)
             {
-                result = await streaming.TranslateStreamingAsync(
-                    request,
-                    chunk =>
-                    {
-                        if (ttftMs is null && !string.IsNullOrEmpty(chunk.Delta))
-                        {
-                            ttftMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                        }
-                    },
-                    cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                result = await translator.TranslateAsync(request, cancellationToken).ConfigureAwait(false);
+                string chunk = segment.Chunks[index];
+                var chunkRequest = new TranslationRequest(chunk, dataset.SourceLanguage, dataset.TargetLanguage,
+                    contextSnapshot, glossary, isPartial: true, contextPairs: pairSnapshot);
+                var partial = await TranslateTimedAsync(translator, chunkRequest, cancellationToken).ConfigureAwait(false);
+                chunkOutcomes[index] = new EvalChunkOutcome(chunk, partial.Result.Status, partial.Result.Text, partial.Latency, partial.Ttft);
             }
 
-            double latencyMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            var request = new TranslationRequest(segment.Source, dataset.SourceLanguage, dataset.TargetLanguage,
+                contextSnapshot, glossary, contextPairs: pairSnapshot, isRefinement: segment.Chunks.Count >= 2);
+            (TranslationResult result, double latencyMs, double? ttftMs) =
+                await TranslateTimedAsync(translator, request, cancellationToken).ConfigureAwait(false);
             string? output = result.IsSuccess ? result.Text : null;
 
             bool isPassthrough = false;
@@ -249,7 +242,8 @@ internal static class TranslationEvalHarness
                 hasReasoningLeak,
                 hasDiacritics,
                 segment.ProperNouns.Count,
-                preservedNouns));
+                preservedNouns,
+                chunkOutcomes));
 
             if (!string.Equals(segment.ContextGroup, "standalone", StringComparison.OrdinalIgnoreCase))
             {
@@ -259,10 +253,43 @@ internal static class TranslationEvalHarness
                 }
 
                 rollingContext.Enqueue(segment.Source);
+                if (output is not null)
+                {
+                    if (rollingPairs.Count == RollingContextLimit)
+                    {
+                        rollingPairs.Dequeue();
+                    }
+
+                    rollingPairs.Enqueue(new TranslationContextPair(segment.Source, output));
+                }
             }
         }
 
         return new EvalRunResult(Summarize(systemName, outcomes), outcomes);
+    }
+
+    private static async Task<(TranslationResult Result, double Latency, double? Ttft)> TranslateTimedAsync(
+        ITranslator translator, TranslationRequest request, CancellationToken cancellationToken)
+    {
+        long started = Stopwatch.GetTimestamp();
+        double? ttft = null;
+        TranslationResult result;
+        if (translator is IStreamingTranslator { SupportsStreaming: true } streaming)
+        {
+            result = await streaming.TranslateStreamingAsync(request, chunk =>
+            {
+                if (ttft is null && !chunk.IsCompleted && !chunk.IsRetraction && !string.IsNullOrWhiteSpace(chunk.Delta))
+                {
+                    ttft = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                }
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            result = await translator.TranslateAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+
+        return (result, Stopwatch.GetElapsedTime(started).TotalMilliseconds, ttft);
     }
 
     public static string FormatComparisonReport(EvalRunResult baseline, EvalRunResult candidate)
@@ -374,7 +401,7 @@ internal static class TranslationEvalHarness
         sb.AppendLine(CultureInfo.InvariantCulture, $"| Degeneration (on succeeded outputs) | {degenerationCount}/{s.SuccessCount} ({FormatPercent(s.DegenerationRate)}) |");
         sb.AppendLine(CultureInfo.InvariantCulture, $"| Reasoning leaks | {s.ReasoningLeakCount} |");
         sb.AppendLine(CultureInfo.InvariantCulture, $"| Proper-noun preservation (on succeeded) | {totalPreservedNouns}/{totalExpectedNouns} ({FormatPercent(s.ProperNounPreservationRate)}) |");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"| Proper-noun preservation (all 25 segs) | {allPreservedNouns}/{allExpectedNouns} ({FormatPercent(allExpectedNouns == 0 ? 1.0 : (double)allPreservedNouns / allExpectedNouns)}) |");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"| Proper-noun preservation (all {s.TotalSegments} segments) | {allPreservedNouns}/{allExpectedNouns} ({FormatPercent(allExpectedNouns == 0 ? 1.0 : (double)allPreservedNouns / allExpectedNouns)}) |");
         sb.AppendLine(CultureInfo.InvariantCulture, $"| Vietnamese diacritics (on succeeded) | {diacriticCount}/{s.SuccessCount} ({FormatPercent(s.VietnameseDiacriticRate)}) |");
         sb.AppendLine(CultureInfo.InvariantCulture, $"| Latency p50 / p95 (ms) | {FormatPair(s.LatencyP50Ms, s.LatencyP95Ms)} |");
         sb.AppendLine(CultureInfo.InvariantCulture, $"| TTFT p50 / p95 (ms) | {FormatOptionalPair(s.TtftP50Ms, s.TtftP95Ms)} |");
@@ -404,6 +431,12 @@ internal static class TranslationEvalHarness
             sb.AppendLine($"- **Source (en):** {o.Source}");
             sb.AppendLine($"- **Reference (vi):** {o.ReferenceVi}");
             sb.AppendLine($"- **{s.SystemName}:** {(o.Output ?? $"[{o.Status}]")}");
+            foreach (EvalChunkOutcome chunk in o.Chunks)
+            {
+                sb.AppendLine(CultureInfo.InvariantCulture,
+                    $"- **Live chunk ({chunk.LatencyMs:F1} ms)** {chunk.Source} → {chunk.Output ?? $"[{chunk.Status}]"}");
+            }
+
             sb.AppendLine();
         }
 
@@ -411,7 +444,7 @@ internal static class TranslationEvalHarness
         sb.AppendLine();
         sb.AppendLine("```text");
         sb.AppendLine("You are an impartial bilingual English-to-Vietnamese subtitle quality evaluator.");
-        sb.AppendLine("Score the candidate translation system across all 25 developer/tech-video segments below against the English source and reference Vietnamese.");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"Score the candidate across all {s.TotalSegments} developer and tech-video segments against the English source and Vietnamese reference.");
         sb.AppendLine();
         sb.AppendLine("Score each segment from 1 to 5 on:");
         sb.AppendLine("1. accuracy: faithful meaning without hallucinations, omissions, or untranslated English passthrough.");

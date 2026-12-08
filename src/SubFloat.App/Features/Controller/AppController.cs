@@ -1798,7 +1798,7 @@ public sealed class AppController : IAsyncDisposable
     private static string TranslationKey(AppSettings s)
     {
         TranslationSettings t = s.Translation;
-        return $"{t.Provider}|{t.ModelId}|{t.ConsentGiven}|{t.Endpoint.Preset}|{t.Endpoint.BaseUrl}|{t.Endpoint.Model}|{t.Endpoint.UseMiniMaxApiKey}|{s.Languages.Source}|{s.Languages.Target}";
+        return $"{t.Provider}|{t.ModelId}|{t.ConsentGiven}|{t.Endpoint.Preset}|{t.Endpoint.BaseUrl}|{t.Endpoint.Model}|{t.Endpoint.UseDedicatedMiniMaxAccount}|{s.Languages.Source}|{s.Languages.Target}";
     }
 
     /// <summary>What identifies the capture: only the fields the chosen source kind uses (see <see cref="AudioRouting"/>).</summary>

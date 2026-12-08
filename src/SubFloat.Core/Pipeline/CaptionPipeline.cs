@@ -204,6 +204,17 @@ public sealed class CaptionPipeline : IAsyncDisposable
         return ChangeAsync(() => ApplyLockedAsync(options), rejectWhenDisposed: true);
     }
 
+    internal int PendingTranslationFinalCount
+    {
+        get
+        {
+            lock (metricsGate)
+            {
+                return run?.Scheduler?.PendingFinalCount ?? 0;
+            }
+        }
+    }
+
     public CaptionPipelineMetrics GetMetrics()
     {
         long processed;

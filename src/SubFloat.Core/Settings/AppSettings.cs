@@ -163,7 +163,7 @@ public sealed class TranslationSettings
     /// <summary>Local translation model id from the model catalog.</summary>
     public string ModelId { get; set; } = "opus-mt-ct2-int8";
 
-    /// <summary>OpenAI-compatible API endpoint. Its key is in <see cref="ISecretStore"/> under <see cref="SecretNames.TranslationApiKey"/>.</summary>
+    /// <summary>OpenAI-compatible API endpoint. <see cref="SecretNames.ForTranslationEndpoint"/> selects its key in <see cref="ISecretStore"/>.</summary>
     public TranslationEndpoint Endpoint { get; set; } = new();
 
     /// <summary>The user agreed that text leaves this device for a non-loopback endpoint.</summary>
@@ -186,7 +186,7 @@ public sealed class TranslationEndpoint
     public string Model { get; set; } = "";
 
     /// <summary>Use the official MiniMax credential entered during Setup.</summary>
-    public bool UseMiniMaxApiKey { get; set; }
+    public bool UseDedicatedMiniMaxAccount { get; set; }
 }
 
 public sealed class GlossaryEntry

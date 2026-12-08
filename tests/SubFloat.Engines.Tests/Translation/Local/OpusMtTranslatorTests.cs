@@ -895,14 +895,14 @@ public sealed class OpusMtTranslatorTests : IDisposable
             if (++calls == 1)
             {
                 _native.TranslateFailures.Enqueue((OpusMtNativeStatus.TranslateFailed, "native translation failed"));
-                return "...T3-3";
+                return "Đa đa chiều đa tỉ tỷ đa đa kích nhiều tổ hợp, và";
             }
 
             return "unused";
         };
         using OpusMtTranslator translator = Create();
 
-        TranslationResult result = await translator.TranslateAsync(Request("...T3 code"), Ct);
+        TranslationResult result = await translator.TranslateAsync(Request("multi-agent orchestration, and"), Ct);
 
         Assert.False(result.IsSuccess, result.ToString());
         Assert.Equal(TranslationStatus.Unavailable, result.Status);

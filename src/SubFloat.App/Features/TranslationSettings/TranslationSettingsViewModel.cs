@@ -804,7 +804,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         string url = _persisted.Endpoint.BaseUrl;
         string model = _persisted.Endpoint.Model;
         RemoteTranslationPreset preset = _persisted.Endpoint.Preset;
-        bool useMiniMaxKey = _persisted.Endpoint.UseMiniMaxApiKey;
+        bool useMiniMaxKey = _persisted.Endpoint.UseDedicatedMiniMaxAccount;
 
         CancellationTokenSource run;
         CancellationTokenSource? previous;
@@ -1292,7 +1292,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
                 Preset = translation.Endpoint?.Preset ?? RemoteTranslationPreset.Custom,
                 BaseUrl = translation.Endpoint?.BaseUrl ?? string.Empty,
                 Model = translation.Endpoint?.Model ?? string.Empty,
-                UseMiniMaxApiKey = translation.Endpoint?.UseMiniMaxApiKey ?? false,
+                UseDedicatedMiniMaxAccount = translation.Endpoint?.UseDedicatedMiniMaxAccount ?? false,
             },
             Glossary = (translation.Glossary ?? [])
                 .Select(e => new GlossaryEntry { Source = e.Source ?? string.Empty, Target = e.Target ?? string.Empty })

@@ -1,6 +1,6 @@
 {
-  "schemaVersion": 1,
-  "name": "en-vi-tech-youtube-25",
+  "schemaVersion": 2,
+  "name": "en-vi-tech-youtube-30",
   "sourceLanguage": "en",
   "targetLanguage": "vi",
   "provenance": "Synthetic, original developer and tech-video English speech segments with reference Vietnamese subtitle translations authored for SubFloat evaluation.",
@@ -218,6 +218,51 @@
       "source": "Drop a comment if you hit any CMake quirks on Linux, and I'll see you in the next deep dive.",
       "referenceVi": "Hãy để lại bình luận nếu bạn gặp trục trặc CMake nào trên Linux, hẹn gặp lại các bạn ở video phân tích sâu tiếp theo.",
       "properNouns": ["CMake", "Linux"]
+    },
+    {
+      "id": 26,
+      "category": "git-workflow",
+      "contextGroup": "standalone",
+      "source": "Before you rebase the Git branch, commit the changes you want to keep.",
+      "referenceVi": "Trước khi rebase nhánh Git, hãy commit những thay đổi bạn muốn giữ lại.",
+      "properNouns": ["Git"],
+      "chunks": ["Before you rebase the Git branch,", "commit the changes you want to keep."]
+    },
+    {
+      "id": 27,
+      "category": "async-csharp",
+      "contextGroup": "standalone",
+      "source": "When the C# channel fills up, let the producer wait instead of allocating another buffer.",
+      "referenceVi": "Khi channel C# đầy, hãy để bên gửi đợi thay vì cấp phát thêm một bộ đệm.",
+      "properNouns": ["C#"],
+      "chunks": ["When the C# channel fills up,", "let the producer wait instead of allocating another buffer."]
+    },
+    {
+      "id": 28,
+      "category": "gpu-memory",
+      "contextGroup": "standalone",
+      "source": "If the GPU runs out of VRAM, shrink the batch before you restart the job.",
+      "referenceVi": "Nếu GPU hết VRAM, hãy giảm kích thước batch rồi chạy lại tác vụ.",
+      "properNouns": ["GPU", "VRAM"],
+      "chunks": ["If the GPU runs out of VRAM,", "shrink the batch before you restart the job."]
+    },
+    {
+      "id": 29,
+      "category": "http-multiplexing",
+      "contextGroup": "standalone",
+      "source": "With HTTP/2 multiplexing, one connection can carry several requests at once.",
+      "referenceVi": "Với multiplexing trong HTTP/2, một kết nối có thể xử lý nhiều yêu cầu cùng lúc.",
+      "properNouns": ["HTTP/2"],
+      "chunks": ["With HTTP/2 multiplexing,", "one connection can carry several requests at once."]
+    },
+    {
+      "id": 30,
+      "category": "video-transition",
+      "contextGroup": "standalone",
+      "source": "Before we jump back into the demo, a quick thanks to everyone who supports the project.",
+      "referenceVi": "Trước khi quay lại phần minh họa, xin cảm ơn tất cả các bạn đã ủng hộ dự án.",
+      "properNouns": [],
+      "chunks": ["Before we jump back into the demo,", "a quick thanks to everyone who supports the project."]
     }
   ]
 }

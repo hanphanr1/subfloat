@@ -26,7 +26,7 @@ public sealed record ConnectionTestRequest(
     string BaseUrl,
     string Model,
     RemoteTranslationPreset Preset = RemoteTranslationPreset.Custom,
-    bool UseMiniMaxApiKey = false)
+    bool UseDedicatedMiniMaxAccount = false)
 {
     /// <summary>Scheme and host only (the path may carry account ids).</summary>
     public override string ToString() =>
@@ -63,7 +63,7 @@ public sealed class EngineConnectionTester(ISecretStore? secrets, TimeProvider t
                 Preset = request.Preset,
                 BaseUrl = request.BaseUrl ?? string.Empty,
                 Model = request.Model ?? string.Empty,
-                UseMiniMaxApiKey = request.UseMiniMaxApiKey,
+                UseDedicatedMiniMaxAccount = request.UseDedicatedMiniMaxAccount,
             };
             options = OpenAiCompatibleTranslatorOptions.FromEndpoint(endpoint, SecretNames.ForTranslationEndpoint(endpoint));
         }

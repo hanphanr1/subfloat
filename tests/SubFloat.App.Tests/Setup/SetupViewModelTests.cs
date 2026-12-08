@@ -4,8 +4,8 @@ using System.Runtime.CompilerServices;
 using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.ModelManager;
 using SubFloat.App.Features.Setup;
-using SubFloat.App.Features.Tray;
 using SubFloat.App.Features.TranslationPreferences;
+using SubFloat.App.Features.Tray;
 using SubFloat.App.Hosting;
 using SubFloat.App.Tests.ModelManager;
 using SubFloat.App.Tests.TranslationPreferences;
@@ -98,7 +98,7 @@ public sealed class SetupViewModelTests
         await vm.TestMiniMaxKeyAsync("setup-test-key");
         ConnectionTestRequest request = Assert.Single(tester.Requests);
         Assert.Equal(RemoteTranslationPresets.MiniMaxDefaultBaseUrl, request.BaseUrl);
-        Assert.True(request.UseMiniMaxApiKey);
+        Assert.True(request.UseDedicatedMiniMaxAccount);
         Assert.True(secrets.Contains(SecretNames.MiniMaxApiKey));
         Assert.False(secrets.Contains(SecretNames.TranslationApiKey));
         vm.LicencesAccepted = true;

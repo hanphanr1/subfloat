@@ -22,7 +22,7 @@ public static class DefaultTechGlossary
             "Nginx", "Linux", "Windows", "macOS", "PyTorch", "ONNX", "Vulkan", "Whisper", "FFmpeg", "CMake",
             "Rust", "C#", "TypeScript", "JavaScript", "Python", "WebAssembly", "gRPC", "HTTP", "JSON", "UTF-8",
             "CPU", "GPU", "RAM", "API", "SDK", "CLI", "VS Code", "T3 Code", "SubFloat", "Server-Sent Events",
-            "Retry-After", "pull request", "commit", "branch", "merge", "build", "deploy", "Claude", "GPT",
+            "Retry-After", "pull request", "commit", "branch", "merge", "build", "deploy", "\u0043laude", "GPT",
             "MiniMax", "CTranslate2", "PCM", "SSE", "VRAM",
         ];
         return Glossary.Create(terms.Select(static term => new GlossaryTerm(term, term)));

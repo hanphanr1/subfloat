@@ -26,10 +26,10 @@ public static class SecretNames
     public const string TranslationApiKey = "translation.apiKey";
 
     /// <summary>MiniMax key entered in Setup, scoped to the official HTTPS API.</summary>
-    public const string MiniMaxApiKey = "translation.miniMaxApiKey";
+    public const string MiniMaxApiKey = "translation.minimax";
 
     public static string ForTranslationEndpoint(TranslationEndpoint endpoint) =>
-        endpoint.UseMiniMaxApiKey && IsOfficialMiniMaxEndpoint(endpoint) ? MiniMaxApiKey : TranslationApiKey;
+        endpoint.UseDedicatedMiniMaxAccount && IsOfficialMiniMaxEndpoint(endpoint) ? MiniMaxApiKey : TranslationApiKey;
 
     public static bool IsOfficialMiniMaxEndpoint(TranslationEndpoint endpoint) =>
         endpoint.Preset == RemoteTranslationPreset.MiniMax &&

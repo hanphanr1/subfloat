@@ -726,7 +726,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
                     s.Translation.Endpoint.Preset = RemoteTranslationPreset.MiniMax;
                     s.Translation.Endpoint.BaseUrl = RemoteTranslationPresets.MiniMaxDefaultBaseUrl;
                     s.Translation.Endpoint.Model = RemoteTranslationPresets.MiniMaxDefaultModel;
-                    s.Translation.Endpoint.UseMiniMaxApiKey = useMiniMaxKey;
+                    s.Translation.Endpoint.UseDedicatedMiniMaxAccount = useMiniMaxKey;
                     s.Translation.ConsentGiven = true;
                 }
 

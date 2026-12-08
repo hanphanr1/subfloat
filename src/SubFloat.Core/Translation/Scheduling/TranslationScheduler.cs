@@ -193,6 +193,17 @@ public sealed class TranslationScheduler : IAsyncDisposable
         }
     }
 
+    internal int PendingFinalCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _pendingFinal.HasValue ? 1 : 0;
+            }
+        }
+    }
+
     public TranslationSchedulerMetrics GetMetrics()
     {
         lock (_gate)
@@ -267,7 +278,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
     /// </summary>
     private void WakeForPrefixLocked()
     {
-        if (_pendingFinal is not null || !CanTranslatePartialLocked() ||
+        if ((_local && _pendingFinal is not null) || !CanTranslatePartialLocked() ||
             !HasPrefixSlotLocked(_pendingPartial!.Value.SegmentId))
         {
             return;
@@ -304,6 +315,11 @@ public sealed class TranslationScheduler : IAsyncDisposable
             _latestFinalSegment = Math.Max(_latestFinalSegment, segmentId);
             if (_pendingPartial is { } pending && pending.SegmentId <= segmentId)
             {
+                if (IsStaleLocked(pending))
+                {
+                    DropStaleLocked();
+                }
+
                 _pendingPartial = null;
             }
 
@@ -572,7 +588,11 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 return true;
             }
 
-            return false;
+            // A final waiting for an identical in-flight result still leaves other remote slots usable.
+            if (_local || _pendingPartial is null)
+            {
+                return false;
+            }
         }
 
         if (_pendingPartial is not { } pending)
