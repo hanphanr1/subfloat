@@ -14,7 +14,7 @@ public sealed class TranslationSchedulerStreamingTests
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(5);
 
     [Fact]
-    public async Task Rolling_context_window_of_three_passes_three_previous_finals_in_order()
+    public async Task Rolling_context_keeps_only_three_completed_source_and_target_pairs()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
         var captured = new List<TranslationRequest>();
@@ -28,18 +28,23 @@ public sealed class TranslationSchedulerStreamingTests
         await using var scheduler = new TranslationScheduler(translator, "vi", maxContextFinals: 3);
         scheduler.TranslationUpdated += e => done.Writer.TryWrite(e);
 
-        for (int i = 1; i <= 4; i++)
+        for (int i = 1; i <= 5; i++)
         {
             scheduler.OnFinal(i, $"segment {i}", TimeSpan.Zero, TimeSpan.FromSeconds(1), "en");
             TranslationUpdatedEvent evt = await done.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
             Assert.True(evt.IsFinal);
         }
 
-        Assert.Equal(4, captured.Count);
+        Assert.Equal(5, captured.Count);
         Assert.Empty(captured[0].ContextFinals);
         Assert.Equal(["segment 1"], captured[1].ContextFinals);
         Assert.Equal(["segment 1", "segment 2"], captured[2].ContextFinals);
         Assert.Equal(["segment 1", "segment 2", "segment 3"], captured[3].ContextFinals);
+        Assert.Empty(captured[0].ContextPairs);
+        Assert.Equal([new TranslationContextPair("segment 1", "vi:segment 1")], captured[1].ContextPairs);
+        Assert.Equal(
+            [new("segment 2", "vi:segment 2"), new("segment 3", "vi:segment 3"), new("segment 4", "vi:segment 4")],
+            captured[4].ContextPairs);
     }
 
     [Fact]

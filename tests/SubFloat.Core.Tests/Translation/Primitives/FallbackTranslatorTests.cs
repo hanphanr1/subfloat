@@ -499,7 +499,7 @@ public sealed class FallbackTranslatorTests
             return TranslationResult.Succeeded("unreachable");
         });
         var fallback = new DelegateTranslator(TranslatorKind.Local, (_, _) =>
-            ValueTask.FromResult(TranslationResult.Succeeded("Bản dịch dự phòng sau giới hạn 8 giây.")));
+            ValueTask.FromResult(TranslationResult.Succeeded("Bản dịch dự phòng sau giới hạn 5 giây.")));
 
         using var translator = new FallbackTranslator(primary, fallback, timeProvider: time);
         var deltas = new List<TranslationStreamChunk>();
@@ -508,20 +508,20 @@ public sealed class FallbackTranslatorTests
             deltas.Add,
             ct);
 
-        // Emit 5 steady tokens at 1.5 s intervals (total 7.5 s, always inside the 2.5 s idle-gap watchdog).
+        // Emit 5 steady tokens at 900 ms intervals (total 4.5 s, always inside the 2.5 s idle-gap watchdog).
         for (int i = 0; i < gates.Length; i++)
         {
-            time.Advance(TimeSpan.FromMilliseconds(1_500));
+            time.Advance(TimeSpan.FromMilliseconds(900));
             gates[i].SetResult();
             Assert.True(await deltaReady.WaitAsync(Bound, ct));
         }
 
-        // Advance another 600 ms (total 8.1 s > 8.0 s hard ceiling, still < 2.5 s since last delta).
+        // Advance another 600 ms (total 5.1 s > 5.0 s hard ceiling, still < 2.5 s since last delta).
         time.Advance(TimeSpan.FromMilliseconds(600));
 
         TranslationResult result = await pending.AsTask().WaitAsync(Bound, ct);
         Assert.True(result.IsSuccess, result.ToString());
-        Assert.Equal("Bản dịch dự phòng sau giới hạn 8 giây.", result.Text);
+        Assert.Equal("Bản dịch dự phòng sau giới hạn 5 giây.", result.Text);
         Assert.Equal(0, translator.ConsecutivePrimaryFailures);
         Assert.False(translator.IsUsingFallback);
         Assert.Contains(deltas, d => d.IsRetraction && d.AccumulatedText == string.Empty);

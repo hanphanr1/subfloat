@@ -193,8 +193,8 @@ public sealed class TranslationEvalHarnessTests
 
     private static string ExtractTranscriptBody(string userMessage)
     {
-        const string openTag = "<transcript>\n";
-        const string closeTag = "\n</transcript>";
+        const string openTag = "<src>";
+        const string closeTag = "</src>";
         int start = userMessage.IndexOf(openTag, StringComparison.Ordinal);
         if (start < 0)
         {

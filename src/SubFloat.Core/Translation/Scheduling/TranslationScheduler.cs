@@ -85,6 +85,9 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private string? _previousFinal;
     private string? _earlierFinal;
     private string? _earliestFinal;
+    private (int Segment, TranslationContextPair Pair)[]? _contextPairs;
+    private int _contextPairNext;
+    private int _contextPairCount;
 
     private Work? _pendingPartial;
     private long _liveSegment = (long)int.MinValue - 1;
@@ -351,6 +354,9 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 _hasActiveStreamingSegment = false;
                 _activeStreamingPreviewLength = 0;
                 _earliestFinal = _earlierFinal = _previousFinal = null;
+                _contextPairs = null;
+                _contextPairCount = 0;
+                _contextPairNext = 0;
                 _lastPrefixSource = _lastPrefixTranslation = null;
                 _cache = null;
 
@@ -605,7 +611,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             return false;
         }
 
-        notice = new Notice(final.SegmentId, IsFinal: true, translation);
+        notice = new Notice(final.SegmentId, IsFinal: true, translation, Source: final.Text);
         (_cache ??= new TranslationCache()).Set(
             TranslationCacheKey.Create(final.Text, final.SourceLanguage, _target, _glossary), translation);
         return true;
@@ -663,7 +669,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
         var key = TranslationCacheKey.Create(work.Text, work.SourceLanguage, _target, _glossary);
         if (_cache is not null && _cache.TryGet(key, out string? cached))
         {
-            notice = new Notice(work.SegmentId, work.IsFinal, cached);
+            notice = new Notice(work.SegmentId, work.IsFinal, cached, Source: work.IsFinal ? work.Text : null);
             return true;
         }
 
@@ -725,7 +731,56 @@ public sealed class TranslationScheduler : IAsyncDisposable
             },
         };
         return new TranslationRequest(work.Text, work.SourceLanguage, _target, context, _glossary,
-            isPartial: !work.IsFinal);
+            isPartial: !work.IsFinal, contextPairs: GetContextPairs(work.SegmentId));
+    }
+
+    private TranslationContextPair[]? GetContextPairs(int segmentId)
+    {
+        // Only the dispatch worker writes context. Stop can release it from another thread.
+        lock (_gate)
+        {
+            if (_contextPairs is not { } pairs)
+            {
+                return null;
+            }
+
+            Span<int> eligible = stackalloc int[MaxSupportedContextFinals];
+            int count = 0;
+            for (int offset = 0; offset < _contextPairCount; offset++)
+            {
+                int slot = (_contextPairNext - _contextPairCount + offset + pairs.Length) % pairs.Length;
+                if (pairs[slot].Segment < segmentId)
+                {
+                    eligible[count++] = slot;
+                }
+            }
+
+            if (count == 0)
+            {
+                return null;
+            }
+
+            var snapshot = new TranslationContextPair[count];
+            for (int index = 0; index < count; index++)
+            {
+                snapshot[index] = pairs[eligible[index]].Pair;
+            }
+            return snapshot;
+        }
+    }
+
+    private void RememberContextPairLocked(int segmentId, string source, string target)
+    {
+        const int maxPairSideChars = 300;
+        if (_local || _maxContextFinals == 0 || source.Length > maxPairSideChars || target.Length > maxPairSideChars)
+        {
+            return;
+        }
+
+        _contextPairs ??= new (int, TranslationContextPair)[MaxSupportedContextFinals];
+        _contextPairs[_contextPairNext] = (segmentId, new TranslationContextPair(source, target));
+        _contextPairNext = (_contextPairNext + 1) % _contextPairs.Length;
+        _contextPairCount = Math.Min(_contextPairCount + 1, _contextPairs.Length);
     }
 
     private async Task TranslateAsync(Flight flight, TranslationRequest request, CancellationToken token, long started)
@@ -1029,7 +1084,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             }
 
             RecordCallLocked(flight, result.Text);
-            return new Notice(work.SegmentId, work.IsFinal, result.Text);
+            return new Notice(work.SegmentId, work.IsFinal, result.Text, Source: work.IsFinal ? work.Text : null);
         }
 
         bool retractStreaming = flight.PublishedStreamingText || (_hasActiveStreamingSegment && _activeStreamingSegment == work.SegmentId);
@@ -1149,6 +1204,10 @@ public sealed class TranslationScheduler : IAsyncDisposable
         if (notice.IsFinal)
         {
             _finalPublishedSegment = Math.Max(_finalPublishedSegment, notice.SegmentId);
+            if (notice.Source is { Length: > 0 } source && notice.Text is { Length: > 0 } target)
+            {
+                RememberContextPairLocked(notice.SegmentId, source, target);
+            }
         }
 
         if (notice.SegmentId < _highestDisplayedSegmentId)
@@ -1242,7 +1301,8 @@ public sealed class TranslationScheduler : IAsyncDisposable
         string? Text = null,
         TranslationUnavailableReason? Reason = null,
         bool RetractStreaming = false,
-        bool HistoryOnly = false);
+        bool HistoryOnly = false,
+        string? Source = null);
 
     private sealed class Flight
     {

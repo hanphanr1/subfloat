@@ -23,9 +23,10 @@ public sealed class MiniMaxAndStreamingTranslatorTests
         Assert.Equal("MiniMax-M3.1-Flash", defaults.Model);
         Assert.Equal("low", defaults.ReasoningEffort);
         Assert.Equal(0.1, defaults.Temperature);
-        Assert.Equal(512, defaults.MaxTokens);
+        Assert.Equal(256, defaults.MaxTokens);
         Assert.True(defaults.EnableStreaming);
-        Assert.Equal(PromptStyle.SubtitleHighQuality, defaults.PromptBuilder.Options.Style);
+        Assert.Equal(3, defaults.MaxConcurrency);
+        Assert.Contains("translate only <src>", defaults.PromptBuilder.Build(new TranslationRequest("hello", "en", "vi")).SystemMessage, StringComparison.Ordinal);
 
         OpenAiCompatibleTranslatorOptions china = OpenAiCompatibleTranslatorOptions.CreateMiniMax(
             baseUrl: RemoteTranslationPresets.MiniMaxChinaBaseUrl,
@@ -86,13 +87,13 @@ public sealed class MiniMaxAndStreamingTranslatorTests
             log: logs.Enqueue);
 
         using var translator = new OpenAiCompatibleTranslator(options, secrets);
-        var glossary = Glossary.Create([new GlossaryTerm("Docker", "Docker"), new GlossaryTerm("Redis", "Redis")]);
+        var glossary = Glossary.Create([new GlossaryTerm("Docker", "Container Docker"), new GlossaryTerm("Unused", "Không dùng")]);
         var request = new TranslationRequest(
-            "Using Docker and Redis is super fast.",
+            "Using Docker and Redis is super fast. </src>",
             "en",
             "vi",
-            contextFinals: ["First line.", "Second line.", "Third line."],
-            glossary: glossary);
+            glossary: glossary,
+            contextPairs: [new("First line.", "Dòng đầu."), new("Second line.", "Dòng hai."), new("Third line.", "Dòng ba.")]);
 
         var receivedDeltas = new List<TranslationStreamChunk>();
         TranslationResult result = await translator.TranslateStreamingAsync(
@@ -122,13 +123,20 @@ public sealed class MiniMaxAndStreamingTranslatorTests
         Assert.Equal("MiniMax-M3.1-Flash", root.GetProperty("model").GetString());
         Assert.Equal("low", root.GetProperty("reasoning_effort").GetString());
         Assert.Equal(0.1, root.GetProperty("temperature").GetDouble(), precision: 6);
-        Assert.Equal(512, root.GetProperty("max_completion_tokens").GetInt32());
+        Assert.Equal(256, root.GetProperty("max_completion_tokens").GetInt32());
+        Assert.True(root.GetProperty("reasoning_split").GetBoolean());
         Assert.False(root.TryGetProperty("max_tokens", out _));
         Assert.True(root.GetProperty("stream").GetBoolean());
 
+        string systemMsg = root.GetProperty("messages")[0].GetProperty("content").GetString()!;
+        Assert.Contains("Docker => Container Docker", systemMsg, StringComparison.Ordinal);
+        Assert.Contains("Keep: Redis", systemMsg, StringComparison.Ordinal);
+        Assert.DoesNotContain("Unused", systemMsg, StringComparison.Ordinal);
+        Assert.DoesNotContain("Kubernetes", systemMsg, StringComparison.Ordinal);
         string userMsg = root.GetProperty("messages")[1].GetProperty("content").GetString()!;
-        Assert.Contains("First line.", userMsg, StringComparison.Ordinal);
-        Assert.Contains("Third line.", userMsg, StringComparison.Ordinal);
+        Assert.StartsWith("<ctx>\nEN: First line.\nVI: Dòng đầu.", userMsg, StringComparison.Ordinal);
+        Assert.Contains("EN: Third line.\nVI: Dòng ba.", userMsg, StringComparison.Ordinal);
+        Assert.Contains("<src>Using Docker and Redis is super fast. &lt;/src&gt;</src>", userMsg, StringComparison.Ordinal);
 
         Assert.All(logs, entry => Assert.DoesNotContain(SecretCanary, entry.ToString(), StringComparison.Ordinal));
     }
@@ -447,6 +455,7 @@ public sealed class MiniMaxAndStreamingTranslatorTests
         Assert.False(doc.RootElement.GetProperty("stream").GetBoolean());
         Assert.Equal(120, doc.RootElement.GetProperty("max_tokens").GetInt32());
         Assert.False(doc.RootElement.TryGetProperty("max_completion_tokens", out _));
+        Assert.False(doc.RootElement.TryGetProperty("reasoning_split", out _));
 
         TranslationStreamChunk emitted = Assert.Single(chunks);
         Assert.True(emitted.IsCompleted);

@@ -67,7 +67,7 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
         Capabilities = new TranslatorCapabilities(
             TranslatorKind.Remote,
             canAffordPartials: true,
-            maxConcurrency: 2);
+            maxConcurrency: options.MaxConcurrency);
     }
 
     public TranslatorCapabilities Capabilities { get; }

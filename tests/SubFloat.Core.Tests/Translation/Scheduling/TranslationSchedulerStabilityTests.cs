@@ -331,6 +331,7 @@ public sealed class TranslationSchedulerStabilityTests
             SendPair();
         }
 
+        Assert.True(SpinWait.SpinUntil(() => !probe.Scheduler.IsDispatching, TimeSpan.FromSeconds(5)));
         int timerChangesBefore = probe.Clock.TimerChanges;
         long minAllocated = long.MaxValue;
         for (int round = 0; round < 5; round++)
@@ -373,6 +374,7 @@ public sealed class TranslationSchedulerStabilityTests
             SendPair();
         }
 
+        Assert.True(SpinWait.SpinUntil(() => !probe.Scheduler.IsDispatching, TimeSpan.FromSeconds(5)));
         int timerChangesBefore = probe.Clock.TimerChanges;
         long minAllocated = long.MaxValue;
         for (int round = 0; round < 5; round++)

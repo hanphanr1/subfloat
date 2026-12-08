@@ -68,6 +68,9 @@ public sealed record TranslatorCapabilities
     public double? MeasuredTokensPerSecond { get; }
 }
 
+/// <summary>A previously completed source caption and its translation.</summary>
+public readonly record struct TranslationContextPair(string Source, string Target);
+
 /// <summary>
 /// Input to an <see cref="ITranslator"/>. <see cref="ToString"/> omits transcript and context text so logs never leak spoken content.
 /// </summary>
@@ -79,7 +82,8 @@ public sealed record TranslationRequest
         string targetLanguage,
         IReadOnlyList<string>? contextFinals = null,
         Glossary? glossary = null,
-        bool isPartial = false)
+        bool isPartial = false,
+        IReadOnlyList<TranslationContextPair>? contextPairs = null)
     {
         ArgumentNullException.ThrowIfNull(sourceText);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceLanguage);
@@ -89,6 +93,7 @@ public sealed record TranslationRequest
         SourceLanguage = sourceLanguage;
         TargetLanguage = targetLanguage;
         ContextFinals = contextFinals ?? Array.Empty<string>();
+        ContextPairs = contextPairs ?? Array.Empty<TranslationContextPair>();
         Glossary = glossary;
         IsPartial = isPartial;
     }
@@ -97,6 +102,7 @@ public sealed record TranslationRequest
     public string SourceLanguage { get; }
     public string TargetLanguage { get; }
     public IReadOnlyList<string> ContextFinals { get; }
+    public IReadOnlyList<TranslationContextPair> ContextPairs { get; }
     public Glossary? Glossary { get; }
     public bool IsPartial { get; }
 

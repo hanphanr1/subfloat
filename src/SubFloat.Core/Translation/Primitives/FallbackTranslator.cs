@@ -10,13 +10,13 @@ namespace SubFloat.Core.Translation.Primitives;
 public sealed class FallbackTranslator : IStreamingTranslator, IAsyncDisposable, IDisposable
 {
     /// <summary>Default per-request / TTFT deadline for the primary translator before falling back (2.5 seconds).</summary>
-    public static readonly TimeSpan DefaultPrimaryTimeout = TimeSpan.FromMilliseconds(2_500);
+    public static readonly TimeSpan DefaultPrimaryTimeout = TimeSpan.FromMilliseconds(1_800);
 
     /// <summary>Default maximum silent gap allowed between visible streaming deltas once tokens begin arriving.</summary>
     public static readonly TimeSpan DefaultStreamIdleGapTimeout = TimeSpan.FromMilliseconds(2_500);
 
     /// <summary>Default hard overall ceiling for a streaming primary call.</summary>
-    public static readonly TimeSpan DefaultMaxStreamDuration = TimeSpan.FromSeconds(8);
+    public static readonly TimeSpan DefaultMaxStreamDuration = TimeSpan.FromSeconds(5);
 
     /// <summary>Default initial cooldown after a primary failure before probing primary again.</summary>
     public static readonly TimeSpan DefaultInitialBackoff = TimeSpan.FromSeconds(5);

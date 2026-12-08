@@ -76,7 +76,8 @@ public sealed class OpenAiCompatibleTranslatorOptions
         double? temperature = null,
         int? maxTokens = null,
         string? reasoningEffort = null,
-        bool? enableStreaming = null)
+        bool? enableStreaming = null,
+        int maxConcurrency = 3)
     {
         if (!Enum.IsDefined(preset))
         {
@@ -188,7 +189,8 @@ public sealed class OpenAiCompatibleTranslatorOptions
         MaxTokens = resolvedMaxTokens;
         ReasoningEffort = resolvedReasoningEffort;
         EnableStreaming = enableStreaming ?? isMiniMax;
-        PromptBuilder = promptBuilder ?? (isMiniMax ? PromptBuilder.SubtitleHighQuality : PromptBuilder.Default);
+        MaxConcurrency = Math.Clamp(maxConcurrency, 1, 3);
+        PromptBuilder = promptBuilder ?? (isMiniMax ? PromptBuilder.SubtitleRealtimeCompact : PromptBuilder.Default);
         OutputSanitizer = outputSanitizer ?? OutputSanitizer.Default;
         AddressResolver = addressResolver ?? SystemEndpointAddressResolver.Instance;
         JitterSample = jitterSample;
@@ -207,14 +209,15 @@ public sealed class OpenAiCompatibleTranslatorOptions
         OutputSanitizer? outputSanitizer = null,
         IEndpointAddressResolver? addressResolver = null,
         Func<double>? jitterSample = null,
-        Action<RemoteTranslatorLogEntry>? log = null) =>
+        Action<RemoteTranslatorLogEntry>? log = null,
+        int maxConcurrency = 3) =>
         new(
             baseUrl: string.IsNullOrWhiteSpace(baseUrl) ? RemoteTranslationPresets.MiniMaxDefaultBaseUrl : baseUrl,
             model: string.IsNullOrWhiteSpace(model) ? RemoteTranslationPresets.MiniMaxDefaultModel : model,
             secretName: secretName,
             requestTimeout: requestTimeout,
             maxRetries: maxRetries,
-            promptBuilder: promptBuilder ?? PromptBuilder.SubtitleHighQuality,
+            promptBuilder: promptBuilder ?? PromptBuilder.SubtitleRealtimeCompact,
             outputSanitizer: outputSanitizer,
             addressResolver: addressResolver,
             jitterSample: jitterSample,
@@ -223,7 +226,8 @@ public sealed class OpenAiCompatibleTranslatorOptions
             temperature: RemoteTranslationPresets.MiniMaxTemperature,
             maxTokens: maxTokens ?? RemoteTranslationPresets.MiniMaxDefaultMaxTokens,
             reasoningEffort: RemoteTranslationPresets.MiniMaxReasoningEffort,
-            enableStreaming: enableStreaming);
+            enableStreaming: enableStreaming,
+            maxConcurrency: maxConcurrency);
 
     public static OpenAiCompatibleTranslatorOptions FromEndpoint(
         TranslationEndpoint endpoint,
@@ -267,6 +271,8 @@ public sealed class OpenAiCompatibleTranslatorOptions
     public TimeSpan RequestTimeout { get; }
 
     public int MaxRetries { get; }
+
+    public int MaxConcurrency { get; }
 
     public TimeSpan BaseRetryDelay { get; }
 

@@ -85,6 +85,11 @@ internal static class OpenAiChatCompletionsCodec
                 writer.WriteString("reasoning_effort", reasoningEffort);
             }
 
+            if (useMaxCompletionTokens)
+            {
+                writer.WriteBoolean("reasoning_split", true);
+            }
+
             writer.WriteBoolean("stream", stream);
             writer.WriteEndObject();
             writer.Flush();

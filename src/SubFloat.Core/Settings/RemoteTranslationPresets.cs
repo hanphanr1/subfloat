@@ -28,12 +28,13 @@ public static class RemoteTranslationPresets
     /// Sized to cover <c>reasoning_effort: "low"</c> thinking tokens plus ~120 visible subtitle tokens;
     /// to be tuned with live measurement.
     /// </summary>
-    public const int MiniMaxDefaultMaxTokens = 512;
+    public const int MiniMaxDefaultMaxTokens = 256;
 
     /// <summary>Verified selectable MiniMax models ordered from lowest latency to highest capability.</summary>
     public static IReadOnlyList<string> MiniMaxModels { get; } =
     [
         MiniMaxDefaultModel,
+        "MiniMax-M2.7-highspeed",
         "MiniMax-M3",
         "MiniMax-M4",
     ];

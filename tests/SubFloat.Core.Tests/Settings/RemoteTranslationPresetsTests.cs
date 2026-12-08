@@ -13,8 +13,8 @@ public sealed class RemoteTranslationPresetsTests
         Assert.Equal("MiniMax-M3.1-Flash", RemoteTranslationPresets.MiniMaxDefaultModel);
         Assert.Equal("low", RemoteTranslationPresets.MiniMaxReasoningEffort);
         Assert.Equal(0.1, RemoteTranslationPresets.MiniMaxTemperature);
-        Assert.Equal(512, RemoteTranslationPresets.MiniMaxDefaultMaxTokens);
-        Assert.Equal(["MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M4"], RemoteTranslationPresets.MiniMaxModels);
+        Assert.Equal(256, RemoteTranslationPresets.MiniMaxDefaultMaxTokens);
+        Assert.Equal(["MiniMax-M3.1-Flash", "MiniMax-M2.7-highspeed", "MiniMax-M3", "MiniMax-M4"], RemoteTranslationPresets.MiniMaxModels);
     }
 
     [Theory]

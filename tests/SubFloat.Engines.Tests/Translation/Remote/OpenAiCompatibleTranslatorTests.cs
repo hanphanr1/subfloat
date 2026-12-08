@@ -17,14 +17,14 @@ public sealed class OpenAiCompatibleTranslatorTests
     private const string TranscriptCanary = "CONFIDENTIAL_TRANSCRIPT_PHRASE_42";
 
     [Fact]
-    public void Capabilities_report_remote_partials_allowed_and_max_concurrency_two()
+    public void Capabilities_report_remote_partials_allowed_and_default_concurrency_three()
     {
         using var translator = new OpenAiCompatibleTranslator(
             new OpenAiCompatibleTranslatorOptions("http://127.0.0.1:11434/v1", "test-model"));
 
         Assert.Equal(TranslatorKind.Remote, translator.Capabilities.Kind);
         Assert.True(translator.Capabilities.CanAffordPartials);
-        Assert.Equal(2, translator.Capabilities.MaxConcurrency);
+        Assert.Equal(3, translator.Capabilities.MaxConcurrency);
     }
 
     [Fact]
