@@ -96,6 +96,22 @@ public sealed class StreamingDisplayStabilizerTests
     }
 
     [Fact]
+    public void BuildFinalText_preserves_locked_committed_words_and_appends_flushed_tail()
+    {
+        var stabilizer = new StreamingDisplayStabilizer();
+        stabilizer.Update("Two");
+        stabilizer.Update("Two pools");
+        stabilizer.Update("Two pools of");
+        stabilizer.Update("Two pools of water");
+        Assert.Equal("Two pools", stabilizer.CommittedText);
+
+        // Even if the final hypothesis revises an already-committed word ("pools" -> "people"),
+        // BuildFinalText preserves committed words and takes only the flushed tail beyond CommittedWordCount.
+        string final = stabilizer.BuildFinalText("Two people of clear water");
+        Assert.Equal("Two pools of clear water", final);
+    }
+
+    [Fact]
     public void Fixed_seed_randomized_revisions_never_rewrite_committed_words_and_keep_tail_bounded()
     {
         var rng = new Random(133742);

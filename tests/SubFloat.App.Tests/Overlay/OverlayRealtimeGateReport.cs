@@ -52,6 +52,7 @@ public sealed record FourMinuteMusicBedReport(
     int SourceOverlayUpdates,
     int TranslationOverlayUpdates,
     int FinalsCount,
+    int CommittedTextRewrites,
     long DroppedAudioFrames,
     double ActivePeakWorkingSetMb,
     double ActivePeakPrivateMb,
@@ -82,6 +83,8 @@ public sealed record RealFleursWerReport(
     float MusicWavTapPeak,
     int CleanOverlayUpdates,
     int MusicOverlayUpdates,
+    double SourceModePeakWorkingSetMb,
+    double SourceModePeakPrivateMb,
     bool Passed);
 
 public sealed record FreshInstallProofReport(
@@ -115,6 +118,10 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
 {
     public const string OutputDirectoryEnvVar = "SUBFLOAT_OVERLAY_GATE_OUT";
     public const double MaxActivePeakWorkingSetMb = 550.0;
+    public const double MaxDualPrivateMb = 550.0;
+    public const double MaxSourceModePrivateMb = 400.0;
+    public const double MaxFleursCleanWer = 0.12;
+    public const double MaxFleursMusicBedWer = 0.18;
     public const double MaxPostUnloadPrivateMb = 200.0;
     public const double MinUnloadPrivateReleaseMb = 150.0;
     public const double MaxDualTranslationUpdateGapMs = 3_000.0;
@@ -227,8 +234,10 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
             bool trGapOk = bed.MaxTranslationUpdateGapMs <= MaxDualTranslationUpdateGapMs;
             bool holesOk = bed.CoverageHolesOver3s == 0;
             bool coverageOk = bed.SpeechCoverageRatio >= 0.95 && bed.OverlayWordRecall >= 0.90 && bed.OverlayWer <= 0.25;
+            bool rewritesOk = bed.CommittedTextRewrites == 0;
             bool updatesOk = bed.TranslationOverlayUpdates >= 40;
-            bool peakRamOk = bed.ActivePeakWorkingSetMb <= MaxActivePeakWorkingSetMb;
+            bool peakRamOk = bed.ActivePeakWorkingSetMb <= MaxActivePeakWorkingSetMb
+                && bed.ActivePeakPrivateMb <= MaxDualPrivateMb;
             double privateReleaseMb = bed.ActivePeakPrivateMb - bed.PostUnloadPrivateMb;
             bool postRamOk = bed.PostUnloadPrivateMb <= MaxPostUnloadPrivateMb
                 && privateReleaseMb >= MinUnloadPrivateReleaseMb;
@@ -263,10 +272,13 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
                 $"| Speech coverage & overlay word recall / WER | {bed.SpeechCoverageRatio * 100:F2}% time ({bed.LongestCoverageGapMs:F0} ms gap), {bed.OverlayWordRecall * 100:F2}% recall, {bed.OverlayWer * 100:F2}% overlay WER ({bed.HistoryWer * 100:F2}% history WER) | >=95% time, >=90% recall, <=25% WER | {(coverageOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
+                $"| Committed-text rewrites | {bed.CommittedTextRewrites} | 0 | {(rewritesOk ? "PASS" : "FAIL")} |"));
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
                 $"| Overlay updates (src / vi / finals / drops) | {bed.SourceOverlayUpdates} / {bed.TranslationOverlayUpdates} / {bed.FinalsCount} / {bed.DroppedAudioFrames} | vi >= 40 | {(updatesOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| RAM active peak (WS / Private) | {bed.ActivePeakWorkingSetMb:F1} / {bed.ActivePeakPrivateMb:F1} MB | WS <= {MaxActivePeakWorkingSetMb:F0} MB | {(peakRamOk ? "PASS" : "FAIL")} |"));
+                $"| RAM active peak (Dual+Opus-MT WS / Private) | {bed.ActivePeakWorkingSetMb:F1} / {bed.ActivePeakPrivateMb:F1} MB | WS <= {MaxActivePeakWorkingSetMb:F0} MB, Private <= {MaxDualPrivateMb:F0} MB | {(peakRamOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
                 $"| RAM post-unload (WS / Private) | {bed.PostUnloadWorkingSetMb:F1} / {bed.PostUnloadPrivateMb:F1} MB (release {privateReleaseMb:F1} MB) | Private <= {MaxPostUnloadPrivateMb:F0} MB & release >= {MinUnloadPrivateReleaseMb:F0} MB | {(postRamOk ? "PASS" : "FAIL")} |"));
@@ -285,16 +297,24 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
 
         if (report.RealFleursWer is { } fleurs)
         {
-            sb.AppendLine("## 2. Real Human Speech (Google FLEURS 3-Clip Tech/Science) WER & `--dump-asr-wav`");
+            bool cleanOk = fleurs.CleanWer < MaxFleursCleanWer;
+            bool musicOk = fleurs.MusicBedWer < MaxFleursMusicBedWer;
+            bool sourceRamOk = fleurs.SourceModePeakPrivateMb <= MaxSourceModePrivateMb;
+
+            sb.AppendLine("## 2. Real Human Speech (Google FLEURS 3-Clip Tech/Science) WER, Source-Mode RAM & `--dump-asr-wav`");
             sb.AppendLine();
-            sb.AppendLine("| Condition | Measured WER | Gate | Overlay updates | `--dump-asr-wav` duration / peak |");
-            sb.AppendLine("|---|---:|---:|---:|---|");
+            sb.AppendLine("| Condition | Measured WER | Gate | Status | Overlay updates | `--dump-asr-wav` duration / peak |");
+            sb.AppendLine("|---|---:|---:|:---:|---:|---|");
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| Clean (48 kHz loopback) | {fleurs.CleanWer * 100:F2}% ({fleurs.CleanHypothesisWords}/{fleurs.ReferenceWords} words) | < 25% | {fleurs.CleanOverlayUpdates} | {fleurs.CleanWavTapDurationSec:F2} s / peak {fleurs.CleanWavTapPeak:F4} |"));
+                $"| Clean (48 kHz loopback) | {fleurs.CleanWer * 100:F2}% ({fleurs.CleanHypothesisWords}/{fleurs.ReferenceWords} words) | < {MaxFleursCleanWer * 100:F0}% | {(cleanOk ? "PASS" : "FAIL")} | {fleurs.CleanOverlayUpdates} | {fleurs.CleanWavTapDurationSec:F2} s / peak {fleurs.CleanWavTapPeak:F4} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| -16 dB continuous music bed | {fleurs.MusicBedWer * 100:F2}% ({fleurs.MusicBedHypothesisWords}/{fleurs.ReferenceWords} words) | < 35% | {fleurs.MusicOverlayUpdates} | {fleurs.MusicWavTapDurationSec:F2} s / peak {fleurs.MusicWavTapPeak:F4} |"));
+                $"| -16 dB continuous music bed | {fleurs.MusicBedWer * 100:F2}% ({fleurs.MusicBedHypothesisWords}/{fleurs.ReferenceWords} words) | < {MaxFleursMusicBedWer * 100:F0}% | {(musicOk ? "PASS" : "FAIL")} | {fleurs.MusicOverlayUpdates} | {fleurs.MusicWavTapDurationSec:F2} s / peak {fleurs.MusicWavTapPeak:F4} |"));
+            sb.AppendLine();
+            sb.AppendLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"- **Source-mode peak RAM (WS / Private):** `{fleurs.SourceModePeakWorkingSetMb:F1} / {fleurs.SourceModePeakPrivateMb:F1} MB` (gate: Private <= `{MaxSourceModePrivateMb:F0} MB`) — **{(sourceRamOk ? "PASS" : "FAIL")}**"));
             sb.AppendLine();
         }
 
@@ -405,7 +425,7 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
         return sorted[index];
     }
 
-    private static string[] Tokenize(string text)
+    internal static string[] Tokenize(string text)
     {
         var sb = new StringBuilder(text.Length);
         foreach (char c in text)

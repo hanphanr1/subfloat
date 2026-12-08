@@ -680,6 +680,9 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             return string.Empty;
         }
 
+        // Preserve already-displayed committed words so a late beam flip never rewrites committed text on the overlay.
+        formatted = stabilizer.BuildFinalText(formatted);
+
         string restored = punctuator is not null
             ? punctuator.Restore(formatted, recentPunctuationContext, sentenceStart, glossary)
             : StreamingCaptionText.ApplyCommittedRewrites(formatted, glossary);

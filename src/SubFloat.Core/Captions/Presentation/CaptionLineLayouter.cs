@@ -192,7 +192,18 @@ internal sealed class CaptionLineLayouter : IDisposable
                 bool spaceBeforeDelta = _workingCount > 0 && _working[_workingCount - 1].Length > 0;
                 ProcessTokens(delta, isCharLang: false, isCommitted: true, segmentId, spaceBeforeDelta, out bool deltaPlaced);
                 placedAny |= deltaPlaced;
-                SaveCommittedSnapshot(segmentId, committedNfc);
+                if (isFinal)
+                {
+                    ClearCommittedSnapshot();
+                }
+                else
+                {
+                    SaveCommittedSnapshot(segmentId, committedNfc);
+                }
+            }
+            else if (isFinal)
+            {
+                ClearCommittedSnapshot();
             }
         }
         else if (!isCharLang
@@ -206,7 +217,14 @@ internal sealed class CaptionLineLayouter : IDisposable
             hasCommittedTokens = true;
             placedAny = true;
             usedIncremental = true;
-            SaveCommittedSnapshot(segmentId, committedNfc);
+            if (isFinal)
+            {
+                ClearCommittedSnapshot();
+            }
+            else
+            {
+                SaveCommittedSnapshot(segmentId, committedNfc);
+            }
         }
 
         if (!usedIncremental)
@@ -832,7 +850,7 @@ internal sealed class CaptionLineLayouter : IDisposable
     {
         string[] prevWords = prevCommitted.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         string[] nextWords = nextCommitted.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (prevWords.Length == 0 || prevWords.Length != nextWords.Length)
+        if (prevWords.Length == 0 || prevWords.Length > nextWords.Length)
         {
             return false;
         }

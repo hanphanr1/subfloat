@@ -31,11 +31,13 @@ What that approach implies for SubFloat:
 
 ### 1.4 sherpa-onnx streaming transducers
 
-[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) runs streaming Zipformer transducers: audio is consumed in fixed chunks, each decoded exactly once, and the hypothesis only grows. Its endpoint detector has three rules: rule 1 ends an utterance after a long stretch of trailing silence with no text, rule 2 after a shorter trailing silence once text exists, and rule 3 when the utterance reaches a maximum length. SubFloat counts unchanged model chunks instead of measuring silence, so the rules hold under music.
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) runs streaming Zipformer transducers: audio is consumed in fixed chunks, each decoded exactly once, and the hypothesis only grows. SubFloat ships the LibriSpeech + GigaSpeech Zipformer (`sherpa-onnx-streaming-zipformer-en-2023-06-21`, Apache-2.0) by default; the smaller LibriSpeech-only `2023-06-26` model remains in the catalog as the Light option. Decoding uses `modified_beam_search` (4 active paths) with BPE contextual biasing (hotwords) so technical terms and user glossary sources are recognised without slowing down single-thread streaming. Its endpoint detector has three rules: rule 1 ends an utterance after a long stretch of trailing silence with no text, rule 2 after a shorter trailing silence once text exists, and rule 3 when the utterance reaches a maximum length. SubFloat counts unchanged model chunks instead of measuring silence, so the rules hold under music.
 
-### 1.5 Moonshine
+### 1.5 Moonshine, Parakeet and 2-pass
 
 [Moonshine](https://github.com/usefulsensors/moonshine) is an encoder-decoder model whose compute scales with the input length instead of a fixed 30 s window, aimed at short live segments. It is a candidate for a future non-English streaming path; SubFloat does not ship it today.
+
+A 2-pass architecture (streaming Zipformer pass 1 followed by an offline Parakeet-TDT-110M re-decode pass 2) was evaluated and rejected for the default profile: re-decoding short word chunks loses accuracy compared with full utterances, while endpoint utterance re-decode adds +170–320 MB of resident RAM on top of the streaming encoder. It may be revisited only as an opt-in high-RAM mode.
 
 ### 1.6 Simultaneous translation
 
@@ -75,18 +77,31 @@ The energy VAD's noise floor follows the windowed minimum of frame energy while 
 
 ### 3.2 Streaming engine (English)
 
-`StreamingCaptionEngine` drives a streaming Zipformer transducer. Each 320 ms chunk is decoded once.
+`StreamingCaptionEngine` drives a streaming Zipformer transducer. Each 320 ms chunk is decoded once on a single ONNX Runtime thread (`RTF ≈ 0.157`).
+
+- **Decoding:** `modified_beam_search`, 4 active paths, BPE contextual biasing with up to 200 hotwords (built-in technical terms + user `Glossary.Entries[].Source`, buffer `≤ 8 KB`), hotwords score `2.5`. If `bpe.vocab` is absent or fails conversion from `bpe.model`, the recognizer automatically falls back to `greedy_search` without hotwords so captions still start.
+- **Display stabilization:** `StreamingDisplayStabilizer` applies word-level LocalAgreement-2 to keep committed words append-only for the life of a segment and hold the unstable tail to at most 3 words. Any beam revision of an already-committed word is ignored during partials and preserved across endpoint finalization so viewers never see committed text rewrite.
 
 | Rule | Value |
 |---|---|
-| Prefix commit | every ≥ 6 new words, or ≥ 1.5 s with ≥ 2 new words, or at clause or sentence punctuation |
+| Display commit | word identical across ≥ 2 consecutive decoded chunks and not among the last 2 words (tail ≤ 3 words) |
+| Prefix commit | every ≥ 6 new stabilized words, or ≥ 1.5 s with ≥ 2 new words, or at clause or sentence punctuation |
 | Endpoint (rule 2) | ≥ 3 unchanged chunks after text → final |
 | Reset (rule 1) | ≥ 8 unchanged chunks with no text → silent reset |
-| Maximum utterance | after 6 s, the first chunk that adds no word (a gap between words) → final and a continuation segment |
-| Forced rollover | 8 s → final and a continuation segment, even mid-word-stream |
-| Hard cap | 10 s → final and a fresh model session before more audio is accepted, even when the text stopped changing |
+| Maximum utterance | after 10 s, the first chunk that adds no word (a gap between words) → final and a continuation segment |
+| Hard cap | 12 s → final and a fresh model session before more audio is accepted, even when the text stopped changing (native state is bounded by the encoder's left context, so only the text grows) |
 
 A dropped capture buffer commits what is on screen and resets the model state without ending the "speaking" state, so a short overflow does not split the caption visually.
+
+#### 3.2.1 Punctuation and casing
+
+The default English streaming path pairs Zipformer with an optional CNN-BiLSTM online punctuation and true-casing model (`sherpa-online-punct-en`, `Edge-Punct-Casing`, Apache-2.0, ~7.5 MB int8 ONNX, 1 thread).
+
+- Runs on committed prefixes only at prefix-commit cadence (~every 6 words / 1.5 s) and once at utterance endpoint (~15 ms per call on CPU), never on the unstable tail and never on unchanged chunks.
+- Passes up to 2 previous sentences (`≤ 400` characters) as left context so utterance boundaries keep natural capitalisation; a continuation word following a non-terminal word is never capitalised.
+- Strict word-sequence guard (`PunctuationGuard`): accepts only changes to letter casing and attached punctuation that preserve the exact lowercase word count and order; any mismatch is discarded.
+- Single-pass committed-prefix rewrites normalize spelled-out acronyms (`O N N X` → `ONNX`, `C U D A` → `CUDA`, `NODE J S` → `Node.js`, `POSTGRES Q L` → `PostgreSQL`) and canonical technical/glossary casing without regular expressions on the hot path.
+- Lazy-loaded when English captions start and disposed on stop (followed by native heap trim). If the punctuation pack is missing or fails to load, the engine falls back cleanly to rule-based sentence/glossary casing without interrupting captions.
 
 ### 3.3 Windowed Whisper engine (other languages, auto-detect)
 
@@ -101,7 +116,7 @@ A dropped capture buffer commits what is on screen and resets the model state wi
 
 ### 3.4 Fresh install
 
-Setup preselects English as the spoken language and the streaming English model. Auto-detect stays one click away. An auto-detect source that was never chosen by the user (older versions preselected it) moves to English once the streaming model is installed. At start the log records one line such as `ASR engine active: StreamingZipformer (sherpa-zipformer-en-int8); source en.`
+Setup preselects English as the spoken language, the default LibriSpeech + GigaSpeech streaming English model (`sherpa-zipformer-en-giga-int8`), and the online English punctuation pack (`sherpa-online-punct-en`). On machines with less than 8 GB of RAM when local Opus-MT translation is active, `AsrModelAdvisor` automatically selects the lower-RAM Light streaming model (`sherpa-zipformer-en-int8`), and existing installations that already have only the Light pack continue working without interruption. Auto-detect stays one click away. An auto-detect source that was never chosen by the user (older versions preselected it) moves to English once the streaming model is installed. At start the log records one line such as `ASR engine active: StreamingZipformer (sherpa-zipformer-en-giga-int8); source en.`
 
 Setup recommends MiniMax Cloud for live Vietnamese translation when connected. Enter a key and optionally test it before confirming. The app saves the key in the Windows secret store and sends recognized caption text to the MiniMax API. Audio stays on the PC. With a downloaded offline pack, translation can continue locally when the remote request fails or stalls. Skip or continue without a key to use Offline (Basic) with the Opus-MT pack.
 
@@ -121,6 +136,10 @@ A finished sentence that spans multiple committed chunks can be translated again
 
 ### 3.6 Presentation
 
+- **2-line roll-up model:** `CaptionLineLayouter` appends committed words to the active bottom line without re-wrapping previously placed committed words. When the next committed word overflows, the bottom line rolls up into the top line (a single 150 ms vertical translate animation with no opacity flash) and a new empty bottom line begins. Once rolled, the top line is immutable.
+- **Measured wrapping and steady geometry:** Line breaks use a cached per-word glyph-advance measurer (`GlyphTypeface.AdvanceWidths`, bounded to 512 entries on WPF, with cell-width fallback in headless core tests). Text is drawn left-aligned inside a centred fixed-width block so appending words never shifts earlier words sideways. `FitScale` stays `1.0` for fitted lines and scales down only a single unbreakable token wider than the block.
+- **Calm unstable tail:** The unstable tail (`≤ 3` words) is drawn at a constant `0.75` opacity. Promoting a tail word to committed changes its brush directly with `CaptionMotionKind.None` (no per-chunk opacity snap or settle pulse).
+- **In-place punctuation refinement:** A case/punctuation-only update on committed words re-measures only the bottom line (never the rolled top line). Live translation emission is keyed by `(segmentId, committedWordCount)`, so casing/punctuation-only updates do not re-trigger partial translation; the sentence-end final carries the punctuated text to sentence refinement.
 - **Translation mode is never blank.** If a segment has no translation 600 ms after its source first appeared, its source text is shown dimmed in the translation line and swapped in place when the translation arrives.
 - A newer translation replaces a provisional line within a single snapshot. If a provisional translation fails without a replacement, the presenter retracts it.
 - In Dual mode, live translation advances as soon as matching text is ready and accepts recent translations within the display expiry. Late results behind the live watermark are written to history.
@@ -135,7 +154,11 @@ A finished sentence that spans multiple committed chunks can be translated again
 | Captured audio waiting for the engine | the `AudioPath` ring (2 s); overflow is counted and skipped, never buffered |
 | Whisper window | 8 s |
 | Whisper finals waiting | 1 (merged, at most 16 s of audio) |
-| Streaming utterance | 10 s hard cap |
+| Streaming ASR model (`sherpa-zipformer-en-giga-int8`) | ≈ 240 MB RSS on Linux (Source-mode private working set `≤ 400 MB`, Dual + local Opus-MT private working set `≤ 550 MB` enforced on Windows CI) |
+| Online punctuation model (`sherpa-online-punct-en`) | ≈ 8 MB RSS; `≤ 2` sentences / `400` chars left context; disposed on stop |
+| Contextual biasing hotwords | `≤ 200` terms (`≤ 8 KB` UTF-8 buffer), rebuilt only on session start |
+| Display stabilizer (`StreamingDisplayStabilizer`) | fixed `128`-word pre-allocated arrays for a `≤ 12 s` utterance; zero allocations on unchanged chunks |
+| Streaming utterance | 10 s word-gap rollover, 12 s hard cap |
 | Pending live work | 1 final and 1 prefix |
 | In-flight translations | 1 local or 3 remote |
 | Coalesced final request | 180 characters |
@@ -153,3 +176,9 @@ The audio hot path (`FeedAudio`, `DigitalSilenceDetector`, `SimultaneousPrefixPo
 Tests run on fake clocks with no sleeps and are deterministic across repeated runs. They cover: continuous speech over music with no pause producing prefix translations before any final; endpoint, reset, rollover and hard-cap rules; buffer overflow without losing the speaking state; the fixed Whisper step and the single merged final; one-shot language identification and the lock to the streaming engine; the unified prefix scheduling rules for local and remote translators; never-blank Translation mode; late translations in Dual mode; the fresh-install Setup path; zero hot-path allocations; and no active timers when idle.
 
 The translation lag gate measures time from committed English to matching Vietnamese at the presenter snapshot. Its fake-clock budget is 1.5 s at p95. Stall tests verify one pending final and exercise drop and merge counters. Streaming tests check remote overlap and late-history delivery. The refinement tests check line identity, scroll delta, and history patches. A 30-segment English-to-Vietnamese corpus covers technical terms and five chunked sentences. The Opus-MT gate checks term preservation, validation failures, and output integrity when the native pack is available.
+
+The Windows CI overlay proof gate (`OverlayRealtimeProofGateTests`) verifies the end-to-end streaming English path (`sherpa-zipformer-en-giga-int8` + beam 4 + hotwords + `sherpa-online-punct-en`) through the real capture resampler, pipeline, presenter, and overlay view model:
+
+- **Google FLEURS 3-clip real human speech** (peak-normalised to `−3 dBFS`, clean and `−16 dB` continuous music bed): clean WER `< 12%`, music-bed WER `< 18%`, and Source-mode private working set `≤ 400 MB`.
+- **4-minute continuous talk + `−16 dB` music bed** (Dual + local Opus-MT): first overlay text `≤ 1000 ms`, max overlay update gap `≤ 1500 ms`, `0` coverage holes `> 3 s`, `0` committed-text rewrites, Dual + Opus-MT private working set `≤ 550 MB`, and post-unload private memory `≤ 200 MB`.
+- **Fresh-install setup & auto-detect lock:** verifies first-run defaults (`sherpa-zipformer-en-giga-int8`, `sherpa-online-punct-en`, `opus-mt-en-vi`) and single-switch English lock on `source=auto`.

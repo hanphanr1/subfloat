@@ -228,6 +228,63 @@ internal sealed class StreamingDisplayStabilizer
         return true;
     }
 
+    /// <summary>
+    /// Builds the finalized utterance text from <paramref name="formattedFinal"/> while preserving all already-displayed
+    /// committed words (indices <c>0 .. CommittedWordCount - 1</c>) and appending any flushed tail words beyond
+    /// <see cref="CommittedWordCount"/>, ensuring zero committed-word rewrites at utterance endpoints.
+    /// </summary>
+    public string BuildFinalText(string formattedFinal)
+    {
+        ArgumentNullException.ThrowIfNull(formattedFinal);
+        if (_committedCount == 0 || string.IsNullOrWhiteSpace(formattedFinal))
+        {
+            return formattedFinal;
+        }
+
+        _builder.Clear();
+        for (int i = 0; i < _committedCount; i++)
+        {
+            if (i > 0)
+            {
+                _builder.Append(' ');
+            }
+
+            _builder.Append(_committed[i]);
+        }
+
+        ReadOnlySpan<char> span = formattedFinal.AsSpan();
+        int pos = 0;
+        int wordIndex = 0;
+        while (pos < span.Length)
+        {
+            while (pos < span.Length && char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            if (pos >= span.Length)
+            {
+                break;
+            }
+
+            int start = pos;
+            while (pos < span.Length && !char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            if (wordIndex >= _committedCount)
+            {
+                _builder.Append(' ');
+                _builder.Append(span[start..pos]);
+            }
+
+            wordIndex++;
+        }
+
+        return _builder.ToString();
+    }
+
     /// <summary>Clears all word references and resets state for the next segment.</summary>
     public void Reset()
     {

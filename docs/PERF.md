@@ -462,3 +462,22 @@ Each segment was scored 1–5 on Adequacy, Fluency, Technical-term preservation,
 | Remote OpenAI-compatible streaming LLM | 25 | *Unmeasured* | *Unmeasured* | *Unmeasured* | *Unmeasured* | *Unmeasured* | Requires user API key; to be measured on live API |
 
 **Takeaway:** While `OpusMtDegenerationGuard` blocks untranslated passthrough (`0/20`) and repetition loops (`0/20`) on local Opus-MT `int8` (`~92 MB` RAM, `p50 = 792.1 ms`), local Opus-MT is a **lightweight offline fallback of last resort** for technical English-to-Vietnamese speech: only `1/25` segments was judged usable (`Overall = 1.48/5` across all 25; `1.60/5` across 20 succeeded), `9/20` succeeded outputs contained meaning-inverting hallucinations (including `1` offensive mistranslation that reached the overlay), and proper-noun preservation on succeeded outputs was `29.6%`. This directly motivates the opt-in remote streaming OpenAI-compatible LLM tier (with simultaneous prefix streaming and automatic fallback to local Opus-MT when offline), whose live API latency and quality remain to be measured on hardware with a user-configured API key.
+
+---
+
+## 7. Streaming English ASR Model & Online Punctuation Evaluation (Linux VPS)
+
+Measured on the Linux VPS CPU (Intel Xeon Skylake, 4 logical / 2 physical cores, Ubuntu 26.04.1 LTS x64, .NET 10, `org.k2fsa.sherpa.onnx 1.13.8`, 1 ONNX Runtime thread unless noted) comparing the previous LibriSpeech-only Zipformer (`sherpa-zipformer-en-int8`, `2023-06-26`, kept as the Light option) against the new default LibriSpeech + GigaSpeech Zipformer (`sherpa-zipformer-en-giga-int8`, `2023-06-21`) with `modified_beam_search` (4 active paths), 45 built-in technical hotwords (`score = 2.5`), and CNN-BiLSTM online punctuation/true-casing (`sherpa-online-punct-en`, `2024-08-06`, 1 thread).
+
+*Scope note: All RSS deltas below are Linux `VmRSS` measurements; Windows private working set ceilings (`<= 400 MB` Source/MiniMax, `<= 550 MB` Dual + local Opus-MT) are enforced by the automated `CI Windows` `overlay-realtime-gate` job and have not yet been measured on physical Windows desktop hardware.*
+
+| Configuration | Licence | Download (MB) | Δ Linux RSS (MB) | RTF (1T / 2T / 4T) | First Text (ms) | FLEURS 3-Clip WER (clean / −16 dB) | 4-Min Cont. Talk WER (clean / −16 dB) | FLEURS 40-Clip WER (clean / −16 dB) | AMI Conv. Stress WER (clean / −16 dB) |
+|---|---|---:|---:|---|---:|---:|---:|---:|---:|
+| `sherpa-zipformer-en-int8` (`2023-06-26`, Light, greedy) | Apache-2.0 | 72.7 | 135 | `0.147` / `0.153` / `0.349` | 677–766 | 14.0% / 22.6% | 27.5% / 28.4% | 19.5% / 22.9% | 37.4% / 41.6% |
+| **`sherpa-zipformer-en-giga-int8` (`2023-06-21`, beam 4 + 45 hotwords @ 2.5) + `sherpa-online-punct-en`** | Apache-2.0 | **196.5** | **≈ 246** | **`0.157`** / `0.154` / `0.289` | **626–850** | **1.1% / 9.7%** | **3.8% / 5.1%** | **8.6% / 10.2%** | 17.0% / 20.4% |
+
+### Online punctuation and hotword observations (Linux VPS)
+
+- **Online punctuation (`sherpa-online-punct-en`):** adds **+7.9 MB** Linux `VmRSS` and **15–16 ms** per `<= 12 s` utterance on 1 CPU thread, reducing cased WER on the 4-minute continuous talk stream from `98.6%` (uncased) to `14.1%` clean / `15.5%` music-bed while leaving case-insensitive WER unchanged at `3.8%`.
+- **Single-thread efficiency:** on 2 physical cores, 1 ONNX Runtime thread (`RTF 0.157`) matches 2 threads (`0.154`) and avoids the 4-thread contention regression (`0.289`), so `SherpaOnnxStreamingOptions.DefaultThreads` remains `1`.
+- **Synthetic tech-term recall (non-WER diagnostic only):** with 45 built-in technical hotwords at score `2.5` (`modified_beam_search`, 4 paths), synthetic technical-term recall rose from `20/31` clean (`24/31` music) with plain beam-4 to `25/31` clean (`27/31` music) with hotwords (synthetic WER `15.5% -> 10.1%` clean, `12.2% -> 6.8%` music). Spelled-out acronyms (`O N N X`, `C U D A`, `POSTGRES Q L`, `NODE J S`) are normalized post-commit by `StreamingCaptionText.ApplyCommittedRewrites`.

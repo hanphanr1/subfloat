@@ -296,6 +296,14 @@ public sealed class CaptionLineLayouterTests
         Assert.Equal(topIdBefore, s2.SourceLines[0].LineId);
         Assert.Equal(topBefore, s2.SourceLines[0].Text);
         Assert.Equal("and GitHub, today", s2.SourceLines[1].Text);
+
+        // Punctuated final committing the tail word also keeps the rolled top line strictly immutable.
+        CaptionPresentationSnapshot s3 = presenter.ApplyFinal(
+            new CaptionFinalUpdate(1, "We deploy Docker, and GitHub, today.", TimeSpan.Zero, TimeSpan.FromSeconds(2), "en")).Snapshot;
+
+        Assert.Equal(topIdBefore, s3.SourceLines[0].LineId);
+        Assert.Equal(topBefore, s3.SourceLines[0].Text);
+        Assert.Equal("and GitHub, today.", s3.SourceLines[1].Text);
     }
 
     [Fact]

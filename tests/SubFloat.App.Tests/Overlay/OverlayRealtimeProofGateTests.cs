@@ -11,6 +11,7 @@ using SubFloat.App.Features.Setup;
 using SubFloat.App.Features.Shell;
 using SubFloat.App.Tests.Audio;
 using SubFloat.Audio.Windows;
+using SubFloat.Core.Asr;
 using SubFloat.Core.Audio;
 using SubFloat.Core.Captions.Presentation;
 using SubFloat.Core.Catalog;
@@ -19,8 +20,10 @@ using SubFloat.Core.Localization;
 using SubFloat.Core.Pipeline;
 using SubFloat.Core.Settings;
 using SubFloat.Core.Tests.Fixtures;
+using SubFloat.Core.Text;
 using SubFloat.Core.Translation.Primitives;
 using SubFloat.Engines.Memory;
+using SubFloat.Engines.Text;
 using SubFloat.Engines.Transcription;
 using SubFloat.Engines.Translation.Local;
 using Xunit;
@@ -54,7 +57,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
     public async Task Four_minute_continuous_talk_with_music_bed_meets_overlay_thresholds_and_translation_mode_never_blanks()
     {
         string modelDir = RequireModelDirectory();
-        EnsureRequiredModelsInstalled(modelDir, AsrModelAdvisor.StreamingEnglish, "opus-mt-en-vi");
+        EnsureRequiredModelsInstalled(modelDir, AsrModelAdvisor.StreamingEnglish, AsrModelAdvisor.OnlinePunctuationEnglish, "opus-mt-en-vi");
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         cts.CancelAfter(TimeSpan.FromMinutes(8));
@@ -62,12 +65,18 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         ModelCatalog catalog = ModelCatalog.LoadDefault();
         var modelStore = new ModelStore(modelDir);
         string zipformerDir = modelStore.GetModelPath(catalog.FindById(AsrModelAdvisor.StreamingEnglish)!);
+        string punctDir = modelStore.GetModelPath(catalog.FindById(AsrModelAdvisor.OnlinePunctuationEnglish)!);
+        Func<IOnlinePunctuator?> punctuatorFactory = () => new SherpaOnnxPunctuator(punctDir);
 
         ContinuousMusicBedStream fourMinStream = ContinuousMusicBedGenerator.CreateFourMinuteContinuousTalkMusicBed();
         ContinuousMusicBedStream translationModeStream = ContinuousMusicBedGenerator.CreateFourMinuteContinuousTalkMusicBed(
             minimumSpeechDuration: TimeSpan.FromSeconds(30));
 
-        await using var recognizer = new SherpaOnnxStreamingRecognizer(new SherpaOnnxStreamingOptions { ModelDirectory = zipformerDir });
+        await using var recognizer = new SherpaOnnxStreamingRecognizer(new SherpaOnnxStreamingOptions
+        {
+            ModelDirectory = zipformerDir,
+            Hotwords = HotwordList.BuiltInTerms,
+        });
         await recognizer.LoadAsync(cts.Token);
 
         await using var translator = new OpusMtTranslator(new OpusMtTranslatorOptions(modelDir));
@@ -79,11 +88,11 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
 
         // --- Part 1A: 4-minute continuous talk + -16 dB music bed + 2 s intro in Dual mode ---
         FourMinuteMusicBedReport bedReport = await RunFourMinuteDualPassAsync(
-            fourMinStream, recognizer, translator, cts.Token);
+            fourMinStream, recognizer, translator, punctuatorFactory, cts.Token);
 
         // --- Part 1B: 30 s continuous music-bed pass in Translation mode (zero blank holes) ---
         TranslationModePassReport trModeReport = await RunTranslationModePassAsync(
-            translationModeStream, recognizer, translator, cts.Token);
+            translationModeStream, recognizer, translator, punctuatorFactory, cts.Token);
         reportFixture.RecordTranslationModePass(trModeReport);
 
         // Unload models and measure post-unload working set / private memory.
@@ -94,7 +103,8 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         NativeHeap.ReleaseAfterUnload();
         (double postWsMb, double postPrivMb) = SampleMemoryMb();
 
-        bool peakRamOk = bedReport.ActivePeakWorkingSetMb <= OverlayRealtimeGateFixture.MaxActivePeakWorkingSetMb;
+        bool peakRamOk = bedReport.ActivePeakWorkingSetMb <= OverlayRealtimeGateFixture.MaxActivePeakWorkingSetMb
+            && bedReport.ActivePeakPrivateMb <= OverlayRealtimeGateFixture.MaxDualPrivateMb;
         double privateReleaseMb = bedReport.ActivePeakPrivateMb - postPrivMb;
         bool postRamOk = postPrivMb <= OverlayRealtimeGateFixture.MaxPostUnloadPrivateMb
             && privateReleaseMb >= OverlayRealtimeGateFixture.MinUnloadPrivateReleaseMb;
@@ -109,7 +119,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
 
         output.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"4-min music-bed Dual overlay: firstText={bedReport.FirstOverlayTextMs:F0}ms (preOnset={bedReport.PreOnsetOverlayTextUpdates}), maxGap={bedReport.MaxOverlayUpdateGapMs:F0}ms, maxTrGap={bedReport.MaxTranslationUpdateGapMs:F0}ms, srcToTr(n={bedReport.TranslationLagSamples},untr={bedReport.UntranslatedSegments}) p50/p95/max={bedReport.TranslationLagP50Ms:F0}/{bedReport.TranslationLagP95Ms:F0}/{bedReport.TranslationLagMaxMs:F0}ms, commitToTr p50/p95={bedReport.CommitToTranslationP50Ms:F0}/{bedReport.CommitToTranslationP95Ms:F0}ms, finalToTr(n={bedReport.FinalToTranslationSamples}) p50/p95={bedReport.FinalToTranslationP50Ms:F0}/{bedReport.FinalToTranslationP95Ms:F0}ms, holes={bedReport.CoverageHolesOver3s}, cov={bedReport.SpeechCoverageRatio * 100:F2}%, overlayRecall={bedReport.OverlayWordRecall * 100:F2}%, overlayWer={bedReport.OverlayWer * 100:F2}%, updates(src/vi/fin)={bedReport.SourceOverlayUpdates}/{bedReport.TranslationOverlayUpdates}/{bedReport.FinalsCount}, drops={bedReport.DroppedAudioFrames}, RAM peak WS/Priv={bedReport.ActivePeakWorkingSetMb:F1}/{bedReport.ActivePeakPrivateMb:F1}MB -> postUnload WS/Priv={bedReport.PostUnloadWorkingSetMb:F1}/{bedReport.PostUnloadPrivateMb:F1}MB (release={privateReleaseMb:F1}MB)"));
+            $"4-min music-bed Dual overlay: firstText={bedReport.FirstOverlayTextMs:F0}ms (preOnset={bedReport.PreOnsetOverlayTextUpdates}), maxGap={bedReport.MaxOverlayUpdateGapMs:F0}ms, maxTrGap={bedReport.MaxTranslationUpdateGapMs:F0}ms, srcToTr(n={bedReport.TranslationLagSamples},untr={bedReport.UntranslatedSegments}) p50/p95/max={bedReport.TranslationLagP50Ms:F0}/{bedReport.TranslationLagP95Ms:F0}/{bedReport.TranslationLagMaxMs:F0}ms, commitToTr p50/p95={bedReport.CommitToTranslationP50Ms:F0}/{bedReport.CommitToTranslationP95Ms:F0}ms, finalToTr(n={bedReport.FinalToTranslationSamples}) p50/p95={bedReport.FinalToTranslationP50Ms:F0}/{bedReport.FinalToTranslationP95Ms:F0}ms, holes={bedReport.CoverageHolesOver3s}, cov={bedReport.SpeechCoverageRatio * 100:F2}%, overlayRecall={bedReport.OverlayWordRecall * 100:F2}%, overlayWer={bedReport.OverlayWer * 100:F2}%, committedRewrites={bedReport.CommittedTextRewrites}, updates(src/vi/fin)={bedReport.SourceOverlayUpdates}/{bedReport.TranslationOverlayUpdates}/{bedReport.FinalsCount}, drops={bedReport.DroppedAudioFrames}, RAM peak WS/Priv={bedReport.ActivePeakWorkingSetMb:F1}/{bedReport.ActivePeakPrivateMb:F1}MB -> postUnload WS/Priv={bedReport.PostUnloadWorkingSetMb:F1}/{bedReport.PostUnloadPrivateMb:F1}MB (release={privateReleaseMb:F1}MB)"));
         output.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
             $"30s Translation mode: firstText={trModeReport.FirstOverlayTextMs:F0}ms, blankHoles={trModeReport.BlankHolesAfterFirstText} (maxBlank={trModeReport.MaxBlankDurationMs:F0}ms), fallbacks={trModeReport.DimmedFallbackSnapshots}, viUpdates={trModeReport.VietnameseTranslationUpdates}, maxTrGap={trModeReport.MaxTranslationUpdateGapMs:F0}ms"));
@@ -130,8 +140,11 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         Assert.True(bedReport.SpeechCoverageRatio >= 0.95, $"speechCoverageRatio={bedReport.SpeechCoverageRatio:P2} < 95%.");
         Assert.True(bedReport.OverlayWordRecall >= 0.90, $"overlayWordRecall={bedReport.OverlayWordRecall:P2} < 90%.");
         Assert.True(bedReport.OverlayWer <= 0.25, $"overlayWer={bedReport.OverlayWer:P2} > 25%.");
+        Assert.Equal(0, bedReport.CommittedTextRewrites);
         Assert.True(bedReport.TranslationOverlayUpdates >= 40, $"Expected continuous Vietnamese overlay updates across 4 minutes, got {bedReport.TranslationOverlayUpdates}.");
-        Assert.True(peakRamOk, $"ActivePeakWorkingSetMb={bedReport.ActivePeakWorkingSetMb:F1} MB exceeded {OverlayRealtimeGateFixture.MaxActivePeakWorkingSetMb:F0} MB.");
+        Assert.True(
+            peakRamOk,
+            $"Dual+Opus-MT RAM peak WS={bedReport.ActivePeakWorkingSetMb:F1} MB (limit {OverlayRealtimeGateFixture.MaxActivePeakWorkingSetMb:F0} MB), Private={bedReport.ActivePeakPrivateMb:F1} MB (limit {OverlayRealtimeGateFixture.MaxDualPrivateMb:F0} MB).");
         Assert.True(
             postRamOk,
             $"PostUnloadPrivateMb={bedReport.PostUnloadPrivateMb:F1} MB (peak={bedReport.ActivePeakPrivateMb:F1} MB, release={privateReleaseMb:F1} MB) failed private memory release gate (<= {OverlayRealtimeGateFixture.MaxPostUnloadPrivateMb:F0} MB and release >= {OverlayRealtimeGateFixture.MinUnloadPrivateReleaseMb:F0} MB).");
@@ -148,16 +161,27 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
     public async Task Real_fleurs_three_clips_clean_and_music_bed_verify_wer_and_dump_asr_wav()
     {
         string modelDir = RequireModelDirectory();
-        EnsureRequiredModelsInstalled(modelDir, AsrModelAdvisor.StreamingEnglish);
+        EnsureRequiredModelsInstalled(modelDir, AsrModelAdvisor.StreamingEnglish, AsrModelAdvisor.OnlinePunctuationEnglish);
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         cts.CancelAfter(TimeSpan.FromMinutes(4));
 
+        // Start from a clean native/managed baseline so Source-mode RAM measurement is independent of test order.
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        NativeHeap.ReleaseAfterUnload();
+
         ModelCatalog catalog = ModelCatalog.LoadDefault();
         var modelStore = new ModelStore(modelDir);
         string zipformerDir = modelStore.GetModelPath(catalog.FindById(AsrModelAdvisor.StreamingEnglish)!);
+        string punctDir = modelStore.GetModelPath(catalog.FindById(AsrModelAdvisor.OnlinePunctuationEnglish)!);
+        Func<IOnlinePunctuator?> punctuatorFactory = () => new SherpaOnnxPunctuator(punctDir);
 
-        await using var recognizer = new SherpaOnnxStreamingRecognizer(new SherpaOnnxStreamingOptions { ModelDirectory = zipformerDir });
+        await using var recognizer = new SherpaOnnxStreamingRecognizer(new SherpaOnnxStreamingOptions
+        {
+            ModelDirectory = zipformerDir,
+            Hotwords = HotwordList.BuiltInTerms,
+        });
         await recognizer.LoadAsync(cts.Token);
 
         (float[] rawSpeech16k, string referenceTranscript, TimeSpan rawDuration) = RealSpeechFixtureAudio.LoadConcatenatedClips(interClipGapMs: 200);
@@ -172,16 +196,26 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         string cleanDump = tempDir.Combine("fleurs-clean.wav");
         string musicDump = tempDir.Combine("fleurs-music.wav");
 
-        FleursPassMetrics clean = await RunFleursLoopbackPassAsync(cleanStream, recognizer, cleanDump, cts.Token);
-        FleursPassMetrics music = await RunFleursLoopbackPassAsync(musicStream, recognizer, musicDump, cts.Token);
+        FleursPassMetrics clean = await RunFleursLoopbackPassAsync(cleanStream, recognizer, punctuatorFactory, cleanDump, cts.Token);
+        FleursPassMetrics music = await RunFleursLoopbackPassAsync(musicStream, recognizer, punctuatorFactory, musicDump, cts.Token);
+
+        double sourcePeakWsMb = Math.Max(clean.PeakWorkingSetMb, music.PeakWorkingSetMb);
+        double sourcePeakPrivMb = Math.Max(clean.PeakPrivateMb, music.PeakPrivateMb);
+
+        await recognizer.UnloadAsync(cts.Token);
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        NativeHeap.ReleaseAfterUnload();
 
         bool cleanTapBoundsOk = clean.WavTapDuration >= cleanStream.TotalDuration - TimeSpan.FromSeconds(0.5)
             && clean.WavTapDuration <= clean.ActualCaptureDuration + TimeSpan.FromSeconds(0.5);
         bool musicTapBoundsOk = music.WavTapDuration >= musicStream.TotalDuration - TimeSpan.FromSeconds(0.5)
             && music.WavTapDuration <= music.ActualCaptureDuration + TimeSpan.FromSeconds(0.5);
+        bool sourceRamOk = sourcePeakPrivMb <= OverlayRealtimeGateFixture.MaxSourceModePrivateMb;
 
-        bool passed = clean.Wer < 0.25
-            && music.Wer < 0.35
+        bool passed = clean.Wer < OverlayRealtimeGateFixture.MaxFleursCleanWer
+            && music.Wer < OverlayRealtimeGateFixture.MaxFleursMusicBedWer
+            && sourceRamOk
             && clean.OverlayUpdates >= 20
             && music.OverlayUpdates >= 20
             && cleanTapBoundsOk
@@ -202,6 +236,8 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             MusicWavTapPeak: music.WavTapPeak,
             CleanOverlayUpdates: clean.OverlayUpdates,
             MusicOverlayUpdates: music.OverlayUpdates,
+            SourceModePeakWorkingSetMb: sourcePeakWsMb,
+            SourceModePeakPrivateMb: sourcePeakPrivMb,
             Passed: passed);
         reportFixture.RecordRealFleursWer(report);
 
@@ -211,9 +247,19 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         output.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
             $"FLEURS -16dB music: WER={music.Wer * 100:F2}% ({music.HypWords}/{music.RefWords}), overlayUpdates={music.OverlayUpdates}, tap={music.WavTapDuration.TotalSeconds:F2}s (stream={musicStream.TotalDuration.TotalSeconds:F2}s, capture={music.ActualCaptureDuration.TotalSeconds:F2}s) peak={music.WavTapPeak:F4}"));
+        output.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"Source-mode RAM peak WS/Priv={sourcePeakWsMb:F1}/{sourcePeakPrivMb:F1}MB (limit Private <= {OverlayRealtimeGateFixture.MaxSourceModePrivateMb:F0}MB)"));
 
-        Assert.True(clean.Wer < 0.25, $"Real FLEURS clean WER {clean.Wer:P2} >= 25%. Hypothesis: {clean.Hypothesis}");
-        Assert.True(music.Wer < 0.35, $"Real FLEURS -16 dB music-bed WER {music.Wer:P2} >= 35%. Hypothesis: {music.Hypothesis}");
+        Assert.True(
+            clean.Wer < OverlayRealtimeGateFixture.MaxFleursCleanWer,
+            $"Real FLEURS clean WER {clean.Wer:P2} >= {OverlayRealtimeGateFixture.MaxFleursCleanWer:P0}. Hypothesis: {clean.Hypothesis}");
+        Assert.True(
+            music.Wer < OverlayRealtimeGateFixture.MaxFleursMusicBedWer,
+            $"Real FLEURS -16 dB music-bed WER {music.Wer:P2} >= {OverlayRealtimeGateFixture.MaxFleursMusicBedWer:P0}. Hypothesis: {music.Hypothesis}");
+        Assert.True(
+            sourceRamOk,
+            $"Source-mode peak Private RAM {sourcePeakPrivMb:F1} MB (WS={sourcePeakWsMb:F1} MB) exceeded {OverlayRealtimeGateFixture.MaxSourceModePrivateMb:F0} MB.");
         Assert.True(clean.OverlayUpdates >= 20, $"Expected >= 20 overlay updates on clean FLEURS, got {clean.OverlayUpdates}.");
         Assert.True(music.OverlayUpdates >= 20, $"Expected >= 20 overlay updates on music-bed FLEURS, got {music.OverlayUpdates}.");
         Assert.True(
@@ -230,7 +276,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
     public async Task Fresh_install_setup_defaults_and_auto_detect_both_run_streaming_zipformer_with_live_overlay_translations()
     {
         string modelDir = RequireModelDirectory();
-        EnsureRequiredModelsInstalled(modelDir, AsrModelAdvisor.StreamingEnglish, "opus-mt-en-vi", AsrModelAdvisor.Base);
+        EnsureRequiredModelsInstalled(modelDir, AsrModelAdvisor.StreamingEnglish, AsrModelAdvisor.OnlinePunctuationEnglish, "opus-mt-en-vi", AsrModelAdvisor.Base);
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         cts.CancelAfter(TimeSpan.FromMinutes(4));
@@ -270,15 +316,16 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             int autoPostLockTrUpdates
         ) = await RunFreshInstallAutoDetectAsync(modelDir, autoContinuousStream, cts.Token);
 
+        string expectedStreamingLog = $"ASR engine active: StreamingZipformer ({AsrModelAdvisor.StreamingEnglish}); source en.";
         bool passed = setupSource == "en"
             && setupSpeechId == AsrModelAdvisor.StreamingEnglish
             && setupHasOpus
             && setupExplicit
-            && setupEngineLog == "ASR engine active: StreamingZipformer (sherpa-zipformer-en-int8); source en."
+            && setupEngineLog == expectedStreamingLog
             && setupSrcUpdates >= 5
             && setupTrUpdates >= 2
             && autoInitialLog.Contains("WindowedWhisper (whisper-base); source auto", StringComparison.Ordinal)
-            && autoLockedLog == "ASR engine active: StreamingZipformer (sherpa-zipformer-en-int8); source en."
+            && autoLockedLog == expectedStreamingLog
             && autoSwitchCount == 1
             && autoLockLatencyMs is > 0 and <= OverlayRealtimeGateFixture.MaxAutoLockLatencyMs
             && autoPostLockFirstTextDelayMs is >= 0 and <= OverlayRealtimeGateFixture.MaxAutoPostLockFirstTextDelayMs
@@ -315,12 +362,12 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         Assert.Equal(AsrModelAdvisor.StreamingEnglish, setupSpeechId);
         Assert.True(setupHasOpus, "Fresh-install Setup must include opus-mt-en-vi.");
         Assert.True(setupExplicit, "Fresh-install Setup must persist SourceExplicit = true.");
-        Assert.Equal("ASR engine active: StreamingZipformer (sherpa-zipformer-en-int8); source en.", setupEngineLog);
+        Assert.Equal(expectedStreamingLog, setupEngineLog);
         Assert.True(setupSrcUpdates >= 5, $"Expected >= 5 live English overlay updates after Setup, got {setupSrcUpdates}.");
         Assert.True(setupTrUpdates >= 2, $"Expected >= 2 live Vietnamese overlay updates after Setup, got {setupTrUpdates}.");
 
         Assert.Contains("WindowedWhisper (whisper-base); source auto", autoInitialLog, StringComparison.Ordinal);
-        Assert.Equal("ASR engine active: StreamingZipformer (sherpa-zipformer-en-int8); source en.", autoLockedLog);
+        Assert.Equal(expectedStreamingLog, autoLockedLog);
         Assert.Equal(1, autoSwitchCount);
         Assert.InRange(autoLockLatencyMs, 1, OverlayRealtimeGateFixture.MaxAutoLockLatencyMs);
         Assert.True(
@@ -336,6 +383,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         ContinuousMusicBedStream stream,
         SherpaOnnxStreamingRecognizer recognizer,
         OpusMtTranslator translator,
+        Func<IOnlinePunctuator?> punctuatorFactory,
         CancellationToken ct)
     {
         var backend = new FakeCaptureBackend();
@@ -353,7 +401,13 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             TargetLanguage = "vi",
             Translator = TranslatorKind.Local,
         };
-        await using var pipeline = new CaptionPipeline(recognizer, TimeProvider.System, options, localTranslator: translator, history: history);
+        await using var pipeline = new CaptionPipeline(
+            recognizer,
+            TimeProvider.System,
+            options,
+            localTranslator: translator,
+            history: history,
+            punctuatorFactory: punctuatorFactory);
 
         var overlayVm = new CaptionOverlayViewModel(new Localizer());
         overlayVm.AttachPresenter();
@@ -438,6 +492,8 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         var firstCommitAppearBySegment = new Dictionary<long, TimeSpan>();
         var firstTranslationAppearBySegment = new Dictionary<long, TimeSpan>();
         var renderedSourceLines = new Dictionary<long, string>();
+        var committedWordsByLineId = new Dictionary<long, string[]>();
+        int committedTextRewrites = 0;
         int vietnameseDiacriticHits = 0;
         bool badgeEverActiveDuringSpeech = false;
 
@@ -449,8 +505,8 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
                 badgeEverActiveDuringSpeech = true;
             }
 
-            RecordLineMetrics(frame.Src0, elapsed, stream.IntroDuration, renderedSourceLines, firstSourceAppearBySegment, firstCommitAppearBySegment);
-            RecordLineMetrics(frame.Src1, elapsed, stream.IntroDuration, renderedSourceLines, firstSourceAppearBySegment, firstCommitAppearBySegment);
+            RecordLineMetrics(frame.Src0, elapsed, stream.IntroDuration, renderedSourceLines, committedWordsByLineId, ref committedTextRewrites, firstSourceAppearBySegment, firstCommitAppearBySegment);
+            RecordLineMetrics(frame.Src1, elapsed, stream.IntroDuration, renderedSourceLines, committedWordsByLineId, ref committedTextRewrites, firstSourceAppearBySegment, firstCommitAppearBySegment);
             RecordTranslationAppearance(frame.Tr0, elapsed, firstTranslationAppearBySegment);
             RecordTranslationAppearance(frame.Tr1, elapsed, firstTranslationAppearBySegment);
 
@@ -614,6 +670,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             && coverage.Ratio >= 0.95
             && overlayAlignment.WordRecall >= 0.90
             && overlayAlignment.Wer <= 0.25
+            && committedTextRewrites == 0
             && translationUpdateTimes.Count >= 40;
 
         return new FourMinuteMusicBedReport(
@@ -644,6 +701,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             SourceOverlayUpdates: sourceUpdateTimes.Count,
             TranslationOverlayUpdates: translationUpdateTimes.Count,
             FinalsCount: finals.Count,
+            CommittedTextRewrites: committedTextRewrites,
             DroppedAudioFrames: metrics.DroppedAudioFrames,
             ActivePeakWorkingSetMb: peakWsMb,
             ActivePeakPrivateMb: peakPrivMb,
@@ -656,6 +714,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         ContinuousMusicBedStream stream,
         SherpaOnnxStreamingRecognizer recognizer,
         OpusMtTranslator translator,
+        Func<IOnlinePunctuator?> punctuatorFactory,
         CancellationToken ct)
     {
         var backend = new FakeCaptureBackend();
@@ -670,7 +729,12 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             TargetLanguage = "vi",
             Translator = TranslatorKind.Local,
         };
-        await using var pipeline = new CaptionPipeline(recognizer, TimeProvider.System, options, localTranslator: translator);
+        await using var pipeline = new CaptionPipeline(
+            recognizer,
+            TimeProvider.System,
+            options,
+            localTranslator: translator,
+            punctuatorFactory: punctuatorFactory);
 
         var overlayVm = new CaptionOverlayViewModel(new Localizer());
         overlayVm.AttachPresenter();
@@ -820,6 +884,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
     private static async Task<FleursPassMetrics> RunFleursLoopbackPassAsync(
         ContinuousMusicBedStream stream,
         SherpaOnnxStreamingRecognizer recognizer,
+        Func<IOnlinePunctuator?> punctuatorFactory,
         string wavTapPath,
         CancellationToken ct)
     {
@@ -835,7 +900,8 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             recognizer,
             TimeProvider.System,
             new CaptionPipelineOptions { Mode = CaptionMode.Source, SourceLanguage = "en", TargetLanguage = "vi" },
-            history: history);
+            history: history,
+            punctuatorFactory: punctuatorFactory);
 
         var overlayVm = new CaptionOverlayViewModel(new Localizer());
         overlayVm.AttachPresenter();
@@ -865,9 +931,41 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         await pipeline.StartAsync(tapSource, "fleurs").WaitAsync(LifecycleTimeout, ct);
         await WaitForLatestStartedClientAsync(backend, TimeSpan.FromSeconds(10), ct);
 
+        double peakWsMb = 0;
+        double peakPrivMb = 0;
+        using var ramCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task ramSampler = Task.Run(async () =>
+        {
+            while (!ramCts.IsCancellationRequested)
+            {
+                (double ws, double priv) = SampleMemoryMb();
+                if (ws > peakWsMb)
+                {
+                    peakWsMb = ws;
+                }
+
+                if (priv > peakPrivMb)
+                {
+                    peakPrivMb = priv;
+                }
+
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(1), ramCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        }, CancellationToken.None);
+
         long streamStartStamp = Stopwatch.GetTimestamp();
         await InjectStreamRealTimeAsync(stream, () => backend.LatestClient, streamStartStamp, trailingSilentPackets: 120, ct);
         await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
+
+        await ramCts.CancelAsync();
+        await ramSampler;
 
         await pipeline.StopAsync().WaitAsync(LifecycleTimeout, ct);
         TimeSpan actualCaptureDuration = Stopwatch.GetElapsedTime(captureStartStamp);
@@ -898,7 +996,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         }
 
         TimeSpan tapDuration = TimeSpan.FromSeconds((double)samples.Length / AudioFormat.CaptionSampleRate);
-        return new FleursPassMetrics(wer, refWords, hypWords, hypothesis, tapDuration, actualCaptureDuration, peak, overlayUpdates);
+        return new FleursPassMetrics(wer, refWords, hypWords, hypothesis, tapDuration, actualCaptureDuration, peak, overlayUpdates, peakWsMb, peakPrivMb);
     }
 
     private static async Task<(string Source, string SpeechId, bool HasOpus, bool Explicit, string EngineLog, int SrcUpdates, int TrUpdates)>
@@ -920,7 +1018,11 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         var backend = new FakeCaptureBackend();
         backend.AddEndpoint("loopback-setup", "CI Virtual Stereo Render", AudioDeviceFlow.Render, Loopback48kStereo, isDefault: true);
         var sourceFactory = new LoopbackBackendAudioSourceFactory(backend);
-        var pipelineFactory = new CaptionPipelineFactory(TimeProvider.System, paths.HistoryDirectory);
+        string punctDir = modelStore.GetModelPath(catalog.FindById(AsrModelAdvisor.OnlinePunctuationEnglish)!);
+        var pipelineFactory = new CaptionPipelineFactory(
+            TimeProvider.System,
+            paths.HistoryDirectory,
+            punctuatorFactory: () => new SherpaOnnxPunctuator(punctDir));
         var logger = new CapturingLogger<AppController>();
 
         await using var controller = new AppController(
@@ -1053,7 +1155,11 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         var backend = new FakeCaptureBackend();
         backend.AddEndpoint("loopback-auto", "CI Virtual Stereo Render", AudioDeviceFlow.Render, Loopback48kStereo, isDefault: true);
         var sourceFactory = new LoopbackBackendAudioSourceFactory(backend);
-        var pipelineFactory = new CaptionPipelineFactory(TimeProvider.System, paths.HistoryDirectory);
+        string punctDir = modelStore.GetModelPath(catalog.FindById(AsrModelAdvisor.OnlinePunctuationEnglish)!);
+        var pipelineFactory = new CaptionPipelineFactory(
+            TimeProvider.System,
+            paths.HistoryDirectory,
+            punctuatorFactory: () => new SherpaOnnxPunctuator(punctDir));
         var logger = new CapturingLogger<AppController>();
 
         await using var controller = new AppController(
@@ -1208,8 +1314,9 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             .Where(static m => m.StartsWith("ASR engine active:", StringComparison.Ordinal))
             .ToList();
         string initialLog = engineLines.FirstOrDefault() ?? string.Empty;
+        string expectedToken = $"StreamingZipformer ({AsrModelAdvisor.StreamingEnglish})";
         List<string> streamingLines = engineLines
-            .Where(static m => m.Contains("StreamingZipformer (sherpa-zipformer-en-int8)", StringComparison.Ordinal))
+            .Where(m => m.Contains(expectedToken, StringComparison.Ordinal))
             .ToList();
         string lockedLog = streamingLines.FirstOrDefault() ?? string.Empty;
 
@@ -1309,6 +1416,8 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         TimeSpan elapsed,
         TimeSpan introDuration,
         Dictionary<long, string> renderedSourceLines,
+        Dictionary<long, string[]> committedWordsByLineId,
+        ref int committedTextRewrites,
         Dictionary<long, TimeSpan> firstSourceAppearBySegment,
         Dictionary<long, TimeSpan> firstCommitAppearBySegment)
     {
@@ -1320,6 +1429,39 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         if (line.LineId > 0)
         {
             renderedSourceLines[line.LineId] = line.Text;
+
+            if (!line.CommittedSpan.IsEmpty)
+            {
+                string[] currCommitted = OverlayRealtimeGateFixture.Tokenize(line.CommittedText.ToString());
+                if (currCommitted.Length > 0)
+                {
+                    if (committedWordsByLineId.TryGetValue(line.LineId, out string[]? prevCommitted))
+                    {
+                        bool rewritten = false;
+                        int overlap = Math.Min(prevCommitted.Length, currCommitted.Length);
+                        for (int i = 0; i < overlap; i++)
+                        {
+                            if (!string.Equals(prevCommitted[i], currCommitted[i], StringComparison.Ordinal))
+                            {
+                                rewritten = true;
+                                break;
+                            }
+                        }
+
+                        if (!rewritten && currCommitted.Length < prevCommitted.Length - 1)
+                        {
+                            rewritten = true;
+                        }
+
+                        if (rewritten)
+                        {
+                            committedTextRewrites++;
+                        }
+                    }
+
+                    committedWordsByLineId[line.LineId] = currCommitted;
+                }
+            }
         }
 
         if (line.SegmentId > 0 && elapsed >= introDuration)
@@ -1416,7 +1558,9 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         TimeSpan WavTapDuration,
         TimeSpan ActualCaptureDuration,
         float WavTapPeak,
-        int OverlayUpdates);
+        int OverlayUpdates,
+        double PeakWorkingSetMb,
+        double PeakPrivateMb);
 
     private sealed class LoopbackBackendAudioSourceFactory(FakeCaptureBackend backend) : IAudioSourceFactory
     {

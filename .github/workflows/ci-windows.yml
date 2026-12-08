@@ -640,7 +640,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path artifacts/asr-coverage -Force | Out-Null
           dotnet run --no-build --project tools/SubFloat.Bench -c Release -- `
-            --model sherpa-zipformer-en-int8 --model-dir $env:SUBFLOAT_MODEL_DIR `
+            --model sherpa-zipformer-en-giga-int8 --model-dir $env:SUBFLOAT_MODEL_DIR `
             --long-seconds 240 --long-only --loopback --cpu-load 1 --threads auto --source-lang en `
             --min-coverage 0.95 --max-first-partial-ms 1000 --max-rss-mb 400 --fixture-timeout 330 `
             --json artifacts/asr-coverage/streaming-en.json --markdown artifacts/asr-coverage/streaming-en.md --format markdown
@@ -706,7 +706,7 @@ jobs:
           key: subfloat-models-overlay-gate-${{ hashFiles('src/SubFloat.Core/Catalog/catalog.json') }}
           restore-keys: subfloat-models-overlay-gate-
 
-      - name: Ensure verified models (sherpa-zipformer-en-int8, opus-mt-en-vi, whisper-base)
+      - name: Ensure verified models (sherpa-zipformer-en-giga-int8, sherpa-online-punct-en, opus-mt-en-vi, whisper-base)
         shell: pwsh
         env:
           SUBFLOAT_MODEL_DIR: ${{ runner.temp }}/subfloat-models
@@ -714,32 +714,37 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
           $catalog = Get-Content -LiteralPath 'src/SubFloat.Core/Catalog/catalog.json' -Raw | ConvertFrom-Json
-          $requiredIds = @('sherpa-zipformer-en-int8', 'opus-mt-en-vi', 'whisper-base')
+          $requiredIds = @('sherpa-zipformer-en-giga-int8', 'sherpa-online-punct-en', 'opus-mt-en-vi', 'whisper-base')
+
+          function Test-VerifiedFile([string]$path, [long]$expectedBytes, [string]$expectedSha) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              return $false
+            }
+            $len = (Get-Item -LiteralPath $path).Length
+            if ($len -ne $expectedBytes) {
+              return $false
+            }
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            return $hash -eq $expectedSha.ToLowerInvariant()
+          }
 
           function Ensure-CatalogFile([string]$url, [string]$targetPath, [long]$expectedBytes, [string]$expectedSha) {
-            $needsDownload = $true
-            if (Test-Path -LiteralPath $targetPath -PathType Leaf) {
-              $len = (Get-Item -LiteralPath $targetPath).Length
-              $hash = (Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash.ToLowerInvariant()
-              if ($len -eq $expectedBytes -and $hash -eq $expectedSha.ToLowerInvariant()) {
-                Write-Host "  cached & verified: $(Split-Path -Leaf $targetPath) ($len bytes)"
-                $needsDownload = $false
-              }
+            if (Test-VerifiedFile $targetPath $expectedBytes $expectedSha) {
+              Write-Host "  cached & verified: $(Split-Path -Leaf $targetPath) ($expectedBytes bytes)"
+              return
             }
 
-            if ($needsDownload) {
-              $partPath = "$targetPath.part"
-              Write-Host "  downloading: $(Split-Path -Leaf $targetPath) ($expectedBytes bytes)..."
-              Invoke-WebRequest -Uri $url -OutFile $partPath -UseBasicParsing
-              $len = (Get-Item -LiteralPath $partPath).Length
-              $hash = (Get-FileHash -LiteralPath $partPath -Algorithm SHA256).Hash.ToLowerInvariant()
-              if ($len -ne $expectedBytes -or $hash -ne $expectedSha.ToLowerInvariant()) {
-                Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
-                throw "Verification failed for $targetPath (expected $expectedBytes / $expectedSha, got $len / $hash)."
-              }
-              Move-Item -LiteralPath $partPath -Destination $targetPath -Force
-              Write-Host "  downloaded & verified: $(Split-Path -Leaf $targetPath) ($len bytes)"
+            $partPath = "$targetPath.part"
+            Write-Host "  downloading: $(Split-Path -Leaf $targetPath) ($expectedBytes bytes)..."
+            Invoke-WebRequest -Uri $url -OutFile $partPath -UseBasicParsing
+            $len = (Get-Item -LiteralPath $partPath).Length
+            $hash = (Get-FileHash -LiteralPath $partPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($len -ne $expectedBytes -or $hash -ne $expectedSha.ToLowerInvariant()) {
+              Remove-Item -LiteralPath $partPath -Force -ErrorAction SilentlyContinue
+              throw "Verification failed for $targetPath (expected $expectedBytes / $expectedSha, got $len / $hash)."
             }
+            Move-Item -LiteralPath $partPath -Destination $targetPath -Force
+            Write-Host "  downloaded & verified: $(Split-Path -Leaf $targetPath) ($len bytes)"
           }
 
           foreach ($modelId in $requiredIds) {
@@ -752,7 +757,74 @@ jobs:
             $modelDir = Join-Path $env:SUBFLOAT_MODEL_DIR $entry.id
             New-Item -ItemType Directory -Path $modelDir -Force | Out-Null
 
-            if ($entry.PSObject.Properties['files'] -and $entry.files -and $entry.files.Count -gt 0) {
+            if ($entry.PSObject.Properties['archive'] -and $entry.archive) {
+              $allCached = $true
+              foreach ($file in $entry.files) {
+                $targetPath = Join-Path $modelDir $file.name
+                if (-not (Test-VerifiedFile $targetPath ([long]$file.bytes) $file.sha256)) {
+                  $allCached = $false
+                  break
+                }
+              }
+
+              if (-not $allCached) {
+                $archivePart = Join-Path $env:SUBFLOAT_MODEL_DIR "$($entry.id).archive.part"
+                $stageDir = Join-Path $env:SUBFLOAT_MODEL_DIR "$($entry.id).stage"
+                if (Test-Path -LiteralPath $stageDir) {
+                  Remove-Item -LiteralPath $stageDir -Recurse -Force
+                }
+                New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+                try {
+                  Write-Host "  downloading archive: $($entry.archive.downloadUrl) ($($entry.archive.bytes) bytes)..."
+                  Invoke-WebRequest -Uri $entry.archive.downloadUrl -OutFile $archivePart -UseBasicParsing
+                  $archLen = (Get-Item -LiteralPath $archivePart).Length
+                  $archHash = (Get-FileHash -LiteralPath $archivePart -Algorithm SHA256).Hash.ToLowerInvariant()
+                  if ($archLen -ne [long]$entry.archive.bytes -or $archHash -ne $entry.archive.sha256.ToLowerInvariant()) {
+                    throw "Archive verification failed for $($entry.id) (expected $($entry.archive.bytes) / $($entry.archive.sha256), got $archLen / $archHash)."
+                  }
+                  Write-Host "  archive verified ($archLen bytes); extracting expected files..."
+                  & tar.exe -xjf $archivePart -C $stageDir
+                  if ($LASTEXITCODE -ne 0) {
+                    throw "tar.exe extraction failed for $($entry.id) with exit code $LASTEXITCODE."
+                  }
+
+                  foreach ($file in $entry.files) {
+                    $extractedPath = Join-Path $stageDir ($file.archiveEntryPath -replace '/', [IO.Path]::DirectorySeparatorChar)
+                    if (-not (Test-VerifiedFile $extractedPath ([long]$file.bytes) $file.sha256)) {
+                      throw "Extracted file verification failed for $($entry.id)/$($file.name)."
+                    }
+                    $targetPath = Join-Path $modelDir $file.name
+                    Move-Item -LiteralPath $extractedPath -Destination $targetPath -Force
+                    Write-Host "  extracted & verified: $($file.name) ($($file.bytes) bytes)"
+                  }
+                }
+                finally {
+                  Remove-Item -LiteralPath $archivePart -Force -ErrorAction SilentlyContinue
+                  Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
+              }
+              else {
+                Write-Host "  all archive files cached & verified for $($entry.id)"
+              }
+
+              $manifestFiles = [System.Collections.Generic.List[object]]::new()
+              foreach ($file in $entry.files) {
+                $manifestFiles.Add([ordered]@{
+                  name = $file.name
+                  bytes = [long]$file.bytes
+                  sha256 = $file.sha256.ToLowerInvariant()
+                })
+              }
+              $manifest = [ordered]@{
+                schemaVersion = 1
+                modelId = $entry.id
+                files = $manifestFiles
+              }
+              $manifestJson = ($manifest | ConvertTo-Json -Depth 4) + "`n"
+              $manifestPath = Join-Path $modelDir '.subfloat-manifest.json'
+              [System.IO.File]::WriteAllText($manifestPath, $manifestJson, [System.Text.UTF8Encoding]::new($false))
+            }
+            elseif ($entry.PSObject.Properties['files'] -and $entry.files -and $entry.files.Count -gt 0) {
               $manifestFiles = [System.Collections.Generic.List[object]]::new()
               foreach ($file in $entry.files) {
                 $targetPath = Join-Path $modelDir $file.name
