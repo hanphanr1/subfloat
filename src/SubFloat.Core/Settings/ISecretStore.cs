@@ -24,4 +24,17 @@ public static class SecretNames
 {
     /// <summary>Key for the OpenAI-compatible API endpoint in <see cref="TranslationSettings.Endpoint"/>.</summary>
     public const string TranslationApiKey = "translation.apiKey";
+
+    /// <summary>MiniMax key entered in Setup, scoped to the official HTTPS API.</summary>
+    public const string MiniMaxApiKey = "translation.miniMaxApiKey";
+
+    public static string ForTranslationEndpoint(TranslationEndpoint endpoint) =>
+        endpoint.UseMiniMaxApiKey && IsOfficialMiniMaxEndpoint(endpoint) ? MiniMaxApiKey : TranslationApiKey;
+
+    public static bool IsOfficialMiniMaxEndpoint(TranslationEndpoint endpoint) =>
+        endpoint.Preset == RemoteTranslationPreset.MiniMax &&
+        Uri.TryCreate(endpoint.BaseUrl, UriKind.Absolute, out Uri? uri) &&
+        uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort &&
+        (uri.IdnHost.Equals("api.minimax.io", StringComparison.OrdinalIgnoreCase) ||
+            uri.IdnHost.Equals("api.minimaxi.com", StringComparison.OrdinalIgnoreCase));
 }

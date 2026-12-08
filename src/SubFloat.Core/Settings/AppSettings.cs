@@ -169,6 +169,9 @@ public sealed class TranslationSettings
     /// <summary>The user agreed that text leaves this device for a non-loopback endpoint.</summary>
     public bool ConsentGiven { get; set; }
 
+    /// <summary>Setup requested an offline pack for the current remote configuration.</summary>
+    public bool DownloadOfflineFallback { get; set; }
+
     public List<GlossaryEntry> Glossary { get; set; } = [];
 }
 
@@ -181,6 +184,9 @@ public sealed class TranslationEndpoint
     public string BaseUrl { get; set; } = "";
 
     public string Model { get; set; } = "";
+
+    /// <summary>Use the official MiniMax credential entered during Setup.</summary>
+    public bool UseMiniMaxApiKey { get; set; }
 }
 
 public sealed class GlossaryEntry

@@ -37,7 +37,7 @@
     <value>Bộ dịch</value>
   </data>
   <data name="Provider_Local" xml:space="preserve">
-    <value>Trên máy này</value>
+    <value>Ngoại tuyến (Cơ bản)</value>
   </data>
   <data name="Provider_LocalDescription" xml:space="preserve">
     <value>Miễn phí, dùng được khi không có mạng. Không có gì rời khỏi máy.</value>
@@ -218,5 +218,8 @@
   </data>
   <data name="Glossary_ErrorFull" xml:space="preserve">
     <value>Bảng thuật ngữ đã đầy ({0} thuật ngữ). Hãy xóa bớt để thêm mới.</value>
+  </data>
+  <data name="Preset_MiniMax" xml:space="preserve">
+    <value>MiniMax (Khuyên dùng)</value>
   </data>
 </root>

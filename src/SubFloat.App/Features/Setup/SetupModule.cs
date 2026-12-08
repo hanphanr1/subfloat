@@ -7,9 +7,11 @@ using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.ModelManager;
 using SubFloat.App.Features.Shell;
 using SubFloat.App.Features.Tray;
+using SubFloat.App.Features.TranslationPreferences;
 using SubFloat.App.Hosting;
 using SubFloat.Core.Catalog;
 using SubFloat.Core.Localization;
+using SubFloat.Core.Settings;
 
 namespace SubFloat.App.Features.Setup;
 
@@ -59,7 +61,9 @@ internal sealed class SetupModule : IFeatureModule
 
                             _ = RunObservedBackgroundHandoffAsync(appController, logger);
                         },
-                        hardware: HardwareProfile.Detect(shell.CurrentSettings.Compute));
+                        hardware: HardwareProfile.Detect(shell.CurrentSettings.Compute),
+                        secrets: sp.GetService<ISecretStore>(),
+                        connectionTester: sp.GetService<ITranslationConnectionTester>());
                     return new WpfSetupWindowHost(new SetupWindow(viewModel));
                 });
             return coordinator;

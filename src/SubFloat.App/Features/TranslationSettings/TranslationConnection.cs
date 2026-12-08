@@ -25,7 +25,8 @@ public enum ConnectionTestState
 public sealed record ConnectionTestRequest(
     string BaseUrl,
     string Model,
-    RemoteTranslationPreset Preset = RemoteTranslationPreset.Custom)
+    RemoteTranslationPreset Preset = RemoteTranslationPreset.Custom,
+    bool UseMiniMaxApiKey = false)
 {
     /// <summary>Scheme and host only (the path may carry account ids).</summary>
     public override string ToString() =>
@@ -57,12 +58,14 @@ public sealed class EngineConnectionTester(ISecretStore? secrets, TimeProvider t
         OpenAiCompatibleTranslatorOptions options;
         try
         {
-            options = OpenAiCompatibleTranslatorOptions.FromEndpoint(new TranslationEndpoint
+            var endpoint = new TranslationEndpoint
             {
                 Preset = request.Preset,
                 BaseUrl = request.BaseUrl ?? string.Empty,
                 Model = request.Model ?? string.Empty,
-            });
+                UseMiniMaxApiKey = request.UseMiniMaxApiKey,
+            };
+            options = OpenAiCompatibleTranslatorOptions.FromEndpoint(endpoint, SecretNames.ForTranslationEndpoint(endpoint));
         }
         catch (Exception ex) when (ex is RemoteTranslationException or ArgumentException)
         {

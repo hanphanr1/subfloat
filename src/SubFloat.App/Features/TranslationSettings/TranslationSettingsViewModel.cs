@@ -287,7 +287,8 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         try
         {
             snapshot = await _controller.GetSettingsSnapshotAsync().ConfigureAwait(false);
-            keySaved = await Task.Run(ReadKeySaved).ConfigureAwait(false);
+            string keyName = SecretNames.ForTranslationEndpoint(snapshot.Settings.Translation.Endpoint);
+            keySaved = await Task.Run(() => ReadKeySaved(keyName)).ConfigureAwait(false);
         }
         catch (ObjectDisposedException)
         {
@@ -331,11 +332,12 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         }
 
         var secret = new Secret(trimmed);
+        string keyName = SecretNames.ForTranslationEndpoint(_persisted.Endpoint);
         long version = Interlocked.Increment(ref _keyStateVersion);
         (bool stored, bool saved) = await Task.Run(() =>
         {
-            bool ok = TryStore(secret);
-            return (ok, ok || ReadKeySaved());
+            bool ok = TryStore(keyName, secret);
+            return (ok, ok || ReadKeySaved(keyName));
         }).ConfigureAwait(false);
         RunOnUi(() =>
         {
@@ -709,11 +711,12 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
     [RelayCommand(CanExecute = nameof(IsKeySaved))]
     private async Task RemoveKeyAsync()
     {
+        string keyName = SecretNames.ForTranslationEndpoint(_persisted.Endpoint);
         long version = Interlocked.Increment(ref _keyStateVersion);
         (bool removed, bool saved) = await Task.Run(() =>
         {
-            bool ok = TryRemoveKey();
-            return (ok, !ok && ReadKeySaved());
+            bool ok = TryRemoveKey(keyName);
+            return (ok, !ok && ReadKeySaved(keyName));
         }).ConfigureAwait(false);
         RunOnUi(() =>
         {
@@ -746,11 +749,11 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         }
     }
 
-    private bool ReadKeySaved()
+    private bool ReadKeySaved(string? keyName = null)
     {
         try
         {
-            return _secrets.Contains(SecretNames.TranslationApiKey);
+            return _secrets.Contains(keyName ?? SecretNames.ForTranslationEndpoint(_persisted.Endpoint));
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -758,11 +761,11 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         }
     }
 
-    private bool TryStore(Secret secret)
+    private bool TryStore(string keyName, Secret secret)
     {
         try
         {
-            _secrets.Set(SecretNames.TranslationApiKey, secret);
+            _secrets.Set(keyName, secret);
             return true;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -772,11 +775,11 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         }
     }
 
-    private bool TryRemoveKey()
+    private bool TryRemoveKey(string keyName)
     {
         try
         {
-            _secrets.Remove(SecretNames.TranslationApiKey);
+            _secrets.Remove(keyName);
             return true;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -801,6 +804,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         string url = _persisted.Endpoint.BaseUrl;
         string model = _persisted.Endpoint.Model;
         RemoteTranslationPreset preset = _persisted.Endpoint.Preset;
+        bool useMiniMaxKey = _persisted.Endpoint.UseMiniMaxApiKey;
 
         CancellationTokenSource run;
         CancellationTokenSource? previous;
@@ -835,7 +839,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         {
             try
             {
-                result = await _tester.TestAsync(new ConnectionTestRequest(url, model, preset), linked.Token).ConfigureAwait(false);
+                result = await _tester.TestAsync(new ConnectionTestRequest(url, model, preset, useMiniMaxKey), linked.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (timeout.IsCancellationRequested && !run.IsCancellationRequested)
             {
@@ -1288,6 +1292,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
                 Preset = translation.Endpoint?.Preset ?? RemoteTranslationPreset.Custom,
                 BaseUrl = translation.Endpoint?.BaseUrl ?? string.Empty,
                 Model = translation.Endpoint?.Model ?? string.Empty,
+                UseMiniMaxApiKey = translation.Endpoint?.UseMiniMaxApiKey ?? false,
             },
             Glossary = (translation.Glossary ?? [])
                 .Select(e => new GlossaryEntry { Source = e.Source ?? string.Empty, Target = e.Target ?? string.Empty })
@@ -1322,6 +1327,12 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             || !string.Equals(previous.Endpoint.Model, _persisted.Endpoint.Model, StringComparison.Ordinal))
         {
             DropConnectionTest();
+        }
+
+        if (SecretNames.ForTranslationEndpoint(previous.Endpoint) != SecretNames.ForTranslationEndpoint(_persisted.Endpoint))
+        {
+            IsKeySaved = ReadKeySaved();
+            RefreshKeyText();
         }
 
         RefreshSameLanguage();

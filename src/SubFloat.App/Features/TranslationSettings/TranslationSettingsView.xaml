@@ -239,7 +239,10 @@
                              AutomationProperties.Name="{Binding Copy.PresetMiniMax}"
                              Margin="{StaticResource Margin.Right.8}">
                   <StackPanel>
-                    <TextBlock Text="{Binding Copy.PresetMiniMax}" Style="{StaticResource Text.BodyStrong}" />
+                    <Border Style="{StaticResource SubFloat.Border.Chip}" HorizontalAlignment="Left">
+                      <TextBlock Text="{Binding Copy.PresetMiniMax}" Style="{StaticResource Text.BodyStrong}"
+                                 Foreground="{DynamicResource Brush.Accent}" />
+                    </Border>
                     <TextBlock Text="{Binding Copy.PresetMiniMaxDescription}" Style="{StaticResource Text.CaptionMuted}" TextWrapping="Wrap" />
                   </StackPanel>
                 </RadioButton>

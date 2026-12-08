@@ -3,10 +3,12 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:overview="clr-namespace:SubFloat.App.Features.Overview"
              xmlns:shell="clr-namespace:SubFloat.App.Features.Shell"
+             xmlns:mm="clr-namespace:SubFloat.App.Features.ModelManager"
              SnapsToDevicePixels="True"
              UseLayoutRounding="True">
   <UserControl.Resources>
     <shell:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+    <mm:NonEmptyStringToVisibilityConverter x:Key="StringToVisibility" />
     <shell:BoolToVisibilityConverter x:Key="InverseBoolToVisibility" Invert="True" />
     <overview:StatusIconGeometryConverter x:Key="StatusIconGeometry" />
 
@@ -129,6 +131,11 @@
                          VerticalAlignment="Center" />
             </StackPanel>
           </DockPanel>
+
+          <TextBlock Text="{Binding TranslationProviderLabel}"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     Margin="{StaticResource Margin.Top.12}"
+                     Visibility="{Binding TranslationProviderLabel, Converter={StaticResource StringToVisibility}}" />
 
           <!-- Loading State Hint -->
           <TextBlock Text="{Binding LoadingDetailText}"

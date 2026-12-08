@@ -37,7 +37,7 @@
     <value>Translator</value>
   </data>
   <data name="Provider_Local" xml:space="preserve">
-    <value>On this PC</value>
+    <value>Offline (Basic)</value>
   </data>
   <data name="Provider_LocalDescription" xml:space="preserve">
     <value>Free and works offline. Nothing leaves this device.</value>
@@ -218,5 +218,8 @@
   </data>
   <data name="Glossary_ErrorFull" xml:space="preserve">
     <value>The glossary is full ({0} terms). Remove a term to add another.</value>
+  </data>
+  <data name="Preset_MiniMax" xml:space="preserve">
+    <value>MiniMax (Recommended)</value>
   </data>
 </root>

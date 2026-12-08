@@ -75,6 +75,8 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
     private readonly Lock _versionGate = new();
 
     private AppState _latestState;
+    private TranslationSettings _translationSettings;
+    private long _appliedTranslationSettingsVersion = -1;
     private long _appliedStateVersion = -1;
     private long _appliedCultureVersion;
     private bool _disposed;
@@ -97,6 +99,7 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
 
         _latestState = _controller.State;
+        _translationSettings = _controller.CurrentSettings.Translation;
 
         ModeChoices =
         [
@@ -128,6 +131,7 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
         ApplyLatencySnapshot(_latencySource.Current);
 
         _controller.StateChanged += OnControllerStateChanged;
+        _controller.SettingsChanged += OnTranslationSettingsChanged;
         _localizedState.Changed += OnLocalizedStateChanged;
         _localizer.CultureChanged += OnLocalizerCultureChanged;
         _latencySource.Changed += OnLatencyChanged;
@@ -190,6 +194,9 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     private string _primaryFixUnavailableHint = string.Empty;
+
+    [ObservableProperty]
+    private string _translationProviderLabel = string.Empty;
 
     [ObservableProperty]
     private bool _hasTranslationBadge;
@@ -469,6 +476,7 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
 
         _disposed = true;
         _controller.StateChanged -= OnControllerStateChanged;
+        _controller.SettingsChanged -= OnTranslationSettingsChanged;
         _localizedState.Changed -= OnLocalizedStateChanged;
         _localizer.CultureChanged -= OnLocalizerCultureChanged;
         _latencySource.Changed -= OnLatencyChanged;
@@ -527,6 +535,37 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
         });
     }
 
+    private void OnTranslationSettingsChanged(SettingsSnapshot snapshot)
+    {
+        _dispatcher.InvokeAsync(() =>
+        {
+            if (_disposed || snapshot.Version <= _appliedTranslationSettingsVersion)
+            {
+                return;
+            }
+
+            _appliedTranslationSettingsVersion = snapshot.Version;
+            _translationSettings = snapshot.Settings.Translation;
+            RefreshTranslationProviderLabel();
+        });
+    }
+
+    private void RefreshTranslationProviderLabel()
+    {
+        if (!_latestState.IsActive || _latestState.Mode == CaptionMode.Source)
+        {
+            TranslationProviderLabel = string.Empty;
+            return;
+        }
+
+        TranslationEndpoint endpoint = _translationSettings.Endpoint;
+        TranslationProviderLabel = _translationSettings.Provider == TranslationProvider.Local
+            ? _localizer["Translation", "Provider_Local"]
+            : RemoteTranslationPresets.IsMiniMaxEndpoint(endpoint.Preset, endpoint.BaseUrl, endpoint.Model)
+                ? _localizer["Translation", "Preset_MiniMax"]
+                : _localizer["Translation", "Provider_Remote"];
+    }
+
     private void OnLocalizedStateChanged(StateText _)
     {
         if (_disposed)
@@ -576,6 +615,7 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
         }
 
         Status = state.Status;
+        RefreshTranslationProviderLabel();
         StatusIcon = MapStatusIcon(state.Status);
         StatusSeverity = MapStatusSeverity(state.Status);
         IsLiveIndicatorVisible = state.Status == AppStatus.Listening;
@@ -666,6 +706,7 @@ public sealed partial class OverviewViewModel : ObservableObject, IDisposable
 
     private void RefreshLocalizedLabels()
     {
+        RefreshTranslationProviderLabel();
         PageHeading = _localizer[ShellArea, "Overview_Heading"];
         StatusSectionHeading = _localizer[ShellArea, "Overview_StatusSection"];
         ControlsSectionHeading = _localizer[ShellArea, "Overview_ControlsSection"];

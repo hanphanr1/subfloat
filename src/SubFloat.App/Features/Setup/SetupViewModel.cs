@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.Input;
 using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.ModelManager;
 using SubFloat.App.Features.Shell;
+using SubFloat.App.Features.TranslationPreferences;
 using SubFloat.Core.Captions.Presentation;
 using SubFloat.Core.Catalog;
 using SubFloat.Core.Languages;
@@ -70,7 +71,9 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         Action? requestClose = null,
         Action? openMainWindow = null,
         Action? handoffBackgroundDownload = null,
-        HardwareProfile? hardware = null)
+        HardwareProfile? hardware = null,
+        ISecretStore? secrets = null,
+        ITranslationConnectionTester? connectionTester = null)
     {
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         _transferService = transferService ?? throw new ArgumentNullException(nameof(transferService));
@@ -82,6 +85,9 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         _requestClose = requestClose;
         _openMainWindow = openMainWindow;
         _handoffBackgroundDownload = handoffBackgroundDownload;
+        _secrets = secrets;
+        _connectionTester = connectionTester;
+        _useDedicatedMiniMaxKey = HasDedicatedMiniMaxKey();
 
         AppSettings initial = _controller.CurrentSettings;
         _latestState = _controller.State;
@@ -142,7 +148,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         }
 
         _selectedSpeechModelId = defaultSpeechId;
-        _includeTranslation = initial.Translation.Provider == TranslationProvider.Local;
+        _includeTranslation = true;
 
         SelectVietnameseCommand = new AsyncRelayCommand(() => SelectUiLanguageAsync("vi"));
         SelectEnglishCommand = new AsyncRelayCommand(() => SelectUiLanguageAsync("en"));
@@ -640,7 +646,18 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
 
     public async Task ConfirmAndStartDownloadAsync()
     {
-        if (IsDisposed || IsDownloadActive)
+        if (IsDisposed || IsDownloadActive || IsTestingMiniMaxKey)
+        {
+            return;
+        }
+
+        if (IsMiniMaxSelected && IsTranslationChoiceAvailable && TakeMiniMaxKey?.Invoke() is { Length: > 0 } raw &&
+            !await SaveMiniMaxKeyAsync(raw))
+        {
+            return;
+        }
+
+        if (IsDisposed)
         {
             return;
         }
@@ -657,7 +674,9 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
             return;
         }
 
-        bool useLocalTranslation = IncludeTranslation && RequiredTranslationPacks.Any(p => p.IsPublished);
+        bool useMiniMax = UseMiniMaxTranslation;
+        bool useMiniMaxKey = _useDedicatedMiniMaxKey;
+        bool useLocalTranslation = PlansOfflinePack && CanToggleTranslation;
         bool speechAlreadyInstalled = _transferService.GetInstallInfo(speechEntry).IsInstalled;
 
         // Build the exact download queue on the UI thread BEFORE persisting settings or starting transfers.
@@ -699,9 +718,19 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
                 s.Languages.SourceExplicit = true;
                 s.Languages.Target = targetLanguage;
                 s.Asr.ModelId = speechEntry.Id;
-                s.Translation.Provider = TranslationProvider.Local;
+                s.Translation.Provider = useMiniMax ? TranslationProvider.OpenAiCompatible : TranslationProvider.Local;
                 s.Translation.ModelId = Controller.TranslationPacks.FamilyId;
-                s.Captions.Mode = useLocalTranslation ? CaptionMode.Dual : CaptionMode.Source;
+                s.Translation.DownloadOfflineFallback = useMiniMax && useLocalTranslation;
+                if (useMiniMax)
+                {
+                    s.Translation.Endpoint.Preset = RemoteTranslationPreset.MiniMax;
+                    s.Translation.Endpoint.BaseUrl = RemoteTranslationPresets.MiniMaxDefaultBaseUrl;
+                    s.Translation.Endpoint.Model = RemoteTranslationPresets.MiniMaxDefaultModel;
+                    s.Translation.Endpoint.UseMiniMaxApiKey = useMiniMaxKey;
+                    s.Translation.ConsentGiven = true;
+                }
+
+                s.Captions.Mode = useMiniMax || useLocalTranslation ? CaptionMode.Dual : CaptionMode.Source;
 
                 var acceptanceStore = new LicenceAcceptanceStore(s, _timeProvider);
                 foreach (ModelCatalogEntry entry in toDownload)
@@ -910,6 +939,8 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
             shouldHandoffBackgroundTranslation = IsSpeechReady && IsBackgroundTranslationDownloading;
         }
 
+        TakeMiniMaxKey = null;
+        CancelMiniMaxKeyTest();
         _localizer.CultureChanged -= OnLocalizerCultureChanged;
         _controller.StateChanged -= OnControllerStateChanged;
         _controller.PresenterChanged -= OnControllerPresenterChanged;
@@ -1271,6 +1302,9 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         bool isSameLanguage = !string.Equals(SelectedSourceLanguage, LanguageSettings.AutoDetect, StringComparison.OrdinalIgnoreCase)
             && string.Equals(SelectedSourceLanguage, SelectedTargetLanguage, StringComparison.OrdinalIgnoreCase);
 
+        IsTranslationChoiceAvailable = !isSameLanguage;
+        PlansOfflinePack = IncludeTranslation && !isSameLanguage && (!UseMiniMaxTranslation || DownloadOfflineFallback);
+
         if (isSameLanguage)
         {
             CanToggleTranslation = false;
@@ -1350,7 +1384,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
             }
         }
 
-        if (IncludeTranslation)
+        if (PlansOfflinePack)
         {
             foreach (SetupTranslationPackViewModel pack in RequiredTranslationPacks)
             {
@@ -1404,7 +1438,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
 
     private void UpdateConfirmState()
     {
-        CanConfirmDownload = !IsDownloadActive && (!NeedsDownload || LicencesAccepted);
+        CanConfirmDownload = !IsDownloadActive && !IsTestingMiniMaxKey && (!NeedsDownload || LicencesAccepted);
         ConfirmModelsActionLabel = NeedsDownload
             ? _localizer[ResourceArea, "Models_ActionDownload"]
             : _localizer[ResourceArea, "Models_ActionContinueInstalled"];
@@ -1546,6 +1580,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         TranslationSectionLabel = _localizer[ResourceArea, "Models_TranslationSection"];
         IncludeTranslationLabel = _localizer[ResourceArea, "Models_IncludeTranslation"];
         AlreadyInstalledBadgeLabel = _localizer[ResourceArea, "Models_AlreadyInstalled"];
+        RefreshTranslationSetupCopy();
         RecommendedBadgeLabel = _localizer[ModelSizeFormatter.ResourceArea, "Badge_Recommended"];
         TotalDownloadLabel = _localizer[ResourceArea, "Models_TotalDownloadLabel"];
         LicenceSectionLabel = _localizer[ResourceArea, "Models_LicenceSection"];

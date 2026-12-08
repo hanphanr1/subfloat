@@ -120,10 +120,10 @@ public sealed record TranslationPageCopy
             ProviderRemote = T("Provider_Remote"),
             ProviderRemoteDescription = T("Provider_RemoteDescription"),
             PresetHeading = isVi ? "Cấu hình nhà cung cấp" : "Provider preset",
-            PresetMiniMax = isVi ? "MiniMax (Chất lượng cao)" : "MiniMax (High quality)",
+            PresetMiniMax = T("Preset_MiniMax"),
             PresetMiniMaxDescription = isVi
-                ? "Điền sẵn địa chỉ chính thức và mô hình phản hồi nhanh. Tự động chuyển về dịch trên máy nếu quá 2,5 giây (khi đã cài gói ngôn ngữ ngoại tuyến)."
-                : "Pre-filled with the official MiniMax endpoint and lowest-latency model. Falls back offline if slower than 2.5 s (when an offline language pack is installed).",
+                ? "Điền sẵn địa chỉ chính thức và mô hình phản hồi nhanh. Tự động chuyển về dịch trên máy nếu quá 1,8 giây (khi đã cài gói ngôn ngữ ngoại tuyến)."
+                : "Pre-filled with the official MiniMax endpoint and lowest-latency model. Falls back offline if slower than 1.8 s (when an offline language pack is installed).",
             PresetCustom = isVi ? "OpenAI-compatible tùy chỉnh" : "Custom OpenAI-compatible",
             PresetCustomDescription = isVi
                 ? "Dùng máy chủ cục bộ (như Ollama, LM Studio) hoặc địa chỉ API tương thích OpenAI khác."

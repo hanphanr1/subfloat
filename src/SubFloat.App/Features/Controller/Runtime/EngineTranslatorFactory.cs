@@ -28,6 +28,7 @@ public sealed class EngineTranslatorFactory(ModelStore store, ISecretStore? secr
             {
                 OpenAiCompatibleTranslatorOptions options = OpenAiCompatibleTranslatorOptions.FromEndpoint(
                     endpoint,
+                    secretName: SecretNames.ForTranslationEndpoint(endpoint),
                     maxRetries: hasLocalFallback ? 0 : OpenAiCompatibleTranslatorOptions.DefaultMaxRetries);
                 remote = new OpenAiCompatibleTranslator(options, secrets, time);
             }
@@ -38,7 +39,7 @@ public sealed class EngineTranslatorFactory(ModelStore store, ISecretStore? secr
 
             if (hasLocalFallback)
             {
-                // Lazy fallback: OpusMtTranslator loads zero weights until a remote failure or >2.5 s TTFT triggers fallback,
+                // Lazy fallback: OpusMtTranslator loads zero weights until a remote failure or >1.8 s TTFT triggers fallback,
                 // and unloads automatically after consecutive primary successes so RAM returns to baseline.
                 var localFallback = new OpusMtTranslator(new OpusMtTranslatorOptions(store.RootDirectory));
                 var wrapped = new FallbackTranslator(

@@ -204,4 +204,31 @@
   <data name="Action_Close" xml:space="preserve">
     <value>Close setup</value>
   </data>
+  <data name="Models_MiniMaxCloud" xml:space="preserve">
+    <value>MiniMax Cloud</value>
+  </data>
+  <data name="Models_MiniMaxDescription" xml:space="preserve">
+    <value>Fastest, most accurate Vietnamese for tech and everyday speech. Streams live with automatic fallback when the offline pack is installed.</value>
+  </data>
+  <data name="Models_MiniMaxPrivacy" xml:space="preserve">
+    <value>Only recognized caption text is sent to api.minimax.io. Audio never leaves your PC.</value>
+  </data>
+  <data name="Models_MiniMaxTest" xml:space="preserve">
+    <value>Test key</value>
+  </data>
+  <data name="Models_MiniMaxKey" xml:space="preserve">
+    <value>MiniMax API key</value>
+  </data>
+  <data name="Models_MiniMaxGetKey" xml:space="preserve">
+    <value>Get a MiniMax API key</value>
+  </data>
+  <data name="Models_OfflineDescription" xml:space="preserve">
+    <value>Works 100% offline on this PC. Basic quality may miss idioms or complex technical phrasing.</value>
+  </data>
+  <data name="Models_OfflineFallback" xml:space="preserve">
+    <value>Also download Offline (Basic) pack (50 MB) as automatic fallback</value>
+  </data>
+  <data name="Models_SkipMiniMax" xml:space="preserve">
+    <value>Skip — use Offline (Basic)</value>
+  </data>
 </root>

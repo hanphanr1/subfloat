@@ -1045,7 +1045,7 @@ public sealed class AppController : IAsyncDisposable
         }
 
         List<string> batch = speechMissing ? [asrId] : [];
-        if (settings.Translation.Provider == TranslationProvider.Local)
+        if (settings.Translation.Provider == TranslationProvider.Local || settings.Translation.DownloadOfflineFallback)
         {
             string? spoken = OptionsFor(settings).SourceLanguage;
             foreach (string pack in TranslationPacks.Required(settings.Translation.ModelId, spoken, settings.Languages.Target, catalog))
@@ -1149,7 +1149,8 @@ public sealed class AppController : IAsyncDisposable
             // or an earlier download of it failed).
             if (session is { } s && (s.TranslationIssue?.Code is AppIssueCode.TranslationModelMissing
                     or AppIssueCode.DownloadFailed or AppIssueCode.DiskFull ||
-                (WantsLocalTranslation(settings) && s.Options.Translator is null)))
+                (WantsLocalTranslation(settings) && s.Options.Translator is null) ||
+                (settings.Translation.DownloadOfflineFallback && s.Options.Translator == TranslatorKind.Remote)))
             {
                 if (s.Paused)
                 {
@@ -1797,7 +1798,7 @@ public sealed class AppController : IAsyncDisposable
     private static string TranslationKey(AppSettings s)
     {
         TranslationSettings t = s.Translation;
-        return $"{t.Provider}|{t.ModelId}|{t.ConsentGiven}|{t.Endpoint.BaseUrl}|{t.Endpoint.Model}|{s.Languages.Source}|{s.Languages.Target}";
+        return $"{t.Provider}|{t.ModelId}|{t.ConsentGiven}|{t.Endpoint.Preset}|{t.Endpoint.BaseUrl}|{t.Endpoint.Model}|{t.Endpoint.UseMiniMaxApiKey}|{s.Languages.Source}|{s.Languages.Target}";
     }
 
     /// <summary>What identifies the capture: only the fields the chosen source kind uses (see <see cref="AudioRouting"/>).</summary>

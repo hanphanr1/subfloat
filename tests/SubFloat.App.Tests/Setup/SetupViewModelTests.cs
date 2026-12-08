@@ -5,8 +5,10 @@ using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.ModelManager;
 using SubFloat.App.Features.Setup;
 using SubFloat.App.Features.Tray;
+using SubFloat.App.Features.TranslationPreferences;
 using SubFloat.App.Hosting;
 using SubFloat.App.Tests.ModelManager;
+using SubFloat.App.Tests.TranslationPreferences;
 using SubFloat.Core.Captions.Presentation;
 using SubFloat.Core.Catalog;
 using SubFloat.Core.Localization;
@@ -76,6 +78,85 @@ public sealed class SetupViewModelTests
           ]
         }
         """;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MiniMax_key_test_and_confirm_store_the_official_endpoint_and_optional_pack(bool downloadFallback)
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        var secrets = new InMemorySecretStore();
+        var tester = new ScriptedConnectionTester();
+        using var vm = new SetupViewModel(catalog, transfer, controller, new Localizer(), new FakeModelLinkOpener(),
+            new InlineUiDispatcher(), new ManualTimeProvider(), secrets: secrets, connectionTester: tester);
+        vm.ContinueFromLanguage();
+        Assert.True(vm.IsMiniMaxSelected);
+        vm.DownloadOfflineFallback = downloadFallback;
+
+        await vm.TestMiniMaxKeyAsync("setup-test-key");
+        ConnectionTestRequest request = Assert.Single(tester.Requests);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxDefaultBaseUrl, request.BaseUrl);
+        Assert.True(request.UseMiniMaxApiKey);
+        Assert.True(secrets.Contains(SecretNames.MiniMaxApiKey));
+        Assert.False(secrets.Contains(SecretNames.TranslationApiKey));
+        vm.LicencesAccepted = true;
+        await vm.ConfirmAndStartDownloadAsync();
+
+        TranslationSettings translation = controller.CurrentSettings.Translation;
+        Assert.Equal(TranslationProvider.OpenAiCompatible, translation.Provider);
+        Assert.Equal(RemoteTranslationPreset.MiniMax, translation.Endpoint.Preset);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxDefaultBaseUrl, translation.Endpoint.BaseUrl);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxDefaultModel, translation.Endpoint.Model);
+        Assert.True(translation.ConsentGiven);
+        Assert.Equal(SecretNames.MiniMaxApiKey, SecretNames.ForTranslationEndpoint(translation.Endpoint));
+        Assert.Equal(downloadFallback, transfer.DownloadCalls.Contains("opus-mt-en-vi"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Setup_skips_to_offline_with_or_without_the_skip_button_when_no_key_is_saved(bool skip)
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        using var vm = new SetupViewModel(catalog, transfer, controller, new Localizer(), new FakeModelLinkOpener(),
+            new InlineUiDispatcher(), new ManualTimeProvider(), secrets: new InMemorySecretStore());
+        vm.ContinueFromLanguage();
+        vm.DownloadOfflineFallback = false;
+        if (skip)
+        {
+            vm.SelectOfflineTranslation();
+        }
+
+        vm.LicencesAccepted = true;
+        await vm.ConfirmAndStartDownloadAsync();
+
+        Assert.Contains("opus-mt-en-vi", transfer.DownloadCalls);
+        Assert.Equal(TranslationProvider.Local, controller.CurrentSettings.Translation.Provider);
+        Assert.Equal(CaptionMode.Dual, controller.CurrentSettings.Captions.Mode);
+        Assert.False(controller.CurrentSettings.Translation.ConsentGiven);
+    }
+
+    [Fact]
+    public async Task Setup_key_test_cancels_after_ten_seconds_on_the_injected_clock()
+    {
+        var clock = new ManualTimeProvider();
+        var tester = new ScriptedConnectionTester { Hang = true };
+        using var vm = new SetupViewModel(ModelCatalog.LoadFromJson(SampleCatalogJson), new FakeModelTransferService(),
+            new FakeShellController(), new Localizer(), new FakeModelLinkOpener(), new InlineUiDispatcher(), clock,
+            secrets: new InMemorySecretStore(), connectionTester: tester);
+
+        Task test = vm.TestMiniMaxKeyAsync("setup-test-key");
+        await tester.Started.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.True(vm.IsTestingMiniMaxKey);
+        clock.Advance(TimeSpan.FromSeconds(10));
+        await test.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.False(vm.IsTestingMiniMaxKey);
+        Assert.True(tester.LastToken.IsCancellationRequested);
+    }
 
     [Fact]
     public async Task First_screen_provides_one_click_language_switch_and_zero_config_defaults()

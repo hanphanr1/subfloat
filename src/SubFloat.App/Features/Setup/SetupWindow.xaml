@@ -343,17 +343,80 @@
                      Text="{Binding TranslationSectionLabel}"
                      Margin="{StaticResource Margin.Bottom.8}" />
 
-          <Border Style="{StaticResource SubFloat.Border.Card}"
-                  Margin="{StaticResource Margin.Bottom.24}">
-            <StackPanel>
-              <CheckBox Content="{Binding IncludeTranslationLabel}"
-                        IsChecked="{Binding IncludeTranslation, Mode=TwoWay}"
-                        IsEnabled="{Binding CanToggleTranslation}"
-                        Foreground="{DynamicResource Brush.Foreground}"
-                        MinHeight="{StaticResource Space.32}"
-                        FocusVisualStyle="{StaticResource FocusVisual.Accent}"
-                        Margin="{StaticResource Margin.Bottom.8}" />
+          <StackPanel Visibility="{Binding IsTranslationChoiceAvailable, Converter={StaticResource BoolToVisibility}}"
+                      Margin="{StaticResource Margin.Bottom.8}">
+            <RadioButton GroupName="SetupTranslation"
+                         Style="{StaticResource Setup.ChoiceButton}"
+                         IsChecked="{Binding IsMiniMaxSelected, Mode=OneWay}"
+                         Command="{Binding SelectMiniMaxTranslationCommand}"
+                         AutomationProperties.Name="{Binding MiniMaxCloudLabel}">
+              <StackPanel>
+                <WrapPanel>
+                  <TextBlock Text="{Binding MiniMaxCloudLabel}" Style="{StaticResource Text.BodyStrong}"
+                             Margin="{StaticResource Margin.Right.8}" />
+                  <Border Style="{StaticResource SubFloat.Border.Chip}">
+                    <TextBlock Text="{Binding RecommendedBadgeLabel}" Style="{StaticResource Text.Caption}"
+                               Foreground="{DynamicResource Brush.Accent}" />
+                  </Border>
+                </WrapPanel>
+                <TextBlock Text="{Binding MiniMaxDescription}" Style="{StaticResource Text.CaptionMuted}" TextWrapping="Wrap" />
+              </StackPanel>
+            </RadioButton>
 
+            <Border Style="{StaticResource SubFloat.Border.Card}"
+                    Margin="{StaticResource Margin.Bottom.8}"
+                    Visibility="{Binding IsMiniMaxSelected, Converter={StaticResource BoolToVisibility}}">
+              <StackPanel>
+                <TextBlock Text="{Binding MiniMaxPrivacy}" Style="{StaticResource Text.CaptionMuted}" TextWrapping="Wrap"
+                           Margin="{StaticResource Margin.Bottom.8}" />
+                <TextBlock Text="{Binding MiniMaxKeyLabel}" Style="{StaticResource Text.BodyStrong}" />
+                <DockPanel Margin="{StaticResource Margin.Bottom.8}">
+                  <Button DockPanel.Dock="Right"
+                          Style="{StaticResource SubFloat.Button.Secondary}"
+                          IsEnabled="{Binding CanTestMiniMaxKey}"
+                          Content="{Binding MiniMaxTestLabel}"
+                          Click="OnTestMiniMaxKey" />
+                  <PasswordBox x:Name="MiniMaxKeyBox"
+                               MinHeight="{StaticResource Space.32}"
+                               MaxLength="4096"
+                               VerticalContentAlignment="Center"
+                               Margin="{StaticResource Margin.Right.12}"
+                               FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                               AutomationProperties.Name="{Binding MiniMaxKeyLabel}" />
+                </DockPanel>
+                <TextBlock Text="{Binding MiniMaxKeyStatus}" Style="{StaticResource Text.CaptionMuted}"
+                           TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                           Visibility="{Binding MiniMaxKeyStatus, Converter={StaticResource StringToVisibility}}" />
+                <CheckBox Content="{Binding OfflineFallbackLabel}"
+                          IsChecked="{Binding DownloadOfflineFallback, Mode=TwoWay}"
+                          IsEnabled="{Binding CanToggleTranslation}"
+                          Foreground="{DynamicResource Brush.Foreground}"
+                          MinHeight="{StaticResource Space.32}" />
+                <WrapPanel>
+                  <Button Style="{StaticResource SubFloat.Button.Ghost}" Content="{Binding MiniMaxGetKeyLabel}"
+                          Command="{Binding OpenMiniMaxKeyPageCommand}" />
+                  <Button Style="{StaticResource SubFloat.Button.Ghost}" Content="{Binding SkipMiniMaxLabel}"
+                          Click="OnSkipMiniMax" />
+                </WrapPanel>
+              </StackPanel>
+            </Border>
+
+            <RadioButton GroupName="SetupTranslation"
+                         Style="{StaticResource Setup.ChoiceButton}"
+                         IsChecked="{Binding IsOfflineTranslationSelected, Mode=OneWay}"
+                         Command="{Binding SelectOfflineTranslationCommand}"
+                         AutomationProperties.Name="{Binding OfflineTranslationLabel}">
+              <StackPanel>
+                <TextBlock Text="{Binding OfflineTranslationLabel}" Style="{StaticResource Text.BodyStrong}" />
+                <TextBlock Text="{Binding OfflineDescription}" Style="{StaticResource Text.CaptionMuted}" TextWrapping="Wrap" />
+              </StackPanel>
+            </RadioButton>
+          </StackPanel>
+
+          <Border Style="{StaticResource SubFloat.Border.Card}"
+                  Margin="{StaticResource Margin.Bottom.24}"
+                  Visibility="{Binding ShowOfflinePackPlan, Converter={StaticResource BoolToVisibility}}">
+            <StackPanel>
               <TextBlock Style="{StaticResource Text.CaptionMuted}"
                          Text="{Binding TranslationPlanNote}"
                          TextWrapping="Wrap"
