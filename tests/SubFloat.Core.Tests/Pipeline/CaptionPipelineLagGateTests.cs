@@ -292,7 +292,11 @@ public sealed class CaptionPipelineLagGateTests
         }
 
         await probe.TranslationAsync("Khi GPU đầy,");
-        source.Push(Speech.Tone(960));
+        float[] tone = Speech.Tone(960);
+        long afterTone = recognizer.Accepted + tone.Length;
+        source.Push(tone);
+        // Drain the tone chunk before pushing 1.2 s of silence so the 2 s audio queue can never overflow under CPU load.
+        Wait.Until(() => recognizer.Accepted >= afterTone, "the streaming model consumed the closing tone");
         source.Push(Speech.Silence(1_200));
         var anchorSnapshot = await probe.TranslationAsync("tác vụ chậm.");
         TranslationRequest request = await translator.RefinementStarted.Task.WaitAsync(PipelineProbe.Timeout, Ct);
@@ -308,7 +312,9 @@ public sealed class CaptionPipelineLagGateTests
         Assert.Equal(0, updated.TranslationScrollDelta);
         Assert.Equal(CaptionTrackTransition.Updated, updated.TranslationTransition);
         await pipeline.StopAsync();
-        Assert.Equal(1, pipeline.GetMetrics().CompletedRefinements);
+        CaptionPipelineMetrics metrics = pipeline.GetMetrics();
+        Assert.Equal(0, metrics.DroppedAudioFrames);
+        Assert.Equal(1, metrics.CompletedRefinements);
 
         var session = Assert.Single(history.ListSessions());
         string anchorId = replacement.SegmentId.ToString(CultureInfo.InvariantCulture);
