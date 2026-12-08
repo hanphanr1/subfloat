@@ -492,7 +492,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
                 time,
                 punctuator,
                 settings.Glossary,
-                ownsPunctuator: punctuator is not null);
+                ownsPunctuator: punctuator is not null,
+                hideFillers: settings.HideFillers);
         }
         else
         {

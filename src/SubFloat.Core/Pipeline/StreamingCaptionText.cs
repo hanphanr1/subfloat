@@ -66,6 +66,169 @@ public static class StreamingCaptionText
     }
 
     /// <summary>
+    /// Drops standalone English hesitation fillers (<c>um</c>, <c>uh</c>, <c>er</c>, <c>ah</c>, <c>hmm</c>, <c>mm</c>,
+    /// case-insensitive, with attached punctuation) from committed or finalized caption text. Words that merely start
+    /// with a filler substring (such as <c>umbrella</c>, <c>error</c>, <c>hammer</c>) are untouched. Preserves sentence
+    /// capitalisation when a sentence-initial or capitalised filler is removed. Zero allocation when no filler is present.
+    /// </summary>
+    public static string RemoveFillers(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return string.Empty;
+        }
+
+        ReadOnlySpan<char> span = text.AsSpan();
+        bool anyFiller = false;
+        int pos = 0;
+        while (pos < span.Length)
+        {
+            while (pos < span.Length && char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            if (pos >= span.Length)
+            {
+                break;
+            }
+
+            int start = pos;
+            while (pos < span.Length && !char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            if (IsStandaloneFiller(span[start..pos]))
+            {
+                anyFiller = true;
+                break;
+            }
+        }
+
+        if (!anyFiller)
+        {
+            return text;
+        }
+
+        var builder = new System.Text.StringBuilder(text.Length);
+        bool capitalizeNext = false;
+        pos = 0;
+        while (pos < span.Length)
+        {
+            while (pos < span.Length && char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            if (pos >= span.Length)
+            {
+                break;
+            }
+
+            int start = pos;
+            while (pos < span.Length && !char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            ReadOnlySpan<char> token = span[start..pos];
+            if (IsStandaloneFiller(token))
+            {
+                ReadOnlySpan<char> core = ExtractPunctuation(token, out _, out ReadOnlySpan<char> trail);
+                if ((!core.IsEmpty && char.IsUpper(core[0])) || HasSentenceTerminal(trail))
+                {
+                    capitalizeNext = true;
+                }
+
+                continue;
+            }
+
+            if (builder.Length > 0)
+            {
+                builder.Append(' ');
+            }
+
+            if (capitalizeNext)
+            {
+                AppendWithFirstLetterCapitalized(builder, token);
+                capitalizeNext = false;
+            }
+            else
+            {
+                builder.Append(token);
+            }
+        }
+
+        return builder.ToString();
+    }
+
+    private static bool IsStandaloneFiller(ReadOnlySpan<char> token)
+    {
+        ReadOnlySpan<char> core = ExtractPunctuation(token, out _, out _);
+        return core.Length is 2 or 3
+            && (core.Equals("um", StringComparison.OrdinalIgnoreCase)
+                || core.Equals("uh", StringComparison.OrdinalIgnoreCase)
+                || core.Equals("er", StringComparison.OrdinalIgnoreCase)
+                || core.Equals("ah", StringComparison.OrdinalIgnoreCase)
+                || core.Equals("hmm", StringComparison.OrdinalIgnoreCase)
+                || core.Equals("mm", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool HasSentenceTerminal(ReadOnlySpan<char> trailing)
+    {
+        for (int i = 0; i < trailing.Length; i++)
+        {
+            if (trailing[i] is '.' or '?' or '!')
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void AppendWithFirstLetterCapitalized(System.Text.StringBuilder builder, ReadOnlySpan<char> token)
+    {
+        bool capitalized = false;
+        for (int i = 0; i < token.Length; i++)
+        {
+            char c = token[i];
+            if (!capitalized && char.IsLetter(c))
+            {
+                builder.Append(char.ToUpperInvariant(c));
+                capitalized = true;
+            }
+            else
+            {
+                builder.Append(c);
+            }
+        }
+    }
+
+    private static ReadOnlySpan<char> ExtractPunctuation(
+        ReadOnlySpan<char> span,
+        out ReadOnlySpan<char> leading,
+        out ReadOnlySpan<char> trailing)
+    {
+        int start = 0;
+        while (start < span.Length && IsBoundaryPunctuation(span[start]))
+        {
+            start++;
+        }
+
+        int end = span.Length;
+        while (end > start && IsBoundaryPunctuation(span[end - 1]))
+        {
+            end--;
+        }
+
+        leading = span[..start];
+        trailing = span[end..];
+        return span[start..end];
+    }
+
+    /// <summary>
     /// Single-pass committed-prefix-only rewrite for spelled acronyms (e.g. <c>O N N X</c> → <c>ONNX</c>,
     /// <c>postgres q l</c> → <c>PostgreSQL</c>, <c>node j s</c> → <c>Node.js</c>) and canonical casing for known
     /// tech terms and optional <paramref name="glossary"/> source terms. Never run on the unstable partial tail.
