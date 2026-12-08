@@ -71,8 +71,7 @@ internal sealed class SerialTranscriber(ITranscriber inner, ProviderCalls calls)
 }
 
 /// <summary>
-/// Caps calls into one translator at the scheduler's slot count (two for a remote translator with concurrency of at
-/// least two, otherwise one) across every scheduler a pipeline creates, so calls abandoned by stopped runs cannot
+/// Caps calls into one translator at the scheduler's slot count (up to three for a remote translator, otherwise one) across every scheduler a pipeline creates, so calls abandoned by stopped runs cannot
 /// accumulate beyond that.
 /// </summary>
 internal sealed class GatedTranslator : IStreamingTranslator
@@ -86,7 +85,7 @@ internal sealed class GatedTranslator : IStreamingTranslator
         this.inner = inner;
         this.calls = calls;
         var capabilities = inner.Capabilities;
-        int count = capabilities.Kind == TranslatorKind.Remote && capabilities.MaxConcurrency >= 2 ? 2 : 1;
+        int count = capabilities.Kind == TranslatorKind.Remote ? Math.Clamp(capabilities.MaxConcurrency, 1, 3) : 1;
         slots = new SemaphoreSlim(count, count);
     }
 

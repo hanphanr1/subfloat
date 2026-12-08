@@ -9,7 +9,7 @@ namespace SubFloat.Core.Tests.Translation.Scheduling;
 public sealed class TranslationSchedulerStabilityTests
 {
     [Fact]
-    public async Task Randomised_concurrent_ingress_and_provider_failures_keep_every_final_and_serialise_events()
+    public async Task Randomised_concurrent_ingress_and_provider_failures_account_for_dropped_finals_and_serialise_events()
     {
         const int count = 112;
         var random = new Random(62813);
@@ -67,7 +67,6 @@ public sealed class TranslationSchedulerStabilityTests
             await ingress.Task;
             foreach (var job in chunk)
             {
-                probe.Partial(job.Id, $"partial words {job.Id}");
                 Thread.Yield();
                 probe.Final(job.Id, job.Source);
             }
@@ -80,7 +79,7 @@ public sealed class TranslationSchedulerStabilityTests
         Task<SchedulerProbe.Notice>? nextNotice = null;
         Task<bool>? timerSignal = null;
         Task? schedulerTimerSignal = null;
-        while (finished.Count < count)
+        while (finished.Count + probe.Scheduler.GetMetrics().DroppedStaleChunks < count)
         {
             nextNotice ??= probe.Next();
             if (!nextNotice.IsCompleted)
@@ -144,8 +143,8 @@ public sealed class TranslationSchedulerStabilityTests
 
         await SchedulerProbe.Within(Task.WhenAll(producers));
         await SchedulerProbe.Within(probe.Scheduler.StopAsync());
-        Assert.Equal(jobs.Select(job => job.Id).Order(), finished.Order());
-        Assert.Equal(jobs.Where(job => job.Fail).Select(job => job.Id).Order(), failures.Order());
+        Assert.Equal(count, finished.Count + probe.Scheduler.GetMetrics().DroppedStaleChunks);
+        Assert.Equal(jobs.Where(job => job.Fail && finished.Contains(job.Id)).Select(job => job.Id).Order(), failures.Order());
         Assert.Equal(0, Volatile.Read(ref providerOverlaps));
         Assert.Equal(0, Volatile.Read(ref eventOverlaps));
         Assert.Equal(0, probe.Clock.ActiveTimers);
@@ -158,7 +157,7 @@ public sealed class TranslationSchedulerStabilityTests
     [InlineData(TranslatorKind.Local, 1, 90210)]
     [InlineData(TranslatorKind.Remote, 2, 4711)]
     [InlineData(TranslatorKind.Remote, 2, 90210)]
-    public async Task Randomised_token_ignoring_slow_provider_never_exceeds_concurrency_and_resolves_every_final(
+    public async Task Randomised_token_ignoring_slow_provider_never_exceeds_concurrency_and_accounts_for_stale_finals(
         TranslatorKind kind, int concurrency, int seed)
     {
         const int count = 40;
@@ -200,18 +199,13 @@ public sealed class TranslationSchedulerStabilityTests
         Task<SchedulerProbe.Notice>? nextNotice = null;
         Task<bool>? timerSignal = null;
         Task? schedulerTimerSignal = null;
-        while (outcomes.Count < count)
+        while (outcomes.Count + probe.Scheduler.GetMetrics().DroppedStaleChunks < count)
         {
             Assert.True(++steps < 20_000, $"No progress: {outcomes.Count}/{count} finals resolved.");
             if (submitted < count && random.Next(8) == 0)
             {
                 submitted++;
                 probe.Final(submitted, $"final {submitted}");
-                if (random.Next(2) == 0)
-                {
-                    // A live partial for the next segment races the remaining finals for the slots.
-                    probe.Partial(submitted + 1, $"partial words for {submitted + 1}");
-                }
             }
 
             nextNotice ??= probe.Next();
@@ -230,7 +224,7 @@ public sealed class TranslationSchedulerStabilityTests
                     Assert.DoesNotContain(notice.Id, outcomes.Keys);
                 }
 
-                if (outcomes.Count == count)
+                if (outcomes.Count + probe.Scheduler.GetMetrics().DroppedStaleChunks == count)
                 {
                     break;
                 }
@@ -239,12 +233,12 @@ public sealed class TranslationSchedulerStabilityTests
             }
 
             Assert.InRange(Volatile.Read(ref peak), 0, concurrency);
-            if (outcomes.Count == count)
+            if (outcomes.Count + probe.Scheduler.GetMetrics().DroppedStaleChunks == count)
             {
                 break;
             }
 
-            if (submitted > outcomes.Count && providerClock.ActiveTimers == 0 && probe.Clock.CurrentDue is null)
+            if (submitted > outcomes.Count + probe.Scheduler.GetMetrics().DroppedStaleChunks && providerClock.ActiveTimers == 0 && probe.Clock.CurrentDue is null)
             {
                 timerSignal ??= providerClock.WaitForTimerAsync();
                 schedulerTimerSignal ??= probe.Clock.WaitForTimerAtMostAsync(TimeSpan.MaxValue);
@@ -285,6 +279,7 @@ public sealed class TranslationSchedulerStabilityTests
         }
 
         await SchedulerProbe.Within(drained);
+        Assert.Equal(count, outcomes.Count + probe.Scheduler.GetMetrics().DroppedStaleChunks);
         Assert.InRange(Volatile.Read(ref peak), 1, concurrency);
         Assert.Contains(outcomes.Values, notice => notice.Text is not null);
         Assert.Contains(outcomes.Values, notice => notice.Reason == TranslationUnavailableReason.Timeout);
@@ -367,7 +362,7 @@ public sealed class TranslationSchedulerStabilityTests
     public async Task Warm_prefix_ingress_while_final_is_in_flight_has_zero_managed_allocations()
     {
         var holdFinal = SchedulerProbe.Gate();
-        await using var probe = new SchedulerProbe(TranslatorKind.Remote, gate: (request, token) =>
+        await using var probe = new SchedulerProbe(TranslatorKind.Remote, concurrency: 1, gate: (request, token) =>
             request.IsPartial ? Task.CompletedTask : holdFinal.Task.WaitAsync(token));
 
         probe.Final(1, "held final");

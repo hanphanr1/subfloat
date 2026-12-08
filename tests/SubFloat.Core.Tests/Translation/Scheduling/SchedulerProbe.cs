@@ -12,7 +12,7 @@ internal sealed class SchedulerProbe : IAsyncDisposable
     private readonly Channel<Notice> _notices = Channel.CreateUnbounded<Notice>();
     private readonly Channel<TranslationRequest> _starts = Channel.CreateUnbounded<TranslationRequest>();
 
-    public SchedulerProbe(TranslatorKind kind = TranslatorKind.Local, bool partials = true, int concurrency = 8,
+    public SchedulerProbe(TranslatorKind kind = TranslatorKind.Local, bool partials = true, int concurrency = 2,
         Func<TranslationRequest, CancellationToken, Task>? gate = null, Glossary? glossary = null,
         TimeSpan? requestDeadline = null, bool coalesceFinals = false)
     {

@@ -199,7 +199,13 @@ public sealed class TranslationSchedulerStreamingTests
 
         await using var scheduler = new TranslationScheduler(fallbackWrapper, "vi", timeProvider: clock);
         scheduler.TranslationUpdated += e =>
-            presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal));
+        {
+            if (!e.HistoryOnly)
+            {
+                presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal),
+                    replaceOlderProvisional: true);
+            }
+        };
         scheduler.TranslationUnavailable += e =>
         {
             if (e.IsFinal)
@@ -242,7 +248,7 @@ public sealed class TranslationSchedulerStreamingTests
     [InlineData(CaptionMode.Dual, true)]
     [InlineData(CaptionMode.Translation, false)]
     [InlineData(CaptionMode.Translation, true)]
-    public async Task Two_concurrent_flights_retract_older_streamed_preview_before_newer_segment_publishes(
+    public async Task Two_concurrent_flights_replace_preview_atomically_and_keep_late_final_history_only(
         CaptionMode mode,
         bool firstSucceeds)
     {
@@ -313,7 +319,11 @@ public sealed class TranslationSchedulerStreamingTests
                 }
             }
 
-            presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal));
+            if (!e.HistoryOnly)
+            {
+                presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal),
+                    replaceOlderProvisional: true);
+            }
             if (e.SegmentId == 1 && e.IsFinal)
             {
                 firstSettled.TrySetResult();
@@ -333,7 +343,7 @@ public sealed class TranslationSchedulerStreamingTests
         await firstPreviewShown.Task.WaitAsync(Bound, ct);
 
         // 2. Segment 2 arrives while segment 1 is still running and publishes its own streamed preview.
-        //    Scheduler must retract segment 1 BEFORE publishing segment 2 so segment 1 never freezes.
+        //    The new preview replaces the previous one in a single presenter update.
         presenter.ApplyFinal(new CaptionFinalUpdate(2, source2, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), "en"));
         scheduler.OnFinal(2, source2, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), "en");
         await secondPreviewShown.Task.WaitAsync(Bound, ct);
@@ -342,16 +352,15 @@ public sealed class TranslationSchedulerStreamingTests
         Assert.Equal("Câu thứ hai đang được dịch", afterSecondPreview);
         Assert.DoesNotContain("Câu thứ nhất", afterSecondPreview, StringComparison.Ordinal);
 
-        // 3. Segment 1 settles: never a duplicate retraction and segment 2 stays intact. A successful final of
-        //    segment 1 fills its own line before segment 2's provisional one, so no hole is left.
+        // 3. Segment 1 settles for history while segment 2 stays intact.
         releaseFirst.SetResult();
         await firstSettled.Task.WaitAsync(Bound, ct);
         Assert.Equal(
-            firstSucceeds ? "Câu thứ nhất hoàn chỉnh. Câu thứ hai đang được dịch" : "Câu thứ hai đang được dịch",
+            "Câu thứ hai đang được dịch",
             PipelineProbe.TranslationText(presenter.CurrentSnapshot));
         lock (retractionCountBySegment)
         {
-            Assert.Equal(1, retractionCountBySegment.GetValueOrDefault(1));
+            Assert.Equal(0, retractionCountBySegment.GetValueOrDefault(1));
         }
 
         // 4. Segment 2 completes final: its final translation replaces its preview in place.
@@ -360,13 +369,13 @@ public sealed class TranslationSchedulerStreamingTests
 
         CaptionPresentationSnapshot finalSnapshot = presenter.CurrentSnapshot;
         Assert.Equal(
-            firstSucceeds ? "Câu thứ nhất hoàn chỉnh. Câu thứ hai hoàn chỉnh." : "Câu thứ hai hoàn chỉnh.",
+            "Câu thứ hai hoàn chỉnh.",
             PipelineProbe.TranslationText(finalSnapshot));
         Assert.All(finalSnapshot.TranslationLines, line => Assert.DoesNotContain("đang được dịch", line.Text, StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task Two_concurrent_flights_retract_older_streamed_preview_when_newer_segment_completes_final_directly()
+    public async Task Newer_final_replaces_older_preview_atomically()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
         var clock = new PipelineClock();
@@ -422,7 +431,11 @@ public sealed class TranslationSchedulerStreamingTests
                 Interlocked.Increment(ref seg1Retractions);
             }
 
-            presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal));
+            if (!e.HistoryOnly)
+            {
+                presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal),
+                    replaceOlderProvisional: true);
+            }
         };
         scheduler.TranslationUnavailable += e =>
         {
@@ -441,13 +454,13 @@ public sealed class TranslationSchedulerStreamingTests
         await secondFinalShown.Task.WaitAsync(Bound, ct);
 
         Assert.Equal("Câu thứ hai hoàn chỉnh ngay lập tức.", PipelineProbe.TranslationText(presenter.CurrentSnapshot));
-        Assert.Equal(1, Volatile.Read(ref seg1Retractions));
+        Assert.Equal(0, Volatile.Read(ref seg1Retractions));
 
         // Late failure of segment 1 must not emit a duplicate retraction or disturb segment 2.
         releaseFirst.SetResult();
         await firstFailed.Task.WaitAsync(Bound, ct);
 
-        Assert.Equal(1, Volatile.Read(ref seg1Retractions));
+        Assert.Equal(0, Volatile.Read(ref seg1Retractions));
         Assert.Equal("Câu thứ hai hoàn chỉnh ngay lập tức.", PipelineProbe.TranslationText(presenter.CurrentSnapshot));
     }
 
@@ -516,10 +529,10 @@ public sealed class TranslationSchedulerStreamingTests
         var gatedLocal = new GatedTranslator(nonStreamingInner, calls);
         Assert.False(gatedLocal.SupportsStreaming);
 
-        // Streaming inner translator reports SupportsStreaming == true, forwards deltas, and enforces slot cap (max 2).
+        // Streaming inner translator reports SupportsStreaming == true, forwards deltas, and enforces slot cap (max 3).
         int active = 0;
         int peak = 0;
-        var startedTwo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startedThree = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseAll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var deltas = Channel.CreateUnbounded<string>();
 
@@ -534,9 +547,9 @@ public sealed class TranslationSchedulerStreamingTests
                 }
 
                 onDelta?.Invoke(new TranslationStreamChunk("vi:" + req.SourceText, "vi:" + req.SourceText, IsCompleted: false));
-                if (current == 2)
+                if (current == 3)
                 {
-                    startedTwo.TrySetResult();
+                    startedThree.TrySetResult();
                 }
 
                 try
@@ -567,17 +580,22 @@ public sealed class TranslationSchedulerStreamingTests
             chunk => deltas.Writer.TryWrite(chunk.AccumulatedText),
             ct).AsTask();
 
-        await startedTwo.Task.WaitAsync(Bound, ct);
+        Task<TranslationResult> t4 = gatedRemote.TranslateStreamingAsync(
+            new TranslationRequest("four", "en", "vi"),
+            chunk => deltas.Writer.TryWrite(chunk.AccumulatedText),
+            ct).AsTask();
+
+        await startedThree.Task.WaitAsync(Bound, ct);
         Assert.False(calls.WhenDrained().IsCompleted);
-        Assert.Equal(2, Volatile.Read(ref peak));
+        Assert.Equal(3, Volatile.Read(ref peak));
 
         releaseAll.SetResult();
-        TranslationResult[] results = await Task.WhenAll(t1, t2, t3).WaitAsync(Bound, ct);
+        TranslationResult[] results = await Task.WhenAll(t1, t2, t3, t4).WaitAsync(Bound, ct);
         await calls.WhenDrained().WaitAsync(Bound, ct);
 
-        Assert.Equal(2, Volatile.Read(ref peak));
+        Assert.Equal(3, Volatile.Read(ref peak));
         Assert.All(results, r => Assert.True(r.IsSuccess));
-        Assert.Equal(3, deltas.Reader.Count);
+        Assert.Equal(4, deltas.Reader.Count);
     }
 
     [Fact]
@@ -645,7 +663,13 @@ public sealed class TranslationSchedulerStreamingTests
 
         await using var scheduler = new TranslationScheduler(translator, "vi", timeProvider: schedulerClock);
         scheduler.TranslationUpdated += e =>
-            presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal));
+        {
+            if (!e.HistoryOnly)
+            {
+                presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal),
+                    replaceOlderProvisional: true);
+            }
+        };
 
         DateTimeOffset speechPartialAt = schedulerClock.GetUtcNow();
         const string prefix1 = "First, we spin up PostgreSQL and";
@@ -776,7 +800,13 @@ public sealed class TranslationSchedulerStreamingTests
 
         await using var scheduler = new TranslationScheduler(translator, "vi", timeProvider: schedulerClock);
         scheduler.TranslationUpdated += e =>
-            presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal));
+        {
+            if (!e.HistoryOnly)
+            {
+                presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal),
+                    replaceOlderProvisional: true);
+            }
+        };
 
         // 1. Prefix 1 displays its 37-char provisional translation on the overlay.
         const string partial1 = "First, we spin up PostgreSQL and Redi";
@@ -862,7 +892,13 @@ public sealed class TranslationSchedulerStreamingTests
 
         await using var scheduler = new TranslationScheduler(translator, "vi", timeProvider: schedulerClock);
         scheduler.TranslationUpdated += e =>
-            presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal));
+        {
+            if (!e.HistoryOnly)
+            {
+                presenter.UpdateTranslation(new CaptionTranslationUpdate(e.SegmentId, e.Text, e.IsFinal),
+                    replaceOlderProvisional: true);
+            }
+        };
         scheduler.TranslationUnavailable += e =>
         {
             if (e.IsFinal)
@@ -981,13 +1017,13 @@ public sealed class TranslationSchedulerStreamingTests
         Assert.True(finalEvt.IsFinal);
         Assert.Equal(1, finalEvt.SegmentId);
 
-        // 4. A prefix older than the cancel window keeps running; the newer one waits in the pending slot.
+        // 4. A prefix older than the cancel window keeps running while the next segment uses the free slot.
         scheduler.OnPartial(2, "Next we deploy the container image,", "en");
         var seg2Prefix = await started.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
         clock.Advance((int)TranslationScheduler.RemoteCancelWindow.TotalMilliseconds);
         scheduler.OnPartial(3, "Wait", "en");
         Assert.False(seg2Prefix.Token.IsCancellationRequested);
-        Assert.False(started.Reader.TryPeek(out _));
+        Assert.Equal("Wait", (await started.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct)).Request.SourceText);
         Assert.False(cancelledSources.Reader.TryPeek(out _));
     }
 

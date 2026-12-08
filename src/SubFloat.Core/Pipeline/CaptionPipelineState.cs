@@ -60,4 +60,8 @@ public sealed record CaptionPipelineMetrics(
     long DroppedFinalSegments,
     long DroppedNotices,
     CaptionDecodeStats Decodes = default,
-    long TranslationFailures = 0);
+    long TranslationFailures = 0,
+    long DroppedStaleChunks = 0,
+    long MergedStaleChunks = 0,
+    long DroppedRefinements = 0,
+    long CompletedRefinements = 0);

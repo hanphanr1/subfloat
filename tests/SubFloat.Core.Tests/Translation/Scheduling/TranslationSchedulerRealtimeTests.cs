@@ -175,6 +175,8 @@ public sealed class TranslationSchedulerRealtimeTests
         scheduler.OnPartial(1, "w0 w1", "en");
         GatedStreamingTranslator.Call first = await translator.NextAsync();
         Assert.Equal("w0 w1", first.Request.SourceText);
+        Settle(scheduler);
+        Assert.Equal(1, Volatile.Read(ref previews));
 
         // Newer prefixes while the first streams: the streaming call is kept, the newest prefix waits.
         scheduler.OnPartial(1, "w0 w1 w2 w3", "en");

@@ -93,6 +93,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
     private long retiredDropped;
     private long retiredDroppedFinals;
     private CaptionDecodeStats retiredDecodes;
+    private TranslationSchedulerMetrics retiredTranslations;
     private long translationFailures;
 
     private readonly Lock drainGate = new();
@@ -209,16 +210,20 @@ public sealed class CaptionPipeline : IAsyncDisposable
         long dropped;
         long droppedFinals;
         CaptionDecodeStats decodes;
+        TranslationSchedulerMetrics translations;
         lock (metricsGate)
         {
             processed = retiredProcessed + (run?.Path.Processed ?? 0);
             dropped = retiredDropped + (run?.Path.Dropped ?? 0);
             droppedFinals = retiredDroppedFinals + (run?.Engine.DroppedFinalCount ?? 0);
             decodes = run is null ? retiredDecodes : retiredDecodes + run.Engine.DecodeStats;
+            translations = retiredTranslations + (run?.Scheduler?.GetMetrics() ?? default);
         }
 
         return new CaptionPipelineMetrics(latency.GetSnapshot(), processed, dropped, droppedFinals,
-            Interlocked.Read(ref droppedNotices), decodes, Interlocked.Read(ref translationFailures));
+            Interlocked.Read(ref droppedNotices), decodes, Interlocked.Read(ref translationFailures),
+            translations.DroppedStaleChunks, translations.MergedStaleChunks,
+            translations.DroppedRefinements, translations.CompletedRefinements);
     }
 
     /// <summary>
@@ -516,7 +521,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
         if (scheduler is not null)
         {
             scheduler.TranslationUpdated += value =>
-                Post(new Notice(NoticeKind.Translation, next, value.SegmentId, value.Text, IsFinal: value.IsFinal));
+                Post(new Notice(NoticeKind.Translation, next, value.SegmentId, value.Text, IsFinal: value.IsFinal, HistoryOnly: value.HistoryOnly));
             scheduler.TranslationUnavailable += value =>
             {
                 // A failed partial is retried by later text and never changes the state.
@@ -599,6 +604,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
             retiredDropped += current.Path.Dropped;
             retiredDroppedFinals += current.Engine.DroppedFinalCount;
             retiredDecodes += current.Engine.DecodeStats;
+            retiredTranslations += current.Scheduler?.GetMetrics() ?? default;
         }
     }
 
@@ -956,10 +962,17 @@ public sealed class CaptionPipeline : IAsyncDisposable
 
             string target = current.Options.TargetLanguage;
             WriteHistory(writer => writer.AppendTranslation(Key(segment), text, target));
-            translationIssue = null;
+            if (!notice.HistoryOnly)
+            {
+                translationIssue = null;
+            }
         }
 
-        Presenter.UpdateTranslation(new CaptionTranslationUpdate(notice.Id, text, notice.IsFinal));
+        if (!notice.HistoryOnly)
+        {
+            Presenter.UpdateTranslation(new CaptionTranslationUpdate(notice.Id, text, notice.IsFinal),
+                replaceOlderProvisional: true);
+        }
     }
 
     /// <summary>
@@ -1130,7 +1143,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
         bool IsFinal = false,
         TimeSpan At = default,
         Transition? Transition = null,
-        string? Prefix = null);
+        string? Prefix = null,
+        bool HistoryOnly = false);
 
     /// <summary>A lifecycle change applied on the notification worker; an empty one is a barrier.</summary>
     private sealed class Transition

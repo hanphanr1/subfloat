@@ -141,7 +141,10 @@ public sealed class CaptionPresenter : IDisposable
     /// Late translations for scrolled-away/expired segments, or out-of-order translations that would reflow
     /// already-placed translation lines, return <see cref="CaptionTranslationDisposition.HistoryOnly"/>.
     /// </summary>
-    public CaptionTranslationResult UpdateTranslation(CaptionTranslationUpdate update)
+    public CaptionTranslationResult UpdateTranslation(CaptionTranslationUpdate update) =>
+        UpdateTranslation(update, replaceOlderProvisional: false);
+
+    internal CaptionTranslationResult UpdateTranslation(CaptionTranslationUpdate update, bool replaceOlderProvisional)
     {
         CaptionPresentationSnapshot? changedSnapshot;
         CaptionPresentationSnapshot current;
@@ -210,6 +213,20 @@ public sealed class CaptionPresenter : IDisposable
             }
             else
             {
+                if (replaceOlderProvisional && update.SegmentId > _highestTranslatedSegmentId &&
+                    _translation.Layouter.RetractProvisional(_highestTranslatedSegmentId))
+                {
+                    int prior = FindSegmentIndexLocked(_highestTranslatedSegmentId);
+                    if (prior >= 0)
+                    {
+                        _segments[prior].TranslationText = string.Empty;
+                        _segments[prior].TranslationLastLineId = 0;
+                    }
+
+                    // Refresh the track privately. Only the replacement snapshot is published.
+                    _translation.SyncAfterRetraction(now, _options.MinDisplayDuration, out _, out _, out _);
+                }
+
                 bool layoutChanged = _translation.Layouter.Apply(
                     update.SegmentId,
                     update.IsFinal ? update.Text : string.Empty,

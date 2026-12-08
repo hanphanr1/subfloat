@@ -23,7 +23,7 @@ public sealed class TranslationSchedulerOverlayTests
     [Theory]
     [InlineData(CaptionMode.Dual)]
     [InlineData(CaptionMode.Translation)]
-    public async Task Coalesced_finals_retract_the_local_provisional_translation_they_cover(CaptionMode mode)
+    public async Task Coalesced_final_replaces_provisional_translation_in_one_snapshot(CaptionMode mode)
     {
         var hold = SchedulerProbe.Gate();
         await using var probe = new SchedulerProbe(
@@ -41,7 +41,8 @@ public sealed class TranslationSchedulerOverlayTests
                 published.Add((update.SegmentId, update.Text, update.IsFinal));
             }
 
-            presenter.UpdateTranslation(new CaptionTranslationUpdate(update.SegmentId, update.Text, update.IsFinal));
+            presenter.UpdateTranslation(new CaptionTranslationUpdate(update.SegmentId, update.Text, update.IsFinal),
+                replaceOlderProvisional: true);
             applied.Writer.TryWrite(update);
         };
 
@@ -79,8 +80,7 @@ public sealed class TranslationSchedulerOverlayTests
         lock (published)
         {
             int retraction = published.FindIndex(static update => update is { Id: 1, Text.Length: 0, IsFinal: false });
-            int replacement = published.FindIndex(update => update.IsFinal && update.Id == 2);
-            Assert.InRange(retraction, 0, replacement - 1);
+            Assert.Equal(-1, retraction);
         }
 
         string translation = Text(presenter.CurrentSnapshot.TranslationLines);
@@ -96,7 +96,8 @@ public sealed class TranslationSchedulerOverlayTests
         var clock = new ManualTimeProvider();
         using CaptionPresenter presenter = CreatePresenter(CaptionMode.Dual, clock);
         probe.Scheduler.TranslationUpdated += update =>
-            presenter.UpdateTranslation(new CaptionTranslationUpdate(update.SegmentId, update.Text, update.IsFinal));
+            presenter.UpdateTranslation(new CaptionTranslationUpdate(update.SegmentId, update.Text, update.IsFinal),
+                replaceOlderProvisional: true);
 
         presenter.UpdatePartial(new CaptionPartialUpdate(1, Prefix, string.Empty, "en"));
         probe.Partial(1, Prefix);
