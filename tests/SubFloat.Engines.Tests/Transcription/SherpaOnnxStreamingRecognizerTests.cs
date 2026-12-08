@@ -433,9 +433,9 @@ public sealed class SherpaOnnxStreamingRecognizerTests : IDisposable
     [Fact]
     public void Native_path_helper_protects_windows_narrow_open_and_allows_ascii_or_short_paths()
     {
-        const string nonAscii = @"C:\Users\Nguyễn\AppData\Local\SubFloat\bpe.vocab";
-        const string ascii = @"C:\Users\runneradmin\AppData\Local\SubFloat\bpe.vocab";
-        const string shortAscii = @"C:\Users\NGUYEN~1\AppData\Local\SubFloat\bpe.vocab";
+        const string nonAscii = @"Z:\Profiles\Nguyễn\AppData\Local\SubFloat\bpe.vocab";
+        const string ascii = @"Z:\Profiles\runner\AppData\Local\SubFloat\bpe.vocab";
+        const string shortAscii = @"Z:\Profiles\NGUYEN~1\AppData\Local\SubFloat\bpe.vocab";
 
         // Non-Windows: UTF-8 path works directly.
         Assert.Equal(nonAscii, SherpaOnnxNativePath.ResolveAsciiSafePath(nonAscii, isWindows: false, _ => null, _ => false));
