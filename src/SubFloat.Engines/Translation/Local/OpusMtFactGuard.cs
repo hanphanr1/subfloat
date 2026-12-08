@@ -233,6 +233,8 @@ internal static class OpusMtFactGuard
         var number = new EnglishNumber();
         bool previousWasNumber = false;
         bool previousWasQuantifier = false;
+        bool previousWasOne = false;
+        bool previousWasArticle = false;
         bool pendingAnd = false;
         int position = 0;
         while (TryNextToken(text, ref position, out ReadOnlySpan<char> token, out char leading, out char trailing))
@@ -255,9 +257,10 @@ internal static class OpusMtFactGuard
 
                 numbers.AddRequired(value);
                 previousWasNumber = true;
+                previousWasOne = value == 1;
                 if (!suffix.IsEmpty)
                 {
-                    units |= EnglishUnit(suffix, afterNumber: true);
+                    units |= EnglishUnit(suffix, afterNumber: true, single: previousWasOne);
                     previousWasNumber = false;
                 }
 
@@ -291,6 +294,10 @@ internal static class OpusMtFactGuard
                 }
 
                 bool quantifier = IsQuantifier(word);
+                if (quantifier)
+                {
+                    previousWasArticle = word.Equals("a", StringComparison.OrdinalIgnoreCase) || word.Equals("an", StringComparison.OrdinalIgnoreCase);
+                }
                 if (pendingAnd)
                 {
                     pendingAnd = false;
@@ -315,6 +322,7 @@ internal static class OpusMtFactGuard
                 }
 
                 bool hadNumber = number.WordCount > 0;
+                bool single = hadNumber ? number.TryGetValue(out double flushed) && flushed == 1 : previousWasOne;
                 FlushEnglish(ref number, ref numbers, ref previousWasNumber);
                 if (hadNumber && number.TryAdd(word))
                 {
@@ -322,9 +330,12 @@ internal static class OpusMtFactGuard
                     continue;
                 }
 
-                units |= EnglishUnit(word, previousWasNumber || previousWasQuantifier);
+                single |= previousWasQuantifier && previousWasArticle;
+                units |= EnglishUnit(word, previousWasNumber || previousWasQuantifier, single);
                 previousWasNumber = false;
+                previousWasOne = false;
                 previousWasQuantifier = quantifier;
+                previousWasArticle = word.Equals("a", StringComparison.OrdinalIgnoreCase) || word.Equals("an", StringComparison.OrdinalIgnoreCase);
                 AddOrdinal(word, ref numbers);
             }
 
@@ -378,7 +389,15 @@ internal static class OpusMtFactGuard
         number = default;
     }
 
-    private static Units EnglishUnit(ReadOnlySpan<char> word, bool afterNumber)
+    // A single second or minute ("wait a second", "take a minute", "một phút nghỉ") is an idiom for a moment in both
+    // languages, so it is not compared as a duration; any other count or unit is.
+    private static Units EnglishUnit(ReadOnlySpan<char> word, bool afterNumber, bool single = false)
+    {
+        Units unit = EnglishUnitCore(word, afterNumber);
+        return single && unit is Units.Seconds or Units.Minutes ? Units.None : unit;
+    }
+
+    private static Units EnglishUnitCore(ReadOnlySpan<char> word, bool afterNumber)
     {
         if (word.Equals("milliseconds", StringComparison.OrdinalIgnoreCase) || word.Equals("millisecond", StringComparison.OrdinalIgnoreCase))
         {
@@ -608,7 +627,15 @@ internal static class OpusMtFactGuard
                     continue;
                 }
 
+                bool single = number.WordCount > 0
+                    ? number.TryGetValue(out double pending) && pending == 1
+                    : previousNumber == 1;
                 Units unit = VietnameseUnit(word, text, position, token, i, previousWasMili, number.WordCount > 0 || !double.IsNaN(previousNumber));
+                if (single && unit is Units.Seconds or Units.Minutes)
+                {
+                    unit = Units.None;
+                }
+
                 bool hadNumber = number.WordCount > 0;
                 FlushVietnamese(ref number, ref numbers, unitFollows: unit != Units.None, previousWasOrdinal, ref previousNumber, ref previousNumberStrong);
                 if (hadNumber && unit == Units.None && number.TryAdd(word, next))

@@ -40,6 +40,10 @@ public sealed class OpusMtFactGuardTests
     [InlineData("A quick thanks to everyone.", "Một lời cảm ơn nhanh đến mọi người.")]
     [InlineData("Ask dad.", "Hỏi ba đi.")]
     [InlineData("Wait for a moment.", "Chờ giây lát.")]
+    [InlineData("After a short break, let's move on.", "Sau một phút nghỉ ngắn, hãy chuyển sang phần tiếp theo.")]
+    [InlineData("Take a minute to read it.", "Hãy dành một phút để đọc nó.")]
+    [InlineData("Take a minute to read it.", "Hãy dành chút thời gian để đọc nó.")]
+    [InlineData("Wait one second.", "Chờ 1 giây.")]
     public void Faithful_translations_pass(string english, string vietnamese) =>
         Assert.Equal(OpusMtDegenerationReason.None, OpusMtFactGuard.Check(english, vietnamese));
 
@@ -55,6 +59,8 @@ public sealed class OpusMtFactGuardTests
     [InlineData("It uses fifty megabytes.", "Nó dùng 15 megabyte.", "NumericMismatch")]
     [InlineData("It stalls for two and a half seconds.", "Nó bị treo hai giây.", "NumericMismatch")]
     [InlineData("Wait three seconds.", "Chờ ba mươi giây.", "NumericMismatch")]
+    [InlineData("Wait three seconds.", "Chờ ba phút.", "UnitMismatch")]
+    [InlineData("After a short break, let's move on.", "Sau hai phút nghỉ, hãy tiếp tục.", "UnitMismatch")]
     [InlineData("Restart the job.", "Khởi động lại 20 công việc.", "NumericMismatch")]
     [InlineData("Ninety percent of users.", "Phần lớn người dùng.", "UnitMismatch")]
     [InlineData("HTTP 429 means slow down.", "HTTP 428 nghĩa là chậm lại.", "NumericMismatch")]
