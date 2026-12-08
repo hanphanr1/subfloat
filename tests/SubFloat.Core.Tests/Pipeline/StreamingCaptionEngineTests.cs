@@ -348,7 +348,7 @@ public sealed class StreamingCaptionEngineTests
         // the boundary before w+1 is published, so every sentence end warm-splits and no live prefix spans two sentences.
         string[] sentences =
         [
-            "Visitors may borrow up to five books using a standard card.",
+            "Visitors may borrow up to five books using a standard valid new card.",
             "Good evening everyone.",
             "Tomorrow morning brings clear skies across the valley.",
             "Rinse the carrots and slice the ginger.",
@@ -464,6 +464,29 @@ public sealed class StreamingCaptionEngineTests
     }
 
     [Fact]
+    public void Noise_reset_after_hard_rollover_restores_short_sentence_splits()
+    {
+        string[] words = Words(75);
+        string[] opener = "GOOD EVENING EVERYONE TOMORROW MORNING BRINGS CLEAR SKIES".Split(' ');
+        string[] chunks = [
+            .. Enumerable.Range(1, words.Length).Select(count => string.Join(' ', words.Take(count))),
+            .. Enumerable.Repeat(string.Empty, 8),
+            .. Enumerable.Range(1, opener.Length).Select(count => string.Join(' ', opener.Take(count))),
+        ];
+        var recognizer = new ScriptedRawRecognizer(chunks);
+        using var run = new EngineRun(recognizer, punctuator: new GreetingPunctuator());
+
+        run.Play(milliseconds: 24_000);
+        Assert.Equal(1, recognizer.Resets);
+        run.Play(milliseconds: 8 * 320);
+        Assert.Equal(2, recognizer.Resets);
+
+        int finalsBeforeSpeech = run.Finals.Count;
+        run.Play(milliseconds: opener.Length * 320);
+        Assert.Equal("Good evening, everyone.", Assert.Single(run.Finals.Skip(finalsBeforeSpeech)).Text);
+    }
+
+    [Fact]
     public void Punctuation_only_updates_do_not_retrigger_live_translation_and_finals_deliver_punctuated_text()
     {
         var recognizer = new FakeStreamingRecognizer("WE", "USE", "DOCKER", "AND", "GITHUB", "FOR", "BUILD", "SYSTEMS", string.Empty, string.Empty, string.Empty);
@@ -471,13 +494,22 @@ public sealed class StreamingCaptionEngineTests
         using var run = new EngineRun(recognizer, punctuator: punctuator);
 
         int previousCalls = 0;
+        PartialUpdatedEvent? prefixBeforePause = null;
         for (int i = 0; i < 11; i++)
         {
             run.Play(milliseconds: 320);
             Assert.True(punctuator.Calls - previousCalls <= 1, $"Chunk {i} invoked the punctuator more than once.");
-            if (i is 8 or 9)
+            if (i == 7)
+            {
+                prefixBeforePause = run.Partials.Last(static p => p.CommittedPrefix is not null);
+            }
+            else if (i is 8 or 9)
             {
                 Assert.True(punctuator.Calls == previousCalls, $"Unchanged chunk {i} invoked the punctuator.");
+                Assert.NotNull(prefixBeforePause);
+                int words = PunctuationGuard.CountWords(prefixBeforePause.CommittedPrefix!);
+                Assert.Single(run.Partials, p => p.SegmentId == prefixBeforePause.SegmentId
+                    && p.CommittedPrefix is not null && PunctuationGuard.CountWords(p.CommittedPrefix) == words);
             }
 
             previousCalls = punctuator.Calls;

@@ -257,13 +257,16 @@ public sealed class CaptionPipelineResilienceTests
 
         var speechStartedDequeued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var releaseWorker = new ManualResetEventSlim();
+        using var safety = CancellationTokenSource.CreateLinkedTokenSource(token);
+        safety.CancelAfter(TimeSpan.FromSeconds(50));
+        bool heldUntilReleased = false;
         int paused = 0;
         pipeline.BeforeApplyNotice = () =>
         {
             if (Interlocked.Exchange(ref paused, 1) == 0)
             {
                 speechStartedDequeued.TrySetResult();
-                releaseWorker.Wait(PipelineProbe.Timeout);
+                heldUntilReleased = releaseWorker.Wait(TimeSpan.FromSeconds(55));
             }
         };
 
@@ -289,9 +292,10 @@ public sealed class CaptionPipelineResilienceTests
                 source.Push(tone);
                 source.Push(silence);
                 long expectedFrames = (long)i * framesPerUtterance;
-                Wait.Until(
-                    () => pipeline.GetMetrics().ProcessedAudioFrames >= expectedFrames && transcriber.Calls >= i,
-                    "Utterance is segmented and prior Final notices have been posted.");
+                while (pipeline.GetMetrics().ProcessedAudioFrames < expectedFrames || transcriber.Calls < i)
+                {
+                    await Task.Delay(1, safety.Token);
+                }
             }
 
             // One more utterance after all 256 slots hold Kept notices so its SpeechEnded is dropped (SpeechStale = true,
@@ -312,6 +316,7 @@ public sealed class CaptionPipelineResilienceTests
 
         await pipeline.WhenNoticesAppliedAsync().WaitAsync(PipelineProbe.Timeout, token);
 
+        Assert.True(heldUntilReleased, "The notice worker must remain held until queue saturation is verified.");
         Assert.Equal(CaptionPipelineStatus.Silence, pipeline.State.Status);
     }
 

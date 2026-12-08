@@ -519,14 +519,16 @@ Measured on the same Linux VPS (Intel Xeon Skylake, 2 physical / 4 logical cores
 
 - **Windows CI (`overlay-realtime-gate`) before-vs-after progression:**
 
-| Metric (`CI Windows`, Release) | `main` (`48055052720`) | Branch r1 (`48130572653`) | Branch r2 (`48148528162`) | Branch r3 (`48161612456`) | Branch r4 short-sentence split (`48174649224`) | Every-word punctuation + sentence-start-only short split |
+| Metric (`CI Windows`, Release) | `main` (`48055052720`) | Branch r1 (`48130572653`) | Branch r2 (`48148528162`) | Branch r3 (`48161612456`) | Branch r4 short-sentence split (`48174649224`) | Every-word punctuation + sentence-start-only short split (`48184976902`) |
 |---|---:|---:|---:|---:|---:|---|
 | FLEURS 3-clip WER (clean / `-16 dB` music) | `9.68%` / `7.53%` | `12.90%` / `8.60%` | `1.08%` / `4.30%` | **`2.15%` / `3.23%`** | `1.08%` / `4.30%` | Pending fresh `CI Windows` run |
 | Pipelined remote SSE mock (`p95`, `failed`, `peakConcurrent`) | `1,286 ms`, `0`, `2` | `failed=1` (`CALL#29`) | `970 ms`, `0`, `2` (PASS) | **PASS** (7 segs, `168–1,365 ms` first-commit) | `963 ms`, `0`, refinements `2 / 2 / 0` (PASS) | Pending fresh `CI Windows` run |
-| 4-min Dual + local Opus-MT: `firstText` | `706 ms` | `1,016 ms` | `690 ms` (PASS) | **`702 ms`** (PASS) | `692 ms` (PASS) | Pending fresh `CI Windows` run |
-| 4-min Dual + local Opus-MT: `matchingCommitToTr` `p50 / p95 / max` (`failed`, `unrendered`, `maxChunksBehind`) | `458 / 967 / 14,085 ms` (`0`, `1`, `2`) | `768 / 2,000 / 2,607 ms` (`2`, `0`, `1`) | `768 / 1,836 / 3,435 ms` (`2`, `0`, `2`) | **`310 / 1,023 / 3,436 ms`** (`0`, `0`, `1`) | `247 / 826 / 35,002 ms` (`0`, **`1`** FAIL, **`2`** FAIL) | Pending fresh `CI Windows` run |
-| 4-min Dual + local Opus-MT: `maxTrGap` (gate `<= 3,000 ms`) | `2,176 ms` | `4,938 ms` | `4,913 ms` | `4,925 ms` | **`3,392 ms`** FAIL | Pending fresh `CI Windows` run |
-| 4-min Dual + local Opus-MT: RAM peak WS / Private (gate `<= 550 MB`) | - | - | - | `449.1 / 454.5 MB` | `446.7 / 449.8 MB` | Pending fresh `CI Windows` run |
+| 4-min Dual + local Opus-MT: `firstText` | `706 ms` | `1,016 ms` | `690 ms` (PASS) | **`702 ms`** (PASS) | `692 ms` (PASS) | `679 ms` (PASS) |
+| 4-min Dual + local Opus-MT: `matchingCommitToTr` `p50 / p95 / max` (`failed`, `unrendered`, `maxChunksBehind`) | `458 / 967 / 14,085 ms` (`0`, `1`, `2`) | `768 / 2,000 / 2,607 ms` (`2`, `0`, `1`) | `768 / 1,836 / 3,435 ms` (`2`, `0`, `2`) | **`310 / 1,023 / 3,436 ms`** (`0`, `0`, `1`) | `247 / 826 / 35,002 ms` (`0`, **`1`** FAIL, **`2`** FAIL) | `158 / 751 / 1,334 ms` (`0`, `0`, `1`) (PASS) |
+| 4-min Dual + local Opus-MT: `maxTrGap` (gate `<= 3,000 ms`) | `2,176 ms` | `4,938 ms` | `4,913 ms` | `4,925 ms` | **`3,392 ms`** FAIL | `2,155 ms` (PASS) |
+| 4-min Dual + local Opus-MT: RAM peak WS / Private (gate `<= 550 MB`) | - | - | - | `449.1 / 454.5 MB` | `446.7 / 449.8 MB` | `453.0 / 458.5 MB` (PASS) |
+
+The four-minute Windows overlay job passed in run `48184976902`. The separate Core test job failed in the notice-queue saturation fixture.
 
 *r4 failure analysis:* the 4-minute Dual test failed first on `unrendered = 1` and also measured `maxChunksBehind = 2` and `maxTrGap = 3,392 ms`. Two causes, both fixed in the last column: (1) the worst Vietnamese gap came from a two-sentence live prefix (`'… using a standard card. Good evening, everyone tomorrow, …'`), because a punctuation trigger that only re-ran after a restore ending in a sentence terminal missed periods the punctuator places only once it sees the next word; (2) the `15`-char / `3`-word short-sentence split also fired in a segment that began mid-sentence after a `200`-char cap, publishing the 4-word continuation `'or starting the soup.'`, whose translation wrapped onto the previous segment's line (the single `unrendered` call, all `chunk-behind = 2` entries and the `35,002 ms` max). *Local vs Windows `maxTrGap`:* the earlier local real-Opus-MT repro (`3,625 ms -> 2,611 ms`) measured the same r4 code that Windows CI measured at `3,392 ms`; the local repro uses a different host CPU and Opus-MT timing and is not a substitute for the Windows gate, which is the number of record.
 

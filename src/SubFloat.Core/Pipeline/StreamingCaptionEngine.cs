@@ -810,12 +810,12 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         lastPunctuatedWordCount = 0;
         lastPublishedCommittedWordCount = 0;
         utteranceStart = audioEnd;
+        midSentence = continuation;
         if (keepId)
         {
             return;
         }
 
-        midSentence = continuation;
         if (continuation)
         {
             publishId = nextContinuation;
