@@ -126,15 +126,17 @@ public sealed class StreamingCaptionEngineTests
         var recognizer = new FakeStreamingRecognizer(words);
         using var run = new EngineRun(recognizer);
 
-        // No rollover occurs before the 24 s hard cap when speech has no gaps.
+        // No native reset occurs before the 24 s hard cap when speech has no gaps (warm soft splits may publish bounded segments).
         run.Play(milliseconds: 23_000);
-        Assert.Empty(run.Finals);
         Assert.Equal(0, recognizer.Resets);
+        Assert.All(run.Partials.Where(static p => p.CommittedPrefix is not null),
+            static p => Assert.True(p.CommittedPrefix!.Length <= StreamingCaptionEngine.MaxCommittedSegmentChars));
 
         run.Play(milliseconds: 32_000);
         run.Engine.EndAudio();
 
         Assert.True(run.Finals.Count >= 3);
+        Assert.True(recognizer.Resets >= 2);
         Assert.All(run.Finals, static f => Assert.True(f.End - f.Start <= TimeSpan.FromMilliseconds(24_320), $"final of {f.End - f.Start}"));
         Assert.True(recognizer.MaxSessionSamples <= StreamingCaptionEngine.HardCapSamples);
 
@@ -165,10 +167,80 @@ public sealed class StreamingCaptionEngineTests
 
         run.Play(milliseconds: 320 * 32);
 
-        FinalizedEvent final = Assert.Single(run.Finals);
+        FinalizedEvent final = run.Finals[^1];
         Assert.Equal("w63", final.Text.Split(' ')[^1]);
         Assert.Equal(1, recognizer.Resets);
         Assert.True(run.Partials[^1].SegmentId < 0, "the speech continues under a continuation");
+    }
+
+    [Fact]
+    public void Continuous_multi_sentence_speech_without_pauses_bounds_live_prefixes_without_resetting_native_stream()
+    {
+        // Feed 22.4 s (70 chunks, 0 pauses/silence) of multi-sentence speech (~420 chars) with a sentence punctuator.
+        string[] sentences =
+        [
+            "RINSE THE FRESH CARROTS AND SLICE THE GINGER INTO THIN STRIPS FOR THE WARM SOUP",
+            "SIMMER THE BROTH GENTLY FOR TWENTY MINUTES SO THE HERBS BLEND EVENLY TOGETHER",
+            "THE COMMUNITY READING ROOM OPENS AT NINE EVERY MORNING AND CLOSES AT EIGHT",
+            "VISITORS MAY BORROW UP TO FIVE BOOKS AT ONCE USING A STANDARD LIBRARY CARD",
+            "GOOD EVENING EVERYONE TOMORROW MORNING BRINGS CLEAR SKIES ACROSS THE COASTAL VALLEY TODAY",
+        ];
+        string[] allWords = sentences.SelectMany(static s => s.Split(' ')).ToArray();
+        Assert.True(allWords.Length >= 65);
+
+        var sentenceEndWords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "soup", "together", "eight", "card", "today",
+        };
+        var punctuator = new SentenceEndPunctuator(sentenceEndWords);
+        var recognizer = new FakeStreamingRecognizer(allWords);
+        using var run = new EngineRun(recognizer, punctuator: punctuator);
+
+        // 22.4 s < 24 s hard cap, zero pause chunks -> native Reset() must NEVER be called.
+        run.Play(milliseconds: 320 * allWords.Length);
+        Assert.Equal(0, recognizer.Resets);
+        Assert.True(run.Finals.Count >= 2, $"Expected warm soft splits during 22 s multi-sentence speech, got {run.Finals.Count} finals.");
+
+        run.Engine.EndAudio();
+
+        // Every live CommittedPrefix must stay strictly bounded (<= MaxCommittedSegmentChars), never ~330-char blobs.
+        List<string> livePrefixes = run.Partials
+            .Where(static p => p.CommittedPrefix is not null)
+            .Select(static p => p.CommittedPrefix!)
+            .ToList();
+        Assert.NotEmpty(livePrefixes);
+        Assert.All(livePrefixes, static prefix =>
+            Assert.True(
+                prefix.Length <= StreamingCaptionEngine.MaxCommittedSegmentChars,
+                $"Live prefix length {prefix.Length} exceeded {StreamingCaptionEngine.MaxCommittedSegmentChars}: '{prefix}'"));
+        Assert.All(run.Finals, static f =>
+            Assert.True(f.Text.Length <= 220, $"Warm-split final length {f.Text.Length} exceeded 220: '{f.Text}'"));
+
+        // Concatenated finals must reproduce every spoken word once in exact order (0 drops, 0 duplicates).
+        string[] emittedWords = run.Finals
+            .SelectMany(static f => f.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            .Select(static w => w.TrimEnd('.', ',', '?', '!').ToLowerInvariant())
+            .ToArray();
+        Assert.Equal(allWords.Select(static w => w.ToLowerInvariant()), emittedWords);
+
+        // Unpunctuated continuous run-on speech (no punctuator, 0 pauses, 22.4 s) must ALSO stay bounded with 0 native resets.
+        var plainRecognizer = new FakeStreamingRecognizer(allWords);
+        using var plainRun = new EngineRun(plainRecognizer, punctuator: null);
+        plainRun.Play(milliseconds: 320 * allWords.Length);
+        Assert.Equal(0, plainRecognizer.Resets);
+        Assert.True(plainRun.Finals.Count >= 1, "Expected at least one warm soft split during 22 s unpunctuated speech.");
+        plainRun.Engine.EndAudio();
+        Assert.True(plainRun.Finals.Count >= 2);
+
+        Assert.All(plainRun.Partials.Where(static p => p.CommittedPrefix is not null), static p =>
+            Assert.True(
+                p.CommittedPrefix!.Length <= StreamingCaptionEngine.MaxCommittedSegmentChars,
+                $"Unpunctuated live prefix length {p.CommittedPrefix!.Length} exceeded {StreamingCaptionEngine.MaxCommittedSegmentChars}"));
+        string[] plainEmitted = plainRun.Finals
+            .SelectMany(static f => f.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            .Select(static w => w.TrimEnd('.').ToLowerInvariant())
+            .ToArray();
+        Assert.Equal(allWords.Select(static w => w.ToLowerInvariant()), plainEmitted);
     }
 
     [Fact]
@@ -989,6 +1061,41 @@ public sealed class StreamingCaptionEngineTests
         {
             Inputs.Add((committedText, leftContext));
             return PunctuationGuard.FallbackFormat(committedText, sentenceStart, glossary);
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class SentenceEndPunctuator(HashSet<string> terminalWords) : IOnlinePunctuator
+    {
+        public bool IsAvailable => true;
+        public bool HasFailed => false;
+
+        public string Restore(string committedText, string? leftContext = null, bool sentenceStart = true, Glossary? glossary = null)
+        {
+            string[] words = committedText.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            bool capNext = sentenceStart;
+            for (int i = 0; i < words.Length; i++)
+            {
+                string bare = words[i].TrimEnd('.', ',', '?', '!');
+                string formatted = capNext && bare.Length > 0
+                    ? char.ToUpperInvariant(bare[0]) + bare[1..].ToLowerInvariant()
+                    : bare.ToLowerInvariant();
+                if (terminalWords.Contains(bare))
+                {
+                    words[i] = formatted + ".";
+                    capNext = true;
+                }
+                else
+                {
+                    words[i] = formatted;
+                    capNext = false;
+                }
+            }
+
+            return string.Join(' ', words);
         }
 
         public void Dispose()

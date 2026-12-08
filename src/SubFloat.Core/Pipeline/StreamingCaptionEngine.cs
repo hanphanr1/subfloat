@@ -61,6 +61,12 @@ namespace SubFloat.Core.Pipeline;
 /// </remarks>
 internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 {
+    /// <summary>Minimum committed characters before a clean sentence-terminal boundary (<c>.</c>/<c>?</c>/<c>!</c>) triggers a warm soft split without resetting the native stream.</summary>
+    public const int SoftSplitSentenceMinChars = 80;
+
+    /// <summary>Maximum committed characters in one continuous utterance before a warm soft split publishes a bounded segment without resetting the native stream.</summary>
+    public const int MaxCommittedSegmentChars = 200;
+
     /// <summary>Audio after which the next natural pause resets the native stream cleanly instead of staying warm.</summary>
     public const int SoftResetSamples = 12 * AudioFormat.CaptionSampleRate;
 
@@ -132,6 +138,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private int lastTranslatedSegmentId;
     private int lastTranslatedWordCount;
     private int lastPunctuatedWordCount;
+    private int lastPublishedCommittedWordCount;
     private long pendingSamples;
     private long pendingTicks;
 
@@ -466,7 +473,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         UpdateAndPublishPartial(text);
     }
 
-    private void UpdateAndPublishPartial(string text)
+    private void UpdateAndPublishPartial(string text, bool allowWarmSplit = true)
     {
         DisplayStabilizerSnapshot snapshot = stabilizer.Update(text);
         if (!snapshot.Changed)
@@ -485,7 +492,8 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         bool dwellReached = samplesSinceCommit >= PrefixCommitIntervalSamples;
         if (snapshot.CommittedWordCount > 0
             && (snapshot.CommittedWordCount >= lastPunctuatedWordCount + 2
-                || (dwellReached && snapshot.CommittedWordCount > lastPunctuatedWordCount)))
+                || ((dwellReached || committed.Length >= SoftSplitSentenceMinChars)
+                    && snapshot.CommittedWordCount > lastPunctuatedWordCount)))
         {
             lastPunctuatedWordCount = snapshot.CommittedWordCount;
             if (TryFormatUnfrozenCommitted(sentenceStart: !midSentence))
@@ -497,6 +505,11 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         // P0-E Item 12: drop standalone fillers from committed text (never the live changing tail) BEFORE
         // translation keying so word counts and prefix commits stay consistent with displayed committed text.
         string displayCommitted = hideFillers ? StreamingCaptionText.RemoveFillers(committed) : committed;
+        if (TryWarmSoftSplit(snapshot, displayCommitted, allowWarmSplit))
+        {
+            return;
+        }
+
         int keyWordCount = hideFillers ? PunctuationGuard.CountWords(displayCommitted) : snapshot.CommittedWordCount;
         bool tailAttached = snapshot.TailAttached && LastTokenSurvivedFillerFilter(committed, displayCommitted);
 
@@ -523,7 +536,124 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         }
 
         idUsed = true;
+        lastPublishedCommittedWordCount = snapshot.CommittedWordCount;
         Raise(PartialUpdated, new PartialUpdatedEvent(publishId, displayCommitted, tail, language, prefix, tailAttached));
+    }
+
+    private bool TryWarmSoftSplit(DisplayStabilizerSnapshot snapshot, string displayCommitted, bool allowWarmSplit)
+    {
+        if (!allowWarmSplit
+            || session is null
+            || snapshot.CommittedWordCount == 0
+            || displayCommitted.Length < SoftSplitSentenceMinChars
+            || CountRawTokens(lastRaw) > MaxPublishedRawWords)
+        {
+            return false;
+        }
+
+        int splitWordCount = 0;
+        bool continuation = true;
+
+        // Rule 1: Clean zero-shrink sentence boundary (a committed word at or after the last published committed word
+        // ends with '.', '?', or '!' and the resulting sentence slice is >= SoftSplitSentenceMinChars).
+        int minSplitCount = Math.Max(1, lastPublishedCommittedWordCount);
+        int sentenceEndWord = FindLastSentenceTerminalWordIndex(minSplitCount - 1, snapshot.CommittedWordCount);
+        if (sentenceEndWord >= 0)
+        {
+            string candidateSlice = stabilizer.GetCommittedSlice(0, sentenceEndWord + 1);
+            string candidateDisplay = hideFillers ? StreamingCaptionText.RemoveFillers(candidateSlice) : candidateSlice;
+            if (candidateDisplay.Length >= SoftSplitSentenceMinChars)
+            {
+                splitWordCount = sentenceEndWord + 1;
+                continuation = false;
+            }
+        }
+
+        // Rule 2: Hard segment character cap for continuous speech without pauses or sentence punctuation.
+        // Defer by at most one chunk (up to +30 chars) if a boundary-merged suffix is mid-glue on the last word.
+        if (splitWordCount == 0
+            && displayCommitted.Length >= MaxCommittedSegmentChars
+            && (!snapshot.TailAttached || displayCommitted.Length >= MaxCommittedSegmentChars + 30))
+        {
+            splitWordCount = snapshot.CommittedWordCount;
+            continuation = !PunctuationGuard.EndsWithTerminal(displayCommitted);
+        }
+
+        if (splitWordCount == 0)
+        {
+            return false;
+        }
+
+        string rawCommittedToSplit = stabilizer.GetCommittedSlice(0, splitWordCount);
+        string finalCommitted = hideFillers ? StreamingCaptionText.RemoveFillers(rawCommittedToSplit) : rawCommittedToSplit;
+        string finalText = FinalizeEnding(finalCommitted, endSentence: !continuation);
+        if (finalText.Length == 0)
+        {
+            return false;
+        }
+
+        int utteranceOffset = FindRawOffsetAfterPublished(lastRaw);
+        if (utteranceOffset >= lastRaw.Length)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> utteranceSpan = lastRaw.AsSpan(utteranceOffset);
+        int relSplitEnd = TryFindSliceStartByCoreChars(rawCommittedToSplit.AsSpan(), utteranceSpan, out int alignedEnd)
+            ? alignedEnd
+            : FindSliceStartByCoreCharCount(utteranceSpan, CountCoreChars(rawCommittedToSplit.AsSpan()));
+        int absoluteSplitEnd = utteranceOffset + relSplitEnd;
+        if (absoluteSplitEnd <= utteranceOffset)
+        {
+            return false;
+        }
+
+        int trimmedEnd = Math.Min(absoluteSplitEnd, lastRaw.Length);
+        while (trimmedEnd > utteranceOffset && char.IsWhiteSpace(lastRaw[trimmedEnd - 1]))
+        {
+            trimmedEnd--;
+        }
+
+        if (trimmedEnd <= utteranceOffset)
+        {
+            return false;
+        }
+
+        int id = publishId;
+        TimeSpan start = utteranceStart;
+        UpdatePunctuationContext(finalText);
+        RecordPublishedRaw(lastRaw[..trimmedEnd]);
+        idUsed = true;
+        ResetUtteranceState(continuation);
+        ClearFailure();
+        Raise(Finalized, new FinalizedEvent(id, finalText, start, audioEnd, language));
+
+        // Immediately re-seed the next warm segment with the remaining uncommitted words so there is zero display gap.
+        // Carry over half the dwell interval because the remaining tail words were already spoken before the split.
+        string remainingRaw = ExtractRawAfterPublished(lastRaw);
+        string remainingText = StreamingCaptionText.Format(remainingRaw, 0, sentenceStart: !midSentence, endSentence: false);
+        if (remainingText.Length > 0)
+        {
+            samplesSinceCommit = PrefixCommitIntervalSamples / 2;
+            lastPartial = remainingText;
+            UpdateAndPublishPartial(remainingText, allowWarmSplit: false);
+        }
+
+        return true;
+    }
+
+    private int FindLastSentenceTerminalWordIndex(int minWordIndex, int wordCount)
+    {
+        int start = Math.Max(0, minWordIndex);
+        for (int i = wordCount - 1; i >= start; i--)
+        {
+            if (PunctuationGuard.EndsWithTerminal(stabilizer.GetCommittedWord(i)))
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     /// <summary>
@@ -659,6 +789,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         lastTranslatedSegmentId = 0;
         lastTranslatedWordCount = 0;
         lastPunctuatedWordCount = 0;
+        lastPublishedCommittedWordCount = 0;
         utteranceStart = audioEnd;
         if (keepId)
         {
@@ -681,6 +812,24 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         idUsed = false;
     }
 
+    private int FindRawOffsetAfterPublished(string fullRaw)
+    {
+        if (publishedRaw.Length == 0 || string.IsNullOrEmpty(fullRaw))
+        {
+            return 0;
+        }
+
+        if (TryFindSliceStartByCoreChars(publishedRaw.AsSpan(), fullRaw.AsSpan(), out int sliceStart))
+        {
+            return sliceStart;
+        }
+
+        // Core-char prefix diverged (e.g. a beam substitution inside the already-published span):
+        // advance by core-character count to the closest whole-token boundary so neither merges nor splits
+        // inside the published region cause trailing new words to be dropped or re-emitted.
+        return FindSliceStartByCoreCharCount(fullRaw.AsSpan(), publishedCoreCharCount);
+    }
+
     private string ExtractRawAfterPublished(string fullRaw)
     {
         if (publishedRaw.Length == 0 || string.IsNullOrEmpty(fullRaw))
@@ -688,21 +837,13 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             return fullRaw;
         }
 
-        if (TryFindSliceStartByCoreChars(publishedRaw.AsSpan(), fullRaw.AsSpan(), out int sliceStart))
+        int sliceStart = FindRawOffsetAfterPublished(fullRaw);
+        if (sliceStart <= 0)
         {
-            if (sliceStart <= 0)
-            {
-                return fullRaw;
-            }
-
-            return sliceStart < fullRaw.Length ? fullRaw[sliceStart..] : string.Empty;
+            return fullRaw;
         }
 
-        // Core-char prefix diverged (e.g. a beam substitution inside the already-published span):
-        // advance by core-character count to the closest whole-token boundary so neither merges nor splits
-        // inside the published region cause trailing new words to be dropped or re-emitted.
-        int fallbackStart = FindSliceStartByCoreCharCount(fullRaw.AsSpan(), publishedCoreCharCount);
-        return fallbackStart < fullRaw.Length ? fullRaw[fallbackStart..] : string.Empty;
+        return sliceStart < fullRaw.Length ? fullRaw[sliceStart..] : string.Empty;
     }
 
     private void RecordPublishedRaw(string fullRaw)

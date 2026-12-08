@@ -104,6 +104,9 @@ internal sealed class StreamingDisplayStabilizer
     /// <summary>Current display-committed text (append-only during a segment; may be updated in-place for case/punctuation only).</summary>
     public string CommittedText => _cachedCommitted;
 
+    /// <summary>Returns the committed word at <paramref name="index"/> (<c>0 &lt;= index &lt; CommittedWordCount</c>).</summary>
+    public string GetCommittedWord(int index) => _committed[index];
+
     /// <summary>Returns the space-joined committed words in <c>[startIndex .. startIndex + count)</c>.</summary>
     public string GetCommittedSlice(int startIndex, int count)
     {
