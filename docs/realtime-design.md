@@ -88,9 +88,9 @@ The energy VAD's noise floor follows the windowed minimum of frame energy while 
 | Rule | Value |
 |---|---|
 | Display commit | word identical across ≥ 2 consecutive decoded chunks and not among the last 2 words (tail ≤ 3 words); newest growing word held ≤ 1 chunk when non-blank |
-| Prefix commit | punctuation-aware: bounded punctuation runs BEFORE filler filtering and `SimultaneousPrefixPolicy.Evaluate` whenever committed words grew by ≥ 2 or `1.5 s` dwell elapsed with ≥ 1 new word (≤ 1 call/chunk), preferring clause/sentence punctuation with ≥ 3 new words; fallback every ≥ 6 new stabilized words or ≥ 1.5 s with ≥ 2 new words |
+| Prefix commit | punctuation-aware: bounded punctuation runs BEFORE filler filtering and `SimultaneousPrefixPolicy.Evaluate` whenever committed words grew by ≥ 2, `1.5 s` dwell elapsed, or the previous restore ended with a sentence terminal (strictly ≤ 1 call/chunk; skipped on warm-split re-seed), preferring clause/sentence punctuation with ≥ 3 new words; fallback every ≥ 6 new stabilized words or ≥ 1.5 s with ≥ 2 new words |
 | Soft endpoint (rule 2) | ≥ 3 unchanged chunks after text → publish sentence final; sessions `< 12 s` (`SoftResetSamples`) stay warm and slice subsequent raw text zero-alloc via span core-character alignment (falling back to core-character count on interior substitutions); sessions `≥ 12 s` flush and reset cleanly at the pause so long streams never drift into mid-sentence rollovers |
-| Warm soft split (continuous speech) | During pause-free speech, a zero-shrink sentence-terminal boundary once committed text ≥ 80 chars (`SoftSplitSentenceMinChars`) or the 200-char committed segment cap (`MaxCommittedSegmentChars`) publishes a bounded final and re-seeds the next segment with remaining tail words (carrying half the dwell interval) WITHOUT resetting the native ASR stream, keeping live translation prefixes sentence-sized while preserving full 20/24 s ASR context |
+| Warm soft split (continuous speech) | During pause-free speech, a zero-shrink sentence-terminal boundary once committed text has ≥ 3 words and ≥ 15 chars (`SoftSplitSentenceMinWords` / `SoftSplitSentenceMinChars`) or the 200-char committed segment cap (`MaxCommittedSegmentChars`; deferred up to +30 chars, i.e. `< 230` chars, while the last committed word is mid-glue) publishes a bounded final and re-seeds the next segment with remaining tail words (carrying half the dwell interval, with punctuation skipped on re-seed) WITHOUT resetting the native ASR stream, keeping live translation prefixes single-sentence while preserving full 20/24 s ASR context |
 | Reset (rule 1) | ≥ 8 unchanged chunks with no text → silent reset |
 | Maximum utterance | after 20 s of continuous speech without a pause, the first chunk that adds no word (a gap between words) → final, native reset, and a continuation segment |
 | Hard cap | 24 s → final and a fresh model session before more audio is accepted, even when the text stopped changing (native state stays bounded) |
@@ -161,13 +161,13 @@ A finished sentence that spans multiple committed chunks can be translated again
 | Online punctuation model (`sherpa-online-punct-en`) | ≈ 8 MB RSS; `≤ 2` sentences / `400` chars left context; disposed on stop |
 | Contextual biasing hotwords | `≤ 200` terms (`≤ 8 KB` UTF-8 buffer), rebuilt only on session start; 24,017 B (`<= 25 KB`) Public Domain 24-bit prefix-collision hash table |
 | Display stabilizer (`StreamingDisplayStabilizer`) | fixed `128`-word pre-allocated arrays for a `≤ 24 s` utterance; `FormatWindow = 4` unfrozen words; zero allocations on settled unchanged chunks |
-| Streaming utterance | 12 s soft-reset pause cap, 20 s word-gap rollover, 24 s hard cap; warm soft splits bound live translation segments at ≥ 80-char sentence ends or 200 chars without resetting the native stream (`≤ 256` published raw words) |
+| Streaming utterance | 12 s soft-reset pause cap, 20 s word-gap rollover, 24 s hard cap; warm soft splits bound live translation segments at ≥ 3-word / ≥ 15-char sentence ends or 200 chars (`< 230` chars if mid-glue) without resetting the native stream (`≤ 256` published raw words) |
 | Live chunk decode latency ring | fixed `long[64]` ring + pre-allocated scratch (zero hot-path allocations); flush decodes excluded from live RTF |
 | Pending live work | 1 final and 1 prefix |
 | In-flight translations | 1 local or 3 remote |
 | Coalesced final request | 180 characters |
 | Pending sentence refinement | 1 |
-| Sentence buffer | 4 chunks and 600 characters |
+| Sentence buffer | 4 chunks and 600 characters (local refinements skipped above 300 characters so the single local slot never stalls) |
 | Bilingual prompt context | 3 completed pairs |
 | Translations shown in Dual mode | last 4 segments |
 

@@ -500,9 +500,10 @@ Measured on the same Linux VPS (Intel Xeon Skylake, 2 physical / 4 logical cores
 | **2** | **off** | **load2** | **`51.9 / 60.2 / 67.3 / 113.7`** | **27.4** | **180** | **235.1** |
 | 4 | off | load2 | `59.2 / 69.3 / 76.1 / 96.7` | 32.4 | 217 | 234.6 |
 
-- **Automated `ModelBase` 2T spin-off parity check (`SherpaOnnxStreamingIntegrationTests`, Release, Linux VPS):** on the 3-clip FLEURS suite, 1T spin=off used `~7.4–7.7 s` process CPU time vs 2T spin=off `~10.8–11.0 s` (**`1.42×–1.49×`** across repeated runs, ±5% variance, well under the `1.60×` bound) with byte-identical decoded transcripts.
+- **Automated `ModelBase` 2T spin-off parity check (`SherpaOnnxStreamingIntegrationTests`, Release, Linux VPS):** on the 3-clip FLEURS suite, 1T spin=off used `~7.0–7.7 s` process CPU time vs 2T spin=off `~10.4–11.0 s` (**`1.42×–1.49×`** across repeated runs, ±5% variance, well under the `1.60×` bound) with byte-identical decoded transcripts.
+- **Punctuator call density during continuous speech:** online punctuation runs strictly at most once per decoded chunk (skipped on warm-split re-seeds) on a `>= +2` committed-word cadence plus `+1`-word checks on dwell or immediately after a restore that produced a trailing sentence terminal (to confirm sentence boundaries with zero shrink). Prior to terminal-gated checks, continuous speech above 80 chars averaged `~0.72` punctuator calls/chunk (~15 ms/call, ~3.4% of one core); terminal-gated checks keep mid-sentence continuous speech near `~0.50` calls/chunk (~2.3% of one core).
 - **Flush-free RTF telemetry:** `StreamingCaptionEngine` excludes look-ahead flush decodes (`recent: false`) from `AverageRealTimeFactor`, `LastRealTimeFactor`, and the bounded 64-chunk `ChunkMsP95` / `ChunkMsMax` ring, tracking flushes separately (`Flushes`, `FlushTime`). Session health logs report `RTF avg X last Y; chunk p95 Z ms max W ms; flushes N`, eliminating the flush-remainder RTF spike artefacts (previously median `0.40`, max `5.0`, vs live-chunk peak `0.26`).
-- **Before-vs-after Linux VPS `ModelBase` verification (`RealAudioStreamingVerificationTests`, Release):** comparing the §8.1 baseline (`main @ 8891cf9e`) against the streaming-ASR smoothness path (`SoftResetSamples = 12 s`, `20/24 s` continuous rollover, warm soft segment split at `80`-char sentence ends / `200`-char continuous cap, blank-safe word-completion hold, punctuation-aware prefix commits, filler filtering, and 24,017 B prefix-collision guard):
+- **Before-vs-after Linux VPS `ModelBase` verification (`RealAudioStreamingVerificationTests`, Release):** comparing the §8.1 baseline (`main @ 8891cf9e`) against the streaming-ASR smoothness path (`SoftResetSamples = 12 s`, `20/24 s` continuous rollover, warm soft segment split at `>= 15`-char / `>= 3`-word sentence ends or `200`-char continuous cap, blank-safe word-completion hold, punctuation-aware prefix commits, filler filtering, and 24,017 B prefix-collision guard):
 
 | Suite / Metric (Linux VPS, Release) | Baseline (`main @ 8891cf9e`, §8.1) | Updated Branch (Measured) | Gate |
 |---|---:|---:|---|
@@ -510,20 +511,21 @@ Measured on the same Linux VPS (Intel Xeon Skylake, 2 physical / 4 logical cores
 | Narrated Tech 4-clip WER (clean / `-16 dB` music) | `6.59%` / `6.59%` | **`6.59%` / `5.49%`** | `<= 12%` / `<= 18%` |
 | Combined FLEURS + Narrated Tech WER (clean / `-16 dB` music) | `7.61%` / `7.07%` | **`4.35%` / `4.35%`** | `<= 12%` / `<= 18%` |
 | AMI Conversational Stress 4-clip WER (clean / `-16 dB` music, filler-stripped) | `9.89%` / `18.68%` | **`10.99%` / `14.29%`** | `<= 20%` / `<= 24%` |
-| Pipelined remote SSE mock: `firstText` / `maxActiveSpeechGap` (`holes > 3 s`) | `702 ms` / `1,063 ms` (`0`) | **`709 ms` / `1,294 ms` (`0`)** | `<= 1,000 ms` / `<= 1,500 ms` (`0`) |
-| Pipelined remote SSE mock: `matchingCommitToTr` `p50 / p95 / max` (`n`, `failed`) | `304 / 1,298 / 1,304 ms` (`n=33, failed=0`) | **`304 / 1,008 / 1,500 ms`** (`n=32, 32/32, unrendered=0, failed=0`) | `p95 <= 1,500 ms`, `unrendered = 0`, `failed = 0` |
-| Pipelined remote SSE mock: `chunkDispatchToTr` `min / p50 / p95 / max` | `62 / 303 / 306 / 306 ms` | **`62 / 303 / 308 / 309 ms`** | `p95 <= 1,500 ms` |
-| Pipelined remote SSE mock: `firstCommitToTr` `p50 / p95` (`segs`, `untr`) | `1,185 / 1,365 ms` (`n=7, untr=0`) | **`1,057 / 1,368 ms`** (`n=5, untr=0`) | `p95 <= 1,500 ms`, `untr = 0` |
+| Pipelined remote SSE mock: `firstText` / `maxActiveSpeechGap` (`holes > 3 s`) | `702 ms` / `1,063 ms` (`0`) | **`662 ms` / `1,304 ms` (`0`)** | `<= 1,000 ms` / `<= 1,500 ms` (`0`) |
+| Pipelined remote SSE mock: `matchingCommitToTr` `p50 / p95 / max` (`n`, `failed`) | `304 / 1,298 / 1,304 ms` (`n=33, failed=0`) | **`304 / 1,007 / 1,510 ms`** (`n=32, 32/32, unrendered=0, failed=0`) | `p95 <= 1,500 ms`, `unrendered = 0`, `failed = 0` |
+| Pipelined remote SSE mock: `chunkDispatchToTr` `min / p50 / p95 / max` | `62 / 303 / 306 / 306 ms` | **`62 / 304 / 306 / 308 ms`** | `p95 <= 1,500 ms` |
+| Pipelined remote SSE mock: `firstCommitToTr` `p50 / p95` (`segs`, `untr`) | `1,185 / 1,365 ms` (`n=7, untr=0`) | **`1,070 / 1,370 ms`** (`n=5, untr=0`) | `p95 <= 1,500 ms`, `untr = 0` |
 | Pipelined remote SSE mock: `maxBehind` / `peakConcurrent` / refinements (done / applied / jumps) | `1` / `2` / `4 / 3 / 0` | **`1` / `2` / `4 / 4 / 0`** | `<= 1` / `>= 2` / `>= 1` (`0` jumps) |
 
 - **Windows CI (`overlay-realtime-gate`) before-vs-after progression:**
 
-| Metric (`CI Windows`, Release) | `main` (`48055052720`) | Branch r1 (`48130572653`) | Branch r2 (`48148528162`) | Warm Soft Split Fix |
-|---|---:|---:|---:|---|
-| FLEURS 3-clip WER (clean / `-16 dB` music) | `9.68%` / `7.53%` | `12.90%` / `8.60%` | **`1.08%` / `4.30%`** | Preserved (native ASR stream never reset on soft split) |
-| Pipelined remote SSE mock (`p95`, `failed`, `peakConcurrent`) | `1,286 ms`, `0`, `2` | `failed=1` (`CALL#29`) | **`970 ms`, `0`, `2`** (PASS) | Preserved (Linux verified `p95 = 1,008 ms`, `failed = 0`, `peak = 2`) |
-| 4-min Dual + local Opus-MT: `firstText` | `706 ms` | `1,016 ms` | **`690 ms`** (PASS) | Preserved |
-| 4-min Dual + local Opus-MT: `matchingCommitToTr` `p50 / p95 / max` (`failed`, `maxChunksBehind`) | `458 / 967 ms` (`0`, `<= 1`) | `768 / 2,000 / 2,607 ms` (`2`, `1`) | `768 / 1,836 / 3,435 ms` (`2`, `2`) | Pending fresh `CI Windows` run after bounding live prefixes (`<= 200` chars; `80`-char sentence warm splits) |
+| Metric (`CI Windows`, Release) | `main` (`48055052720`) | Branch r1 (`48130572653`) | Branch r2 (`48148528162`) | Branch r3 (`48161612456`) | Short-Sentence Split Fix |
+|---|---:|---:|---:|---:|---|
+| FLEURS 3-clip WER (clean / `-16 dB` music) | `9.68%` / `7.53%` | `12.90%` / `8.60%` | `1.08%` / `4.30%` | **`2.15%` / `3.23%`** | Preserved (native ASR never reset on warm split) |
+| Pipelined remote SSE mock (`p95`, `failed`, `peakConcurrent`) | `1,286 ms`, `0`, `2` | `failed=1` (`CALL#29`) | `970 ms`, `0`, `2` (PASS) | **PASS** (7 segs, `168–1,365 ms` first-commit) | Preserved |
+| 4-min Dual + local Opus-MT: `firstText` | `706 ms` | `1,016 ms` | `690 ms` (PASS) | **`702 ms`** (PASS) | Preserved |
+| 4-min Dual + local Opus-MT: `matchingCommitToTr` `p50 / p95 / max` (`failed`, `unrendered`, `maxChunksBehind`) | `458 / 967 / 14,085 ms` (`0`, `1`, `2`) | `768 / 2,000 / 2,607 ms` (`2`, `0`, `1`) | `768 / 1,836 / 3,435 ms` (`2`, `0`, `2`) | **`310 / 1,023 / 3,436 ms`** (`0`, `0`, `1`) | Pending fresh `CI Windows` run |
+| 4-min Dual + local Opus-MT: `maxTrGap` (gate `<= 3,000 ms`) | `2,176 ms` | `4,938 ms` | `4,913 ms` | `4,925 ms` | Pending fresh `CI Windows` run (local real-Opus-MT repro dropped `3,625 ms -> 2,611 ms`, `failed = 0`) |
 
 *Mock refinement timing note:* In the 5-clip pipelined remote mock, the baseline produced `7` segments (two clips hit the old 10 s rollover mid-sentence), so `1,100 ms` refinement overlapped immediately with the next continuation segment. With `20/24 s` continuous rollover and `12 s` pause resets, all 5 clips remain intact whole-sentence segments (`segs = 5`), leaving a `~1.39 s` gap from one clip's refinement start to the next clip's first committed prefix (exceeding `1,100 ms`, which yielded `peakConcurrent = 1` with `5/5` refinements applied). Setting the mock refinement duration to `2,100 ms` deterministically exercises multi-slot live+refinement overlap (`peakConcurrent = 2`, `4/4` refinements applied, `0` jumps) without altering any live latency gate.
 
