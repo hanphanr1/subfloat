@@ -529,6 +529,76 @@ public sealed class SherpaOnnxStreamingRecognizerTests : IDisposable
             new SherpaOnnxStreamingOptions { ModelDirectory = "x", Hotwords = hugeBuf }, new FakeSherpaOnnxNative()));
     }
 
+    [Theory]
+    [InlineData(-1, 1)]
+    [InlineData(0, 1)]
+    [InlineData(1, 1)]
+    [InlineData(2, 1)]
+    [InlineData(3, 1)]
+    [InlineData(4, 2)]
+    [InlineData(6, 2)]
+    [InlineData(8, 2)]
+    [InlineData(16, 2)]
+    [InlineData(32, 2)]
+    public void ResolveAutoThreads_maps_physical_cores_to_one_or_two(int physicalCores, int expectedThreads)
+    {
+        Assert.Equal(expectedThreads, SherpaOnnxStreamingOptions.ResolveAutoThreads(physicalCores));
+    }
+
+    [Fact]
+    public void Spin_off_config_file_is_byte_exact_and_provider_round_trips_through_native_config()
+    {
+        string configPath = SherpaOnnxSessionConfig.EnsureNoSpinConfigFile(pack.Path);
+        byte[] firstBytes = File.ReadAllBytes(configPath);
+        Assert.Equal(
+            "SessionConfig.session.intra_op.allow_spinning=0\nSessionConfig.session.inter_op.allow_spinning=0\n",
+            System.Text.Encoding.UTF8.GetString(firstBytes));
+        DateTime firstWriteUtc = File.GetLastWriteTimeUtc(configPath);
+
+        // Second call reuses the exact file without rewriting.
+        string secondPath = SherpaOnnxSessionConfig.EnsureNoSpinConfigFile(pack.Path);
+        Assert.Equal(configPath, secondPath);
+        Assert.Equal(firstWriteUtc, File.GetLastWriteTimeUtc(configPath));
+
+        string provider = "cpu:" + configPath;
+        var files = new SherpaOnnxModelFiles(
+            pack.Combine("encoder.onnx"), pack.Combine("decoder.onnx"), pack.Combine("joiner.onnx"), pack.Combine("tokens.txt"));
+        var decoding = new SherpaOnnxDecodingConfig(UseBeamSearch: false, Provider: provider);
+
+        using var config = new SherpaOnnxNative.RecognizerConfig(files, threads: 2, decoding);
+        Assert.Equal(provider, config.ReadUtf8(SherpaOnnxNative.RecognizerConfig.ProviderOffset));
+    }
+
+    [Fact]
+    public void Non_ascii_spin_off_config_falls_back_to_plain_cpu_provider()
+    {
+        string fallback = SherpaOnnxSessionConfig.ResolveProvider(
+            pack.Path,
+            disableSpinning: true,
+            resolveNativePath: static _ => null);
+        Assert.Equal("cpu", fallback);
+
+        string disabled = SherpaOnnxSessionConfig.ResolveProvider(
+            pack.Path,
+            disableSpinning: false,
+            resolveNativePath: static p => p);
+        Assert.Equal("cpu", disabled);
+
+        var options = new SherpaOnnxStreamingOptions
+        {
+            ModelDirectory = pack.Path,
+            DecodingMethod = SherpaDecodingMethod.Greedy,
+            DisableSpinning = true,
+        };
+        (SherpaOnnxDecodingConfig decoding, _) = SherpaOnnxStreamingRecognizer.ResolveDecoding(
+            options,
+            resolveNativePath: static _ => null);
+        Assert.Equal("cpu", decoding.Provider);
+
+        // Defense-in-depth sanitizer also degrades unsafe cpu:<path> to plain "cpu".
+        Assert.Equal("cpu", SherpaOnnxSessionConfig.SanitizeProviderForNative(@"cpu:Z:\Nguyễn\nospin.cfg", static _ => null));
+    }
+
     private SherpaOnnxStreamingRecognizer Create(FakeSherpaOnnxNative native) =>
         new(new SherpaOnnxStreamingOptions { ModelDirectory = pack.Path }, native);
 

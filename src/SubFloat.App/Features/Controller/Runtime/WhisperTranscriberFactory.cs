@@ -34,12 +34,20 @@ public sealed class WhisperTranscriberFactory : ITranscriberFactory
     internal bool IsComputeSelectorCreated => Volatile.Read(ref compute) is not null;
 
     public Task<LoadedTranscriber> LoadAsync(string modelId, ComputeSettings computeSettings, CancellationToken cancellationToken)
-        => LoadAsync(modelId, computeSettings, hotwords: null, cancellationToken);
+        => LoadAsync(modelId, computeSettings, hotwords: null, asrThreads: 0, cancellationToken);
 
     public Task<LoadedTranscriber> LoadAsync(
         string modelId,
         ComputeSettings computeSettings,
         IReadOnlyList<string>? hotwords,
+        CancellationToken cancellationToken)
+        => LoadAsync(modelId, computeSettings, hotwords, asrThreads: 0, cancellationToken);
+
+    public Task<LoadedTranscriber> LoadAsync(
+        string modelId,
+        ComputeSettings computeSettings,
+        IReadOnlyList<string>? hotwords,
+        int asrThreads,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(computeSettings);
@@ -48,9 +56,22 @@ public sealed class WhisperTranscriberFactory : ITranscriberFactory
             : throw new ControllerIssueException(AppIssueCode.ModelMissing, "The speech model is not in the catalog.");
 
         return AsrModelAdvisor.IsStreaming(entry.Id)
-            ? StreamingRuntimeLoader.LoadAsync(store.GetModelPath(entry), hotwords ?? HotwordList.BuiltInTerms, cancellationToken)
+            ? StreamingRuntimeLoader.LoadAsync(
+                store.GetModelPath(entry),
+                hotwords ?? HotwordList.BuiltInTerms,
+                ResolveStreamingThreads(asrThreads, CpuTopology.PhysicalCoreCount),
+                cancellationToken)
             : WhisperRuntimeLoader.LoadAsync(this, entry, computeSettings, cancellationToken);
     }
+
+    /// <summary>
+    /// Resolves the streaming English ASR thread count: explicit user overrides in 1–4 are honoured verbatim;
+    /// 0 (auto) or out-of-range values resolve to <see cref="SherpaOnnxStreamingOptions.ResolveAutoThreads"/>.
+    /// </summary>
+    internal static int ResolveStreamingThreads(int configuredThreads, int physicalCores) =>
+        configuredThreads is >= 1 and <= SettingsLimits.MaxAsrThreads
+            ? configuredThreads
+            : SherpaOnnxStreamingOptions.ResolveAutoThreads(physicalCores);
 
     private object GetOrCreateComputeSelector(Func<TimeProvider?, object> factory)
     {
@@ -67,8 +88,9 @@ public sealed class WhisperTranscriberFactory : ITranscriberFactory
     }
 
     /// <summary>
-    /// Loads the streaming English recognizer (CPU only, one ONNX Runtime thread). Isolated like the Whisper loader so
-    /// <c>sherpa-onnx.dll</c> and its natives load only when an English session starts on it.
+    /// Loads the streaming English recognizer (CPU only, 1–2 auto ONNX Runtime threads or user override 1–4,
+    /// with ORT thread-pool spinning disabled). Isolated like the Whisper loader so <c>sherpa-onnx.dll</c> and its
+    /// natives load only when an English session starts on it.
     /// </summary>
     private static class StreamingRuntimeLoader
     {
@@ -76,11 +98,14 @@ public sealed class WhisperTranscriberFactory : ITranscriberFactory
         public static async Task<LoadedTranscriber> LoadAsync(
             string modelDirectory,
             IReadOnlyList<string> hotwords,
+            int threads,
             CancellationToken cancellationToken)
         {
             var recognizer = new SherpaOnnxStreamingRecognizer(new SherpaOnnxStreamingOptions
             {
                 ModelDirectory = modelDirectory,
+                Threads = threads,
+                DisableSpinning = true,
                 DecodingMethod = SherpaDecodingMethod.Beam,
                 MaxActivePaths = SherpaOnnxStreamingOptions.DefaultMaxActivePaths,
                 Hotwords = hotwords,

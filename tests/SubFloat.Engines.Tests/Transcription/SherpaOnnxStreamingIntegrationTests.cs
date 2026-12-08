@@ -156,4 +156,70 @@ public sealed class SherpaOnnxStreamingIntegrationTests(WhisperModelFixture mode
         Assert.True(SpeechFixtureLoader.ComputeWordErrorRate(fixture.Text, text) <= 0.30, text);
         Assert.Equal(0, pipeline.GetMetrics().DroppedAudioFrames);
     }
+
+    [Fact]
+    [Trait("Category", "ModelBase")]
+    public async Task Two_threads_with_spinning_off_decodes_fleurs_identically_with_bounded_cpu_time()
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(60));
+        string directory = await models.EnsureModelAsync(AsrModelAdvisor.StreamingEnglish, cts.Token);
+
+        (float[] samples, _, _, _) = SubFloat.Core.Tests.Fixtures.RealSpeechFixtureAudio.LoadConcatenatedClipsBySuite(
+            SubFloat.Core.Tests.Fixtures.RealSpeechSuites.Fleurs, interClipGapMs: 200);
+
+        await using var oneThread = new SherpaOnnxStreamingRecognizer(new SherpaOnnxStreamingOptions
+        {
+            ModelDirectory = directory,
+            Threads = 1,
+            DisableSpinning = true,
+        });
+        await oneThread.LoadAsync(cts.Token);
+
+        await using var twoThreads = new SherpaOnnxStreamingRecognizer(new SherpaOnnxStreamingOptions
+        {
+            ModelDirectory = directory,
+            Threads = 2,
+            DisableSpinning = true,
+        });
+        await twoThreads.LoadAsync(cts.Token);
+        Assert.Contains("threads=2 spin=off", twoThreads.Describe(), StringComparison.Ordinal);
+
+        // Warm up both recognizers briefly so first-touch paging does not skew CPU ratio.
+        float[] warmup = samples.Length >= 16_000 ? samples[..16_000] : samples;
+        _ = DecodeWhole(oneThread, warmup);
+        _ = DecodeWhole(twoThreads, warmup);
+
+        (string text1, TimeSpan cpu1) = MeasureDecode(oneThread, samples);
+        (string text2, TimeSpan cpu2) = MeasureDecode(twoThreads, samples);
+
+        double cpuRatio = cpu1.TotalMilliseconds > 0 ? cpu2.TotalMilliseconds / cpu1.TotalMilliseconds : 0;
+        output.WriteLine($"1T spin=off CPU={cpu1.TotalMilliseconds:F0} ms | 2T spin=off CPU={cpu2.TotalMilliseconds:F0} ms | ratio={cpuRatio:F2}x");
+        output.WriteLine($"1T: {text1}");
+        output.WriteLine($"2T: {text2}");
+
+        Assert.Equal(text1, text2);
+        Assert.True(cpuRatio <= 1.6, $"2T spin-off CPU ratio {cpuRatio:F2}x exceeded 1.6x (1T={cpu1.TotalMilliseconds:F0}ms, 2T={cpu2.TotalMilliseconds:F0}ms).");
+    }
+
+    private static (string Text, TimeSpan CpuTime) MeasureDecode(SherpaOnnxStreamingRecognizer recognizer, float[] samples)
+    {
+        using Process process = Process.GetCurrentProcess();
+        TimeSpan before = process.TotalProcessorTime;
+        string text = DecodeWhole(recognizer, samples);
+        TimeSpan after = process.TotalProcessorTime;
+        return (text, after - before);
+    }
+
+    private static string DecodeWhole(SherpaOnnxStreamingRecognizer recognizer, float[] samples)
+    {
+        using IStreamingRecognizerSession session = recognizer.CreateSession();
+        for (int offset = 0; offset < samples.Length; offset += FrameSamples)
+        {
+            session.Accept(samples.AsSpan(offset, Math.Min(FrameSamples, samples.Length - offset)));
+        }
+
+        session.Flush();
+        return StreamingCaptionText.Format(session.ReadText(), sentenceStart: true, endSentence: true);
+    }
 }

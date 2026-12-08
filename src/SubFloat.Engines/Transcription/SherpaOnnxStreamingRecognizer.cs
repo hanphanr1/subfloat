@@ -107,7 +107,7 @@ public sealed class SherpaOnnxStreamingRecognizer : IStreamingRecognizer, ITrans
         }
     }
 
-    /// <summary>A short description for the startup log, for example <c>sherpa-onnx cpu threads=1 decoding=beam(4) hotwords=45</c>.</summary>
+    /// <summary>A short description for the startup log, for example <c>sherpa-onnx cpu threads=2 spin=off decoding=beam(4) hotwords=45</c>.</summary>
     public string Describe()
     {
         SherpaOnnxDecodingConfig decoding;
@@ -118,15 +118,16 @@ public sealed class SherpaOnnxStreamingRecognizer : IStreamingRecognizer, ITrans
             fallback = usedVocabFallback;
         }
 
+        string spin = SherpaOnnxSessionConfig.IsSpinningDisabled(decoding.Provider) ? "off" : "on";
         if (!decoding.UseBeamSearch)
         {
             return fallback
-                ? $"sherpa-onnx cpu threads={options.Threads} decoding=greedy vocab-fallback=true"
-                : $"sherpa-onnx cpu threads={options.Threads} decoding=greedy";
+                ? $"sherpa-onnx cpu threads={options.Threads} spin={spin} decoding=greedy vocab-fallback=true"
+                : $"sherpa-onnx cpu threads={options.Threads} spin={spin} decoding=greedy";
         }
 
         int hotwordCount = string.IsNullOrEmpty(decoding.HotwordsBuffer) ? 0 : (options.Hotwords?.Count ?? 0);
-        return $"sherpa-onnx cpu threads={options.Threads} decoding=beam({decoding.MaxActivePaths}) hotwords={hotwordCount}";
+        return $"sherpa-onnx cpu threads={options.Threads} spin={spin} decoding=beam({decoding.MaxActivePaths}) hotwords={hotwordCount}";
     }
 
     /// <summary>
@@ -306,16 +307,17 @@ public sealed class SherpaOnnxStreamingRecognizer : IStreamingRecognizer, ITrans
         SherpaOnnxStreamingOptions options,
         Func<string, string?> resolveNativePath)
     {
+        string provider = SherpaOnnxSessionConfig.ResolveProvider(options.ModelDirectory, options.DisableSpinning, resolveNativePath);
         if (options.DecodingMethod != SherpaDecodingMethod.Beam)
         {
-            return (SherpaOnnxDecodingConfig.Greedy, false);
+            return (SherpaOnnxDecodingConfig.Greedy with { Provider = provider }, false);
         }
 
         string? vocabPath = TryResolveVocabPath(options);
         if (string.IsNullOrEmpty(vocabPath))
         {
             // Missing or corrupt bpe.model / bpe.vocab degrades cleanly to greedy search without hotwords.
-            return (SherpaOnnxDecodingConfig.Greedy, true);
+            return (SherpaOnnxDecodingConfig.Greedy with { Provider = provider }, true);
         }
 
         string? safeVocabPath = resolveNativePath(vocabPath);
@@ -324,7 +326,7 @@ public sealed class SherpaOnnxStreamingRecognizer : IStreamingRecognizer, ITrans
             // Windows narrow-char std::ifstream in sherpa-onnx calls exit(-1) on non-ASCII paths without an 8.3 short path.
             Trace.TraceWarning(
                 "SubFloat: bpe.vocab path is not ASCII-safe for native narrow open; degrading streaming recognizer to greedy decoding.");
-            return (SherpaOnnxDecodingConfig.Greedy, true);
+            return (SherpaOnnxDecodingConfig.Greedy with { Provider = provider }, true);
         }
 
         string hotwordsBuffer = HotwordList.FormatBuffer(options.Hotwords);
@@ -333,7 +335,8 @@ public sealed class SherpaOnnxStreamingRecognizer : IStreamingRecognizer, ITrans
             MaxActivePaths: options.MaxActivePaths,
             HotwordsScore: options.HotwordsScore,
             BpeVocabPath: safeVocabPath,
-            HotwordsBuffer: hotwordsBuffer.Length > 0 ? hotwordsBuffer : null);
+            HotwordsBuffer: hotwordsBuffer.Length > 0 ? hotwordsBuffer : null,
+            Provider: provider);
         return (config, false);
     }
 

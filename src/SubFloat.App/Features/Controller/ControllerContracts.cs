@@ -90,6 +90,14 @@ public interface ITranscriberFactory
         ComputeSettings compute,
         IReadOnlyList<string>? hotwords,
         CancellationToken cancellationToken) => LoadAsync(modelId, compute, cancellationToken);
+
+    /// <summary>Loads <paramref name="modelId"/> with optional hotwords and streaming ASR thread override (0 = auto, 1–4 = explicit).</summary>
+    Task<LoadedTranscriber> LoadAsync(
+        string modelId,
+        ComputeSettings compute,
+        IReadOnlyList<string>? hotwords,
+        int asrThreads,
+        CancellationToken cancellationToken) => LoadAsync(modelId, compute, hotwords, cancellationToken);
 }
 
 /// <summary>Creates the local or remote translator for the current settings.</summary>

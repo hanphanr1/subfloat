@@ -8,8 +8,11 @@ using SubFloat.Engines.Memory;
 
 namespace SubFloat.Engines.Text;
 
-/// <summary>Model file pair for the sherpa-onnx CNN-BiLSTM online English punctuation model.</summary>
-internal sealed record SherpaOnnxPunctuationFiles(string CnnBiLstmModel, string BpeVocab);
+/// <summary>Model file pair and native provider string for the sherpa-onnx CNN-BiLSTM online English punctuation model.</summary>
+internal sealed record SherpaOnnxPunctuationFiles(
+    string CnnBiLstmModel,
+    string BpeVocab,
+    string Provider = SherpaOnnxSessionConfig.DefaultCpuProvider);
 
 /// <summary>Thin seam over the sherpa-onnx online punctuation C API for deterministic unit testing.</summary>
 internal interface ISherpaOnnxPunctuationNative
@@ -46,11 +49,13 @@ internal sealed class SherpaOnnxPunctuationNative : ISherpaOnnxPunctuationNative
             return IntPtr.Zero;
         }
 
+        string safeProvider = SherpaOnnxSessionConfig.SanitizeProviderForNative(files.Provider);
         SherpaOnnxPunctuationFiles safeFiles =
             string.Equals(safeModel, files.CnnBiLstmModel, StringComparison.Ordinal)
             && string.Equals(safeVocab, files.BpeVocab, StringComparison.Ordinal)
+            && string.Equals(safeProvider, files.Provider, StringComparison.Ordinal)
                 ? files
-                : new SherpaOnnxPunctuationFiles(safeModel, safeVocab);
+                : new SherpaOnnxPunctuationFiles(safeModel, safeVocab, safeProvider);
 
         using var config = new PunctuationConfig(safeFiles, threads);
         return SherpaOnnxCreateOnlinePunctuation(config.Pointer);
@@ -107,7 +112,7 @@ internal sealed class SherpaOnnxPunctuationNative : ISherpaOnnxPunctuationNative
             ArgumentNullException.ThrowIfNull(files);
             var config = new OnlinePunctuationConfig();
             config.Model.NumThreads = threads;
-            config.Model.Provider = "cpu";
+            config.Model.Provider = SherpaOnnxSessionConfig.DefaultCpuProvider;
             config.Model.Debug = 0;
 
             Pointer = Marshal.AllocHGlobal(Marshal.SizeOf<OnlinePunctuationConfig>());
@@ -123,11 +128,14 @@ internal sealed class SherpaOnnxPunctuationNative : ISherpaOnnxPunctuationNative
 
             SetUtf8(CnnBiLstmOffset, files.CnnBiLstmModel);
             SetUtf8(BpeVocabOffset, files.BpeVocab);
+            SetUtf8(ProviderOffset, string.IsNullOrWhiteSpace(files.Provider) ? SherpaOnnxSessionConfig.DefaultCpuProvider : files.Provider);
         }
 
         public static int CnnBiLstmOffset { get; } = ModelOffset + Offset<OnlinePunctuationModelConfig>(nameof(OnlinePunctuationModelConfig.CnnBiLstm));
 
         public static int BpeVocabOffset { get; } = ModelOffset + Offset<OnlinePunctuationModelConfig>(nameof(OnlinePunctuationModelConfig.BpeVocab));
+
+        public static int ProviderOffset { get; } = ModelOffset + Offset<OnlinePunctuationModelConfig>(nameof(OnlinePunctuationModelConfig.Provider));
 
         public IntPtr Pointer { get; }
 
@@ -178,6 +186,7 @@ public sealed class SherpaOnnxPunctuator : IOnlinePunctuator
 
     private readonly string _modelDirectory;
     private readonly int _threads;
+    private readonly bool _disableSpinning;
     private readonly ISherpaOnnxPunctuationNative _native;
     private readonly Func<string, string?> _resolveNativePath;
     private readonly Lock _gate = new();
@@ -187,8 +196,8 @@ public sealed class SherpaOnnxPunctuator : IOnlinePunctuator
     private bool _hasFailed;
     private bool _disposed;
 
-    public SherpaOnnxPunctuator(string modelDirectory, int threads = DefaultThreads)
-        : this(modelDirectory, threads, SherpaOnnxPunctuationNative.Instance, SherpaOnnxNativePath.ResolveAsciiSafePath)
+    public SherpaOnnxPunctuator(string modelDirectory, int threads = DefaultThreads, bool disableSpinning = true)
+        : this(modelDirectory, threads, SherpaOnnxPunctuationNative.Instance, SherpaOnnxNativePath.ResolveAsciiSafePath, disableSpinning)
     {
     }
 
@@ -196,7 +205,8 @@ public sealed class SherpaOnnxPunctuator : IOnlinePunctuator
         string modelDirectory,
         int threads,
         ISherpaOnnxPunctuationNative native,
-        Func<string, string?>? resolveNativePath = null)
+        Func<string, string?>? resolveNativePath = null,
+        bool disableSpinning = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelDirectory);
         ArgumentOutOfRangeException.ThrowIfLessThan(threads, 1);
@@ -204,6 +214,7 @@ public sealed class SherpaOnnxPunctuator : IOnlinePunctuator
 
         _modelDirectory = modelDirectory;
         _threads = Math.Min(threads, 4);
+        _disableSpinning = disableSpinning;
         _native = native;
         _resolveNativePath = resolveNativePath ?? SherpaOnnxNativePath.ResolveAsciiSafePath;
     }
@@ -251,7 +262,7 @@ public sealed class SherpaOnnxPunctuator : IOnlinePunctuator
             }
 
             _loadAttempted = true;
-            SherpaOnnxPunctuationFiles? files = TryResolveFiles(_modelDirectory, _resolveNativePath);
+            SherpaOnnxPunctuationFiles? files = TryResolveFiles(_modelDirectory, _resolveNativePath, _disableSpinning);
             if (files is null)
             {
                 _hasFailed = true;
@@ -354,10 +365,13 @@ public sealed class SherpaOnnxPunctuator : IOnlinePunctuator
         }
     }
 
-    internal static SherpaOnnxPunctuationFiles? TryResolveFiles(string directory) =>
-        TryResolveFiles(directory, SherpaOnnxNativePath.ResolveAsciiSafePath);
+    internal static SherpaOnnxPunctuationFiles? TryResolveFiles(string directory, bool disableSpinning = true) =>
+        TryResolveFiles(directory, SherpaOnnxNativePath.ResolveAsciiSafePath, disableSpinning);
 
-    internal static SherpaOnnxPunctuationFiles? TryResolveFiles(string directory, Func<string, string?> resolveNativePath)
+    internal static SherpaOnnxPunctuationFiles? TryResolveFiles(
+        string directory,
+        Func<string, string?> resolveNativePath,
+        bool disableSpinning = true)
     {
         if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
         {
@@ -392,6 +406,7 @@ public sealed class SherpaOnnxPunctuator : IOnlinePunctuator
             return null;
         }
 
-        return new SherpaOnnxPunctuationFiles(safeModelPath, safeVocabPath);
+        string provider = SherpaOnnxSessionConfig.ResolveProvider(directory, disableSpinning, resolveNativePath);
+        return new SherpaOnnxPunctuationFiles(safeModelPath, safeVocabPath, provider);
     }
 }
