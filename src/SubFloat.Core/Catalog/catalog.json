@@ -266,6 +266,49 @@
       "isDefault": true
     },
     {
+      "id": "opus-mt-tc-big-en-vi",
+      "role": "Translation",
+      "publicationState": "Published",
+      "files": [
+        {
+          "name": "config.json",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v2/opus-mt-tc-big-en-vi--config.json",
+          "bytes": 223,
+          "sha256": "8f6496adfc930cbfecbe8281112197705c488fab47d34b4829b06d7f478909af"
+        },
+        {
+          "name": "model.bin",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v2/opus-mt-tc-big-en-vi--model.bin",
+          "bytes": 241076707,
+          "sha256": "08aead1e2cb5ef7bf638d7cd652fa9d87555b69928acc16081ff484c61d8281d"
+        },
+        {
+          "name": "shared_vocabulary.json",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v2/opus-mt-tc-big-en-vi--shared_vocabulary.json",
+          "bytes": 1330901,
+          "sha256": "300956372650967f42f1d77fb4b8d5ebfd768735f583ae2e0c37407299a21862"
+        },
+        {
+          "name": "source.spm",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v2/opus-mt-tc-big-en-vi--source.spm",
+          "bytes": 803648,
+          "sha256": "42cc250d301ef587fcb7af9c7c5d4651ccb4f9a69deb0ebcc29f9e55e3bb8ca6"
+        },
+        {
+          "name": "target.spm",
+          "downloadUrl": "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v2/opus-mt-tc-big-en-vi--target.spm",
+          "bytes": 888156,
+          "sha256": "cb53816a56d71f4a8b3ccf5f3e6ada62b1107acae9c90b7b4c792108a9bc520e"
+        }
+      ],
+      "upstreamSource": "Helsinki-NLP/opus-mt-tc-bible-big-deu_eng_fra_por_spa-aav@aec137963e3ab577a43692b5f0ebbefa285898c3",
+      "conversionNote": "Converted unpruned from the pinned upstream revision with CTranslate2 4.9.2 (int8 quantization) by tools/scripts/export-opus-mt-tc-big-en-vi.py; Vietnamese output is selected with the >>vie<< source token (native ABI 2). Hosted as GitHub Release assets on hanphanr1/subfloat-models release models-opus-mt-v2 (config.json, model.bin, shared_vocabulary.json, source.spm, target.spm).",
+      "licence": "Apache-2.0",
+      "licenceUrl": "https://spdx.org/licenses/Apache-2.0.html",
+      "attribution": "Helsinki-NLP OPUS-MT tc-bible-big deu+eng+fra+por+spa-aav (Apache-2.0), Language Technology Research Group at the University of Helsinki, supported by the EU HPLT project",
+      "isDefault": false
+    },
+    {
       "id": "opus-mt-vi-en",
       "role": "Translation",
       "publicationState": "Published",

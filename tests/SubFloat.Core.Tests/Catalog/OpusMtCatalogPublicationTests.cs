@@ -5,14 +5,18 @@ using Xunit;
 namespace SubFloat.Core.Tests.Catalog;
 
 /// <summary>
-/// Offline guards for the five Opus-MT CTranslate2 int8 packs published as immutable GitHub Release assets on
-/// <c>hanphanr1/subfloat-models</c> release <c>models-opus-mt-v1</c>. Expected sizes and digests mirror the
-/// release <c>MANIFEST.json</c> so an accidental catalog edit fails here instead of at a user's download.
+/// Offline guards for the Opus-MT CTranslate2 int8 packs published as immutable GitHub Release assets on
+/// <c>hanphanr1/subfloat-models</c>: the five light packs of release <c>models-opus-mt-v1</c> and the enhanced
+/// <c>opus-mt-tc-big-en-vi</c> pack of release <c>models-opus-mt-v2</c>. Expected sizes and digests mirror the
+/// release <c>MANIFEST.json</c> files so an accidental catalog edit fails here instead of at a user's download.
 /// </summary>
 public sealed partial class OpusMtCatalogPublicationTests
 {
     internal const string ReleaseDownloadPrefix =
         "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/";
+
+    internal const string EnhancedReleaseDownloadPrefix =
+        "https://github.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v2/";
 
     internal static readonly string[] RequiredPackFiles =
     [
@@ -31,6 +35,13 @@ public sealed partial class OpusMtCatalogPublicationTests
         ("opus-mt-en-vi", "shared_vocabulary.json", 935_068L, "5f2a279e57b170f567fb605bd44fb40f8ed22f73a06648eefa9b877831e95a3e"),
         ("opus-mt-en-vi", "source.spm", 808_612L, "fdd9ab486ca8ea060967105e30db7d8928729c78a67448711d2dd7c3153b37cd"),
         ("opus-mt-en-vi", "target.spm", 756_198L, "fb8ad63c818f073c246952c91b2cb1f16aa30728bf51b5c179b8481bc0e20bb5"),
+
+        // opus-mt-tc-big-en-vi @ Helsinki-NLP/opus-mt-tc-bible-big-deu_eng_fra_por_spa-aav aec137963e3ab577a43692b5f0ebbefa285898c3
+        ("opus-mt-tc-big-en-vi", "config.json", 223L, "8f6496adfc930cbfecbe8281112197705c488fab47d34b4829b06d7f478909af"),
+        ("opus-mt-tc-big-en-vi", "model.bin", 241_076_707L, "08aead1e2cb5ef7bf638d7cd652fa9d87555b69928acc16081ff484c61d8281d"),
+        ("opus-mt-tc-big-en-vi", "shared_vocabulary.json", 1_330_901L, "300956372650967f42f1d77fb4b8d5ebfd768735f583ae2e0c37407299a21862"),
+        ("opus-mt-tc-big-en-vi", "source.spm", 803_648L, "42cc250d301ef587fcb7af9c7c5d4651ccb4f9a69deb0ebcc29f9e55e3bb8ca6"),
+        ("opus-mt-tc-big-en-vi", "target.spm", 888_156L, "cb53816a56d71f4a8b3ccf5f3e6ada62b1107acae9c90b7b4c792108a9bc520e"),
 
         // opus-mt-vi-en @ c8d2853e77f5fae31124d993e0b35176b1c8914e
         ("opus-mt-vi-en", "config.json", 223L, "8f6496adfc930cbfecbe8281112197705c488fab47d34b4829b06d7f478909af"),
@@ -137,8 +148,45 @@ public sealed partial class OpusMtCatalogPublicationTests
             .SelectMany(e => e.GetFiles().Select(f => (e.Id, f.Name, f.Bytes, f.Sha256)))
             .ToArray();
 
-        Assert.Equal(25, ExpectedReleaseAssets.Length);
+        Assert.Equal(30, ExpectedReleaseAssets.Length);
         Assert.Equal(ExpectedReleaseAssets, actual);
+    }
+
+    [Fact]
+    public void Enhanced_en_vi_pack_is_published_unpruned_from_upstream_tc_bible_big_on_models_opus_mt_v2()
+    {
+        ModelCatalogEntry entry = ModelCatalog.LoadDefault().GetRequired("opus-mt-tc-big-en-vi");
+
+        Assert.Equal(ModelRole.Translation, entry.Role);
+        Assert.Equal(ModelPublicationState.Published, entry.PublicationState);
+        Assert.True(entry.IsMultiFile);
+        Assert.False(entry.IsDefault);
+        Assert.Empty(ModelCatalogValidator.ValidateEntry(entry));
+
+        IReadOnlyList<ModelCatalogFile> files = entry.GetFiles();
+        Assert.Equal(RequiredPackFiles, files.Select(f => f.Name).ToArray());
+        foreach (ModelCatalogFile file in files)
+        {
+            Assert.Equal($"{EnhancedReleaseDownloadPrefix}opus-mt-tc-big-en-vi--{file.Name}", file.DownloadUrl);
+            Assert.Matches(LowerHexSha256Regex(), file.Sha256);
+        }
+
+        Assert.Equal(244_099_635L, entry.TotalBytes);
+        Assert.Equal("Apache-2.0", entry.Licence);
+        Assert.Equal("https://spdx.org/licenses/Apache-2.0.html", entry.LicenceUrl);
+        Assert.Contains("University of Helsinki", entry.Attribution, StringComparison.Ordinal);
+        Assert.Contains("HPLT", entry.Attribution, StringComparison.Ordinal);
+
+        // Upstream Helsinki-NLP checkpoint at a pinned commit, never a third-party repack.
+        Assert.Equal(
+            "Helsinki-NLP/opus-mt-tc-bible-big-deu_eng_fra_por_spa-aav@aec137963e3ab577a43692b5f0ebbefa285898c3",
+            entry.UpstreamSource);
+        Assert.NotNull(entry.ConversionNote);
+        Assert.Contains("CTranslate2 4.9.2", entry.ConversionNote, StringComparison.Ordinal);
+        Assert.Contains("int8", entry.ConversionNote, StringComparison.Ordinal);
+        Assert.Contains("unpruned", entry.ConversionNote, StringComparison.Ordinal);
+        Assert.Contains(">>vie<<", entry.ConversionNote, StringComparison.Ordinal);
+        Assert.Contains("models-opus-mt-v2", entry.ConversionNote, StringComparison.Ordinal);
     }
 
     [Fact]

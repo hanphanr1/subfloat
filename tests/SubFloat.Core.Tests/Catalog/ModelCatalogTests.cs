@@ -14,7 +14,7 @@ public sealed partial class ModelCatalogTests
         ModelCatalog catalog = ModelCatalog.LoadDefault();
 
         Assert.NotEmpty(catalog.Entries);
-        Assert.Equal(19, catalog.Entries.Count);
+        Assert.Equal(20, catalog.Entries.Count);
 
         ModelCatalogEntry? defaultAsr = catalog.GetDefault(ModelRole.Asr);
         Assert.NotNull(defaultAsr);
@@ -39,6 +39,7 @@ public sealed partial class ModelCatalogTests
         Assert.NotNull(catalog.FindById("sherpa-zipformer-en-int8"));
         Assert.NotNull(catalog.FindById("sherpa-online-punct-en"));
         Assert.NotNull(catalog.FindById("opus-mt-en-vi"));
+        Assert.NotNull(catalog.FindById("opus-mt-tc-big-en-vi"));
         Assert.NotNull(catalog.FindById("opus-mt-vi-en"));
         Assert.NotNull(catalog.FindById("opus-mt-ja-en"));
         Assert.NotNull(catalog.FindById("opus-mt-ko-en"));
@@ -293,7 +294,7 @@ public sealed partial class ModelCatalogTests
         Attribution: "OpenAI Whisper / whisper.cpp contributors");
 
     [GeneratedRegex(
-        @"(/resolve/[0-9a-f]{40}/|\Ahttps://github\.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/|\Ahttps://github\.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-online-punct-en-2024-08-06\.tar\.bz2\z)",
+        @"(/resolve/[0-9a-f]{40}/|\Ahttps://github\.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v[1-9][0-9]*/|\Ahttps://github\.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-online-punct-en-2024-08-06\.tar\.bz2\z)",
         RegexOptions.CultureInvariant)]
     private static partial Regex PinnedRevisionRegex();
 

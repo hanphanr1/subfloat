@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
+using SubFloat.Core.Catalog;
 using SubFloat.Core.Translation.Primitives;
 using SubFloat.Engines.Translation.Local;
 using Xunit;
@@ -42,6 +43,20 @@ public sealed class OpusMtEnhancedPackTests : IDisposable
         Assert.Same(route.GetLegCandidates(0), route.GetLegCandidates(0));
         Assert.Equal([Enhanced], OpusMtRoute.EnhancedPackIds);
         Assert.DoesNotContain(Enhanced, OpusMtRoute.SupportedPackIds);
+    }
+
+    [Fact]
+    public void Every_enhanced_pack_is_a_published_non_default_translation_catalog_entry()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadDefault();
+
+        foreach (string packId in OpusMtRoute.EnhancedPackIds)
+        {
+            ModelCatalogEntry entry = catalog.GetRequired(packId);
+            Assert.Equal(ModelRole.Translation, entry.Role);
+            Assert.True(entry.IsPublished);
+            Assert.False(entry.IsDefault);
+        }
     }
 
     [Theory]

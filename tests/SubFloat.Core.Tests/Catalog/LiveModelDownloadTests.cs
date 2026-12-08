@@ -89,7 +89,7 @@ public sealed class LiveModelDownloadTests
         ModelCatalogEntry[] packs = ModelCatalog.LoadDefault().Entries
             .Where(e => e.Id.StartsWith("opus-mt-", StringComparison.Ordinal))
             .ToArray();
-        Assert.Equal(5, packs.Length);
+        Assert.Equal(6, packs.Length);
 
         int probed = 0;
         foreach (ModelCatalogEntry pack in packs)
@@ -134,7 +134,7 @@ public sealed class LiveModelDownloadTests
             }
         }
 
-        Assert.Equal(25, probed);
+        Assert.Equal(30, probed);
     }
 
     private static void SkipUnlessEnabled() =>

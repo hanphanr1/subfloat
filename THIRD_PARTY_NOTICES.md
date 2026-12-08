@@ -205,11 +205,18 @@ The translation packs are the OPUS-MT models by the Language Technology Research
 | `opus-mt-ja-en` | `Helsinki-NLP/opus-mt-ja-en` @ `0770961a39ba6bd66305b149c3f4110bcafca2e6` | Apache-2.0 | Language Technology Research Group, University of Helsinki | https://spdx.org/licenses/Apache-2.0.html |
 | `opus-mt-ko-en` | `Helsinki-NLP/opus-mt-ko-en` @ `e42d1f41b66194e6d10512f8a27bebc1f4f5097e` | Apache-2.0 | Language Technology Research Group, University of Helsinki | https://spdx.org/licenses/Apache-2.0.html |
 | `opus-mt-zh-en` | `Helsinki-NLP/opus-mt-zh-en` @ `cf109095479db38d6df799875e34039d4938aaa6` | CC-BY-4.0 | Language Technology Research Group, University of Helsinki | https://creativecommons.org/licenses/by/4.0/ |
+| `opus-mt-tc-big-en-vi` | `Helsinki-NLP/opus-mt-tc-bible-big-deu_eng_fra_por_spa-aav` @ `aec137963e3ab577a43692b5f0ebbefa285898c3` | Apache-2.0 | Language Technology Research Group, University of Helsinki; supported by the EU HPLT project (Horizon Europe grant No 101070350) | https://spdx.org/licenses/Apache-2.0.html |
 
 Attribution (CC BY 4.0, <https://creativecommons.org/licenses/by/4.0/>): "OPUS-MT" models © Language Technology
 Research Group at the University of Helsinki. Changes made: the original weights were converted to the CTranslate2
 format and quantised to int8; the SentencePiece models are used unchanged. Reference: Jörg Tiedemann and Santhosh
 Thottingal, "OPUS-MT — Building open translation services for the World", EAMT 2020.
+
+`opus-mt-tc-big-en-vi` is the multilingual tc-bible-big model (released 2024-05-29), converted unpruned by
+`tools/scripts/export-opus-mt-tc-big-en-vi.py`; SubFloat selects its Vietnamese output with the `>>vie<<` token.
+Reference: Jörg Tiedemann et al., "Democratizing neural machine translation with OPUS-MT", Language Resources and
+Evaluation 58, 713–755 (2023). The work is supported by the HPLT project, funded by the European Union's Horizon Europe
+research and innovation programme under grant agreement No 101070350.
 
 ### Optional GGUF translation models (catalog entries)
 
