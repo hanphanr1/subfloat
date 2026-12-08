@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using SubFloat.Core.Asr;
 using SubFloat.Core.Audio;
 using SubFloat.Core.Captions.Presentation;
 using SubFloat.Core.Catalog;
@@ -35,8 +36,8 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
         await using var recognizer = new SherpaOnnxStreamingRecognizer(new SherpaOnnxStreamingOptions { ModelDirectory = modelDir });
         await recognizer.LoadAsync(cts.Token);
 
-        (float[] rawSpeech16k, string referenceTranscript, TimeSpan rawDuration) = RealSpeechFixtureAudio.LoadConcatenatedClips(interClipGapMs: 200);
-        string[] clipIds = RealSpeechFixtureAudio.LoadManifest().Fixtures.Select(static f => f.Id).ToArray();
+        (float[] rawSpeech16k, string referenceTranscript, TimeSpan rawDuration, string[] clipIds) =
+            RealSpeechFixtureAudio.LoadConcatenatedClipsBySuite(RealSpeechSuites.Fleurs, interClipGapMs: 200);
 
         ContinuousMusicBedStream cleanStream = ContinuousMusicBedGenerator.CreateFromRawSpeech16k(
             rawSpeech16k, referenceTranscript, clipIds, musicBedRelativeDb: null, introDuration: TimeSpan.FromMilliseconds(200), trailingDuration: TimeSpan.FromSeconds(1.2));
@@ -65,6 +66,68 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
         Assert.InRange(Math.Abs((musicTapDuration - musicStream.TotalDuration).TotalSeconds), 0, 0.25);
         Assert.True(cleanTapPeak < 0.999f, $"Clean WAV tap clipped: peak={cleanTapPeak:F4}");
         Assert.True(musicTapPeak < 0.999f, $"Music WAV tap clipped: peak={musicTapPeak:F4}");
+    }
+
+    [Fact]
+    public async Task Real_narrated_tech_and_ami_stress_suites_meet_p0d_wer_targets()
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        cts.CancelAfter(TimeSpan.FromMinutes(6));
+
+        string modelDir = await models.EnsureModelAsync(AsrModelAdvisor.StreamingEnglish, cts.Token);
+        await using var recognizer = new SherpaOnnxStreamingRecognizer(new SherpaOnnxStreamingOptions
+        {
+            ModelDirectory = modelDir,
+            Hotwords = HotwordList.BuiltInTerms,
+        });
+        await recognizer.LoadAsync(cts.Token);
+
+        (double fleursCleanWer, double fleursMusicWer, int fleursRef, int fleursCleanEdits, int fleursMusicEdits) =
+            await MeasureSuiteWerAsync(RealSpeechSuites.Fleurs, recognizer, stripFillers: false, cts.Token);
+        (double techCleanWer, double techMusicWer, int techRef, int techCleanEdits, int techMusicEdits) =
+            await MeasureSuiteWerAsync(RealSpeechSuites.NarratedTech, recognizer, stripFillers: false, cts.Token);
+        (double amiCleanWer, double amiMusicWer, _, _, _) =
+            await MeasureSuiteWerAsync(RealSpeechSuites.AmiConversational, recognizer, stripFillers: true, cts.Token);
+
+        double combinedCleanWer = (double)(fleursCleanEdits + techCleanEdits) / (fleursRef + techRef);
+        double combinedMusicWer = (double)(fleursMusicEdits + techMusicEdits) / (fleursRef + techRef);
+
+        output.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"P0-D Linux WER: FLEURS={fleursCleanWer * 100:F2}%/{fleursMusicWer * 100:F2}%, NarratedTech={techCleanWer * 100:F2}%/{techMusicWer * 100:F2}%, Combined={combinedCleanWer * 100:F2}%/{combinedMusicWer * 100:F2}%, AMI={amiCleanWer * 100:F2}%/{amiMusicWer * 100:F2}%"));
+
+        Assert.True(fleursCleanWer <= 0.12, $"FLEURS clean WER {fleursCleanWer:P2} > 12%.");
+        Assert.True(fleursMusicWer <= 0.18, $"FLEURS music WER {fleursMusicWer:P2} > 18%.");
+        Assert.True(techCleanWer <= 0.12, $"NarratedTech clean WER {techCleanWer:P2} > 12%.");
+        Assert.True(techMusicWer <= 0.18, $"NarratedTech music WER {techMusicWer:P2} > 18%.");
+        Assert.True(combinedCleanWer <= 0.12, $"Combined FLEURS+NarratedTech clean WER {combinedCleanWer:P2} > 12%.");
+        Assert.True(combinedMusicWer <= 0.18, $"Combined FLEURS+NarratedTech music WER {combinedMusicWer:P2} > 18%.");
+        Assert.True(amiCleanWer <= 0.20, $"AMI conversational clean WER {amiCleanWer:P2} > 20%.");
+        Assert.True(amiMusicWer <= 0.24, $"AMI conversational music WER {amiMusicWer:P2} > 24%.");
+    }
+
+    private async Task<(double CleanWer, double MusicWer, int RefWords, int CleanEdits, int MusicEdits)> MeasureSuiteWerAsync(
+        string suite,
+        SherpaOnnxStreamingRecognizer recognizer,
+        bool stripFillers,
+        CancellationToken ct)
+    {
+        (float[] raw16k, string reference, _, string[] clipIds) = RealSpeechFixtureAudio.LoadConcatenatedClipsBySuite(suite, interClipGapMs: 200);
+        ContinuousMusicBedStream cleanStream = ContinuousMusicBedGenerator.CreateFromRawSpeech16k(
+            raw16k, reference, clipIds, musicBedRelativeDb: null, introDuration: TimeSpan.FromMilliseconds(200), trailingDuration: TimeSpan.FromSeconds(1.2));
+        ContinuousMusicBedStream musicStream = ContinuousMusicBedGenerator.CreateFromRawSpeech16k(
+            raw16k, reference, clipIds, musicBedRelativeDb: -16.0, introDuration: TimeSpan.FromSeconds(2.0), trailingDuration: TimeSpan.FromSeconds(1.2));
+
+        using var tempDir = new TempDirectory($"subfloat-{suite}-verify-");
+        (_, string cleanHyp, _, _) = await RunFleursPassAsync(cleanStream, recognizer, tempDir.Combine("clean.wav"), ct);
+        (_, string musicHyp, _, _) = await RunFleursPassAsync(musicStream, recognizer, tempDir.Combine("music.wav"), ct);
+
+        (double cleanWer, _, int refWords, int cleanEdits) = ComputeAlignmentWithEdits(reference, cleanHyp, stripFillers);
+        (double musicWer, _, _, int musicEdits) = ComputeAlignmentWithEdits(reference, musicHyp, stripFillers);
+
+        output.WriteLine($"[{suite}] clean ({cleanWer * 100:F2}%, edits={cleanEdits}/{refWords}): {cleanHyp}");
+        output.WriteLine($"[{suite}] music ({musicWer * 100:F2}%, edits={musicEdits}/{refWords}): {musicHyp}");
+        return (cleanWer, musicWer, refWords, cleanEdits, musicEdits);
     }
 
     [Fact]
@@ -394,11 +457,25 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
 
     private static (double Wer, double WordRecall, int RefWords, int MatchedWords) ComputeAlignment(string referenceText, string hypothesisText)
     {
-        string[] reference = Tokenize(referenceText);
-        string[] hypothesis = Tokenize(hypothesisText);
+        (double wer, double recall, int refWords, _, int matchedWords) = ComputeAlignmentDetailed(referenceText, hypothesisText, stripFillers: false);
+        return (wer, recall, refWords, matchedWords);
+    }
+
+    private static (double Wer, double WordRecall, int RefWords, int Edits) ComputeAlignmentWithEdits(
+        string referenceText, string hypothesisText, bool stripFillers)
+    {
+        (double wer, double recall, int refWords, int edits, _) = ComputeAlignmentDetailed(referenceText, hypothesisText, stripFillers);
+        return (wer, recall, refWords, edits);
+    }
+
+    private static (double Wer, double WordRecall, int RefWords, int Edits, int MatchedWords) ComputeAlignmentDetailed(
+        string referenceText, string hypothesisText, bool stripFillers)
+    {
+        string[] reference = Tokenize(referenceText, stripFillers);
+        string[] hypothesis = Tokenize(hypothesisText, stripFillers);
         if (reference.Length == 0)
         {
-            return (hypothesis.Length == 0 ? 0.0 : 1.0, 1.0, 0, 0);
+            return (hypothesis.Length == 0 ? 0.0 : 1.0, 1.0, 0, hypothesis.Length, 0);
         }
 
         int n = reference.Length;
@@ -449,10 +526,15 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
             (prevMatches, currMatches) = (currMatches, prevMatches);
         }
 
-        return ((double)prevCost[m] / n, (double)prevMatches[m] / n, n, prevMatches[m]);
+        return ((double)prevCost[m] / n, (double)prevMatches[m] / n, n, prevCost[m], prevMatches[m]);
     }
 
-    private static string[] Tokenize(string text)
+    private static readonly HashSet<string> DisfluencyFillers = new(StringComparer.Ordinal)
+    {
+        "uh", "um", "umm", "uhm", "mm", "hmm", "mhm", "uhhuh", "ah", "er", "erm", "eh",
+    };
+
+    private static string[] Tokenize(string text, bool stripFillers = false)
     {
         var sb = new System.Text.StringBuilder(text.Length);
         foreach (char c in text)
@@ -461,7 +543,13 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
             sb.Append(char.IsLetterOrDigit(mapped) || mapped == '\'' ? char.ToLowerInvariant(mapped) : ' ');
         }
 
-        return sb.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        string[] tokens = sb.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (!stripFillers)
+        {
+            return tokens;
+        }
+
+        return tokens.Where(static t => !DisfluencyFillers.Contains(t)).ToArray();
     }
 
     private sealed class SimulatedLocalTranslator(TimeSpan delay) : ITranslator

@@ -4,11 +4,18 @@ using SubFloat.Core.Audio;
 
 namespace SubFloat.Core.Tests.Fixtures;
 
+public static class RealSpeechSuites
+{
+    public const string Fleurs = "fleurs";
+    public const string NarratedTech = "narrated-tech";
+    public const string AmiConversational = "ami-conversational";
+}
+
 public sealed record RealSpeechDatasetInfo(
     string Name,
     string Split,
     string Revision,
-    string ArchiveSha256,
+    string? ArchiveSha256,
     string Licence);
 
 public sealed record RealSpeechAudioFormat(
@@ -31,16 +38,24 @@ public sealed record RealSpeechFixtureEntry(
     int DurationMs,
     int SampleCount,
     long SizeBytes,
-    string Sha256);
+    string Sha256,
+    string? Suite = null,
+    string? SourceRevision = null,
+    string? UtteranceId = null,
+    int? SourceRow = null)
+{
+    public string EffectiveSuite => string.IsNullOrWhiteSpace(Suite) ? RealSpeechSuites.Fleurs : Suite;
+}
 
 public sealed record RealSpeechFixtureManifest(
     int SchemaVersion,
     RealSpeechDatasetInfo Dataset,
     RealSpeechAudioFormat Format,
-    IReadOnlyList<RealSpeechFixtureEntry> Fixtures);
+    IReadOnlyList<RealSpeechFixtureEntry> Fixtures,
+    IReadOnlyList<RealSpeechDatasetInfo>? AdditionalDatasets = null);
 
 /// <summary>
-/// Loads the curated real human English tech/science speech fixtures from <c>tests/fixtures/real-speech/</c>.
+/// Loads the curated real human English speech fixtures from <c>tests/fixtures/real-speech/</c>.
 /// Kept separate from the synthetic Piper corpus under <c>tests/fixtures/speech/</c>.
 /// </summary>
 public static class RealSpeechFixtureAudio
@@ -111,6 +126,23 @@ public static class RealSpeechFixtureAudio
         return manifest;
     }
 
+    public static IReadOnlyList<RealSpeechFixtureEntry> GetFixturesBySuite(RealSpeechFixtureManifest manifest, string suite)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentException.ThrowIfNullOrWhiteSpace(suite);
+
+        var matched = new List<RealSpeechFixtureEntry>();
+        foreach (RealSpeechFixtureEntry entry in manifest.Fixtures)
+        {
+            if (string.Equals(entry.EffectiveSuite, suite, StringComparison.OrdinalIgnoreCase))
+            {
+                matched.Add(entry);
+            }
+        }
+
+        return matched;
+    }
+
     public static float[] ReadSamples(string fileName, out AudioFormat format, out WavEncoding encoding)
     {
         string path = ResolveFixturePath(fileName);
@@ -143,25 +175,45 @@ public static class RealSpeechFixtureAudio
     }
 
     /// <summary>
-    /// Concatenates all 3 committed real-human clips in manifest order with <paramref name="interClipGapMs"/> silence
+    /// Concatenates the 3 baseline FLEURS real-human clips in manifest order with <paramref name="interClipGapMs"/> silence
     /// between them and returns the combined 16 kHz mono float32 waveform and ground-truth transcript.
     /// </summary>
     public static (float[] Samples, string Transcript, TimeSpan Duration) LoadConcatenatedClips(int interClipGapMs = 200)
     {
+        (float[] samples, string transcript, TimeSpan duration, _) = LoadConcatenatedClipsBySuite(RealSpeechSuites.Fleurs, interClipGapMs);
+        return (samples, transcript, duration);
+    }
+
+    /// <summary>
+    /// Concatenates all real-speech clips in <paramref name="suite"/> in manifest order with <paramref name="interClipGapMs"/>
+    /// silence between them and returns the combined 16 kHz mono float32 waveform, ground-truth transcript, duration, and clip IDs.
+    /// </summary>
+    public static (float[] Samples, string Transcript, TimeSpan Duration, string[] ClipIds) LoadConcatenatedClipsBySuite(
+        string suite,
+        int interClipGapMs = 200)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(suite);
         if (interClipGapMs < 0 || interClipGapMs > 5_000)
         {
             throw new ArgumentOutOfRangeException(nameof(interClipGapMs), interClipGapMs, "Gap must be in [0, 5000] ms.");
         }
 
         RealSpeechFixtureManifest manifest = LoadManifest();
+        IReadOnlyList<RealSpeechFixtureEntry> selected = GetFixturesBySuite(manifest, suite);
+        if (selected.Count == 0)
+        {
+            throw new InvalidDataException($"No real-speech fixtures matched suite '{suite}'.");
+        }
+
         int gapSamples = interClipGapMs * ExpectedSampleRateHz / 1_000;
-        var clips = new float[manifest.Fixtures.Count][];
-        var texts = new string[manifest.Fixtures.Count];
+        var clips = new float[selected.Count][];
+        var texts = new string[selected.Count];
+        var clipIds = new string[selected.Count];
         int totalSamples = 0;
 
-        for (int i = 0; i < manifest.Fixtures.Count; i++)
+        for (int i = 0; i < selected.Count; i++)
         {
-            RealSpeechFixtureEntry entry = manifest.Fixtures[i];
+            RealSpeechFixtureEntry entry = selected[i];
             float[] clip = ReadSamples(entry.File, out AudioFormat format, out WavEncoding encoding);
             if (format != AudioFormat.Caption || encoding != WavEncoding.Pcm16)
             {
@@ -171,6 +223,7 @@ public static class RealSpeechFixtureAudio
 
             clips[i] = clip;
             texts[i] = entry.Text;
+            clipIds[i] = entry.Id;
             if (i > 0)
             {
                 totalSamples = checked(totalSamples + gapSamples);
@@ -192,6 +245,6 @@ public static class RealSpeechFixtureAudio
             writePos += clips[i].Length;
         }
 
-        return (combined, string.Join(' ', texts), TimeSpan.FromSeconds((double)combined.Length / ExpectedSampleRateHz));
+        return (combined, string.Join(' ', texts), TimeSpan.FromSeconds((double)combined.Length / ExpectedSampleRateHz), clipIds);
     }
 }
