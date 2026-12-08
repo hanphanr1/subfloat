@@ -10,14 +10,15 @@ public sealed class StreamingDisplayStabilizerTests
     {
         var stabilizer = new StreamingDisplayStabilizer();
 
-        // P0-E word-completion hold: the newest hypothesis word stays held until followed by another word or unchanged 1 chunk,
-        // while still counting for LocalAgreement-2.
+        // Opening lone word surfaces immediately (never leaves an empty segment blank); once >= 2 words exist,
+        // the newest hypothesis word stays held until followed by another word or unchanged 1 chunk.
         DisplayStabilizerSnapshot s1 = stabilizer.Update("Good");
-        Assert.Equal((string.Empty, string.Empty, 0), (s1.Committed, s1.Tail, s1.CommittedWordCount));
-        Assert.True(stabilizer.HasHeldTailWord);
+        Assert.Equal((string.Empty, "Good", 0), (s1.Committed, s1.Tail, s1.CommittedWordCount));
+        Assert.False(stabilizer.HasHeldTailWord);
 
         DisplayStabilizerSnapshot s2 = stabilizer.Update("Good evening");
         Assert.Equal((string.Empty, "Good", 0), (s2.Committed, s2.Tail, s2.CommittedWordCount));
+        Assert.True(stabilizer.HasHeldTailWord);
 
         DisplayStabilizerSnapshot s3 = stabilizer.Update("Good evening every");
         Assert.Equal(("Good", "evening", 1), (s3.Committed, s3.Tail, s3.CommittedWordCount));
@@ -65,19 +66,24 @@ public sealed class StreamingDisplayStabilizerTests
     }
 
     [Fact]
-    public void Blank_segment_word_hold_hides_opening_half_word_without_stalling_multi_chunk_opening_word()
+    public void Blank_segment_never_holds_lone_opening_word_so_first_word_surfaces_immediately()
     {
         var stabilizer = new StreamingDisplayStabilizer();
 
-        // Chunk 1: opening half-word "Artific" is held back (never displayed).
+        // Chunk 1: lone opening word surfaces immediately to preserve ~320 ms first-word TTFT.
         DisplayStabilizerSnapshot c1 = stabilizer.Update("Artific");
-        Assert.Equal(string.Empty, c1.Tail);
-        Assert.True(stabilizer.HasHeldTailWord);
+        Assert.Equal("Artific", c1.Tail);
+        Assert.False(stabilizer.HasHeldTailWord);
 
-        // Chunk 2: after 1 blank hold, "Artificial" surfaces immediately so an empty segment never stalls >1 chunk.
+        // Chunk 2: lone growing word updates without blanking the segment.
         DisplayStabilizerSnapshot c2 = stabilizer.Update("Artificial");
         Assert.Equal("Artificial", c2.Tail);
         Assert.False(stabilizer.HasHeldTailWord);
+
+        // Chunk 3: once a second word arrives, the newest word is held until stable.
+        DisplayStabilizerSnapshot c3 = stabilizer.Update("Artificial intel");
+        Assert.Equal("Artificial", c3.Tail);
+        Assert.True(stabilizer.HasHeldTailWord);
     }
 
     [Fact]
@@ -316,6 +322,41 @@ public sealed class StreamingDisplayStabilizerTests
         string final = stabilizer.BuildFinalText("we heard a buzzword now");
         Assert.StartsWith(before.Committed, final, StringComparison.Ordinal);
         Assert.Equal("we heard a buzzword now", final);
+    }
+
+    [Fact]
+    public void Boundary_merge_onto_punctuated_committed_word_never_glues_suffix_across_punctuation()
+    {
+        var stabilizer = new StreamingDisplayStabilizer();
+        stabilizer.Update("we heard a buzz today");
+        DisplayStabilizerSnapshot before = stabilizer.Update("we heard a buzz today ok");
+        Assert.Equal("we heard a buzz", before.Committed);
+
+        // Punctuator adds trailing comma onto committed "buzz" -> "buzz,".
+        Assert.True(stabilizer.TryApplyCommittedFormatting("we heard a buzz,"));
+        Assert.Equal("we heard a buzz,", stabilizer.CommittedText);
+
+        // Beam merges "buzz" + "word" -> "buzzword"; must NEVER glue "word" onto "buzz," to produce "buzz,word".
+        DisplayStabilizerSnapshot snap1 = stabilizer.Update("we heard a buzzword x z");
+        Assert.False(snap1.TailAttached);
+        Assert.DoesNotContain("buzz,word", snap1.Committed, StringComparison.Ordinal);
+        Assert.DoesNotContain("buzz,word", Combine(snap1), StringComparison.Ordinal);
+        Assert.Equal("we heard a buzz, word x", Combine(snap1));
+
+        DisplayStabilizerSnapshot snap2 = stabilizer.Update("we heard a buzzword x z y");
+        Assert.False(snap2.TailAttached);
+        Assert.DoesNotContain("buzz,word", snap2.Committed, StringComparison.Ordinal);
+        Assert.DoesNotContain("buzz,word", Combine(snap2), StringComparison.Ordinal);
+        Assert.Equal("we heard a buzz, word x z", Combine(snap2));
+
+        // Direct finalization on a punctuated committed boundary must also space-separate the suffix.
+        var direct = new StreamingDisplayStabilizer();
+        direct.Update("we heard a buzz today");
+        direct.Update("we heard a buzz today ok");
+        Assert.True(direct.TryApplyCommittedFormatting("we heard a buzz,"));
+        string directFinal = direct.BuildFinalText("we heard a buzzword now");
+        Assert.DoesNotContain("buzz,word", directFinal, StringComparison.Ordinal);
+        Assert.Equal("we heard a buzz, word now", directFinal);
     }
 
     [Theory]

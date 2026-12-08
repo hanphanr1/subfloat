@@ -22,9 +22,10 @@ public sealed class StreamingCaptionEngineTests
 
         run.Play(milliseconds: 1_280);
 
-        // P0-E word-completion hold: chunk 1 ("Good") is held until chunk 2 adds "evening"; then every chunk updates live.
+        // Opening word surfaces immediately on chunk 1 (~320 ms TTFT); chunk 2 holds "evening" so Tail stays "Good"
+        // (no duplicate partial); chunks 3 and 4 update every chunk with the trailing word held until stable.
         Assert.Equal(3, run.Partials.Count);
-        Assert.Equal([640, 960, 1_280], run.PartialAudioMs);
+        Assert.Equal([320, 960, 1_280], run.PartialAudioMs);
         Assert.Equal(new PartialUpdatedEvent(1, string.Empty, "Good", "en"), run.Partials[0]);
         Assert.Equal(("Good evening", "every"), (run.Partials[^1].Committed, run.Partials[^1].Tail));
     }
@@ -54,11 +55,12 @@ public sealed class StreamingCaptionEngineTests
         Assert.Equal(3, run.Partials.Count);
         Assert.Equal(("Sure", "artificial intelligence"), (run.Partials[2].Committed, run.Partials[2].Tail));
 
-        // Single newly-arrived held word is flushed immediately by EndAudio without waiting for another chunk.
+        // Single lone opening word surfaces immediately on chunk 1 and finalizes cleanly on EndAudio.
         var single = new ScriptedRawRecognizer("DONE");
         using var endRun = new EngineRun(single);
         endRun.Play(milliseconds: 320);
-        Assert.Empty(endRun.Partials);
+        Assert.Single(endRun.Partials);
+        Assert.Equal("Done", endRun.Partials[0].Tail);
         endRun.Engine.EndAudio();
         Assert.Equal("Done.", Assert.Single(endRun.Finals).Text);
     }
@@ -76,15 +78,19 @@ public sealed class StreamingCaptionEngineTests
 
         run.Play(milliseconds: 60_000);
 
-        // First display update arrives at 640 ms (chunk 1 holds the lone growing word; chunk 2 completes it),
-        // then every subsequent chunk updates within 400 ms (or <= 700 ms right across a 24 s rollover boundary).
-        Assert.True(run.DisplayAudioMs[0] <= 700, $"first display update arrived late at {run.DisplayAudioMs[0]} ms");
+        // First display update arrives immediately on chunk 1 (320 ms <= 400 ms); on chunk 2 of each new segment
+        // (start of run and after each 24 s rollover), the second word is held without changing the lone displayed word
+        // (so chunk 1 -> chunk 3 is 640 ms <= 700 ms); every subsequent chunk updates within 400 ms.
+        Assert.True(run.DisplayAudioMs[0] <= 400, $"first display update arrived late at {run.DisplayAudioMs[0]} ms");
         var finalTimes = new HashSet<long>(run.Finals.Select(static f => (long)f.End.TotalMilliseconds));
         long last = run.DisplayAudioMs[0];
+        bool segmentWordTwoHold = true;
         foreach (long at in run.DisplayAudioMs.Skip(1))
         {
-            long budget = finalTimes.Contains(last) ? 700 : 400;
+            bool afterFinal = finalTimes.Contains(last);
+            long budget = segmentWordTwoHold || afterFinal ? 700 : 400;
             Assert.True(at - last <= budget, $"no display update between {last} and {at} ms (budget {budget} ms)");
+            segmentWordTwoHold = afterFinal;
             last = at;
         }
 
