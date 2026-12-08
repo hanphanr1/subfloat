@@ -431,7 +431,9 @@ public sealed class AppControllerStateTests
 
         await rig.Controller.AcceptLicencesAsync(["whisper-small-q5_1", "opus-mt-en-vi"]).WaitAsync(ControllerRig.Bound, Token);
         await rig.Controller.DownloadModelsAsync().WaitAsync(ControllerRig.Bound, Token);
-        await rig.WaitForAsync(s => s.Status == AppStatus.Silence && s.Download is null);
+        // Listening starts once speech is ready; the pack keeps downloading, so wait for the whole batch to finish.
+        await rig.WaitForAsync(s => s.Status == AppStatus.Silence && s.Download is null &&
+            rig.Models.GetReadiness("opus-mt-en-vi") == ModelReadiness.Ready);
         Assert.Equal(["whisper-small-q5_1", "opus-mt-en-vi"], rig.Models.Downloads);
         Assert.Contains(rig.Settings.Current.LicenceAcceptances, a => a.ModelId == "whisper-small-q5_1");
     }

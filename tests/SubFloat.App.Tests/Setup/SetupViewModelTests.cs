@@ -14,6 +14,7 @@ using SubFloat.Core.Catalog;
 using SubFloat.Core.Localization;
 using SubFloat.Core.Settings;
 using Xunit;
+using FakeTimerTimeProvider = SubFloat.App.Tests.Shell.FakeTimerTimeProvider;
 
 namespace SubFloat.App.Tests.Setup;
 
@@ -143,7 +144,7 @@ public sealed class SetupViewModelTests
     [Fact]
     public async Task Setup_key_test_cancels_after_ten_seconds_on_the_injected_clock()
     {
-        var clock = new ManualTimeProvider();
+        var clock = new FakeTimerTimeProvider();
         var tester = new ScriptedConnectionTester { Hang = true };
         using var vm = new SetupViewModel(ModelCatalog.LoadFromJson(SampleCatalogJson), new FakeModelTransferService(),
             new FakeShellController(), new Localizer(), new FakeModelLinkOpener(), new InlineUiDispatcher(), clock,
@@ -152,7 +153,10 @@ public sealed class SetupViewModelTests
         Task test = vm.TestMiniMaxKeyAsync("setup-test-key");
         await tester.Started.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.True(vm.IsTestingMiniMaxKey);
-        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.Equal(1, clock.ActiveTimerCount);
+        clock.Advance(TimeSpan.FromSeconds(9));
+        Assert.False(tester.LastToken.IsCancellationRequested);
+        clock.Advance(TimeSpan.FromSeconds(1));
         await test.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.False(vm.IsTestingMiniMaxKey);
         Assert.True(tester.LastToken.IsCancellationRequested);
