@@ -225,6 +225,40 @@ public sealed class StreamingCaptionEngineTests
     }
 
     [Fact]
+    public void HideFillers_drops_fillers_from_committed_and_finals_never_touches_tail_and_supports_toggle_off()
+    {
+        // HideFillers = true (default): standalone fillers drop from committed and finals, never from live tail,
+        // and filler-only utterances publish no empty/punctuation-only final.
+        var recognizer = new FakeStreamingRecognizer("UM", "WE", "UH", "USE", "UMBRELLA", "ER", "TODAY", string.Empty, string.Empty, string.Empty);
+        using var filtered = new EngineRun(recognizer, hideFillers: true);
+        filtered.Play(milliseconds: 320 * 10);
+
+        Assert.All(filtered.Partials, static p =>
+        {
+            Assert.DoesNotContain("um ", p.Committed, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(" uh", p.Committed, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(" er", p.Committed, StringComparison.OrdinalIgnoreCase);
+            if (p.CommittedPrefix is not null)
+            {
+                Assert.DoesNotContain(" uh", p.CommittedPrefix, StringComparison.OrdinalIgnoreCase);
+            }
+        });
+        // Live tail still shows changing filler before it commits.
+        Assert.Contains(filtered.Partials, static p => p.Tail.Contains("uh", StringComparison.OrdinalIgnoreCase));
+
+        FinalizedEvent filteredFinal = Assert.Single(filtered.Finals);
+        Assert.Equal("We use umbrella today.", filteredFinal.Text);
+
+        // Toggle off (hideFillers: false): passthrough preserves all fillers verbatim.
+        var passthroughRecognizer = new FakeStreamingRecognizer("UM", "WE", "UH", "USE", "UMBRELLA", string.Empty, string.Empty, string.Empty);
+        using var passthrough = new EngineRun(passthroughRecognizer, hideFillers: false);
+        passthrough.Play(milliseconds: 320 * 8);
+
+        FinalizedEvent rawFinal = Assert.Single(passthrough.Finals);
+        Assert.Equal("Um we uh use umbrella.", rawFinal.Text);
+    }
+
+    [Fact]
     public void Provisional_terminal_period_from_punctuator_is_stripped_on_prefixes_and_preserved_on_endpoints()
     {
         var recognizer = new FakeStreamingRecognizer("WHEN", "THE", "GPU", "IS", "FULL", "THE", "JOB", "SLOWS", "DOWN", string.Empty, string.Empty, string.Empty);
@@ -678,7 +712,7 @@ public sealed class StreamingCaptionEngineTests
         private readonly float[] silence = new float[Frame];
         private long sample;
 
-        public EngineRun(IStreamingRecognizer recognizer, PipelineClock? clock = null, IOnlinePunctuator? punctuator = null)
+        public EngineRun(IStreamingRecognizer recognizer, PipelineClock? clock = null, IOnlinePunctuator? punctuator = null, bool hideFillers = true)
         {
             var noise = new Random(7);
             for (int i = 0; i < bed.Length; i++)
@@ -686,7 +720,7 @@ public sealed class StreamingCaptionEngineTests
                 bed[i] = (float)((noise.NextDouble() * 2) - 1) * 0.08f;
             }
 
-            Engine = new StreamingCaptionEngine(recognizer, clock ?? new PipelineClock(), punctuator);
+            Engine = new StreamingCaptionEngine(recognizer, clock ?? new PipelineClock(), punctuator, hideFillers: hideFillers);
             Engine.PartialUpdated += value =>
             {
                 Partials.Add(value);

@@ -23,6 +23,9 @@ public sealed record CaptionPipelineOptions
     /// <summary>Which injected translator to use; <see langword="null"/> shows source captions only.</summary>
     public TranslatorKind? Translator { get; init; } = TranslatorKind.Local;
 
+    /// <summary>Drops standalone English fillers (<c>um</c>, <c>uh</c>, <c>er</c>, <c>ah</c>, <c>hmm</c>, <c>mm</c>) from committed captions and finals.</summary>
+    public bool HideFillers { get; init; } = true;
+
     public Glossary? Glossary { get; init; }
 
     /// <summary>
@@ -57,6 +60,7 @@ public sealed record CaptionPipelineOptions
                 : source.Trim(),
             TargetLanguage = settings.Languages.Target.Trim(),
             VadEndSilenceMs = settings.Asr.VadEndMs,
+            HideFillers = settings.Asr.HideFillers,
             Translator = translator,
             Glossary = translation.Glossary.Count == 0 ? null : Glossary.Create(translation.Glossary),
         };
@@ -84,6 +88,7 @@ public sealed record CaptionPipelineOptions
         !string.Equals(SourceLanguage, other.SourceLanguage, StringComparison.OrdinalIgnoreCase) ||
         !string.Equals(TargetLanguage, other.TargetLanguage, StringComparison.OrdinalIgnoreCase) ||
         VadEndSilenceMs != other.VadEndSilenceMs ||
+        HideFillers != other.HideFillers ||
         Translator != other.Translator ||
         !string.Equals(Glossary?.Hash, other.Glossary?.Hash, StringComparison.Ordinal);
 }

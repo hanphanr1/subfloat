@@ -50,4 +50,26 @@ public sealed class StreamingCaptionTextTests
 
         Assert.StartsWith(StreamingCaptionText.SplitPartial(shorter).Committed, longer, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData("Um, artificial intelligence works.", "Artificial intelligence works.")]
+    [InlineData("Sure, um, uh, we use Docker.", "Sure, we use Docker.")]
+    [InlineData("Hello. Er, ah, hmm, mm, next step.", "Hello. Next step.")]
+    [InlineData("UM UH ER AH HMM MM", "")]
+    [InlineData("Um.", "")]
+    [InlineData("Take an umbrella to avoid an error with the hammer.", "Take an umbrella to avoid an error with the hammer.")]
+    [InlineData("", "")]
+    public void RemoveFillers_drops_standalone_fillers_preserves_capitalisation_and_leaves_real_words_untouched(
+        string input,
+        string expected)
+    {
+        Assert.Equal(expected, StreamingCaptionText.RemoveFillers(input));
+    }
+
+    [Fact]
+    public void RemoveFillers_returns_original_instance_when_no_filler_present()
+    {
+        string clean = "Take an umbrella to avoid an error.";
+        Assert.Same(clean, StreamingCaptionText.RemoveFillers(clean));
+    }
 }

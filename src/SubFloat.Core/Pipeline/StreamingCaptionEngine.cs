@@ -96,6 +96,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private readonly IOnlinePunctuator? punctuator;
     private readonly bool ownsPunctuator;
     private readonly Glossary? glossary;
+    private readonly bool hideFillers;
     private readonly DigitalSilenceDetector silence = new();
     private readonly PrefixCommitTracker prefixes = new();
     private readonly StreamingDisplayStabilizer stabilizer = new();
@@ -156,7 +157,8 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         TimeProvider time,
         IOnlinePunctuator? punctuator = null,
         Glossary? glossary = null,
-        bool ownsPunctuator = false)
+        bool ownsPunctuator = false,
+        bool hideFillers = true)
     {
         ArgumentNullException.ThrowIfNull(recognizer);
         ArgumentNullException.ThrowIfNull(time);
@@ -165,6 +167,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         this.punctuator = punctuator;
         this.glossary = glossary;
         this.ownsPunctuator = ownsPunctuator;
+        this.hideFillers = hideFillers;
         language = string.IsNullOrWhiteSpace(recognizer.Language) ? "en" : recognizer.Language.Trim();
         preRoll = new float[silence.PreRollSamples];
         publishId = nextUtterance++;
@@ -485,20 +488,27 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             }
         }
 
-        // Key live translation emission by (segmentId, committedWordCount) so casing/punctuation-only updates never re-trigger translation.
-        bool hasNewCommittedWords = snapshot.CommittedWordCount > 0
-            && (publishId != lastTranslatedSegmentId || snapshot.CommittedWordCount > lastTranslatedWordCount);
+        // P0-E Item 12: drop standalone fillers from committed text (never the live changing tail) BEFORE
+        // translation keying so word counts and prefix commits stay consistent with displayed committed text.
+        string displayCommitted = hideFillers ? StreamingCaptionText.RemoveFillers(committed) : committed;
+        int keyWordCount = hideFillers ? PunctuationGuard.CountWords(displayCommitted) : snapshot.CommittedWordCount;
+        bool tailAttached = snapshot.TailAttached && PreservesFinalToken(committed, displayCommitted);
+
+        // Key live translation emission by (segmentId, filteredCommittedWordCount) so casing/punctuation-only
+        // updates and dropped fillers never re-trigger translation.
+        bool hasNewCommittedWords = keyWordCount > 0
+            && (publishId != lastTranslatedSegmentId || keyWordCount > lastTranslatedWordCount);
         if (hasNewCommittedWords)
         {
-            // Evaluate prefix commit cadence on stabilized, punctuated committed words only.
-            string committedWithBoundary = string.Concat(committed, " ");
-            prefix = prefixes.Evaluate(committedWithBoundary.AsSpan(), committed, language,
+            // Evaluate prefix commit cadence on stabilized, punctuated, filler-filtered committed words only.
+            string committedWithBoundary = string.Concat(displayCommitted, " ");
+            prefix = prefixes.Evaluate(committedWithBoundary.AsSpan(), displayCommitted, language,
                 samplesSinceCommit >= PrefixCommitIntervalSamples);
             if (prefix is not null)
             {
                 samplesSinceCommit = 0;
                 lastTranslatedSegmentId = publishId;
-                lastTranslatedWordCount = snapshot.CommittedWordCount;
+                lastTranslatedWordCount = keyWordCount;
 
                 // If a dwell commit fired after only +1 committed word (so punctuation did not run above),
                 // format the unfrozen suffix once (still <= 1 punctuator call per decoded chunk).
@@ -506,16 +516,23 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
                 {
                     lastPunctuatedWordCount = snapshot.CommittedWordCount;
                     committed = stabilizer.CommittedText;
-                    if (PunctuationGuard.CountWords(prefix) == snapshot.CommittedWordCount)
+                    displayCommitted = hideFillers ? StreamingCaptionText.RemoveFillers(committed) : committed;
+                    tailAttached = snapshot.TailAttached && PreservesFinalToken(committed, displayCommitted);
+                    if (PunctuationGuard.CountWords(prefix) == keyWordCount)
                     {
-                        prefix = committed;
+                        prefix = displayCommitted;
                     }
                 }
             }
         }
 
+        if (displayCommitted.Length == 0 && tail.Length == 0)
+        {
+            return;
+        }
+
         idUsed = true;
-        Raise(PartialUpdated, new PartialUpdatedEvent(publishId, committed, tail, language, prefix, snapshot.TailAttached));
+        Raise(PartialUpdated, new PartialUpdatedEvent(publishId, displayCommitted, tail, language, prefix, tailAttached));
     }
 
     /// <summary>
@@ -960,9 +977,8 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             string unfrozenPart = SliceWordsFrom(aligned, freezeEnd);
             if (unfrozenPart.Length == 0)
             {
-                return endSentence && frozenPrefix.Length > 0 && !char.IsPunctuation(frozenPrefix[^1])
-                    ? string.Concat(frozenPrefix, ".")
-                    : frozenPrefix;
+                string filteredFrozen = hideFillers ? StreamingCaptionText.RemoveFillers(frozenPrefix) : frozenPrefix;
+                return FinalizeEnding(filteredFrozen, endSentence);
             }
 
             string leftContext = CombinePunctuationContext(recentPunctuationContext, frozenPrefix);
@@ -971,15 +987,40 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
                 ? punctuator.Restore(unfrozenPart, leftContext, tailSentenceStart, glossary)
                 : StreamingCaptionText.ApplyCommittedRewrites(unfrozenPart, glossary);
 
-            restoredTail = FinalizeEnding(restoredTail, endSentence);
-            return restoredTail.Length > 0 ? string.Concat(frozenPrefix, " ", restoredTail) : frozenPrefix;
+            string combined = restoredTail.Length > 0 ? string.Concat(frozenPrefix, " ", restoredTail) : frozenPrefix;
+            if (hideFillers)
+            {
+                combined = StreamingCaptionText.RemoveFillers(combined);
+            }
+
+            return FinalizeEnding(combined, endSentence);
         }
 
         string restored = punctuator is not null
             ? punctuator.Restore(aligned, recentPunctuationContext, sentenceStart, glossary)
             : StreamingCaptionText.ApplyCommittedRewrites(aligned, glossary);
+        if (hideFillers)
+        {
+            restored = StreamingCaptionText.RemoveFillers(restored);
+        }
 
         return FinalizeEnding(restored, endSentence);
+    }
+
+    private static bool PreservesFinalToken(string original, string filtered)
+    {
+        if (original.Length == 0 || filtered.Length == 0)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> origSpan = original.AsSpan().TrimEnd();
+        ReadOnlySpan<char> filtSpan = filtered.AsSpan().TrimEnd();
+        int origSpace = origSpan.LastIndexOf(' ');
+        ReadOnlySpan<char> lastOrig = origSpace >= 0 ? origSpan[(origSpace + 1)..] : origSpan;
+        int filtSpace = filtSpan.LastIndexOf(' ');
+        ReadOnlySpan<char> lastFilt = filtSpace >= 0 ? filtSpan[(filtSpace + 1)..] : filtSpan;
+        return lastOrig.Equals(lastFilt, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string FinalizeEnding(string restored, bool endSentence)

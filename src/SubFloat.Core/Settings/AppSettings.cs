@@ -157,6 +157,9 @@ public sealed class AsrSettings
 
     /// <summary>Streaming ASR CPU threads: 0 = auto (1–2 based on physical cores), 1–4 = explicit user override.</summary>
     public int Threads { get; set; }
+
+    /// <summary>Drops standalone English speech fillers (<c>um</c>, <c>uh</c>, <c>er</c>, <c>ah</c>, <c>hmm</c>, <c>mm</c>) from committed captions and finals.</summary>
+    public bool HideFillers { get; set; } = true;
 }
 
 public sealed class TranslationSettings
