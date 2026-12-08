@@ -430,6 +430,74 @@ public sealed class SherpaOnnxStreamingRecognizerTests : IDisposable
         Assert.Contains("decoding=beam(4) hotwords=2", recognizer.Describe(), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Native_path_helper_protects_windows_narrow_open_and_allows_ascii_or_short_paths()
+    {
+        const string nonAscii = @"C:\Users\Nguyễn\AppData\Local\SubFloat\bpe.vocab";
+        const string ascii = @"C:\Users\runneradmin\AppData\Local\SubFloat\bpe.vocab";
+        const string shortAscii = @"C:\Users\NGUYEN~1\AppData\Local\SubFloat\bpe.vocab";
+
+        // Non-Windows: UTF-8 path works directly.
+        Assert.Equal(nonAscii, SherpaOnnxNativePath.ResolveAsciiSafePath(nonAscii, isWindows: false, _ => null, _ => false));
+
+        // Windows pure-ASCII: passes through without consulting GetShortPathNameW.
+        bool shortPathCalled = false;
+        string? resolvedAscii = SherpaOnnxNativePath.ResolveAsciiSafePath(
+            ascii,
+            isWindows: true,
+            _ =>
+            {
+                shortPathCalled = true;
+                return null;
+            },
+            _ => false);
+        Assert.Equal(ascii, resolvedAscii);
+        Assert.False(shortPathCalled);
+
+        // Windows non-ASCII with an existing ASCII 8.3 short path: returns the short path.
+        Assert.Equal(
+            shortAscii,
+            SherpaOnnxNativePath.ResolveAsciiSafePath(nonAscii, isWindows: true, _ => shortAscii, p => p == shortAscii));
+
+        // Windows non-ASCII when 8.3 short names are disabled (returns original non-ASCII path), null, or missing on disk: returns null.
+        Assert.Null(SherpaOnnxNativePath.ResolveAsciiSafePath(nonAscii, isWindows: true, _ => nonAscii, _ => true));
+        Assert.Null(SherpaOnnxNativePath.ResolveAsciiSafePath(nonAscii, isWindows: true, _ => null, _ => true));
+        Assert.Null(SherpaOnnxNativePath.ResolveAsciiSafePath(nonAscii, isWindows: true, _ => shortAscii, _ => false));
+    }
+
+    [Fact]
+    public void Non_ascii_bpe_vocab_without_ascii_short_path_degrades_beam_to_greedy_cleanly()
+    {
+        string vocabPath = pack.Combine("bpe.vocab");
+        File.WriteAllText(vocabPath, "<unk>\t0.0\n\u2581DOCKER\t-1.5\n");
+        var options = new SherpaOnnxStreamingOptions
+        {
+            ModelDirectory = pack.Path,
+            DecodingMethod = SherpaDecodingMethod.Beam,
+            MaxActivePaths = 4,
+            HotwordsScore = 2.5f,
+            Hotwords = ["DOCKER"],
+        };
+
+        // No ASCII-safe path available on Windows -> degrades cleanly to greedy with UsedVocabFallback = true.
+        (SherpaOnnxDecodingConfig fallbackConfig, bool usedFallback) = SherpaOnnxStreamingRecognizer.ResolveDecoding(
+            options,
+            resolveNativePath: static _ => null);
+        Assert.True(usedFallback);
+        Assert.False(fallbackConfig.UseBeamSearch);
+        Assert.Null(fallbackConfig.BpeVocabPath);
+
+        // ASCII 8.3 short path available -> keeps beam + hotwords with the safe short path.
+        const string shortPath = @"C:\PROGRA~1\SubFloat\bpe.vocab";
+        (SherpaOnnxDecodingConfig shortConfig, bool shortFallback) = SherpaOnnxStreamingRecognizer.ResolveDecoding(
+            options,
+            resolveNativePath: static _ => shortPath);
+        Assert.False(shortFallback);
+        Assert.True(shortConfig.UseBeamSearch);
+        Assert.Equal(shortPath, shortConfig.BpeVocabPath);
+        Assert.Equal("DOCKER", shortConfig.HotwordsBuffer);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(9)]

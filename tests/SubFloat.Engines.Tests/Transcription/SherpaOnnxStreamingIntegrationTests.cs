@@ -102,6 +102,8 @@ public sealed class SherpaOnnxStreamingIntegrationTests(WhisperModelFixture mode
 
         await using var recognizer = new SherpaOnnxStreamingRecognizer(new SherpaOnnxStreamingOptions { ModelDirectory = directory });
         await recognizer.LoadAsync(cts.Token);
+        Assert.True(File.Exists(Path.Combine(directory, "bpe.vocab")), "Expected Giga pack to generate/contain bpe.vocab under the non-ASCII path.");
+        output.WriteLine(recognizer.Describe());
         SpeechFixtureEntry fixture = SpeechFixtureLoader.LoadManifest().Fixtures.Single(static f => f.Id == "en_pauses_segments");
         var result = await recognizer.TranscribeAsync(
             SpeechFixtureLoader.ReadSamples(fixture.File), new SubFloat.Core.Transcription.TranscriptionOptions("en"), cts.Token);

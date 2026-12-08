@@ -68,7 +68,23 @@ internal sealed class SherpaOnnxNative : ISherpaOnnxNative
 
     public IntPtr CreateRecognizer(SherpaOnnxModelFiles files, int threads, SherpaOnnxDecodingConfig decoding)
     {
-        using var config = new RecognizerConfig(files, threads, decoding);
+        // Defense in depth: never pass a non-ASCII BpeVocab path to sherpa-onnx's narrow-char std::ifstream on Windows,
+        // which calls exit(-1) on open failure and terminates the host process.
+        SherpaOnnxDecodingConfig safeDecoding = decoding;
+        if (decoding.UseBeamSearch && !string.IsNullOrEmpty(decoding.BpeVocabPath))
+        {
+            string? safeVocab = SherpaOnnxNativePath.ResolveAsciiSafePath(decoding.BpeVocabPath);
+            if (safeVocab is null)
+            {
+                safeDecoding = SherpaOnnxDecodingConfig.Greedy;
+            }
+            else if (!string.Equals(safeVocab, decoding.BpeVocabPath, StringComparison.Ordinal))
+            {
+                safeDecoding = decoding with { BpeVocabPath = safeVocab };
+            }
+        }
+
+        using var config = new RecognizerConfig(files, threads, safeDecoding);
         return SherpaOnnxCreateOnlineRecognizer(config.Pointer);
     }
 

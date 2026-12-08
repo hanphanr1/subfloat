@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using SubFloat.Core.Asr;
 using SubFloat.Core.Audio;
 using SubFloat.Core.Pipeline;
@@ -94,7 +95,7 @@ public sealed class SherpaOnnxStreamingRecognizer : IStreamingRecognizer, ITrans
         }
     }
 
-    /// <summary>True when beam/hotwords were requested but degraded gracefully to greedy search because <c>bpe.vocab</c> was missing or corrupt.</summary>
+    /// <summary>True when beam/hotwords were requested but degraded gracefully to greedy search because <c>bpe.vocab</c> was missing, corrupt, or had no ASCII-safe native path on Windows.</summary>
     public bool UsedVocabFallback
     {
         get
@@ -110,14 +111,18 @@ public sealed class SherpaOnnxStreamingRecognizer : IStreamingRecognizer, ITrans
     public string Describe()
     {
         SherpaOnnxDecodingConfig decoding;
+        bool fallback;
         lock (gate)
         {
             decoding = activeDecoding;
+            fallback = usedVocabFallback;
         }
 
         if (!decoding.UseBeamSearch)
         {
-            return $"sherpa-onnx cpu threads={options.Threads} decoding=greedy";
+            return fallback
+                ? $"sherpa-onnx cpu threads={options.Threads} decoding=greedy vocab-fallback=true"
+                : $"sherpa-onnx cpu threads={options.Threads} decoding=greedy";
         }
 
         int hotwordCount = string.IsNullOrEmpty(decoding.HotwordsBuffer) ? 0 : (options.Hotwords?.Count ?? 0);
@@ -293,7 +298,13 @@ public sealed class SherpaOnnxStreamingRecognizer : IStreamingRecognizer, ITrans
             : throw new StreamingRecognizerException(StreamingRecognizerErrorKind.ModelLoadFailed, "The streaming speech model could not be loaded.");
     }
 
-    internal static (SherpaOnnxDecodingConfig Decoding, bool UsedVocabFallback) ResolveDecoding(SherpaOnnxStreamingOptions options)
+    internal static (SherpaOnnxDecodingConfig Decoding, bool UsedVocabFallback) ResolveDecoding(
+        SherpaOnnxStreamingOptions options) =>
+        ResolveDecoding(options, SherpaOnnxNativePath.ResolveAsciiSafePath);
+
+    internal static (SherpaOnnxDecodingConfig Decoding, bool UsedVocabFallback) ResolveDecoding(
+        SherpaOnnxStreamingOptions options,
+        Func<string, string?> resolveNativePath)
     {
         if (options.DecodingMethod != SherpaDecodingMethod.Beam)
         {
@@ -307,12 +318,21 @@ public sealed class SherpaOnnxStreamingRecognizer : IStreamingRecognizer, ITrans
             return (SherpaOnnxDecodingConfig.Greedy, true);
         }
 
+        string? safeVocabPath = resolveNativePath(vocabPath);
+        if (string.IsNullOrEmpty(safeVocabPath))
+        {
+            // Windows narrow-char std::ifstream in sherpa-onnx calls exit(-1) on non-ASCII paths without an 8.3 short path.
+            Trace.TraceWarning(
+                "SubFloat: bpe.vocab path is not ASCII-safe for native narrow open; degrading streaming recognizer to greedy decoding.");
+            return (SherpaOnnxDecodingConfig.Greedy, true);
+        }
+
         string hotwordsBuffer = HotwordList.FormatBuffer(options.Hotwords);
         var config = new SherpaOnnxDecodingConfig(
             UseBeamSearch: true,
             MaxActivePaths: options.MaxActivePaths,
             HotwordsScore: options.HotwordsScore,
-            BpeVocabPath: vocabPath,
+            BpeVocabPath: safeVocabPath,
             HotwordsBuffer: hotwordsBuffer.Length > 0 ? hotwordsBuffer : null);
         return (config, false);
     }

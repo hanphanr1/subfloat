@@ -79,6 +79,41 @@ public sealed class SherpaOnnxPunctuatorTests
         Assert.True(throwing.HasFailed);
     }
 
+    [Fact]
+    public void Non_ascii_path_without_ascii_short_path_degrades_to_fallback_without_calling_native_create()
+    {
+        using var packDir = CreatePunctPack();
+        var blockedNative = new FakePunctNative(_ => "Should never be called.");
+        using var blocked = new SherpaOnnxPunctuator(
+            packDir.Path,
+            threads: 1,
+            blockedNative,
+            resolveNativePath: static _ => null);
+
+        Assert.False(blocked.TryLoad());
+        Assert.True(blocked.HasFailed);
+        Assert.False(blocked.IsAvailable);
+        Assert.Equal(0, blockedNative.Creates);
+        Assert.Equal("We use Docker and GitHub", blocked.Restore("WE USE DOCKER AND GITHUB", sentenceStart: true));
+
+        // When resolved to ASCII-safe short paths, native Create receives the resolved short paths.
+        const string shortModel = @"C:\Users\NGUYEN~1\punct\model.int8.onnx";
+        const string shortVocab = @"C:\Users\NGUYEN~1\punct\bpe.vocab";
+        var shortNative = new FakePunctNative(static _ => "Hello, Docker.");
+        using var resolved = new SherpaOnnxPunctuator(
+            packDir.Path,
+            threads: 1,
+            shortNative,
+            resolveNativePath: static p => p.EndsWith("bpe.vocab", StringComparison.OrdinalIgnoreCase) ? shortVocab : shortModel);
+
+        Assert.True(resolved.TryLoad());
+        Assert.True(resolved.IsAvailable);
+        Assert.Equal(1, shortNative.Creates);
+        Assert.Equal(shortModel, shortNative.LastFiles?.CnnBiLstmModel);
+        Assert.Equal(shortVocab, shortNative.LastFiles?.BpeVocab);
+        Assert.Equal("Hello, Docker.", resolved.Restore("HELLO DOCKER", sentenceStart: true));
+    }
+
     private static TempDirectory CreatePunctPack()
     {
         var dir = new TempDirectory("subfloat-punct-");
@@ -92,11 +127,13 @@ public sealed class SherpaOnnxPunctuatorTests
         public int Creates { get; private set; }
         public int Destroys { get; private set; }
         public int LastThreads { get; private set; }
+        public SherpaOnnxPunctuationFiles? LastFiles { get; private set; }
 
         public IntPtr Create(SherpaOnnxPunctuationFiles files, int threads)
         {
             Creates++;
             LastThreads = threads;
+            LastFiles = files;
             return new IntPtr(0x2000 + Creates);
         }
 

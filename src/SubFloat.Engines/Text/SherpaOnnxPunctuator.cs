@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using SherpaOnnx;
 using SubFloat.Core.Pipeline;
@@ -36,7 +37,22 @@ internal sealed class SherpaOnnxPunctuationNative : ISherpaOnnxPunctuationNative
 
     public IntPtr Create(SherpaOnnxPunctuationFiles files, int threads)
     {
-        using var config = new PunctuationConfig(files, threads);
+        // Defense in depth: never pass a non-ASCII model or bpe.vocab path to sherpa-onnx's narrow-char
+        // std::ifstream on Windows, which calls exit(-1) on open failure.
+        string? safeModel = SherpaOnnxNativePath.ResolveAsciiSafePath(files.CnnBiLstmModel);
+        string? safeVocab = SherpaOnnxNativePath.ResolveAsciiSafePath(files.BpeVocab);
+        if (safeModel is null || safeVocab is null)
+        {
+            return IntPtr.Zero;
+        }
+
+        SherpaOnnxPunctuationFiles safeFiles =
+            string.Equals(safeModel, files.CnnBiLstmModel, StringComparison.Ordinal)
+            && string.Equals(safeVocab, files.BpeVocab, StringComparison.Ordinal)
+                ? files
+                : new SherpaOnnxPunctuationFiles(safeModel, safeVocab);
+
+        using var config = new PunctuationConfig(safeFiles, threads);
         return SherpaOnnxCreateOnlinePunctuation(config.Pointer);
     }
 
@@ -163,6 +179,7 @@ public sealed class SherpaOnnxPunctuator : IOnlinePunctuator
     private readonly string _modelDirectory;
     private readonly int _threads;
     private readonly ISherpaOnnxPunctuationNative _native;
+    private readonly Func<string, string?> _resolveNativePath;
     private readonly Lock _gate = new();
 
     private IntPtr _handle;
@@ -171,11 +188,15 @@ public sealed class SherpaOnnxPunctuator : IOnlinePunctuator
     private bool _disposed;
 
     public SherpaOnnxPunctuator(string modelDirectory, int threads = DefaultThreads)
-        : this(modelDirectory, threads, SherpaOnnxPunctuationNative.Instance)
+        : this(modelDirectory, threads, SherpaOnnxPunctuationNative.Instance, SherpaOnnxNativePath.ResolveAsciiSafePath)
     {
     }
 
-    internal SherpaOnnxPunctuator(string modelDirectory, int threads, ISherpaOnnxPunctuationNative native)
+    internal SherpaOnnxPunctuator(
+        string modelDirectory,
+        int threads,
+        ISherpaOnnxPunctuationNative native,
+        Func<string, string?>? resolveNativePath = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelDirectory);
         ArgumentOutOfRangeException.ThrowIfLessThan(threads, 1);
@@ -184,6 +205,7 @@ public sealed class SherpaOnnxPunctuator : IOnlinePunctuator
         _modelDirectory = modelDirectory;
         _threads = Math.Min(threads, 4);
         _native = native;
+        _resolveNativePath = resolveNativePath ?? SherpaOnnxNativePath.ResolveAsciiSafePath;
     }
 
     public bool IsAvailable
@@ -229,7 +251,7 @@ public sealed class SherpaOnnxPunctuator : IOnlinePunctuator
             }
 
             _loadAttempted = true;
-            SherpaOnnxPunctuationFiles? files = TryResolveFiles(_modelDirectory);
+            SherpaOnnxPunctuationFiles? files = TryResolveFiles(_modelDirectory, _resolveNativePath);
             if (files is null)
             {
                 _hasFailed = true;
@@ -332,7 +354,10 @@ public sealed class SherpaOnnxPunctuator : IOnlinePunctuator
         }
     }
 
-    internal static SherpaOnnxPunctuationFiles? TryResolveFiles(string directory)
+    internal static SherpaOnnxPunctuationFiles? TryResolveFiles(string directory) =>
+        TryResolveFiles(directory, SherpaOnnxNativePath.ResolveAsciiSafePath);
+
+    internal static SherpaOnnxPunctuationFiles? TryResolveFiles(string directory, Func<string, string?> resolveNativePath)
     {
         if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
         {
@@ -358,6 +383,15 @@ public sealed class SherpaOnnxPunctuator : IOnlinePunctuator
             return null;
         }
 
-        return new SherpaOnnxPunctuationFiles(Path.GetFullPath(modelPath), Path.GetFullPath(vocabPath));
+        string? safeModelPath = resolveNativePath(Path.GetFullPath(modelPath));
+        string? safeVocabPath = resolveNativePath(Path.GetFullPath(vocabPath));
+        if (string.IsNullOrEmpty(safeModelPath) || string.IsNullOrEmpty(safeVocabPath))
+        {
+            Trace.TraceWarning(
+                "SubFloat: online punctuation model path is not ASCII-safe for native narrow open; degrading to rule-based casing fallback.");
+            return null;
+        }
+
+        return new SherpaOnnxPunctuationFiles(safeModelPath, safeVocabPath);
     }
 }
