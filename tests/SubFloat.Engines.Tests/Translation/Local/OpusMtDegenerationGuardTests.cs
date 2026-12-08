@@ -131,34 +131,61 @@ public sealed class OpusMtDegenerationGuardTests
         const string clean = "Điều phối đa tác nhân, và";
         const string bad = "Đa đa chiều đa tỉ tỷ đa đa kích nhiều tổ hợp, và";
 
-        // Warm up JIT.
-        _ = OpusMtDegenerationGuard.Detect(source, clean);
-        _ = OpusMtDegenerationGuard.Detect(source, bad);
-
-        long beforeBytes = GC.GetAllocatedBytesForCurrentThread();
-        long started = Stopwatch.GetTimestamp();
-        int cleanCount = 0;
-        int badCount = 0;
-        for (int i = 0; i < 1_000; i++)
+        // Warm up well past TieredJIT / OSR tier-up thresholds so one-time JIT promotions do not pollute steady-state allocation counts.
+        for (int w = 0; w < 200; w++)
         {
-            if (OpusMtDegenerationGuard.Detect(source, clean) == OpusMtDegenerationReason.None)
+            _ = OpusMtDegenerationGuard.Detect(source, clean);
+            _ = OpusMtDegenerationGuard.Detect(source, bad);
+        }
+
+        _ = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp());
+        _ = GC.GetAllocatedBytesForCurrentThread();
+
+        // Measure 3 consecutive steady-state repetitions and take the minimum allocated bytes:
+        // any real allocation in Detect allocates on every repetition (failing immediately), while a one-time
+        // background JIT/OSR promotion in rep 1 under parallel test load never causes a false failure.
+        const int iterationsPerRep = 1_000;
+        long minAllocated = long.MaxValue;
+        TimeSpan minElapsed = TimeSpan.MaxValue;
+
+        for (int rep = 0; rep < 3; rep++)
+        {
+            long beforeBytes = GC.GetAllocatedBytesForCurrentThread();
+            long started = Stopwatch.GetTimestamp();
+            int cleanCount = 0;
+            int badCount = 0;
+            for (int i = 0; i < iterationsPerRep; i++)
             {
-                cleanCount++;
+                if (OpusMtDegenerationGuard.Detect(source, clean) == OpusMtDegenerationReason.None)
+                {
+                    cleanCount++;
+                }
+
+                if (OpusMtDegenerationGuard.Detect(source, bad) != OpusMtDegenerationReason.None)
+                {
+                    badCount++;
+                }
             }
 
-            if (OpusMtDegenerationGuard.Detect(source, bad) != OpusMtDegenerationReason.None)
+            TimeSpan elapsed = Stopwatch.GetElapsedTime(started);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - beforeBytes;
+
+            Assert.Equal(iterationsPerRep, cleanCount);
+            Assert.Equal(iterationsPerRep, badCount);
+
+            if (allocated < minAllocated)
             {
-                badCount++;
+                minAllocated = allocated;
+            }
+
+            if (elapsed < minElapsed)
+            {
+                minElapsed = elapsed;
             }
         }
 
-        TimeSpan elapsed = Stopwatch.GetElapsedTime(started);
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - beforeBytes;
-
-        Assert.Equal(1_000, cleanCount);
-        Assert.Equal(1_000, badCount);
-        Assert.Equal(0, allocated);
-        Assert.InRange(elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(2));
+        Assert.Equal(0L, minAllocated);
+        Assert.InRange(minElapsed, TimeSpan.Zero, TimeSpan.FromSeconds(2));
     }
 
     [Theory]
@@ -216,29 +243,47 @@ public sealed class OpusMtDegenerationGuardTests
         const string source = "T3 code? It's a free open source software.";
         const string clean = "T3 code? Đây là phần mềm mã nguồn mở miễn phí.";
 
-        _ = OpusMtDegenerationGuard.Detect(source, source, "en", "vi");
-        _ = OpusMtDegenerationGuard.Detect(source, clean, "en", "vi");
-
-        int passthroughCount = 0;
-        int cleanCount = 0;
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 500; i++)
+        // Warm up well past TieredJIT / OSR tier-up thresholds so one-time JIT promotions do not pollute steady-state allocation counts.
+        for (int w = 0; w < 200; w++)
         {
-            if (OpusMtDegenerationGuard.Detect(source, source, "en", "vi") == OpusMtDegenerationReason.UntranslatedSourcePassthrough)
+            _ = OpusMtDegenerationGuard.Detect(source, source, "en", "vi");
+            _ = OpusMtDegenerationGuard.Detect(source, clean, "en", "vi");
+        }
+
+        _ = GC.GetAllocatedBytesForCurrentThread();
+
+        const int iterationsPerRep = 500;
+        long minAllocated = long.MaxValue;
+
+        for (int rep = 0; rep < 3; rep++)
+        {
+            int passthroughCount = 0;
+            int cleanCount = 0;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < iterationsPerRep; i++)
             {
-                passthroughCount++;
+                if (OpusMtDegenerationGuard.Detect(source, source, "en", "vi") == OpusMtDegenerationReason.UntranslatedSourcePassthrough)
+                {
+                    passthroughCount++;
+                }
+
+                if (OpusMtDegenerationGuard.Detect(source, clean, "en", "vi") == OpusMtDegenerationReason.None)
+                {
+                    cleanCount++;
+                }
             }
 
-            if (OpusMtDegenerationGuard.Detect(source, clean, "en", "vi") == OpusMtDegenerationReason.None)
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(iterationsPerRep, passthroughCount);
+            Assert.Equal(iterationsPerRep, cleanCount);
+
+            if (allocated < minAllocated)
             {
-                cleanCount++;
+                minAllocated = allocated;
             }
         }
 
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        Assert.Equal(500, passthroughCount);
-        Assert.Equal(500, cleanCount);
-        Assert.Equal(0, allocated);
+        Assert.Equal(0L, minAllocated);
     }
 
     [Fact]
