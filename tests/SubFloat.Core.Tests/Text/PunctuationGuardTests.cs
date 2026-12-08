@@ -114,4 +114,63 @@ public sealed class PunctuationGuardTests
     {
         Assert.Equal(expected, PunctuationGuard.StripTrailingTerminalPunctuation(input));
     }
+
+    [Fact]
+    public void SanitizeModelInput_strips_attached_punctuation_and_lowercases_words()
+    {
+        Assert.Equal("sure um artificial", PunctuationGuard.SanitizeModelInput("Sure.... UM, artificial!"));
+        Assert.Equal("hello world don't stop", PunctuationGuard.SanitizeModelInput("(Hello), \"world\"... don't stop?!"));
+        Assert.Equal(string.Empty, PunctuationGuard.SanitizeModelInput("... ,,, ?!?!"));
+    }
+
+    [Fact]
+    public void ValidateAndExtract_rejects_stacked_trailing_punctuation()
+    {
+        Assert.Null(PunctuationGuard.ValidateAndExtract("sure artificial", "Sure.. artificial.", 0, string.Empty, sentenceStart: true));
+        Assert.Null(PunctuationGuard.ValidateAndExtract("sure artificial", "Sure,,,, artificial.", 0, string.Empty, sentenceStart: true));
+        Assert.Null(PunctuationGuard.ValidateAndExtract("why now", "Why?? now.", 0, string.Empty, sentenceStart: true));
+        Assert.Equal("Sure. Artificial.", PunctuationGuard.ValidateAndExtract("sure artificial", "Sure. Artificial.", 0, string.Empty, sentenceStart: true));
+    }
+
+    [Fact]
+    public void ValidateAndExtract_blocks_spurious_all_caps_and_preserves_allowlisted_and_glossary_acronyms()
+    {
+        // Common words like us, it, um must never be ALL-CAPS; AI, NASA, GPU keep caps.
+        string? cleaned = PunctuationGuard.ValidateAndExtract(
+            input: "tell us about it um with ai nasa and gpu",
+            rawModelOutput: "Tell US about IT, UM with AI, NASA, and GPU.",
+            contextWordCount: 0,
+            boundedContext: string.Empty,
+            sentenceStart: true);
+        Assert.Equal("Tell us about it, um with AI, NASA, and GPU.", cleaned);
+
+        // Sentence-start disallowed ALL-CAPS keeps first-letter capitalisation only.
+        string? sentenceStartAllCaps = PunctuationGuard.ValidateAndExtract(
+            input: "sure um artificial",
+            rawModelOutput: "SURE. UM artificial.",
+            contextWordCount: 0,
+            boundedContext: string.Empty,
+            sentenceStart: true);
+        Assert.Equal("Sure. Um artificial.", sentenceStartAllCaps);
+
+        // 2-5 letter ALL-CAPS token from user glossary is preserved; unknown ALL-CAPS without glossary is lowered.
+        Glossary glossary = Glossary.Create([new GlossaryTerm("ACME", "ACME"), new GlossaryTerm("XRT lab", "XRT lab")]);
+        string? withGlossary = PunctuationGuard.ValidateAndExtract(
+            input: "we run acme and xrt today",
+            rawModelOutput: "We run ACME and XRT today.",
+            contextWordCount: 0,
+            boundedContext: string.Empty,
+            sentenceStart: true,
+            glossary: glossary);
+        Assert.Equal("We run ACME and XRT today.", withGlossary);
+
+        string? withoutGlossary = PunctuationGuard.ValidateAndExtract(
+            input: "we run acme today",
+            rawModelOutput: "We run ACME today.",
+            contextWordCount: 0,
+            boundedContext: string.Empty,
+            sentenceStart: true,
+            glossary: null);
+        Assert.Equal("We run acme today.", withoutGlossary);
+    }
 }
