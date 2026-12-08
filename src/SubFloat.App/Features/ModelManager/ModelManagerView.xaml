@@ -13,6 +13,65 @@
     <mm:ModelStateGeometryConverter x:Key="StateGeometryConverter" />
     <mm:NonEmptyStringToVisibilityConverter x:Key="StringToVisibility" />
 
+    <!-- Accessible RadioButton chip matching Captions/Audio pages (native UIA SelectionItemPattern + check glyph). -->
+    <Style x:Key="ModelManager.OptionChip" TargetType="RadioButton">
+      <Setter Property="FontFamily" Value="{StaticResource Font.Chrome}" />
+      <Setter Property="FontSize" Value="{StaticResource Type.Size.Sm}" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="Foreground" Value="{DynamicResource Brush.Foreground}" />
+      <Setter Property="Background" Value="{DynamicResource Brush.Elevated}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
+      <Setter Property="BorderThickness" Value="{StaticResource Border.Thickness.Hairline}" />
+      <Setter Property="Padding" Value="{StaticResource Padding.Button}" />
+      <Setter Property="MinHeight" Value="{StaticResource Space.32}" />
+      <Setter Property="MinWidth" Value="{StaticResource Layout.MinHitTarget}" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusVisual.Accent}" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="ChipBorder"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="{StaticResource Radius.Control}"
+                    Padding="{TemplateBinding Padding}"
+                    SnapsToDevicePixels="True">
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Path x:Name="CheckGlyph"
+                      Data="M3,8.5 L6.5,12 L13,4.5"
+                      Stroke="{DynamicResource Brush.Accent}"
+                      StrokeThickness="{StaticResource Layout.FocusRingThickness}"
+                      StrokeStartLineCap="Round"
+                      StrokeEndLineCap="Round"
+                      StrokeLineJoin="Round"
+                      Width="{StaticResource Layout.IconSize.Sm}"
+                      Height="{StaticResource Layout.IconSize.Sm}"
+                      Stretch="Uniform"
+                      Margin="{StaticResource Margin.Right.8}"
+                      Visibility="Collapsed" />
+                <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True" />
+              </StackPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="ChipBorder" Property="Background" Value="{DynamicResource Brush.Popover}" />
+                <Setter TargetName="ChipBorder" Property="BorderBrush" Value="{DynamicResource Brush.Input}" />
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="ChipBorder" Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}" />
+                <Setter TargetName="CheckGlyph" Property="Visibility" Value="Visible" />
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="ChipBorder" Property="Opacity" Value="0.45" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
     <Style x:Key="ModelManager.StatusIconPath" TargetType="Path">
       <Setter Property="Stroke" Value="{DynamicResource Brush.MutedForeground}" />
       <Setter Property="StrokeThickness" Value="{StaticResource Layout.FocusRingThickness}" />
@@ -407,6 +466,44 @@
         <ItemsControl ItemsSource="{Binding OptionalTranslationModels}"
                       ItemTemplate="{StaticResource ModelManager.ModelRowTemplate}"
                       Focusable="False" />
+      </StackPanel>
+
+      <!-- Advanced Section: ASR CPU threads (Auto / 1 / 2 / 3 / 4) -->
+      <StackPanel Margin="{StaticResource Margin.Bottom.24}">
+        <TextBlock Style="{StaticResource Text.Subtitle}"
+                   Text="{Binding AdvancedSectionTitle}"
+                   Margin="{StaticResource Margin.Bottom.12}" />
+        <Border Style="{StaticResource SubFloat.Border.Card}">
+          <StackPanel>
+            <TextBlock Text="{Binding AsrThreadsLabel}"
+                       Style="{StaticResource Text.BodyStrong}"
+                       Margin="{StaticResource Margin.Bottom.4}" />
+            <TextBlock Text="{Binding AsrThreadsHint}"
+                       Style="{StaticResource Text.CaptionMuted}"
+                       TextWrapping="Wrap"
+                       Margin="{StaticResource Margin.Bottom.12}" />
+            <ItemsControl x:Name="AsrThreadsPickerList"
+                          ItemsSource="{Binding AsrThreadChoices}"
+                          Focusable="False">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <WrapPanel Orientation="Horizontal" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate DataType="{x:Type mm:AsrThreadOptionViewModel}">
+                  <RadioButton GroupName="ModelManagerAsrThreadsGroup"
+                               Content="{Binding Label}"
+                               Style="{StaticResource ModelManager.OptionChip}"
+                               IsChecked="{Binding IsSelected, Mode=OneWay}"
+                               Command="{Binding DataContext.SelectAsrThreadsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                               CommandParameter="{Binding Threads}"
+                               Margin="{StaticResource Padding.4}" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Border>
       </StackPanel>
 
     </StackPanel>

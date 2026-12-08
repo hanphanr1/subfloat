@@ -154,6 +154,9 @@ public sealed class AsrSettings
 
     /// <summary>Silence that ends a speech segment, 300–800 ms.</summary>
     public int VadEndMs { get; set; } = 500;
+
+    /// <summary>Streaming ASR CPU threads: 0 = auto (1–2 based on physical cores), 1–4 = explicit user override.</summary>
+    public int Threads { get; set; }
 }
 
 public sealed class TranslationSettings

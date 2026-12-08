@@ -18,6 +18,10 @@ public static class SettingsLimits
     public const int MinVadEndMs = 300;
     public const int MaxVadEndMs = 800;
 
+    /// <summary>Streaming ASR CPU thread override: 0 = auto, 1–4 = explicit thread count.</summary>
+    public const int MinAsrThreads = 0;
+    public const int MaxAsrThreads = 4;
+
     public const int MinRetentionDays = 1;
     public const int MaxRetentionDays = 365;
 

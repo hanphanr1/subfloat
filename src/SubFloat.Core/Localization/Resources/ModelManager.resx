@@ -285,4 +285,16 @@
   <data name="Empty_Catalog" xml:space="preserve">
     <value>No models are listed in the catalog.</value>
   </data>
+  <data name="Section_AdvancedTitle" xml:space="preserve">
+    <value>Advanced</value>
+  </data>
+  <data name="Advanced_AsrThreadsLabel" xml:space="preserve">
+    <value>ASR CPU threads</value>
+  </data>
+  <data name="Advanced_AsrThreadsHint" xml:space="preserve">
+    <value>CPU threads for streaming English recognition. Auto selects 1–2 threads based on physical cores.</value>
+  </data>
+  <data name="Advanced_AsrThreadsAuto" xml:space="preserve">
+    <value>Auto</value>
+  </data>
 </root>
