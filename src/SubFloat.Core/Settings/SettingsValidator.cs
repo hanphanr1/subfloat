@@ -114,6 +114,11 @@ public static partial class SettingsValidator
     {
         asr.ModelId = Required(asr.ModelId, defaults.ModelId, "asr.modelId", corrections);
         asr.VadEndMs = Clamp(asr.VadEndMs, SettingsLimits.MinVadEndMs, SettingsLimits.MaxVadEndMs, "asr.vadEndMs", corrections);
+        if (asr.Threads is < SettingsLimits.MinAsrThreads or > SettingsLimits.MaxAsrThreads)
+        {
+            asr.Threads = defaults.Threads;
+            corrections.Add("asr.threads");
+        }
     }
 
     private static void ValidateTranslation(TranslationSettings translation, TranslationSettings defaults, SettingsCorrections corrections)

@@ -638,6 +638,54 @@ public sealed class ModelManagerViewModelTests
         Assert.Equal(ModelRowState.Verified, tiny.State);
     }
 
+    [Fact]
+    public async Task Advanced_asr_threads_choices_persist_localize_and_sync_with_settings()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJsonWithUnpublished);
+        var transfer = new FakeModelTransferService();
+        var controller = new FakeShellController();
+        var localizer = new Localizer();
+        localizer.SetCulture("en");
+
+        using var vm = new ModelManagerViewModel(
+            catalog,
+            transfer,
+            controller,
+            localizer,
+            new FakeModelLinkOpener(),
+            new InlineUiDispatcher(),
+            new ManualTimeProvider());
+
+        Assert.Equal("Advanced", vm.AdvancedSectionTitle);
+        Assert.Equal("ASR CPU threads", vm.AsrThreadsLabel);
+        Assert.NotEmpty(vm.AsrThreadsHint);
+        Assert.Equal([0, 1, 2, 3, 4], vm.AsrThreadChoices.Select(static c => c.Threads).ToArray());
+        Assert.Equal("Auto", vm.AsrThreadChoices[0].Label);
+        Assert.Equal(0, vm.SelectedAsrThreads);
+        Assert.True(vm.AsrThreadChoices[0].IsSelected);
+
+        await vm.SelectAsrThreadsAsync(2);
+        Assert.Equal(2, vm.SelectedAsrThreads);
+        Assert.Equal(2, controller.CurrentSettings.Asr.Threads);
+        Assert.True(vm.AsrThreadChoices[2].IsSelected);
+        Assert.False(vm.AsrThreadChoices[0].IsSelected);
+
+        // Invalid values are ignored without mutating settings.
+        await vm.SelectAsrThreadsAsync(9);
+        Assert.Equal(2, vm.SelectedAsrThreads);
+        Assert.Equal(2, controller.CurrentSettings.Asr.Threads);
+
+        // External settings change updates the selection.
+        await controller.UpdateSettingsAsync(static s => s.Asr.Threads = 4);
+        Assert.Equal(4, vm.SelectedAsrThreads);
+        Assert.True(vm.AsrThreadChoices[4].IsSelected);
+
+        // Culture switch updates localized strings (en -> vi).
+        localizer.SetCulture("vi");
+        Assert.Equal("Nâng cao", vm.AdvancedSectionTitle);
+        Assert.Equal("Tự động", vm.AsrThreadChoices[0].Label);
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference<ModelManagerViewModel> CreateAndDisposeVisit(
         ModelCatalog catalog,

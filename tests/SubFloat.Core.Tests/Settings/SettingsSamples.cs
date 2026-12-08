@@ -31,6 +31,7 @@ internal static class SettingsSamples
         settings.Languages.Target = "ja";
         settings.Asr.ModelId = "whisper-small";
         settings.Asr.VadEndMs = 650;
+        settings.Asr.Threads = 2;
         settings.Translation.Provider = TranslationProvider.OpenAiCompatible;
         settings.Translation.ModelId = "custom-model";
         settings.Translation.Endpoint.BaseUrl = "http://127.0.0.1:18080/v1";

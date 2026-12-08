@@ -226,4 +226,34 @@ public sealed class SettingsValidatorTests
         Assert.Null(settings.Audio.DeviceId);
         Assert.Null(settings.Audio.ProcessName);
     }
+
+    [Theory]
+    [InlineData(0, 0, false)]
+    [InlineData(1, 1, false)]
+    [InlineData(2, 2, false)]
+    [InlineData(3, 3, false)]
+    [InlineData(4, 4, false)]
+    [InlineData(-1, 0, true)]
+    [InlineData(5, 0, true)]
+    [InlineData(99, 0, true)]
+    public void Asr_threads_defaults_to_zero_and_clamps_invalid_values_to_auto(int input, int expected, bool corrected)
+    {
+        Assert.Equal(0, new AppSettings().Asr.Threads);
+
+        AppSettings settings = SettingsJson.Deserialize($$"""{ "asr": { "threads": {{input}} } }""");
+        IReadOnlyList<string> corrections = SettingsValidator.Validate(settings);
+
+        Assert.Equal(expected, settings.Asr.Threads);
+        if (corrected)
+        {
+            Assert.Contains("asr.threads", corrections);
+        }
+        else
+        {
+            Assert.DoesNotContain("asr.threads", corrections);
+        }
+
+        AppSettings roundTrip = SettingsJson.Deserialize(SettingsJson.Serialize(settings));
+        Assert.Equal(expected, roundTrip.Asr.Threads);
+    }
 }

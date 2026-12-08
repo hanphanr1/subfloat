@@ -9,6 +9,18 @@ using SubFloat.Core.Settings;
 
 namespace SubFloat.App.Features.ModelManager;
 
+/// <summary>Selectable option for the Advanced ASR CPU threads row (0 = Auto, 1–4 = explicit override).</summary>
+public sealed partial class AsrThreadOptionViewModel(int threads, string label, bool isSelected) : ObservableObject
+{
+    public int Threads { get; } = threads;
+
+    [ObservableProperty]
+    private string _label = label;
+
+    [ObservableProperty]
+    private bool _isSelected = isSelected;
+}
+
 /// <summary>
 /// View model for the Model Manager settings page: lists installed and available speech/translation models,
 /// enforces explicit licence acceptance before any download starts, throttles progress callbacks via
@@ -103,6 +115,18 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
         CancelDeleteCommand = new RelayCommand<ModelItemViewModel>(CancelDelete);
         SelectActiveSpeechCommand = new AsyncRelayCommand<ModelItemViewModel>(SelectAsActiveSpeechModelAsync);
         OpenLicenceCommand = new RelayCommand<ModelItemViewModel>(OpenLicence);
+        SelectAsrThreadsCommand = new AsyncRelayCommand<int>(SelectAsrThreadsAsync);
+
+        int initialThreads = NormalizeAsrThreads(_currentSettings.Asr.Threads);
+        AsrThreadChoices =
+        [
+            new AsrThreadOptionViewModel(0, _localizer[ResourceArea, "Advanced_AsrThreadsAuto"], initialThreads == 0),
+            new AsrThreadOptionViewModel(1, "1", initialThreads == 1),
+            new AsrThreadOptionViewModel(2, "2", initialThreads == 2),
+            new AsrThreadOptionViewModel(3, "3", initialThreads == 3),
+            new AsrThreadOptionViewModel(4, "4", initialThreads == 4),
+        ];
+        _selectedAsrThreads = initialThreads;
 
         ApplyActiveBadges();
         RefreshLocalizedLabels();
@@ -141,6 +165,10 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
     public IAsyncRelayCommand<ModelItemViewModel> SelectActiveSpeechCommand { get; }
 
     public IRelayCommand<ModelItemViewModel> OpenLicenceCommand { get; }
+
+    public IReadOnlyList<AsrThreadOptionViewModel> AsrThreadChoices { get; }
+
+    public IAsyncRelayCommand<int> SelectAsrThreadsCommand { get; }
 
     public long AppliedCultureVersion
     {
@@ -254,6 +282,18 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
 
     [ObservableProperty]
     private string _linkErrorMessage = string.Empty;
+
+    [ObservableProperty]
+    private int _selectedAsrThreads;
+
+    [ObservableProperty]
+    private string _advancedSectionTitle = string.Empty;
+
+    [ObservableProperty]
+    private string _asrThreadsLabel = string.Empty;
+
+    [ObservableProperty]
+    private string _asrThreadsHint = string.Empty;
 
     public ModelItemViewModel? FindModel(string? modelId)
     {
@@ -521,6 +561,32 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
         }
     }
 
+    public async Task SelectAsrThreadsAsync(int threads)
+    {
+        if (_disposed || threads is < SettingsLimits.MinAsrThreads or > SettingsLimits.MaxAsrThreads)
+        {
+            return;
+        }
+
+        if (SelectedAsrThreads == threads && _currentSettings.Asr.Threads == threads)
+        {
+            return;
+        }
+
+        ApplySelectedAsrThreads(threads);
+
+        try
+        {
+            await _controller.UpdateSettingsAsync(s => s.Asr.Threads = threads).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        _currentSettings = _controller.CurrentSettings;
+    }
+
     /// <summary>Applies culture updates strictly in monotonic <see cref="CultureChangedEventArgs.Version"/> order.</summary>
     public void ApplyCultureChanged(CultureChangedEventArgs e)
     {
@@ -780,6 +846,7 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
             }
 
             _currentSettings = snapshot.Settings;
+            ApplySelectedAsrThreads(NormalizeAsrThreads(_currentSettings.Asr.Threads));
             ApplyActiveBadges();
             UpdateSummary();
         });
@@ -876,12 +943,28 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
         UseModelLabel = _localizer[ResourceArea, "Action_UseModel"];
         EmptyCatalogText = _localizer[ResourceArea, "Empty_Catalog"];
         ProgressPauseHint = _localizer[ResourceArea, "Progress_PauseOnNavigateHint"];
+        AdvancedSectionTitle = _localizer[ResourceArea, "Section_AdvancedTitle"];
+        AsrThreadsLabel = _localizer[ResourceArea, "Advanced_AsrThreadsLabel"];
+        AsrThreadsHint = _localizer[ResourceArea, "Advanced_AsrThreadsHint"];
+        AsrThreadChoices[0].Label = _localizer[ResourceArea, "Advanced_AsrThreadsAuto"];
 
         if (HasLinkError)
         {
             LinkErrorMessage = _localizer[ResourceArea, "Error_LinkOpenFailed"];
         }
     }
+
+    private void ApplySelectedAsrThreads(int threads)
+    {
+        SelectedAsrThreads = threads;
+        for (int i = 0; i < AsrThreadChoices.Count; i++)
+        {
+            AsrThreadChoices[i].IsSelected = AsrThreadChoices[i].Threads == threads;
+        }
+    }
+
+    private static int NormalizeAsrThreads(int threads) =>
+        threads is >= SettingsLimits.MinAsrThreads and <= SettingsLimits.MaxAsrThreads ? threads : 0;
 
     private void DispatchToUi(Action action)
     {
