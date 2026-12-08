@@ -52,9 +52,9 @@ internal static class OpusMtText
     }
 
     /// <summary>
-    /// Shapes a Latin-script ASR fragment into a sentence-framed input for Opus-MT (strips dangling leading ellipsis,
-    /// capitalises the opening lowercase word when not camelCase, and appends a synthetic terminal period when missing).
-    /// Returns the input unchanged for CJK sources or already-framed sentences.
+    /// Shapes a Latin-script ASR fragment into a sentence-framed input for Opus-MT (collapses ASR punctuation artifacts,
+    /// strips dangling leading ellipsis, capitalises the opening lowercase word when not camelCase, and appends a
+    /// synthetic terminal period when missing). Returns the input unchanged for CJK sources or already-framed sentences.
     /// </summary>
     public static OpusMtSegmentShape ShapeSegment(string segment, string sourceLanguage)
     {
@@ -62,6 +62,8 @@ internal static class OpusMtText
         {
             return new OpusMtSegmentShape(segment, AddedTerminalPeriod: false, StrippedLeadingEllipsis: null);
         }
+
+        segment = SanitizePunctuation(segment) ?? segment;
 
         ReadOnlySpan<char> span = segment.AsSpan();
         string? strippedEllipsis = null;
@@ -130,6 +132,132 @@ internal static class OpusMtText
 
         return new OpusMtSegmentShape(sb.ToString(), addPeriod, strippedEllipsis);
     }
+
+    /// <summary>
+    /// Collapses ASR punctuation artifacts that make Marian stop mid-sentence: ",." ".," ",," ";." ":." become one mark
+    /// ("." at the end of the text), and an ellipsis followed by more words becomes ", ". Leading and trailing ellipses,
+    /// decimals and letter abbreviations ("U.S.,") are kept. Returns <see langword="null"/> when nothing changes.
+    /// </summary>
+    internal static string? SanitizePunctuation(string text)
+    {
+        StringBuilder? sb = null;
+        int copied = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            int ellipsisEnd = EllipsisEnd(text, i);
+            if (ellipsisEnd > i)
+            {
+                int next = ellipsisEnd;
+                while (next < text.Length && text[next] == ' ')
+                {
+                    next++;
+                }
+
+                bool leading = text.AsSpan(0, i).Trim().IsEmpty;
+                if (!leading && next < text.Length && char.IsLetterOrDigit(text[next]))
+                {
+                    sb ??= new StringBuilder(text.Length);
+                    sb.Append(text, copied, i - copied);
+                    while (sb.Length > 0 && sb[^1] == ' ')
+                    {
+                        sb.Length--;
+                    }
+
+                    sb.Append(", ");
+                    copied = next;
+                }
+
+                i = ellipsisEnd - 1;
+                continue;
+            }
+
+            if (i + 1 >= text.Length || !IsArtifactPair(text[i], text[i + 1]) || IsLetterAbbreviationDot(text, i))
+            {
+                continue;
+            }
+
+            int after = i + 2;
+            while (after < text.Length && text[after] is ',' or '.' && EllipsisEnd(text, after) == after)
+            {
+                after++;
+            }
+
+            bool final = text.AsSpan(after).Trim().TrimEnd("\"'”’)]").IsEmpty;
+            sb ??= new StringBuilder(text.Length);
+            sb.Append(text, copied, i - copied);
+            sb.Append(final ? '.' : text[i] is ';' or ':' ? text[i] : ',');
+            copied = after;
+            i = after - 1;
+        }
+
+        return sb?.Append(text, copied, text.Length - copied).ToString();
+    }
+
+    /// <summary>
+    /// Repairs spacing the model inserts into a name it otherwise keeps ("C #" → "C#"). Returns <see langword="null"/>
+    /// when nothing changes.
+    /// </summary>
+    internal static string? RepairKnownNames(string text)
+    {
+        int index = text.IndexOf("C #", StringComparison.Ordinal);
+        if (index < 0)
+        {
+            return null;
+        }
+
+        StringBuilder? sb = null;
+        int copied = 0;
+        while (index >= 0)
+        {
+            int end = index + 3;
+            bool startOk = index == 0 || !char.IsLetterOrDigit(text[index - 1]);
+            bool endOk = end == text.Length || !char.IsLetterOrDigit(text[end]);
+            if (startOk && endOk)
+            {
+                sb ??= new StringBuilder(text.Length);
+                sb.Append(text, copied, index - copied).Append("C#");
+                copied = end;
+            }
+
+            index = text.IndexOf("C #", end, StringComparison.Ordinal);
+        }
+
+        return sb?.Append(text, copied, text.Length - copied).ToString();
+    }
+
+    private static int EllipsisEnd(string text, int index)
+    {
+        if (text[index] == '…')
+        {
+            int end = index + 1;
+            while (end < text.Length && text[end] is '…' or '.')
+            {
+                end++;
+            }
+
+            return end;
+        }
+
+        if (text[index] == '.' && index + 2 < text.Length && text[index + 1] == '.' && text[index + 2] == '.')
+        {
+            int end = index + 3;
+            while (end < text.Length && text[end] == '.')
+            {
+                end++;
+            }
+
+            return end;
+        }
+
+        return index;
+    }
+
+    private static bool IsArtifactPair(char first, char second) =>
+        (first, second) is (',', '.') or ('.', ',') or (',', ',') or (';', '.') or (':', '.');
+
+    // "U.S.," and "e.g.," end in an abbreviation dot, not an ASR artifact.
+    private static bool IsLetterAbbreviationDot(string text, int index) =>
+        text[index] == '.' && index >= 2 && char.IsLetter(text[index - 1]) && text[index - 2] == '.';
 
     /// <summary>
     /// Reverses synthetic punctuation added by <see cref="ShapeSegment"/> without disturbing abbreviations,

@@ -15,6 +15,15 @@ internal enum OpusMtDegenerationReason
     MissingSourceToken,
     RestartLoop,
     UntranslatedSourcePassthrough,
+
+    /// <summary>en->vi output keeps under half as many words as the source (a clause was dropped, e.g. "chuẩn...").</summary>
+    SevereOmission,
+
+    /// <summary>A source number is missing from the output, or the output adds one (<see cref="OpusMtFactGuard"/>).</summary>
+    NumericMismatch,
+
+    /// <summary>The output's measurement units differ from the source's (40 ms → 40 giây, MB → đô-la).</summary>
+    UnitMismatch,
 }
 
 /// <summary>
@@ -26,6 +35,10 @@ internal static class OpusMtDegenerationGuard
 {
     private const int MaxTrackedTokens = 256;
     private const int MaxSubstringPeriod = 16;
+
+    // Vietnamese is monosyllabic: complete translations of the 30 eval sentences keep 1.0-2.1 syllables per English
+    // word, so fewer than half as many is a dropped clause, not concise phrasing.
+    private const int MinOmissionSourceWords = 6;
 
     public static bool IsDegenerated(ReadOnlySpan<char> source, ReadOnlySpan<char> output, out OpusMtDegenerationReason reason)
     {
@@ -65,7 +78,7 @@ internal static class OpusMtDegenerationGuard
         Span<Range> sourceTokens = stackalloc Range[MaxTrackedTokens];
         Span<Range> outputTokens = stackalloc Range[MaxTrackedTokens];
 
-        int srcCount = Tokenize(trimmedSource, sourceTokens, out _, out int srcEffectiveUnits);
+        int srcCount = Tokenize(trimmedSource, sourceTokens, out int srcTotalTokens, out int srcEffectiveUnits);
         int outCount = Tokenize(trimmedOutput, outputTokens, out int outTotalTokens, out _);
 
         int srcMaxRun = MaxConsecutiveIdenticalTokens(trimmedSource, sourceTokens, srcCount);
@@ -111,6 +124,12 @@ internal static class OpusMtDegenerationGuard
             return OpusMtDegenerationReason.RunawayLengthExpansion;
         }
 
+        if (!mask.IsStandaloneTerm && IsEnglishToVietnamese(sourceLanguage, targetLanguage)
+            && srcTotalTokens >= MinOmissionSourceWords && outTotalTokens * 2 < srcTotalTokens)
+        {
+            return OpusMtDegenerationReason.SevereOmission;
+        }
+
         if (!mask.IsStandaloneTerm && HasUntranslatedSourcePassthrough(
             trimmedSource,
             sourceTokens,
@@ -126,6 +145,9 @@ internal static class OpusMtDegenerationGuard
 
         return OpusMtDegenerationReason.None;
     }
+
+    private static bool IsEnglishToVietnamese(ReadOnlySpan<char> sourceLanguage, ReadOnlySpan<char> targetLanguage) =>
+        sourceLanguage.Equals("en", StringComparison.OrdinalIgnoreCase) && targetLanguage.Equals("vi", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Estimates effective semantic units in <paramref name="text"/>: each CJK ideograph/kana/hangul counts as 1 unit,

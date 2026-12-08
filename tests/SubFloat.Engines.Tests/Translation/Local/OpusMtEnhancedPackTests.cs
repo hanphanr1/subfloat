@@ -234,6 +234,83 @@ public sealed class OpusMtEnhancedPackTests : IDisposable
     }
 
     [Fact]
+    public async Task Numeric_mismatch_retries_once_with_digits_and_publishes_the_faithful_retry()
+    {
+        _native.Transform = static (_, line) => line.Contains("50 megabytes", StringComparison.Ordinal)
+            ? "Khi hình ảnh dưới 50 megabyte."
+            : "Khi ảnh được đặt dưới một trăm ngàn đô-la.";
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult result = await translator.TranslateAsync(Request("Once the image is under fifty megabytes."), Ct);
+
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal("Khi hình ảnh dưới 50 megabyte.", result.Text);
+        Assert.Equal(2, _native.TranslateCalls);
+        Assert.Contains(_logs, e => e.EventName == "degeneration.retry" && e.Message.Contains("UnitMismatch", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Persistent_numeric_mismatch_fails_closed_without_publishing_a_number()
+    {
+        _native.Transform = static (_, _) => "Nó giảm từ bốn mươi giây xuống còn ba.";
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult result = await translator.TranslateAsync(Request("It dropped from forty milliseconds down to three."), Ct);
+
+        Assert.Equal(TranslationStatus.ValidationFailed, result.Status);
+        Assert.Null(result.Text);
+        Assert.Equal(2, _native.TranslateCalls);
+        Assert.Contains("UnitMismatch", result.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Facts_are_checked_on_the_light_pack_too()
+    {
+        Directory.Delete(Path.Combine(_packs.Root, Enhanced), recursive: true);
+        _native.Transform = static (_, _) => "Nó mất 3 giây.";
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult result = await translator.TranslateAsync(Request("It takes 3 ms."), Ct);
+
+        Assert.Equal(TranslationStatus.ValidationFailed, result.Status);
+    }
+
+    [Fact]
+    public async Task Enhanced_pack_sees_names_it_keeps_while_the_light_pack_sees_placeholders()
+    {
+        const string source = "Compiling the decoder to WebAssembly lets our TypeScript frontend preview captions.";
+        Glossary user = Glossary.Create([new GlossaryTerm("TypeScript", "TypeScript")]);
+        using (OpusMtTranslator enhanced = Create())
+        {
+            await enhanced.TranslateAsync(new TranslationRequest(source, "en", "vi", glossary: user), Ct);
+        }
+
+        using (OpusMtTranslator light = Create(preferEnhancedPacks: false))
+        {
+            await light.TranslateAsync(new TranslationRequest(source, "en", "vi", glossary: user), Ct);
+        }
+
+        var batches = _native.Batches.ToArray();
+        Assert.Equal(Enhanced, batches[0].Pack);
+        Assert.Contains("TypeScript", batches[0].Lines[0], StringComparison.Ordinal);
+        Assert.Contains("WebAssembly", batches[0].Lines[0], StringComparison.Ordinal);
+        Assert.Equal(Light, batches[1].Pack);
+        Assert.DoesNotContain("TypeScript", batches[1].Lines[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("WebAssembly", batches[1].Lines[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Spaced_csharp_from_the_model_is_repaired()
+    {
+        _native.Transform = static (_, _) => "Khi kênh C # đầy, hãy để producer chờ.";
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult result = await translator.TranslateAsync(Request("When the C# channel fills up, let the producer wait."), Ct);
+
+        Assert.Equal("Khi kênh C# đầy, hãy để producer chờ.", result.Text);
+    }
+
+    [Fact]
     public void Default_intra_threads_is_the_two_thread_cap()
     {
         var options = new OpusMtTranslatorOptions(_packs.Root);

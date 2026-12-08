@@ -59,14 +59,24 @@ internal sealed class FakeOpusMtNative : IOpusMtNative
 
     public SemaphoreSlim? TranslateEntered { get; set; }
 
-    /// <summary>Same-length, non-echo stand-in translation (text-element reversal, surrogate-safe) that passes the output sanitiser.</summary>
+    /// <summary>
+    /// Same-length, non-echo stand-in translation (text-element reversal, surrogate-safe) that passes the output
+    /// sanitiser. Digit runs stay in reading order, so numbers survive like a faithful translation keeps them.
+    /// </summary>
     public static string Mangle(string line)
     {
         var elements = new List<string>();
         TextElementEnumerator enumerator = StringInfo.GetTextElementEnumerator(line);
         while (enumerator.MoveNext())
         {
-            elements.Add(enumerator.GetTextElement());
+            string element = enumerator.GetTextElement();
+            if (elements.Count > 0 && element.Length == 1 && char.IsAsciiDigit(element[0]) && char.IsAsciiDigit(elements[^1][^1]))
+            {
+                elements[^1] += element;
+                continue;
+            }
+
+            elements.Add(element);
         }
 
         elements.Reverse();

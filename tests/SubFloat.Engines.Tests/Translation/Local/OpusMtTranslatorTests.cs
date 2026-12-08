@@ -475,7 +475,7 @@ public sealed class OpusMtTranslatorTests : IDisposable
     [Fact]
     public async Task Logs_results_and_strings_never_contain_transcript_text()
     {
-        _native.Transform = static (_, line) => "Xin chào " + line.Length;
+        _native.Transform = static (_, _) => "Xin chào bạn";
         using OpusMtTranslator translator = Create();
         TranslationRequest request = Request("Hello " + TranscriptCanary + ".");
 
@@ -1069,11 +1069,13 @@ public sealed class OpusMtTranslatorTests : IDisposable
         int secondCalls = 0;
         _native.Transform = (_, line) =>
         {
-            if (line.Contains("multi-agent", StringComparison.OrdinalIgnoreCase))
+            int fragment = line.IndexOf("multi-agent", StringComparison.OrdinalIgnoreCase);
+            if (fragment >= 0)
             {
+                // The first pass drops the segment's leading sentences and loops on the fragment; the retry is faithful.
                 return ++secondCalls == 1
                     ? "Đa đa chiều đa tỉ tỷ đa đa kích nhiều tổ hợp, và."
-                    : "Điều phối đa tác nhân, và.";
+                    : FakeOpusMtNative.Mangle(line[..fragment]) + "Điều phối đa tác nhân, và.";
             }
 
             return FakeOpusMtNative.Mangle(line);

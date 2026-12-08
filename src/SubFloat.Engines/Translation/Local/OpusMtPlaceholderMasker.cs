@@ -18,7 +18,11 @@ internal readonly struct OpusMtPlaceholderMasker(string input, OpusMtPlaceholder
 
     public bool IsStandaloneTerm => StandaloneSlot >= 0;
 
-    public static OpusMtPlaceholderMasker Mask(string source, Glossary glossary)
+    /// <summary>
+    /// Masks glossary terms and, when <paramref name="maskIdentifiers"/> is set, protected alphanumeric identifiers
+    /// (versions, model names such as int8 or HTTP/2) as K1..K8 placeholders.
+    /// </summary>
+    public static OpusMtPlaceholderMasker Mask(string source, Glossary glossary, bool maskIdentifiers = true)
     {
         ReadOnlySpan<char> text = source.AsSpan();
         int reserved = 0;
@@ -47,7 +51,7 @@ internal readonly struct OpusMtPlaceholderMasker(string input, OpusMtPlaceholder
                 break;
             }
 
-            int identifierLength = GetIdentifierLength(text, index);
+            int identifierLength = maskIdentifiers ? GetIdentifierLength(text, index) : 0;
             GlossaryTerm? glossaryTerm = glossary.TryMatchAt(text, index, out GlossaryTerm? match) ? match : null;
             int termLength = glossaryTerm?.Source.Length ?? 0;
             int length = Math.Max(identifierLength, termLength);

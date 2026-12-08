@@ -349,18 +349,11 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         int segmentCount = current.Length;
         var shapes = new OpusMtSegmentShape[segmentCount];
         var shapedInputs = new string[segmentCount];
-        Glossary? technicalTerms = legSourceLanguage == "en" && legTargetLanguage == "vi"
-            ? DefaultTechGlossary.WithUserEntries(glossary) : null;
-        OpusMtPlaceholderMasker[]? masks = technicalTerms is null ? null : new OpusMtPlaceholderMasker[segmentCount];
+        bool englishToVietnamese = legSourceLanguage == "en" && legTargetLanguage == "vi";
+        OpusMtPlaceholderMasker[]? masks = englishToVietnamese ? new OpusMtPlaceholderMasker[segmentCount] : null;
         for (int k = 0; k < segmentCount; k++)
         {
-            shapes[k] = OpusMtText.ShapeSegment(current[k], legSourceLanguage);
-            shapedInputs[k] = shapes[k].ShapedText;
-            if (masks is not null)
-            {
-                masks[k] = OpusMtPlaceholderMasker.Mask(shapedInputs[k], technicalTerms!);
-                shapedInputs[k] = masks[k].Input;
-            }
+            (shapes[k], shapedInputs[k]) = PrepareInput(current[k], legSourceLanguage, model, glossary, masks, k);
         }
 
         long firstPassStart = _timeProvider.GetTimestamp();
@@ -371,9 +364,8 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         for (int k = 0; k < segmentCount; k++)
         {
             OpusMtPlaceholderMasker mask = masks?[k] ?? default;
-            string restored = OpusMtText.RestoreShapedOutput(mask.Restore(initialRawOutputs[k]), shapes[k]);
-            if (OpusMtDegenerationGuard.IsDegenerated(current[k], restored, legSourceLanguage, legTargetLanguage,
-                out OpusMtDegenerationReason reason, mask))
+            string restored = RestoreOutput(initialRawOutputs[k], mask, shapes[k], englishToVietnamese);
+            if (IsRejected(current[k], restored, legSourceLanguage, legTargetLanguage, englishToVietnamese, mask, out OpusMtDegenerationReason reason))
             {
                 bool hitCap = HitDecodingCap(initialRawOutputs[k], initialDecodeLimits[k]);
                 degenerated ??= new List<(int, OpusMtDegenerationReason, bool)>(segmentCount);
@@ -461,10 +453,23 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
                 CultureInfo.InvariantCulture,
                 $"Degeneration detected ({toRetry[0].Reason}) in {toRetry.Count} segment(s); retrying once with greedy stricter penalty."));
 
+        // A numeric or unit mismatch retries with the English numbers written as digits, which Marian copies reliably.
         var retryInputs = new string[toRetry.Count];
+        var retryShapes = new OpusMtSegmentShape[toRetry.Count];
+        var retryMasks = new OpusMtPlaceholderMasker[toRetry.Count];
         for (int r = 0; r < toRetry.Count; r++)
         {
-            retryInputs[r] = shapedInputs[toRetry[r].SegmentIndex];
+            int segmentIndex = toRetry[r].SegmentIndex;
+            retryInputs[r] = shapedInputs[segmentIndex];
+            retryShapes[r] = shapes[segmentIndex];
+            retryMasks[r] = masks?[segmentIndex] ?? default;
+            if (toRetry[r].Reason is OpusMtDegenerationReason.NumericMismatch or OpusMtDegenerationReason.UnitMismatch
+                && OpusMtFactGuard.DigitizeEnglishNumbers(current[segmentIndex]) is { } digitized)
+            {
+                OpusMtPlaceholderMasker[] single = new OpusMtPlaceholderMasker[1];
+                (retryShapes[r], retryInputs[r]) = PrepareInput(digitized, legSourceLanguage, model, glossary, masks is null ? null : single, 0);
+                retryMasks[r] = single[0];
+            }
         }
 
         TimeSpan retryTimeout = ComputeRetryAttemptTimeout(firstPassElapsed);
@@ -507,11 +512,11 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         for (int r = 0; r < toRetry.Count; r++)
         {
             int segmentIndex = toRetry[r].SegmentIndex;
-            OpusMtPlaceholderMasker mask = masks?[segmentIndex] ?? default;
-            string candidate = OpusMtText.RestoreShapedOutput(mask.Restore(retryRawOutputs[r]), shapes[segmentIndex]);
+            OpusMtPlaceholderMasker mask = retryMasks[r];
+            string candidate = RestoreOutput(retryRawOutputs[r], mask, retryShapes[r], englishToVietnamese);
             OpusMtDegenerationReason retryReason = OpusMtDegenerationReason.None;
             if (string.IsNullOrWhiteSpace(candidate)
-                || OpusMtDegenerationGuard.IsDegenerated(current[segmentIndex], candidate, legSourceLanguage, legTargetLanguage, out retryReason, mask))
+                || IsRejected(current[segmentIndex], candidate, legSourceLanguage, legTargetLanguage, englishToVietnamese, mask, out retryReason))
             {
                 rejectedCount++;
                 lastRejectReason = retryReason == OpusMtDegenerationReason.None ? toRetry[r].Reason : retryReason;
@@ -543,6 +548,54 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
                 CultureInfo.InvariantCulture,
                 $"Local translation failed quality guard after retry ({lastRejectReason}); source text was not passed through.");
         }
+    }
+
+    // en->vi legs mask technical terms: enhanced packs with the selective policy (OpusMtEnhancedTerms), light packs
+    // with the default tech glossary.
+    private static (OpusMtSegmentShape Shape, string Input) PrepareInput(
+        string segment,
+        string sourceLanguage,
+        OpusMtPackModel model,
+        Glossary? glossary,
+        OpusMtPlaceholderMasker[]? masks,
+        int index)
+    {
+        OpusMtSegmentShape shape = OpusMtText.ShapeSegment(segment, sourceLanguage);
+        if (masks is null)
+        {
+            return (shape, shape.ShapedText);
+        }
+
+        Glossary terms = model.Spec.NeedsLanguageToken
+            ? OpusMtEnhancedTerms.Select(shape.ShapedText, glossary)
+            : DefaultTechGlossary.WithUserEntries(glossary);
+        masks[index] = OpusMtPlaceholderMasker.Mask(shape.ShapedText, terms);
+        return (shape, masks[index].Input);
+    }
+
+    private static string RestoreOutput(string raw, OpusMtPlaceholderMasker mask, OpusMtSegmentShape shape, bool englishToVietnamese)
+    {
+        string restored = OpusMtText.RestoreShapedOutput(mask.Restore(raw), shape);
+        return englishToVietnamese ? OpusMtText.RepairKnownNames(restored) ?? restored : restored;
+    }
+
+    // Degeneration for every leg; for en->vi also number and unit fidelity, so a caption never shows a changed fact.
+    private static bool IsRejected(
+        string source,
+        string output,
+        string sourceLanguage,
+        string targetLanguage,
+        bool englishToVietnamese,
+        OpusMtPlaceholderMasker mask,
+        out OpusMtDegenerationReason reason)
+    {
+        if (OpusMtDegenerationGuard.IsDegenerated(source, output, sourceLanguage, targetLanguage, out reason, mask))
+        {
+            return true;
+        }
+
+        reason = englishToVietnamese ? OpusMtFactGuard.Check(source, output) : OpusMtDegenerationReason.None;
+        return reason != OpusMtDegenerationReason.None;
     }
 
     private string[] TranslateInBatches(
