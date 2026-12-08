@@ -828,7 +828,7 @@ internal sealed class StreamingDisplayStabilizer
         return true;
     }
 
-    private static void GetCoreBounds(ReadOnlySpan<char> span, out int coreStart, out int coreEnd)
+    internal static void GetCoreBounds(ReadOnlySpan<char> span, out int coreStart, out int coreEnd)
     {
         coreStart = 0;
         while (coreStart < span.Length && IsAttachedPunctuation(span[coreStart]))

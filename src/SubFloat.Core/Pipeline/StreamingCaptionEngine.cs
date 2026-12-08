@@ -1,4 +1,3 @@
-using System.Text;
 using SubFloat.Core.Audio;
 using SubFloat.Core.Captions.Engine;
 using SubFloat.Core.Text;
@@ -23,16 +22,19 @@ namespace SubFloat.Core.Pipeline;
 /// <para>
 /// Utterances end where the decoder says, not where the audio gets quieter (the deterministic equivalent of sherpa-onnx
 /// endpoint rules, with native endpointing off): <see cref="EndpointChunks"/> model chunks in a row that add no text
-/// after some text publish a sentence final and reset the session (a pause); <see cref="ResetChunks"/> such chunks
-/// with no text at all reset it silently (music or noise the model hears as nothing, whose state is dropped). Utterance
-/// IDs count up from 1 per run.
+/// after some text publish a sentence final (a pause). Short sessions stay warm via soft endpoints to avoid the ~0.94 s
+/// cold-restart stall; once the session has accumulated <see cref="SoftResetSamples"/> (12 s), the next natural pause
+/// flushes and resets the native stream cleanly so long sessions never drift into mid-sentence rollovers.
+/// <see cref="ResetChunks"/> unchanged chunks with no text at all reset the session silently (music or noise the model
+/// hears as nothing, whose state is dropped). Utterance IDs count up from 1 per run.
 /// </para>
 /// <para>
-/// Bounds: after <see cref="MaxUtteranceSamples"/> (20 s) of audio in one session, the first chunk that adds no text
-/// (a gap between words) rolls the session over; without a gap, <see cref="HardCapSamples"/> (24 s) rolls it over
-/// whatever the text. A rollover flushes the model, publishes every word not yet published as a continuation final,
-/// and resets the session; the speech continues under a negative continuation ID. Every word is published once, and
-/// the native session never holds more than twenty-four seconds of audio state.
+/// Bounds: for continuous speech with no pause, after <see cref="MaxUtteranceSamples"/> (20 s) of audio in one session,
+/// the first chunk that adds no text (a gap between words) rolls the session over; without a gap,
+/// <see cref="HardCapSamples"/> (24 s) rolls it over whatever the text. A rollover flushes the model, publishes every
+/// word not yet published as a continuation final, and resets the session; the speech continues under a negative
+/// continuation ID. Every word is published once, and the native session never holds more than twenty-four seconds of
+/// audio state.
 /// </para>
 /// <para>
 /// Translation: the stable words of a partial (all but the last) are committed for translation by
@@ -59,6 +61,9 @@ namespace SubFloat.Core.Pipeline;
 /// </remarks>
 internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 {
+    /// <summary>Audio after which the next natural pause resets the native stream cleanly instead of staying warm.</summary>
+    public const int SoftResetSamples = 12 * AudioFormat.CaptionSampleRate;
+
     /// <summary>After twenty seconds of audio in one session, the first chunk that adds no text rolls it over at a word gap.</summary>
     public const int MaxUtteranceSamples = 20 * AudioFormat.CaptionSampleRate;
 
@@ -101,10 +106,8 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private readonly PrefixCommitTracker prefixes = new();
     private readonly StreamingDisplayStabilizer stabilizer = new();
     private readonly float[] preRoll;
-    private readonly string[] publishedRawWords = new string[MaxPublishedRawWords];
-    private readonly string[] rawTokensScratch = new string[MaxPublishedRawWords + StreamingDisplayStabilizer.MaxWords];
-    private readonly StringBuilder rawSliceBuilder = new(256);
-    private int publishedRawWordCount;
+    private string publishedRaw = string.Empty;
+    private int publishedCoreCharCount;
 
     // Owned by the feeding thread.
     private IStreamingRecognizerSession? session;
@@ -408,8 +411,9 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             {
                 if (unchangedChunks >= EndpointChunks)
                 {
-                    // A pause after speech: publish the sentence final and keep the native stream warm unless at hard cap.
-                    if (samplesInSession >= HardCapSamples)
+                    // A pause after speech: publish the sentence final. Reset the native stream cleanly once the
+                    // session reaches SoftResetSamples (12 s) so paused speech never hits mid-sentence 20 s / 24 s rollovers.
+                    if (samplesInSession >= SoftResetSamples)
                     {
                         EndUtterance(flush: true, endSentence: true, continuation: false);
                     }
@@ -474,14 +478,16 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         string tail = snapshot.Tail;
         string? prefix = null;
 
-        // P0-E punctuation-aware prefix commits: punctuate the unfrozen committed suffix whenever CommittedWordCount
-        // grew by >= 2 BEFORE prefix evaluation so SimultaneousPrefixPolicy sees real clause/sentence punctuation.
-        // Strictly bounded to at most one punctuator call per decoded chunk.
-        bool punctuatedThisChunk = false;
-        if (snapshot.CommittedWordCount > 0 && snapshot.CommittedWordCount >= lastPunctuatedWordCount + 2)
+        // P0-E punctuation-aware prefix commits: punctuate the unfrozen committed suffix BEFORE filler filtering and
+        // prefix evaluation whenever CommittedWordCount grew by >= 2 OR dwell reached with >= 1 new committed word,
+        // so SimultaneousPrefixPolicy sees real clause punctuation and PrefixCommitTracker.LastPrefix never diverges
+        // from the emitted prefix. Strictly bounded to at most one punctuator call per decoded chunk.
+        bool dwellReached = samplesSinceCommit >= PrefixCommitIntervalSamples;
+        if (snapshot.CommittedWordCount > 0
+            && (snapshot.CommittedWordCount >= lastPunctuatedWordCount + 2
+                || (dwellReached && snapshot.CommittedWordCount > lastPunctuatedWordCount)))
         {
             lastPunctuatedWordCount = snapshot.CommittedWordCount;
-            punctuatedThisChunk = true;
             if (TryFormatUnfrozenCommitted(sentenceStart: !midSentence))
             {
                 committed = stabilizer.CommittedText;
@@ -492,7 +498,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         // translation keying so word counts and prefix commits stay consistent with displayed committed text.
         string displayCommitted = hideFillers ? StreamingCaptionText.RemoveFillers(committed) : committed;
         int keyWordCount = hideFillers ? PunctuationGuard.CountWords(displayCommitted) : snapshot.CommittedWordCount;
-        bool tailAttached = snapshot.TailAttached && PreservesFinalToken(committed, displayCommitted);
+        bool tailAttached = snapshot.TailAttached && LastTokenSurvivedFillerFilter(committed, displayCommitted);
 
         // Key live translation emission by (segmentId, filteredCommittedWordCount) so casing/punctuation-only
         // updates and dropped fillers never re-trigger translation.
@@ -502,27 +508,12 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         {
             // Evaluate prefix commit cadence on stabilized, punctuated, filler-filtered committed words only.
             string committedWithBoundary = string.Concat(displayCommitted, " ");
-            prefix = prefixes.Evaluate(committedWithBoundary.AsSpan(), displayCommitted, language,
-                samplesSinceCommit >= PrefixCommitIntervalSamples);
+            prefix = prefixes.Evaluate(committedWithBoundary.AsSpan(), displayCommitted, language, dwellReached);
             if (prefix is not null)
             {
                 samplesSinceCommit = 0;
                 lastTranslatedSegmentId = publishId;
                 lastTranslatedWordCount = keyWordCount;
-
-                // If a dwell commit fired after only +1 committed word (so punctuation did not run above),
-                // format the unfrozen suffix once (still <= 1 punctuator call per decoded chunk).
-                if (!punctuatedThisChunk && TryFormatUnfrozenCommitted(sentenceStart: !midSentence))
-                {
-                    lastPunctuatedWordCount = snapshot.CommittedWordCount;
-                    committed = stabilizer.CommittedText;
-                    displayCommitted = hideFillers ? StreamingCaptionText.RemoveFillers(committed) : committed;
-                    tailAttached = snapshot.TailAttached && PreservesFinalToken(committed, displayCommitted);
-                    if (PunctuationGuard.CountWords(prefix) == keyWordCount)
-                    {
-                        prefix = displayCommitted;
-                    }
-                }
             }
         }
 
@@ -620,7 +611,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         if (published)
         {
             UpdatePunctuationContext(text);
-            RecordPublishedRawWords(lastRaw);
+            RecordPublishedRaw(lastRaw);
         }
 
         idUsed |= published;
@@ -652,11 +643,8 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     {
         samplesInSession = 0;
         lastRaw = string.Empty;
-        if (publishedRawWordCount > 0)
-        {
-            Array.Clear(publishedRawWords, 0, publishedRawWordCount);
-            publishedRawWordCount = 0;
-        }
+        publishedRaw = string.Empty;
+        publishedCoreCharCount = 0;
 
         ResetUtteranceState(continuation, keepId);
     }
@@ -695,62 +683,212 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 
     private string ExtractRawAfterPublished(string fullRaw)
     {
-        if (publishedRawWordCount == 0 || string.IsNullOrEmpty(fullRaw))
+        if (publishedRaw.Length == 0 || string.IsNullOrEmpty(fullRaw))
         {
             return fullRaw;
         }
 
-        int tokenCount = TokenizeRaw(fullRaw, rawTokensScratch, publishedRawWords, publishedRawWordCount);
-        if (tokenCount == 0)
+        if (TryFindSliceStartByCoreChars(publishedRaw.AsSpan(), fullRaw.AsSpan(), out int sliceStart))
         {
-            return string.Empty;
-        }
-
-        string? boundarySuffix;
-        int startIndex;
-        if (!StreamingDisplayStabilizer.TryAlignPrefixByCoreCharacters(
-                publishedRawWords,
-                publishedRawWordCount,
-                rawTokensScratch,
-                tokenCount,
-                reusableFirstTail: null,
-                out startIndex,
-                out boundarySuffix))
-        {
-            startIndex = Math.Min(publishedRawWordCount, tokenCount);
-            boundarySuffix = null;
-        }
-
-        rawSliceBuilder.Clear();
-        if (!string.IsNullOrEmpty(boundarySuffix))
-        {
-            rawSliceBuilder.Append(boundarySuffix);
-        }
-
-        for (int i = startIndex; i < tokenCount; i++)
-        {
-            if (rawSliceBuilder.Length > 0)
+            if (sliceStart <= 0)
             {
-                rawSliceBuilder.Append(' ');
+                return fullRaw;
             }
 
-            rawSliceBuilder.Append(rawTokensScratch[i]);
+            return sliceStart < fullRaw.Length ? fullRaw[sliceStart..] : string.Empty;
         }
 
-        Array.Clear(rawTokensScratch, 0, tokenCount);
-        return rawSliceBuilder.ToString();
+        // Core-char prefix diverged (e.g. a beam substitution inside the already-published span):
+        // advance by core-character count to the closest whole-token boundary so neither merges nor splits
+        // inside the published region cause trailing new words to be dropped or re-emitted.
+        int fallbackStart = FindSliceStartByCoreCharCount(fullRaw.AsSpan(), publishedCoreCharCount);
+        return fallbackStart < fullRaw.Length ? fullRaw[fallbackStart..] : string.Empty;
     }
 
-    private void RecordPublishedRawWords(string fullRaw)
+    private void RecordPublishedRaw(string fullRaw)
     {
-        int previous = publishedRawWordCount;
-        int count = TokenizeRaw(fullRaw, publishedRawWords, publishedRawWords, previous);
-        if (previous > count)
+        publishedRaw = fullRaw;
+        publishedCoreCharCount = CountCoreChars(fullRaw.AsSpan());
+    }
+
+    private static bool TryFindSliceStartByCoreChars(
+        ReadOnlySpan<char> published,
+        ReadOnlySpan<char> full,
+        out int sliceStart)
+    {
+        sliceStart = 0;
+        int pPos = 0;
+        int fPos = 0;
+        int fCoreEnd = 0;
+        int fCur = 0;
+
+        while (pPos < published.Length)
         {
-            Array.Clear(publishedRawWords, count, previous - count);
+            while (pPos < published.Length && char.IsWhiteSpace(published[pPos]))
+            {
+                pPos++;
+            }
+
+            if (pPos >= published.Length)
+            {
+                break;
+            }
+
+            int pTokStart = pPos;
+            while (pPos < published.Length && !char.IsWhiteSpace(published[pPos]))
+            {
+                pPos++;
+            }
+
+            StreamingDisplayStabilizer.GetCoreBounds(published[pTokStart..pPos], out int pCoreRelStart, out int pCoreRelEnd);
+            if (pCoreRelStart >= pCoreRelEnd)
+            {
+                return false;
+            }
+
+            int pCoreEnd = pTokStart + pCoreRelEnd;
+            for (int pCur = pTokStart + pCoreRelStart; pCur < pCoreEnd; pCur++)
+            {
+                while (fCur >= fCoreEnd)
+                {
+                    while (fPos < full.Length && char.IsWhiteSpace(full[fPos]))
+                    {
+                        fPos++;
+                    }
+
+                    if (fPos >= full.Length)
+                    {
+                        return false;
+                    }
+
+                    int fTokStart = fPos;
+                    while (fPos < full.Length && !char.IsWhiteSpace(full[fPos]))
+                    {
+                        fPos++;
+                    }
+
+                    StreamingDisplayStabilizer.GetCoreBounds(full[fTokStart..fPos], out int fCoreRelStart, out int fCoreRelEnd);
+                    if (fCoreRelStart >= fCoreRelEnd)
+                    {
+                        return false;
+                    }
+
+                    fCur = fTokStart + fCoreRelStart;
+                    fCoreEnd = fTokStart + fCoreRelEnd;
+                }
+
+                char pChar = published[pCur];
+                char fChar = full[fCur];
+                if (pChar != fChar && char.ToUpperInvariant(pChar) != char.ToUpperInvariant(fChar))
+                {
+                    return false;
+                }
+
+                fCur++;
+            }
         }
 
-        publishedRawWordCount = count;
+        // If alignment stopped mid-token (boundary merge such as "BUZZ" -> "BUZZWORD NEXT"),
+        // slice directly from the first unmatched core character inside that token.
+        if (fCur < fCoreEnd)
+        {
+            sliceStart = fCur;
+            return true;
+        }
+
+        while (fPos < full.Length && char.IsWhiteSpace(full[fPos]))
+        {
+            fPos++;
+        }
+
+        sliceStart = fPos;
+        return true;
+    }
+
+    private static int FindSliceStartByCoreCharCount(ReadOnlySpan<char> full, int targetCoreChars)
+    {
+        if (targetCoreChars <= 0)
+        {
+            int start = 0;
+            while (start < full.Length && char.IsWhiteSpace(full[start]))
+            {
+                start++;
+            }
+
+            return start;
+        }
+
+        int pos = 0;
+        int cumulative = 0;
+        while (pos < full.Length)
+        {
+            while (pos < full.Length && char.IsWhiteSpace(full[pos]))
+            {
+                pos++;
+            }
+
+            if (pos >= full.Length)
+            {
+                return full.Length;
+            }
+
+            int tokStart = pos;
+            while (pos < full.Length && !char.IsWhiteSpace(full[pos]))
+            {
+                pos++;
+            }
+
+            StreamingDisplayStabilizer.GetCoreBounds(full[tokStart..pos], out int coreStart, out int coreEnd);
+            int nextCumulative = cumulative + (coreEnd - coreStart);
+
+            // Stop before this token if taking it overshoots targetCoreChars further than stopping now.
+            if (cumulative > 0 && Math.Abs(nextCumulative - targetCoreChars) > Math.Abs(targetCoreChars - cumulative))
+            {
+                return tokStart;
+            }
+
+            cumulative = nextCumulative;
+            if (cumulative >= targetCoreChars)
+            {
+                while (pos < full.Length && char.IsWhiteSpace(full[pos]))
+                {
+                    pos++;
+                }
+
+                return pos;
+            }
+        }
+
+        return full.Length;
+    }
+
+    private static int CountCoreChars(ReadOnlySpan<char> text)
+    {
+        int total = 0;
+        int pos = 0;
+        while (pos < text.Length)
+        {
+            while (pos < text.Length && char.IsWhiteSpace(text[pos]))
+            {
+                pos++;
+            }
+
+            if (pos >= text.Length)
+            {
+                break;
+            }
+
+            int tokStart = pos;
+            while (pos < text.Length && !char.IsWhiteSpace(text[pos]))
+            {
+                pos++;
+            }
+
+            StreamingDisplayStabilizer.GetCoreBounds(text[tokStart..pos], out int coreStart, out int coreEnd);
+            total += coreEnd - coreStart;
+        }
+
+        return total;
     }
 
     private static int CountRawTokens(string text)
@@ -780,39 +918,6 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
                 pos++;
             }
 
-            count++;
-        }
-
-        return count;
-    }
-
-    private static int TokenizeRaw(string text, string[] destination, string[] existingPrefix, int existingCount)
-    {
-        ReadOnlySpan<char> span = text.AsSpan();
-        int count = 0;
-        int pos = 0;
-        while (pos < span.Length && count < destination.Length)
-        {
-            while (pos < span.Length && char.IsWhiteSpace(span[pos]))
-            {
-                pos++;
-            }
-
-            if (pos >= span.Length)
-            {
-                break;
-            }
-
-            int start = pos;
-            while (pos < span.Length && !char.IsWhiteSpace(span[pos]))
-            {
-                pos++;
-            }
-
-            ReadOnlySpan<char> token = span[start..pos];
-            destination[count] = count < existingCount && token.Equals(existingPrefix[count].AsSpan(), StringComparison.Ordinal)
-                ? existingPrefix[count]
-                : token.ToString();
             count++;
         }
 
@@ -1007,7 +1112,8 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         return FinalizeEnding(restored, endSentence);
     }
 
-    private static bool PreservesFinalToken(string original, string filtered)
+    /// <summary>Returns false when filler removal dropped the final committed word so a glued tail suffix must not attach to the preceding word.</summary>
+    private static bool LastTokenSurvivedFillerFilter(string original, string filtered)
     {
         if (original.Length == 0 || filtered.Length == 0)
         {
