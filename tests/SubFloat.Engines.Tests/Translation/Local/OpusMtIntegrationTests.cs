@@ -173,10 +173,18 @@ public sealed class OpusMtIntegrationTests
         }
     }
 
+    [Fact]
+    public async Task A_standalone_technical_name_keeps_its_spelling_and_leading_ellipsis()
+    {
+        await using OpusMtTranslator translator = CreateOrSkip();
+        TranslationResult result = await TranslateAsync(translator, "...T3 code", "en", "vi");
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal("...T3 Code", result.Text);
+    }
+
     [Theory]
     [InlineData("working with T3 code", true)]
     [InlineData("This is T3 code", true)]
-    [InlineData("...T3 code", true)]
     [InlineData("multi-agent orchestration, and", false)]
     public async Task Technical_fragments_translate_cleanly_without_fallback(string text, bool expectT3Token)
     {

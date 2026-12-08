@@ -56,6 +56,14 @@ public sealed class TranslationEvalHarnessTests
             s => s.ReferenceVi,
             StringComparer.OrdinalIgnoreCase);
 
+        Glossary maskingGlossary = DefaultTechGlossary.WithUserEntries(dataset.BuildGlossary());
+        var referenceByMaskedSource = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (EvalSegment segment in dataset.Segments)
+        {
+            string shaped = OpusMtText.ShapeSegment(OpusMtText.Normalize(segment.Source), "en").ShapedText;
+            referenceByMaskedSource[OpusMtPlaceholderMasker.Mask(shaped, maskingGlossary).Input.TrimEnd('.')] = segment.ReferenceVi;
+        }
+
         // 1. Local Opus-MT translator over deterministic fake native shim:
         //    Simulates untranslated passthrough on segment 5 and degeneration on segment 6 to prove 0% passthrough leakage.
         using FakePackRoot packs = FakePackRoot.All();
@@ -74,15 +82,7 @@ public sealed class TranslationEvalHarnessTests
                     return "Đa đa chiều đa tỉ tỷ đa đa kích nhiều tổ hợp."; // Simulated degeneration -> must be rejected!
                 }
 
-                foreach ((string src, string refVi) in referenceBySource)
-                {
-                    if (string.Equals(src.TrimEnd('.'), trimmed, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return refVi;
-                    }
-                }
-
-                return "Bản dịch tiếng Việt tổng quát.";
+                return referenceByMaskedSource.GetValueOrDefault(trimmed, "Bản dịch tiếng Việt tổng quát.");
             },
         };
         using var opusMt = new OpusMtTranslator(new OpusMtTranslatorOptions(packs.Root), () => fakeNative);

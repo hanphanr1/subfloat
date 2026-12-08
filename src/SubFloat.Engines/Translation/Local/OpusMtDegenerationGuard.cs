@@ -38,9 +38,10 @@ internal static class OpusMtDegenerationGuard
         ReadOnlySpan<char> output,
         ReadOnlySpan<char> sourceLanguage,
         ReadOnlySpan<char> targetLanguage,
-        out OpusMtDegenerationReason reason)
+        out OpusMtDegenerationReason reason,
+        OpusMtPlaceholderMasker mask = default)
     {
-        reason = Detect(source, output, sourceLanguage, targetLanguage);
+        reason = Detect(source, output, sourceLanguage, targetLanguage, mask);
         return reason != OpusMtDegenerationReason.None;
     }
 
@@ -51,7 +52,8 @@ internal static class OpusMtDegenerationGuard
         ReadOnlySpan<char> source,
         ReadOnlySpan<char> output,
         ReadOnlySpan<char> sourceLanguage,
-        ReadOnlySpan<char> targetLanguage)
+        ReadOnlySpan<char> targetLanguage,
+        OpusMtPlaceholderMasker mask = default)
     {
         ReadOnlySpan<char> trimmedOutput = output.Trim();
         if (trimmedOutput.IsEmpty)
@@ -79,7 +81,7 @@ internal static class OpusMtDegenerationGuard
             return OpusMtDegenerationReason.HyphenDigitStutter;
         }
 
-        if (HasMissingProtectedSourceToken(trimmedSource, sourceTokens, srcCount, trimmedOutput))
+        if (HasMissingProtectedSourceToken(trimmedSource, sourceTokens, srcCount, trimmedOutput, mask))
         {
             return OpusMtDegenerationReason.MissingSourceToken;
         }
@@ -109,7 +111,7 @@ internal static class OpusMtDegenerationGuard
             return OpusMtDegenerationReason.RunawayLengthExpansion;
         }
 
-        if (HasUntranslatedSourcePassthrough(
+        if (!mask.IsStandaloneTerm && HasUntranslatedSourcePassthrough(
             trimmedSource,
             sourceTokens,
             srcCount,
@@ -553,12 +555,14 @@ internal static class OpusMtDegenerationGuard
         ReadOnlySpan<char> source,
         ReadOnlySpan<Range> sourceTokens,
         int srcCount,
-        ReadOnlySpan<char> output)
+        ReadOnlySpan<char> output,
+        OpusMtPlaceholderMasker mask)
     {
         for (int i = 0; i < srcCount; i++)
         {
             ReadOnlySpan<char> token = source[sourceTokens[i]];
-            if (IsProtectedAlphanumericToken(token) && !ContainsWholeTokenIgnoreCase(output, token))
+            if (IsProtectedAlphanumericToken(token) && !ContainsWholeTokenIgnoreCase(output, token) &&
+                !mask.HasReplacement(token, output))
             {
                 return true;
             }
@@ -672,7 +676,7 @@ internal static class OpusMtDegenerationGuard
         return true;
     }
 
-    private static bool IsProtectedAlphanumericToken(ReadOnlySpan<char> token)
+    internal static bool IsProtectedAlphanumericToken(ReadOnlySpan<char> token)
     {
         if (token.Length < 2)
         {
@@ -763,7 +767,7 @@ internal static class OpusMtDegenerationGuard
         || suffix.Equals("lbs", StringComparison.OrdinalIgnoreCase)
         || suffix.Equals("oz", StringComparison.OrdinalIgnoreCase);
 
-    private static bool ContainsWholeTokenIgnoreCase(ReadOnlySpan<char> haystack, ReadOnlySpan<char> needle)
+    internal static bool ContainsWholeTokenIgnoreCase(ReadOnlySpan<char> haystack, ReadOnlySpan<char> needle)
     {
         int offset = 0;
         while (offset <= haystack.Length - needle.Length)

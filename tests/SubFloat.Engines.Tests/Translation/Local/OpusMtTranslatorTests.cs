@@ -741,6 +741,30 @@ public sealed class OpusMtTranslatorTests : IDisposable
     }
 
     [Fact]
+    public async Task English_to_Vietnamese_masks_terms_and_restores_case_insensitive_echoes()
+    {
+        _native.Transform = static (_, _) => "Dùng k1 với K2S, K3 và K4. K1";
+        using OpusMtTranslator translator = Create();
+        var glossary = Glossary.Create([new GlossaryTerm("Docker Compose", "Docker Compose CLI")]);
+        var request = new TranslationRequest("Use Docker Compose with FFmpeg, int8 and 1080p.", "en", "vi", glossary: glossary);
+
+        TranslationResult result = await translator.TranslateAsync(request, Ct);
+
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal("Dùng Docker Compose CLI với FFmpeg, int8 và 1080p.", result.Text);
+    }
+
+    [Fact]
+    public async Task A_dropped_leading_technical_question_is_restored()
+    {
+        _native.Transform = static (_, _) => "Tôi đã dùng công cụ này cả tuần.";
+        using OpusMtTranslator translator = Create();
+        TranslationResult result = await translator.TranslateAsync(Request("T3 Code? I've used this tool for a week."), Ct);
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.StartsWith("T3 Code? Tôi", result.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Missing_source_token_skips_retry_and_returns_structured_failure_without_source_passthrough()
     {
         _native.Transform = static (_, _) => "Tải về 10 ltp video.";

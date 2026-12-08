@@ -231,7 +231,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
 
         try
         {
-            RouteOutput output = await Task.Run(() => RunRoute(route, text, linked.Token), linked.Token).ConfigureAwait(false);
+            RouteOutput output = await Task.Run(() => RunRoute(route, text, request.Glossary, linked.Token), linked.Token).ConfigureAwait(false);
             if (output.RetryUnavailableReason is not null)
             {
                 return TranslationResult.Unavailable(output.RetryUnavailableReason);
@@ -289,7 +289,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         bool SingleSegmentRetried);
 
     // Runs on a pool thread while holding _gate.
-    private RouteOutput RunRoute(OpusMtRoute route, string text, CancellationToken cancellationToken)
+    private RouteOutput RunRoute(OpusMtRoute route, string text, Glossary? glossary, CancellationToken cancellationToken)
     {
         IReadOnlyList<OpusMtPackModel> models = EnsureLoaded(route, cancellationToken);
         IReadOnlyList<string> originalSegments = OpusMtText.Segment(text, OpusMtTranslatorOptions.DefaultMaxSegmentChars, OpusMtTranslatorOptions.MaxSegments);
@@ -312,6 +312,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
                 legSourceLanguage,
                 legTargetLanguage,
                 current,
+                glossary,
                 ref retriedAny,
                 ref rejectionReason,
                 ref retryUnavailableReason,
@@ -334,6 +335,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         string legSourceLanguage,
         string legTargetLanguage,
         string[] current,
+        Glossary? glossary,
         ref bool retriedAny,
         ref string? rejectionReason,
         ref string? retryUnavailableReason,
@@ -342,10 +344,18 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         int segmentCount = current.Length;
         var shapes = new OpusMtSegmentShape[segmentCount];
         var shapedInputs = new string[segmentCount];
+        Glossary? technicalTerms = legSourceLanguage == "en" && legTargetLanguage == "vi"
+            ? DefaultTechGlossary.WithUserEntries(glossary) : null;
+        OpusMtPlaceholderMasker[]? masks = technicalTerms is null ? null : new OpusMtPlaceholderMasker[segmentCount];
         for (int k = 0; k < segmentCount; k++)
         {
             shapes[k] = OpusMtText.ShapeSegment(current[k], legSourceLanguage);
             shapedInputs[k] = shapes[k].ShapedText;
+            if (masks is not null)
+            {
+                masks[k] = OpusMtPlaceholderMasker.Mask(shapedInputs[k], technicalTerms!);
+                shapedInputs[k] = masks[k].Input;
+            }
         }
 
         long firstPassStart = _timeProvider.GetTimestamp();
@@ -355,8 +365,10 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         List<(int SegmentIndex, OpusMtDegenerationReason Reason, bool HitCap)>? degenerated = null;
         for (int k = 0; k < segmentCount; k++)
         {
-            string restored = OpusMtText.RestoreShapedOutput(initialRawOutputs[k], shapes[k]);
-            if (OpusMtDegenerationGuard.IsDegenerated(current[k], restored, legSourceLanguage, legTargetLanguage, out OpusMtDegenerationReason reason))
+            OpusMtPlaceholderMasker mask = masks?[k] ?? default;
+            string restored = OpusMtText.RestoreShapedOutput(mask.Restore(initialRawOutputs[k]), shapes[k]);
+            if (OpusMtDegenerationGuard.IsDegenerated(current[k], restored, legSourceLanguage, legTargetLanguage,
+                out OpusMtDegenerationReason reason, mask))
             {
                 bool hitCap = HitDecodingCap(initialRawOutputs[k], initialDecodeLimits[k]);
                 degenerated ??= new List<(int, OpusMtDegenerationReason, bool)>(segmentCount);
@@ -490,10 +502,11 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         for (int r = 0; r < toRetry.Count; r++)
         {
             int segmentIndex = toRetry[r].SegmentIndex;
-            string candidate = OpusMtText.RestoreShapedOutput(retryRawOutputs[r], shapes[segmentIndex]);
+            OpusMtPlaceholderMasker mask = masks?[segmentIndex] ?? default;
+            string candidate = OpusMtText.RestoreShapedOutput(mask.Restore(retryRawOutputs[r]), shapes[segmentIndex]);
             OpusMtDegenerationReason retryReason = OpusMtDegenerationReason.None;
             if (string.IsNullOrWhiteSpace(candidate)
-                || OpusMtDegenerationGuard.IsDegenerated(current[segmentIndex], candidate, legSourceLanguage, legTargetLanguage, out retryReason))
+                || OpusMtDegenerationGuard.IsDegenerated(current[segmentIndex], candidate, legSourceLanguage, legTargetLanguage, out retryReason, mask))
             {
                 rejectedCount++;
                 lastRejectReason = retryReason == OpusMtDegenerationReason.None ? toRetry[r].Reason : retryReason;

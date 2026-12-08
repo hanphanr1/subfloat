@@ -97,6 +97,21 @@ public sealed class Glossary
         return nfc.Length == 0 ? Array.Empty<GlossaryMatch>() : Scan(nfc, applyReplacement: false).Matches;
     }
 
+    /// <summary>Matches the longest whole glossary term starting at a character offset.</summary>
+    public bool TryMatchAt(ReadOnlySpan<char> text, int offset, out GlossaryTerm? term)
+    {
+        if ((uint)offset < (uint)text.Length &&
+            GetBucket(char.ToLowerInvariant(text[offset])) is { } bucket &&
+            TryMatchBucket(text, offset, bucket, out IndexedTerm match, ignoreCase: true))
+        {
+            term = match.Term;
+            return true;
+        }
+
+        term = null;
+        return false;
+    }
+
     private static Glossary CreateCore<T>(IEnumerable<T> items, Func<T, (string? Source, string? Target)> selector)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -314,13 +329,14 @@ public sealed class Glossary
                 ? bucket
                 : null;
 
-    private static bool TryMatchBucket(ReadOnlySpan<char> lower, int pos, IndexedTerm[] bucket, out IndexedTerm matched)
+    private static bool TryMatchBucket(ReadOnlySpan<char> lower, int pos, IndexedTerm[] bucket, out IndexedTerm matched, bool ignoreCase = false)
     {
         for (int i = 0; i < bucket.Length; i++)
         {
             IndexedTerm candidate = bucket[i];
             int len = candidate.NormalizedSource.Length;
-            if (pos + len > lower.Length || !lower.Slice(pos, len).SequenceEqual(candidate.NormalizedSource.AsSpan()))
+            if (pos + len > lower.Length || !lower.Slice(pos, len).Equals(candidate.NormalizedSource.AsSpan(),
+                ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
             {
                 continue;
             }
