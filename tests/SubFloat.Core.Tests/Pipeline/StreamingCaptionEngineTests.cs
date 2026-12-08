@@ -70,26 +70,31 @@ public sealed class StreamingCaptionEngineTests
     }
 
     /// <summary>
-    /// Acceptance 2: 30 s of speech with no quiet chunk at all rolls over at the 12 s hard cap, the native session
-    /// never holds more than twelve seconds, and the finals together are exactly the transcript.
+    /// Acceptance 2 (P0-E 20/24 s rollover upgrade): 55 s of speech with no quiet chunk at all rolls over at the 24 s
+    /// hard cap, the native session never holds more than twenty-four seconds, and the finals together are exactly the transcript.
     /// </summary>
     [Fact]
-    public void Speech_without_any_gap_rolls_over_at_twelve_second_hard_cap_and_keeps_every_word_once()
+    public void Speech_without_any_gap_rolls_over_at_twenty_four_second_hard_cap_and_keeps_every_word_once()
     {
-        string[] words = Words(200);
+        string[] words = Words(250);
         var recognizer = new FakeStreamingRecognizer(words);
         using var run = new EngineRun(recognizer);
 
-        run.Play(milliseconds: 30_000);
+        // No rollover occurs before the 24 s hard cap when speech has no gaps.
+        run.Play(milliseconds: 23_000);
+        Assert.Empty(run.Finals);
+        Assert.Equal(0, recognizer.Resets);
+
+        run.Play(milliseconds: 32_000);
         run.Engine.EndAudio();
 
         Assert.True(run.Finals.Count >= 3);
-        Assert.All(run.Finals, static f => Assert.True(f.End - f.Start <= TimeSpan.FromMilliseconds(12_320), $"final of {f.End - f.Start}"));
+        Assert.All(run.Finals, static f => Assert.True(f.End - f.Start <= TimeSpan.FromMilliseconds(24_320), $"final of {f.End - f.Start}"));
         Assert.True(recognizer.MaxSessionSamples <= StreamingCaptionEngine.HardCapSamples);
 
-        // 30 s holds 93 whole chunks plus flush remainder(s) at rollover and end-of-input; every emitted word appears once in order.
+        // 55 s holds 171 whole chunks plus flush remainder(s) at rollover and end-of-input; every emitted word appears once in order.
         string[] published = [.. run.Finals.SelectMany(static f => f.Text.TrimEnd('.').Split(' ')).Select(static w => w.ToLowerInvariant())];
-        Assert.True(published.Length >= 93);
+        Assert.True(published.Length >= 171);
         Assert.Equal(words.Take(published.Length).Select(static w => w.ToLowerInvariant()), published);
         for (int i = 1; i < run.Finals.Count; i++)
         {
@@ -99,18 +104,23 @@ public sealed class StreamingCaptionEngineTests
         Assert.EndsWith(".", run.Finals[^1].Text, StringComparison.Ordinal);
     }
 
+    // P0-E 20/24 s rollover upgrade: word-gap rollover waits until 20 s (no rollover at 10 s).
     [Fact]
-    public void After_ten_seconds_the_session_rolls_over_at_the_first_quiet_chunk_without_splitting_words()
+    public void After_twenty_seconds_the_session_rolls_over_at_the_first_quiet_chunk_without_splitting_words()
     {
-        // A quiet chunk (gap between words) at chunk 32 (10.56 s > 10 s MaxUtteranceSamples).
-        string[] words = [.. Enumerable.Range(0, 100).Select(static i => i is 32 or 65 ? string.Empty : "W" + i.ToString(CultureInfo.InvariantCulture))];
+        // Quiet chunk at chunk 32 (10.56 s < 20 s: must NOT roll over) and at chunk 64 (20.80 s > 20 s: MUST roll over).
+        string[] words = [.. Enumerable.Range(0, 120).Select(static i => i is 32 or 64 ? string.Empty : "W" + i.ToString(CultureInfo.InvariantCulture))];
         var recognizer = new FakeStreamingRecognizer(words);
         using var run = new EngineRun(recognizer);
 
-        run.Play(milliseconds: 320 * 34);
+        run.Play(milliseconds: 320 * 35);
+        Assert.Empty(run.Finals);
+        Assert.Equal(0, recognizer.Resets);
+
+        run.Play(milliseconds: 320 * 32);
 
         FinalizedEvent final = Assert.Single(run.Finals);
-        Assert.Equal("w31", final.Text.Split(' ')[^1]);
+        Assert.Equal("w63", final.Text.Split(' ')[^1]);
         Assert.Equal(1, recognizer.Resets);
         Assert.True(run.Partials[^1].SegmentId < 0, "the speech continues under a continuation");
     }
@@ -211,6 +221,7 @@ public sealed class StreamingCaptionEngineTests
         Assert.Equal(0, recognizer.Flushes);
     }
 
+    // P0-E 20/24 s rollover upgrade: 55 s triggers 2 hard-cap resets at 24 s.
     [Fact]
     public void Text_that_never_shows_anything_still_rolls_over_at_the_hard_cap()
     {
@@ -218,7 +229,7 @@ public sealed class StreamingCaptionEngineTests
         var recognizer = new FakeStreamingRecognizer(" ");
         using var run = new EngineRun(recognizer);
 
-        run.Play(milliseconds: 35_000);
+        run.Play(milliseconds: 55_000);
 
         Assert.Equal(2, recognizer.Resets);
         Assert.Empty(run.Finals);
