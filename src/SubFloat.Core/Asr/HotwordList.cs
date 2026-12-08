@@ -470,13 +470,27 @@ public static class HotwordList
             int offset = 8;
             for (int i = 0; i < p5Count; i++)
             {
-                p5[i] = (uint)(raw[offset] | (raw[offset + 1] << 8) | (raw[offset + 2] << 16));
+                uint value = (uint)(raw[offset] | (raw[offset + 1] << 8) | (raw[offset + 2] << 16));
+                if (i > 0 && value <= p5[i - 1])
+                {
+                    throw new InvalidDataException(
+                        $"Corrupt hotword prefix table: prefix5 entries are not strictly ascending at index {i}.");
+                }
+
+                p5[i] = value;
                 offset += 3;
             }
 
             for (int i = 0; i < s34Count; i++)
             {
-                s34[i] = (uint)(raw[offset] | (raw[offset + 1] << 8) | (raw[offset + 2] << 16));
+                uint value = (uint)(raw[offset] | (raw[offset + 1] << 8) | (raw[offset + 2] << 16));
+                if (i > 0 && value <= s34[i - 1])
+                {
+                    throw new InvalidDataException(
+                        $"Corrupt hotword prefix table: short34 entries are not strictly ascending at index {i}.");
+                }
+
+                s34[i] = value;
                 offset += 3;
             }
 
