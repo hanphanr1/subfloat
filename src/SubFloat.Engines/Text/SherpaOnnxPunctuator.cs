@@ -299,13 +299,19 @@ public sealed class SherpaOnnxPunctuator : IOnlinePunctuator
         }
 
         string boundedContext = PunctuationGuard.BoundLeftContext(leftContext);
-        int contextWordCount = PunctuationGuard.CountWords(boundedContext);
+        string bareContext = PunctuationGuard.SanitizeModelInput(boundedContext);
+        int contextWordCount = PunctuationGuard.CountWords(bareContext);
 
-        // Feed lowercase input so CNN-BiLSTM restores true casing uniformly even when ASR emits ALL CAPS.
-        string loweredInput = committedText.Trim().ToLowerInvariant();
+        // Feed bare lowercase words (no attached punctuation) so repeated calls never stack punctuation (sure.. / ,,,,).
+        string bareInput = PunctuationGuard.SanitizeModelInput(committedText);
+        if (bareInput.Length == 0)
+        {
+            return committedText.Trim();
+        }
+
         string modelInput = contextWordCount > 0
-            ? string.Concat(boundedContext.ToLowerInvariant(), " ", loweredInput)
-            : loweredInput;
+            ? string.Concat(bareContext, " ", bareInput)
+            : bareInput;
 
         string? rawOutput = null;
         lock (_gate)
@@ -329,11 +335,12 @@ public sealed class SherpaOnnxPunctuator : IOnlinePunctuator
         }
 
         string? validated = PunctuationGuard.ValidateAndExtract(
-            committedText,
+            bareInput,
             rawOutput,
             contextWordCount,
             boundedContext,
-            sentenceStart);
+            sentenceStart,
+            glossary);
 
         if (validated is null)
         {

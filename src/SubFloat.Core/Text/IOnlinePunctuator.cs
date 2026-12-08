@@ -46,6 +46,71 @@ public static class PunctuationGuard
         "Mr", "Mrs", "Ms", "Dr", "Jr", "Sr", "vs", "etc", "Inc", "Ltd", "Prof", "St",
     };
 
+    // Known ALL-CAPS acronyms accepted from the online punctuator (rewrite-table acronyms + common standard acronyms).
+    // Common short English words (e.g. "us", "it", "um", "am", "is", "in", "on", "to", "or", "no") are intentionally excluded.
+    private static readonly HashSet<string> AllowedAcronyms = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // StreamingCaptionText rewrite table & built-in hotword acronyms
+        "AI", "API", "AWS", "CPU", "CUDA", "GPT", "GPU", "HTTP", "HTTPS", "JSON", "LLM", "NGINX", "NPM", "NVIDIA", "ONNX", "SQL", "VS", "YAML",
+        // Common technical / institutional acronyms
+        "AMD", "AR", "ARM", "ASCII", "ASR", "CD", "CEO", "CERN", "CFO", "CI", "CIA", "CLI", "CSS", "CTO", "DB", "DIY", "DNS", "DPI",
+        "ESA", "EU", "FAQ", "FBI", "FPS", "GRPC", "HDD", "HDMI", "HTML", "IBM", "IDE", "IEEE", "IP", "ISO", "ISS", "JPEG", "JPL", "JWT",
+        "LCD", "LED", "MIT", "ML", "NASA", "NLP", "NOAA", "OK", "OLED", "OS", "PC", "PDF", "PNG", "PR", "QA", "RAM", "REST", "RGB", "ROM",
+        "SDK", "SSD", "SSH", "SSL", "TCP", "TLS", "TTS", "TV", "UDP", "UI", "UK", "UN", "URL", "USA", "USB", "UTF", "UX", "VAD", "VPN", "VR", "WAV", "WIFI",
+    };
+
+    /// <summary>
+    /// Strips attached punctuation from each whitespace-delimited word, lower-cases it, and drops empty tokens so
+    /// the online punctuator never receives previously-inserted punctuation (preventing <c>sure..</c> / <c>,,,,,</c> stacking).
+    /// </summary>
+    public static string SanitizeModelInput(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return string.Empty;
+        }
+
+        ReadOnlySpan<char> span = text.AsSpan();
+        var sb = new StringBuilder(span.Length);
+        int pos = 0;
+        while (pos < span.Length)
+        {
+            while (pos < span.Length && char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            if (pos >= span.Length)
+            {
+                break;
+            }
+
+            int start = pos;
+            while (pos < span.Length && !char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            ReadOnlySpan<char> core = StripAttachedPunctuation(span[start..pos]);
+            if (core.IsEmpty)
+            {
+                continue;
+            }
+
+            if (sb.Length > 0)
+            {
+                sb.Append(' ');
+            }
+
+            for (int i = 0; i < core.Length; i++)
+            {
+                sb.Append(char.ToLowerInvariant(core[i]));
+            }
+        }
+
+        return sb.ToString();
+    }
+
     /// <summary>Trims <paramref name="leftContext"/> to at most 2 trailing sentences and 400 characters aligned to a word boundary.</summary>
     public static string BoundLeftContext(string? leftContext)
     {
@@ -102,7 +167,8 @@ public static class PunctuationGuard
         string? rawModelOutput,
         int contextWordCount,
         string? boundedContext,
-        bool sentenceStart)
+        bool sentenceStart,
+        Glossary? glossary = null)
     {
         if (string.IsNullOrWhiteSpace(input) || string.IsNullOrWhiteSpace(rawModelOutput))
         {
@@ -117,12 +183,18 @@ public static class PunctuationGuard
             return null;
         }
 
-        // Verify strict word-by-word lowercase sequence identity (case + attached punctuation ONLY).
+        // Verify strict word-by-word lowercase sequence identity (case + at most one trailing attached punctuation char).
         for (int i = 0; i < inputTokens.Length; i++)
         {
-            ReadOnlySpan<char> expectedCore = StripAttachedPunctuation(inputTokens[i]);
-            ReadOnlySpan<char> actualCore = StripAttachedPunctuation(outputTokens[contextWordCount + i]);
-            if (!expectedCore.Equals(actualCore, StringComparison.OrdinalIgnoreCase))
+            string outToken = outputTokens[contextWordCount + i];
+            if (CountTrailingAttachedPunctuation(outToken) > 1)
+            {
+                return null;
+            }
+
+            ReadOnlySpan<char> expectedCore = StripAttachedPunctuation(inputTokens[i].AsSpan());
+            ReadOnlySpan<char> actualCore = StripAttachedPunctuation(outToken.AsSpan());
+            if (actualCore.IsEmpty || !expectedCore.Equals(actualCore, StringComparison.OrdinalIgnoreCase))
             {
                 return null;
             }
@@ -130,6 +202,7 @@ public static class PunctuationGuard
 
         bool followsNonTerminal = !sentenceStart
             || (!string.IsNullOrEmpty(boundedContext) && !EndsWithTerminal(boundedContext));
+        bool atSentenceStart = !followsNonTerminal;
 
         var sb = new StringBuilder(rawModelOutput.Length);
         for (int i = 0; i < inputTokens.Length; i++)
@@ -140,12 +213,14 @@ public static class PunctuationGuard
             }
 
             string token = outputTokens[contextWordCount + i];
+            token = GuardAllCaps(token, atSentenceStart, glossary);
             if (i == 0 && followsNonTerminal)
             {
-                token = LowercaseContinuationWord(token);
+                token = LowercaseContinuationWord(token, glossary);
             }
 
             sb.Append(token);
+            atSentenceStart = EndsWithTerminal(token);
         }
 
         return sb.ToString();
@@ -260,9 +335,8 @@ public static class PunctuationGuard
     private static string[] SplitWords(string text) =>
         text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
 
-    private static ReadOnlySpan<char> StripAttachedPunctuation(string token)
+    private static ReadOnlySpan<char> StripAttachedPunctuation(ReadOnlySpan<char> span)
     {
-        ReadOnlySpan<char> span = token.AsSpan();
         int start = 0;
         while (start < span.Length && IsAttachedPunctuation(span[start]))
         {
@@ -278,12 +352,23 @@ public static class PunctuationGuard
         return span[start..end];
     }
 
+    private static int CountTrailingAttachedPunctuation(string token)
+    {
+        int count = 0;
+        for (int i = token.Length - 1; i >= 0 && IsAttachedPunctuation(token[i]); i--)
+        {
+            count++;
+        }
+
+        return count;
+    }
+
     private static bool IsAttachedPunctuation(char c) =>
         c is '.' or ',' or '?' or '!' or ';' or ':' or '"' or '(' or ')' or '[' or ']' or '\u201C' or '\u201D' or '\u2026';
 
     private static bool IsSentenceTerminal(char c) => c is '.' or '?' or '!';
 
-    private static bool EndsWithTerminal(string text)
+    internal static bool EndsWithTerminal(string text)
     {
         for (int i = text.Length - 1; i >= 0; i--)
         {
@@ -299,13 +384,131 @@ public static class PunctuationGuard
         return false;
     }
 
+    private static string GuardAllCaps(string token, bool atSentenceStart, Glossary? glossary)
+    {
+        ReadOnlySpan<char> span = token.AsSpan();
+        int coreStart = 0;
+        while (coreStart < span.Length && IsAttachedPunctuation(span[coreStart]))
+        {
+            coreStart++;
+        }
+
+        int coreEnd = span.Length;
+        while (coreEnd > coreStart && IsAttachedPunctuation(span[coreEnd - 1]))
+        {
+            coreEnd--;
+        }
+
+        ReadOnlySpan<char> core = span[coreStart..coreEnd];
+        if (!IsAllCapsWord(core) || IsAllowedAcronym(core, glossary))
+        {
+            return token;
+        }
+
+        return string.Create(token.Length, (token, coreStart, coreEnd, atSentenceStart), static (dest, state) =>
+        {
+            state.token.AsSpan().CopyTo(dest);
+            bool sawFirstLetter = false;
+            for (int i = state.coreStart; i < state.coreEnd; i++)
+            {
+                char c = dest[i];
+                if (!char.IsLetter(c))
+                {
+                    continue;
+                }
+
+                if (!sawFirstLetter)
+                {
+                    sawFirstLetter = true;
+                    dest[i] = state.atSentenceStart ? char.ToUpperInvariant(c) : char.ToLowerInvariant(c);
+                }
+                else
+                {
+                    dest[i] = char.ToLowerInvariant(c);
+                }
+            }
+        });
+    }
+
+    private static bool IsAllCapsWord(ReadOnlySpan<char> core)
+    {
+        int letterCount = 0;
+        for (int i = 0; i < core.Length; i++)
+        {
+            char c = core[i];
+            if (!char.IsLetter(c))
+            {
+                continue;
+            }
+
+            if (char.IsLower(c))
+            {
+                return false;
+            }
+
+            letterCount++;
+        }
+
+        return letterCount >= 2;
+    }
+
+    private static bool IsAllowedAcronym(ReadOnlySpan<char> core, Glossary? glossary)
+    {
+        if (AllowedAcronyms.GetAlternateLookup<ReadOnlySpan<char>>().Contains(core))
+        {
+            return true;
+        }
+
+        if (glossary is { IsEmpty: false } && core.Length is >= 2 and <= 5)
+        {
+            IReadOnlyList<GlossaryTerm> entries = glossary.Entries;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                if (ContainsAllCapsGlossaryToken(entries[i].Source.AsSpan(), core))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ContainsAllCapsGlossaryToken(ReadOnlySpan<char> source, ReadOnlySpan<char> candidate)
+    {
+        int pos = 0;
+        while (pos < source.Length)
+        {
+            while (pos < source.Length && (char.IsWhiteSpace(source[pos]) || IsAttachedPunctuation(source[pos])))
+            {
+                pos++;
+            }
+
+            int start = pos;
+            while (pos < source.Length && !char.IsWhiteSpace(source[pos]) && !IsAttachedPunctuation(source[pos]))
+            {
+                pos++;
+            }
+
+            ReadOnlySpan<char> token = source[start..pos];
+            if (token.Length is >= 2 and <= 5
+                && IsAllCapsWord(token)
+                && token.Equals(candidate, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>
     /// Lowers a spuriously capitalised continuation word (e.g. "And" after a non-terminal comma/word),
-    /// while preserving "I"/"I'm"/etc. and all-caps acronyms ("AI", "GPU", "ONNX").
+    /// while preserving "I"/"I'm"/etc. and allowlisted all-caps acronyms ("AI", "GPU", "ONNX", "NASA").
     /// </summary>
-    private static string LowercaseContinuationWord(string token)
+    private static string LowercaseContinuationWord(string token, Glossary? glossary)
     {
-        ReadOnlySpan<char> core = StripAttachedPunctuation(token);
+        ReadOnlySpan<char> core = StripAttachedPunctuation(token.AsSpan());
         if (core.IsEmpty || !char.IsUpper(core[0]))
         {
             return token;
@@ -317,17 +520,8 @@ public static class PunctuationGuard
             return token;
         }
 
-        // Preserve acronyms with >= 2 uppercase letters (e.g. "AI", "GPU", "ONNX", "API").
-        int upperCount = 0;
-        for (int i = 0; i < core.Length; i++)
-        {
-            if (char.IsUpper(core[i]))
-            {
-                upperCount++;
-            }
-        }
-
-        if (upperCount >= 2)
+        // Preserve allowlisted acronyms with >= 2 uppercase letters (e.g. "AI", "GPU", "ONNX", "NASA").
+        if (IsAllCapsWord(core) && IsAllowedAcronym(core, glossary))
         {
             return token;
         }

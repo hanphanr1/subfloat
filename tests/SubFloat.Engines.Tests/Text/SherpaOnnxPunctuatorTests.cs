@@ -31,8 +31,8 @@ public sealed class SherpaOnnxPunctuatorTests
         var native = new FakePunctNative(input => input switch
         {
             "hello world how are you" => "Hello, world! How are you?",
-            "hello, world! how are you? and we run docker" => "Hello, world! How are you? And we run docker.",
-            "we use, and intelligent systems" => "We use, And intelligent systems.",
+            "hello world how are you and we run docker" => "Hello, world! How are you? And we run docker.",
+            "we use and intelligent systems" => "We use, And intelligent systems.",
             _ => input,
         });
 
@@ -135,6 +135,72 @@ public sealed class SherpaOnnxPunctuatorTests
                     : shortModel);
         Assert.True(configFallback.TryLoad());
         Assert.Equal("cpu", fallbackNative.LastFiles?.Provider);
+    }
+
+    [Fact]
+    public void Restore_strips_input_punctuation_and_is_idempotent_across_50_seeded_sentences()
+    {
+        using var packDir = CreatePunctPack();
+        List<string> seenInputs = [];
+        // Fake native appends punctuation to bare words (simulating CNN-BiLSTM that would stack on punctuated inputs).
+        var native = new FakePunctNative(input =>
+        {
+            seenInputs.Add(input);
+            string[] words = input.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < words.Length; i++)
+            {
+                string w = words[i];
+                if (i == 0)
+                {
+                    w = char.ToUpperInvariant(w[0]) + w[1..];
+                }
+
+                if (i == 0 && words.Length >= 3)
+                {
+                    w += ".";
+                }
+                else if (i == words.Length - 1)
+                {
+                    w += ".";
+                }
+                else if (i % 3 == 1)
+                {
+                    w += ",";
+                }
+
+                words[i] = w;
+            }
+
+            return string.Join(' ', words);
+        });
+
+        using var punctuator = new SherpaOnnxPunctuator(packDir.Path, threads: 1, native);
+
+        // Feeding already-punctuated text must never stack punctuation ("sure..").
+        string once = punctuator.Restore("sure. um artificial", leftContext: "previous, sentence!", sentenceStart: true);
+        Assert.DoesNotContain("..", once, StringComparison.Ordinal);
+        Assert.DoesNotContain(",,", once, StringComparison.Ordinal);
+        Assert.Equal("previous sentence sure um artificial", seenInputs[^1]);
+
+        // Fixed-seed idempotence over 50 random sentences: Restore(Restore(x)) == Restore(x).
+        string[] vocab = ["sure", "artificial", "intelligence", "works", "well", "for", "us", "today", "in", "science", "models", "help"];
+        var rng = new Random(20261208);
+        for (int s = 0; s < 50; s++)
+        {
+            int len = rng.Next(3, 10);
+            string[] words = new string[len];
+            for (int i = 0; i < len; i++)
+            {
+                words[i] = vocab[rng.Next(vocab.Length)];
+            }
+
+            string raw = string.Join(' ', words);
+            string firstPass = punctuator.Restore(raw, sentenceStart: true);
+            string secondPass = punctuator.Restore(firstPass, sentenceStart: true);
+            Assert.Equal(firstPass, secondPass);
+            Assert.DoesNotContain("..", secondPass, StringComparison.Ordinal);
+            Assert.DoesNotContain(",,", secondPass, StringComparison.Ordinal);
+        }
     }
 
     private static TempDirectory CreatePunctPack()
