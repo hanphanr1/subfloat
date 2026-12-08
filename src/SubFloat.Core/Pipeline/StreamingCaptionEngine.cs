@@ -222,6 +222,9 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     /// <summary>Audio in the current native session, in samples (for tests).</summary>
     internal long SessionSamples => samplesInSession;
 
+    /// <summary>Last prefix recorded by <see cref="PrefixCommitTracker"/> for the current segment (for tests).</summary>
+    internal string LastCommittedPrefix => prefixes.LastPrefix;
+
     public void Start()
     {
         if (disposed || running)
