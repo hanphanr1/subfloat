@@ -212,6 +212,9 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
 
         const int ttftMs = 60;
         const int chunkCompletionMs = 300;
+        // 2100 ms sentence-level refinement: with 20/24 s rollover (zero false mid-clip rollovers on these 5 clips)
+        // and LocalAgreement-2, the gap from one clip's refinement start to the next clip's first committed prefix
+        // is ~1.39 s (exceeding 1100 ms), so 2100 ms deterministically exercises multi-slot live+refinement overlap.
         const int refinementCompletionMs = 2_100;
         await using var sseServer = new LoopbackSseMockServer(ttftMs, chunkCompletionMs, refinementCompletionMs);
         using var liveTranslator = new OpenAiCompatibleTranslator(
@@ -229,7 +232,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         var timestampingTranslator = new TimestampingTranslator(liveTranslator, refinementTranslator);
 
         // Build a ~52 s real human speech stream of 5 DISTINCT clips (zero duplicates) over a -16 dB continuous music bed.
-        // Live chunks stream fast (80 ms TTFT, 400 ms completion) while sentence refinements take 1100 ms so
+        // Live chunks stream fast (60 ms TTFT, 300 ms completion) while sentence refinements take 2100 ms so
         // refinement + next-segment live prefix deterministically overlap across slots (peakConcurrent >= 2) while
         // other sentence pauses let refinements apply in place on CaptionOverlayViewModel (0 line jumps).
         string[] remoteClipFiles =

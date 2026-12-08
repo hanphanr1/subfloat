@@ -66,7 +66,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private const double LocalIntervalFactor = 1.0;
     private static readonly TimeSpan MaxRefinementAge = TimeSpan.FromMilliseconds(2_500);
     private const int MaxSentenceChunks = 4;
-    private const int MaxSentenceChars = 300;
+    private const int MaxSentenceChars = 600;
     private const int MaxLocalRefinementCallMs = 450;
     private const double CallTimeSmoothing = 0.3;
 

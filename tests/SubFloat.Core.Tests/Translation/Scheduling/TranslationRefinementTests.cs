@@ -21,6 +21,21 @@ public sealed class TranslationRefinementTests
     }
 
     [Fact]
+    public async Task Long_multi_chunk_sentence_from_twenty_four_second_rollover_still_refines_within_600_char_cap()
+    {
+        await using var probe = new SchedulerProbe(TranslatorKind.Remote, concurrency: 3);
+        string firstChunk = string.Join(' ', Enumerable.Repeat("when the GPU is full the job slows down", 8));
+        Assert.InRange(firstChunk.Length, 310, 450);
+
+        probe.Final(1, firstChunk);
+        Assert.Equal(1, (await probe.Next()).Id);
+        probe.Final(2, "so we flush the queue.");
+        Assert.Equal("[vi] so we flush the queue.", (await probe.Next()).Text);
+        Assert.Equal($"[vi] {firstChunk} so we flush the queue.", (await probe.Next()).Text);
+        Assert.Equal(1, probe.Scheduler.GetMetrics().CompletedRefinements);
+    }
+
+    [Fact]
     public async Task Refinement_context_holds_only_lines_before_the_sentence_start()
     {
         await using var probe = new SchedulerProbe(TranslatorKind.Remote, concurrency: 3);

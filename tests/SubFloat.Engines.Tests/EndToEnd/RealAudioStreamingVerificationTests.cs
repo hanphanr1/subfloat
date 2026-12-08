@@ -201,7 +201,10 @@ public sealed class RealAudioStreamingVerificationTests(WhisperModelFixture mode
 
         const int ttftMs = 60;
         const int liveTailDelayMs = 240;         // 300 ms live chunk completion (fast TTFT + comfortable headroom under 1500 ms).
-        const int refinementTailDelayMs = 2_040; // 2100 ms sentence-level refinement (overlaps next segment's live prefix even after 0 ms soft endpoints).
+        // 2100 ms sentence-level refinement: with 20/24 s rollover (zero false mid-clip rollovers on these 5 clips)
+        // and LocalAgreement-2, the gap from one clip's refinement start to the next clip's first committed prefix
+        // is ~1.39 s (exceeding 1100 ms), so 2100 ms deterministically exercises multi-slot live+refinement overlap.
+        const int refinementTailDelayMs = 2_040;
         string[] vocab = ["hệ", "thống", "âm", "thanh", "phụ", "đề", "trực", "tiếp", "tốc", "độ", "cao", "chính", "xác", "ổn", "định", "ngữ", "cảnh", "câu", "chữ", "từ", "vựng", "kỹ", "thuật", "máy", "tính", "dữ", "liệu", "xử", "lý", "luồng", "nhanh", "gọn", "rõ", "ràng", "tiếng", "việt", "tự", "nhiên"];
         int activeRequests = 0;
         int maxConcurrentRequests = 0;
