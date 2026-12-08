@@ -176,6 +176,21 @@ public sealed class HotwordListTests
         // Overflowing uint.MaxValue counts must fail cleanly with InvalidDataException.
         byte[] huge = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
         Assert.Throws<InvalidDataException>(() => HotwordList.LoadPrefixGuardTable(new MemoryStream(huge)));
+
+        // Unsorted prefix5 entries ([20, 10]) must fail loudly instead of breaking BinarySearch.
+        byte[] unsortedP5 = [2, 0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 10, 0, 0];
+        Assert.Throws<InvalidDataException>(() => HotwordList.LoadPrefixGuardTable(new MemoryStream(unsortedP5)));
+
+        // Duplicate prefix5 entries ([10, 10]) must also fail.
+        byte[] duplicateP5 = [2, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 10, 0, 0];
+        Assert.Throws<InvalidDataException>(() => HotwordList.LoadPrefixGuardTable(new MemoryStream(duplicateP5)));
+
+        // Unsorted and duplicate short34 entries must also fail.
+        byte[] unsortedS34 = [0, 0, 0, 0, 2, 0, 0, 0, 30, 0, 0, 5, 0, 0];
+        Assert.Throws<InvalidDataException>(() => HotwordList.LoadPrefixGuardTable(new MemoryStream(unsortedS34)));
+
+        byte[] duplicateS34 = [0, 0, 0, 0, 2, 0, 0, 0, 5, 0, 0, 5, 0, 0];
+        Assert.Throws<InvalidDataException>(() => HotwordList.LoadPrefixGuardTable(new MemoryStream(duplicateS34)));
     }
 
     [Fact]
