@@ -78,6 +78,7 @@ internal sealed class StreamingDisplayStabilizer
     private int _committedCount;
     private int _previousTailCount;
     private int _lastTailStart;
+    private bool _lastBoundarySuffixAtTailStart;
     private int _currentCount;
     private string _lastInput = string.Empty;
     private string _cachedCommitted = string.Empty;
@@ -85,6 +86,7 @@ internal sealed class StreamingDisplayStabilizer
     private bool _cachedTailAttached;
     private string _previousLastWord = string.Empty;
     private bool _hasHeldTailWord;
+    private int _consecutiveBlankHolds;
 
     /// <summary>Current number of display-committed words in this segment (monotonic until <see cref="Reset"/>).</summary>
     public int CommittedWordCount => _committedCount;
@@ -121,16 +123,40 @@ internal sealed class StreamingDisplayStabilizer
     {
         ArgumentNullException.ThrowIfNull(formattedHypothesis);
 
-        if (string.Equals(formattedHypothesis, _lastInput, StringComparison.Ordinal) && !_hasHeldTailWord)
+        if (string.Equals(formattedHypothesis, _lastInput, StringComparison.Ordinal))
         {
-            return new DisplayStabilizerSnapshot(_cachedCommitted, _cachedTail, _committedCount, CommittedGrew: false, Changed: false, _cachedTailAttached);
+            if (!_hasHeldTailWord)
+            {
+                return new DisplayStabilizerSnapshot(_cachedCommitted, _cachedTail, _committedCount, CommittedGrew: false, Changed: false, _cachedTailAttached);
+            }
+
+            // Release the held last word after 1 unchanged chunk WITHOUT re-running LocalAgreement-2 commit,
+            // so a provisional word that only appeared in one decoded hypothesis is never prematurely committed.
+            _hasHeldTailWord = false;
+            _consecutiveBlankHolds = 0;
+            _previousLastWord = _currentCount > 0 ? _current[_currentCount - 1] : string.Empty;
+            int releasedEnd = Math.Min(_currentCount, _lastTailStart + MaxTailWords);
+            string releasedTail = _lastTailStart < releasedEnd
+                ? BuildTailIfChanged(_current, _lastTailStart, releasedEnd, _cachedTail)
+                : string.Empty;
+            bool releasedTailAttached = _lastBoundarySuffixAtTailStart && releasedTail.Length > 0;
+            bool releasedChanged = releasedTailAttached != _cachedTailAttached
+                || !string.Equals(releasedTail, _cachedTail, StringComparison.Ordinal);
+            _cachedTail = releasedTail;
+            _cachedTailAttached = releasedTailAttached;
+            return new DisplayStabilizerSnapshot(_cachedCommitted, _cachedTail, _committedCount, CommittedGrew: false, releasedChanged, _cachedTailAttached);
         }
 
         _lastInput = formattedHypothesis;
         _currentCount = Tokenize(formattedHypothesis, _current, _committed, _committedCount, _previousTail, _previousTailCount, _lastTailStart);
         string currentLastWord = _currentCount > 0 ? _current[_currentCount - 1] : string.Empty;
         // Hold back the final hypothesis word while it may still be growing unless it stayed unchanged from the previous chunk.
-        bool holdLastWord = _currentCount > 0 && !string.Equals(currentLastWord, _previousLastWord, StringComparison.Ordinal);
+        // Cap consecutive blank-segment holds (single growing opening word) at 1 chunk so a multi-syllable opening word
+        // (e.g. "Scaff" -> "Scaffold" -> "Scaffolding") never stalls an empty new segment for >1 s while still hiding the initial half-word.
+        bool wouldLeaveBlank = _committedCount == 0 && _cachedTail.Length == 0 && _currentCount == 1;
+        bool holdLastWord = _currentCount > 0
+            && !string.Equals(currentLastWord, _previousLastWord, StringComparison.Ordinal)
+            && (!wouldLeaveBlank || _consecutiveBlankHolds < 1);
 
         int previousCommitted = _committedCount;
         (int tailStart, string? boundarySuffix) = AlignCommittedEnd(_current, _currentCount);
@@ -196,6 +222,7 @@ internal sealed class StreamingDisplayStabilizer
 
         bool committedGrew = _committedCount > previousCommitted || gluedBoundarySuffix;
         _lastTailStart = tailStart;
+        _lastBoundarySuffixAtTailStart = boundarySuffixAtTailStart;
 
         // Snapshot remaining aligned tail into _previousTail for the next chunk's LocalAgreement-2 comparison (no allocation).
         int newTailCount = Math.Max(0, _currentCount - tailStart);
@@ -227,6 +254,9 @@ internal sealed class StreamingDisplayStabilizer
         string nextTail = tailStart < tailEnd
             ? BuildTailIfChanged(_current, tailStart, tailEnd, _cachedTail)
             : string.Empty;
+        _consecutiveBlankHolds = _committedCount == 0 && nextTail.Length == 0 && _hasHeldTailWord
+            ? _consecutiveBlankHolds + 1
+            : 0;
         bool nextTailAttached = boundarySuffixAtTailStart && nextTail.Length > 0;
 
         bool changed = committedGrew
@@ -446,6 +476,7 @@ internal sealed class StreamingDisplayStabilizer
         _committedCount = 0;
         _previousTailCount = 0;
         _lastTailStart = 0;
+        _lastBoundarySuffixAtTailStart = false;
         _currentCount = 0;
         _lastInput = string.Empty;
         _cachedCommitted = string.Empty;
@@ -453,6 +484,7 @@ internal sealed class StreamingDisplayStabilizer
         _cachedTailAttached = false;
         _previousLastWord = string.Empty;
         _hasHeldTailWord = false;
+        _consecutiveBlankHolds = 0;
     }
 
     /// <summary>

@@ -65,6 +65,22 @@ public sealed class StreamingDisplayStabilizerTests
     }
 
     [Fact]
+    public void Blank_segment_word_hold_hides_opening_half_word_without_stalling_multi_chunk_opening_word()
+    {
+        var stabilizer = new StreamingDisplayStabilizer();
+
+        // Chunk 1: opening half-word "Artific" is held back (never displayed).
+        DisplayStabilizerSnapshot c1 = stabilizer.Update("Artific");
+        Assert.Equal(string.Empty, c1.Tail);
+        Assert.True(stabilizer.HasHeldTailWord);
+
+        // Chunk 2: after 1 blank hold, "Artificial" surfaces immediately so an empty segment never stalls >1 chunk.
+        DisplayStabilizerSnapshot c2 = stabilizer.Update("Artificial");
+        Assert.Equal("Artificial", c2.Tail);
+        Assert.False(stabilizer.HasHeldTailWord);
+    }
+
+    [Fact]
     public void Committed_word_never_changes_when_beam_revises_earlier_word()
     {
         var stabilizer = new StreamingDisplayStabilizer();
@@ -95,10 +111,13 @@ public sealed class StreamingDisplayStabilizerTests
         Assert.Equal("One two three", burst.Committed);
         Assert.Equal("four five", burst.Tail);
 
-        // Releasing the held last word commits "four" via LocalAgreement-2 and keeps tail <= 3 words ("five six").
+        // Releasing the held last word on an unchanged chunk must NOT prematurely commit provisional tail words
+        // (LocalAgreement-2 requires two distinct decoded hypotheses) and still keeps tail <= 3 words.
         DisplayStabilizerSnapshot settled = stabilizer.Update("One two three four five six");
-        Assert.Equal("One two three four", settled.Committed);
-        Assert.Equal("five six", settled.Tail);
+        Assert.Equal("One two three", settled.Committed);
+        Assert.Equal("four five six", settled.Tail);
+        Assert.False(settled.CommittedGrew);
+        Assert.True(settled.Changed);
     }
 
     [Fact]

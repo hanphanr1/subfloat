@@ -212,7 +212,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
 
         const int ttftMs = 60;
         const int chunkCompletionMs = 300;
-        const int refinementCompletionMs = 1_100;
+        const int refinementCompletionMs = 2_100;
         await using var sseServer = new LoopbackSseMockServer(ttftMs, chunkCompletionMs, refinementCompletionMs);
         using var liveTranslator = new OpenAiCompatibleTranslator(
             OpenAiCompatibleTranslatorOptions.CreateMiniMax(
