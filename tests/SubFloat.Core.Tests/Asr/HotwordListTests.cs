@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using SubFloat.Core.Asr;
 using SubFloat.Core.Translation.Primitives;
@@ -153,6 +154,78 @@ public sealed class HotwordListTests
     [Fact]
     public void Prefix_guard_embedded_resource_is_bounded_within_budget()
     {
-        Assert.InRange(HotwordList.PrefixGuardResourceBytes, 1_024, 70 * 1024);
+        Assert.InRange(HotwordList.PrefixGuardResourceBytes, 1_024, 25 * 1024);
+    }
+
+    [Fact]
+    public void LoadPrefixGuardTable_rejects_truncated_and_corrupt_streams()
+    {
+        // Header shorter than 8 bytes.
+        Assert.Throws<InvalidDataException>(() => HotwordList.LoadPrefixGuardTable(new MemoryStream([1, 2, 3, 4])));
+
+        // Truncated payload (declares 10 prefix5 entries = 38 bytes, provides 20 bytes).
+        byte[] truncated = new byte[20];
+        truncated[0] = 10;
+        Assert.Throws<InvalidDataException>(() => HotwordList.LoadPrefixGuardTable(new MemoryStream(truncated)));
+
+        // Extra trailing bytes (declares 1 prefix5 entry = 11 bytes, provides 15 bytes).
+        byte[] trailing = new byte[15];
+        trailing[0] = 1;
+        Assert.Throws<InvalidDataException>(() => HotwordList.LoadPrefixGuardTable(new MemoryStream(trailing)));
+
+        // Overflowing uint.MaxValue counts must fail cleanly with InvalidDataException.
+        byte[] huge = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+        Assert.Throws<InvalidDataException>(() => HotwordList.LoadPrefixGuardTable(new MemoryStream(huge)));
+    }
+
+    [Fact]
+    public void Build_logs_only_rejection_count_without_term_text_when_glossary_terms_collide()
+    {
+        Glossary glossary = Glossary.Create(
+        [
+            new GlossaryTerm("Transformer", "Transformer"),
+            new GlossaryTerm("Dataset", "Dataset"),
+            new GlossaryTerm("Datasets", "Datasets"),
+            new GlossaryTerm("Next.js", "Next.js"),
+            new GlossaryTerm("SubFloat", "SubFloat"),
+        ]);
+
+        var messages = new List<string>();
+        var listener = new CapturingTraceListener(messages);
+        Trace.Listeners.Add(listener);
+        try
+        {
+            _ = HotwordList.Build(glossary, includeBuiltIn: false);
+        }
+        finally
+        {
+            Trace.Listeners.Remove(listener);
+        }
+
+        string? log = messages.FirstOrDefault(static m => m.Contains("HotwordList: skipped", StringComparison.Ordinal));
+        Assert.NotNull(log);
+        Assert.Contains("skipped 4 glossary term(s)", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("Transformer", log, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Dataset", log, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Next", log, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private sealed class CapturingTraceListener(List<string> messages) : TraceListener
+    {
+        public override void Write(string? message)
+        {
+            if (message is not null)
+            {
+                messages.Add(message);
+            }
+        }
+
+        public override void WriteLine(string? message)
+        {
+            if (message is not null)
+            {
+                messages.Add(message);
+            }
+        }
     }
 }
