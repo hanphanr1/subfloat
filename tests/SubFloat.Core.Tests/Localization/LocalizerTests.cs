@@ -161,24 +161,61 @@ public sealed class LocalizerTests
             if (Interlocked.Exchange(ref blockedOnce, 1) == 0)
             {
                 enteredHandler.Set();
-                releaseHandler.Wait(TimeSpan.FromSeconds(5));
+                releaseHandler.Wait(TimeSpan.FromSeconds(10));
             }
         };
 
         CancellationToken ct = TestContext.Current.CancellationToken;
-        Task first = Task.Run(() => localizer.SetCulture("en"), ct);
-        Assert.True(enteredHandler.Wait(TimeSpan.FromSeconds(3), ct));
+        Exception? firstFailure = null;
+        var firstThread = new Thread(() =>
+        {
+            try
+            {
+                localizer.SetCulture("en");
+            }
+            catch (Exception ex)
+            {
+                firstFailure = ex;
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "LocalizerTests.SlowHandler",
+        };
+        firstThread.Start();
 
         try
         {
-            Task second = Task.Run(() => localizer.SetCulture("vi"), ct);
-            await second.WaitAsync(TimeSpan.FromSeconds(3), ct);
+            Assert.True(enteredHandler.Wait(TimeSpan.FromSeconds(10), ct));
+
+            var secondDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var secondThread = new Thread(() =>
+            {
+                try
+                {
+                    localizer.SetCulture("vi");
+                    secondDone.TrySetResult();
+                }
+                catch (Exception ex)
+                {
+                    secondDone.TrySetException(ex);
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "LocalizerTests.ConcurrentSetCulture",
+            };
+            secondThread.Start();
+
+            await secondDone.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            Assert.True(secondThread.Join(TimeSpan.FromSeconds(5)));
             Assert.Equal("vi", localizer.CurrentCulture.TwoLetterISOLanguageName);
         }
         finally
         {
             releaseHandler.Set();
-            await first.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.True(firstThread.Join(TimeSpan.FromSeconds(10)));
+            Assert.Null(firstFailure);
         }
     }
 
@@ -325,18 +362,55 @@ public sealed class LocalizerTests
         localizer.CultureChanged += (_, args) => sub3.OnCultureChanged(args);
 
         CancellationToken ct = TestContext.Current.CancellationToken;
-        Task first = Task.Run(() => localizer.SetCulture("en"), ct);
-        Assert.True(enteredV1.Wait(TimeSpan.FromSeconds(3), ct));
+        Exception? firstFailure = null;
+        var firstThread = new Thread(() =>
+        {
+            try
+            {
+                localizer.SetCulture("en");
+            }
+            catch (Exception ex)
+            {
+                firstFailure = ex;
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "LocalizerTests.ForcedInterleavingV1",
+        };
+        firstThread.Start();
 
         try
         {
-            Task second = Task.Run(() => localizer.SetCulture("vi"), ct);
-            await second.WaitAsync(TimeSpan.FromSeconds(3), ct);
+            Assert.True(enteredV1.Wait(TimeSpan.FromSeconds(10), ct));
+
+            var secondDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var secondThread = new Thread(() =>
+            {
+                try
+                {
+                    localizer.SetCulture("vi");
+                    secondDone.TrySetResult();
+                }
+                catch (Exception ex)
+                {
+                    secondDone.TrySetException(ex);
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "LocalizerTests.ForcedInterleavingV2",
+            };
+            secondThread.Start();
+
+            await secondDone.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            Assert.True(secondThread.Join(TimeSpan.FromSeconds(5)));
         }
         finally
         {
             releaseV1.Set();
-            await first.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.True(firstThread.Join(TimeSpan.FromSeconds(10)));
+            Assert.Null(firstFailure);
         }
 
         Assert.Equal("vi", localizer.CurrentCulture.Name);
