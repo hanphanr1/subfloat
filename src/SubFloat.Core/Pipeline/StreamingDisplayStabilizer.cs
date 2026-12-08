@@ -83,9 +83,14 @@ internal sealed class StreamingDisplayStabilizer
     private string _cachedCommitted = string.Empty;
     private string _cachedTail = string.Empty;
     private bool _cachedTailAttached;
+    private string _previousLastWord = string.Empty;
+    private bool _hasHeldTailWord;
 
     /// <summary>Current number of display-committed words in this segment (monotonic until <see cref="Reset"/>).</summary>
     public int CommittedWordCount => _committedCount;
+
+    /// <summary>True when the last hypothesis word is currently held back pending completion or one unchanged chunk.</summary>
+    public bool HasHeldTailWord => _hasHeldTailWord;
 
     /// <summary>Number of leading committed words whose formatting is frozen (<c>max(0, CommittedWordCount - FormatWindow)</c>).</summary>
     public int FrozenWordCount => Math.Max(0, _committedCount - FormatWindow);
@@ -116,13 +121,16 @@ internal sealed class StreamingDisplayStabilizer
     {
         ArgumentNullException.ThrowIfNull(formattedHypothesis);
 
-        if (string.Equals(formattedHypothesis, _lastInput, StringComparison.Ordinal))
+        if (string.Equals(formattedHypothesis, _lastInput, StringComparison.Ordinal) && !_hasHeldTailWord)
         {
             return new DisplayStabilizerSnapshot(_cachedCommitted, _cachedTail, _committedCount, CommittedGrew: false, Changed: false, _cachedTailAttached);
         }
 
         _lastInput = formattedHypothesis;
         _currentCount = Tokenize(formattedHypothesis, _current, _committed, _committedCount, _previousTail, _previousTailCount, _lastTailStart);
+        string currentLastWord = _currentCount > 0 ? _current[_currentCount - 1] : string.Empty;
+        // Hold back the final hypothesis word while it may still be growing unless it stayed unchanged from the previous chunk.
+        bool holdLastWord = _currentCount > 0 && !string.Equals(currentLastWord, _previousLastWord, StringComparison.Ordinal);
 
         int previousCommitted = _committedCount;
         (int tailStart, string? boundarySuffix) = AlignCommittedEnd(_current, _currentCount);
@@ -206,7 +214,16 @@ internal sealed class StreamingDisplayStabilizer
         string nextCommitted = committedGrew ? JoinWords(_committed, 0, _committedCount) : _cachedCommitted;
 
         // Build tail from aligned _current[tailStart .. _currentCount) (guaranteed <= MaxTailWords when _committedCount < MaxWords).
+        // When holdLastWord is active, withhold the trailing word until another word follows or it stays unchanged next chunk.
         int tailEnd = Math.Min(_currentCount, tailStart + MaxTailWords);
+        if (holdLastWord && tailEnd == _currentCount && tailEnd > tailStart)
+        {
+            tailEnd--;
+        }
+
+        _hasHeldTailWord = holdLastWord && tailEnd < _currentCount;
+        _previousLastWord = currentLastWord;
+
         string nextTail = tailStart < tailEnd
             ? BuildTailIfChanged(_current, tailStart, tailEnd, _cachedTail)
             : string.Empty;
@@ -434,6 +451,8 @@ internal sealed class StreamingDisplayStabilizer
         _cachedCommitted = string.Empty;
         _cachedTail = string.Empty;
         _cachedTailAttached = false;
+        _previousLastWord = string.Empty;
+        _hasHeldTailWord = false;
     }
 
     /// <summary>

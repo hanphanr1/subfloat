@@ -419,6 +419,11 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
                     // A gap between words in long speech: the best place to roll over and reset the native stream.
                     EndUtterance(flush: true, endSentence: false, continuation: true);
                 }
+                else if (stabilizer.HasHeldTailWord)
+                {
+                    // The last hypothesis word stayed unchanged for one chunk: release it from the word-completion hold.
+                    UpdateAndPublishPartial(lastPartial);
+                }
             }
             else if (unchangedChunks >= ResetChunks)
             {
@@ -440,12 +445,21 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 
         if (string.Equals(text, lastPartial, StringComparison.Ordinal))
         {
+            if (stabilizer.HasHeldTailWord)
+            {
+                UpdateAndPublishPartial(lastPartial);
+            }
+
             return;
         }
 
         lastPartial = text;
         ClearFailure();
+        UpdateAndPublishPartial(text);
+    }
 
+    private void UpdateAndPublishPartial(string text)
+    {
         DisplayStabilizerSnapshot snapshot = stabilizer.Update(text);
         if (!snapshot.Changed)
         {
