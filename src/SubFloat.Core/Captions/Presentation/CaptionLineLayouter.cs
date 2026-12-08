@@ -33,6 +33,8 @@ internal sealed class CaptionLineLayouter : IDisposable
     private int _workingCount;
     private int _committedSnapshotCount;
     private long _committedSnapshotSegmentId;
+    private long _committedSnapshotStartLineId;
+    private int _committedSnapshotStartCharOffset;
     private string? _committedSnapshotPrefix;
     private bool _checkpointEndedInCharLang;
 
@@ -239,7 +241,9 @@ internal sealed class CaptionLineLayouter : IDisposable
                 placedAny |= hasCommittedTokens;
                 if (!isCharLang && !isFinal && hasCommittedTokens)
                 {
-                    SaveCommittedSnapshot(segmentId, committedNfc);
+                    long startLineId = _checkpointCount > 0 ? _checkpoint[_checkpointCount - 1].LineId : 0;
+                    int startCharOffset = _checkpointCount > 0 ? _checkpoint[_checkpointCount - 1].Length : 0;
+                    SaveCommittedSnapshot(segmentId, committedNfc, startLineId, startCharOffset);
                 }
                 else
                 {
@@ -828,6 +832,15 @@ internal sealed class CaptionLineLayouter : IDisposable
         return double.IsFinite(w) && w >= 0 ? w : 0;
     }
 
+    private void SaveCommittedSnapshot(long segmentId, string committedNfc, long startLineId, int startCharOffset)
+    {
+        CopyBuffers(_working, _workingCount, _committedSnapshot, out _committedSnapshotCount);
+        _committedSnapshotSegmentId = segmentId;
+        _committedSnapshotStartLineId = startLineId;
+        _committedSnapshotStartCharOffset = startCharOffset;
+        _committedSnapshotPrefix = committedNfc;
+    }
+
     private void SaveCommittedSnapshot(long segmentId, string committedNfc)
     {
         CopyBuffers(_working, _workingCount, _committedSnapshot, out _committedSnapshotCount);
@@ -839,6 +852,8 @@ internal sealed class CaptionLineLayouter : IDisposable
     {
         _committedSnapshotCount = 0;
         _committedSnapshotSegmentId = 0;
+        _committedSnapshotStartLineId = 0;
+        _committedSnapshotStartCharOffset = 0;
         _committedSnapshotPrefix = null;
     }
 
@@ -848,8 +863,8 @@ internal sealed class CaptionLineLayouter : IDisposable
     /// </summary>
     private bool TryUpdateCommittedBottomLineInPlace(string nextCommitted, string prevCommitted, long segmentId)
     {
-        string[] prevWords = prevCommitted.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        string[] nextWords = nextCommitted.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        string[] prevWords = prevCommitted.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        string[] nextWords = nextCommitted.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (prevWords.Length == 0 || prevWords.Length > nextWords.Length)
         {
             return false;
@@ -871,37 +886,45 @@ internal sealed class CaptionLineLayouter : IDisposable
             return false;
         }
 
-        // Determine how many of the active segment's committed words live on the immutable lines above the bottom line.
-        int checkpointTipLineIndex = _checkpointCount > 0 ? _checkpointCount - 1 : -1;
-        int checkpointTipLength = _checkpointCount > 0 ? _checkpoint[checkpointTipLineIndex].Length : 0;
-        int immutableSegmentWords = 0;
+        // Identify whether the bottom line still shares the checkpoint tip line by LineId (immune to TrimCheckpointBefore).
+        bool bottomSharesCheckpoint = _committedSnapshotStartLineId > 0
+            && _working[bottomIdx].LineId == _committedSnapshotStartLineId
+            && _committedSnapshotStartCharOffset > 0;
 
-        for (int lineIdx = Math.Max(0, checkpointTipLineIndex); lineIdx < bottomIdx; lineIdx++)
+        int immutableSegmentWords;
+        if (bottomSharesCheckpoint)
         {
-            ReadOnlySpan<char> lineSpan = _working[lineIdx].AsSpan();
-            if (lineIdx == checkpointTipLineIndex && checkpointTipLength > 0)
+            immutableSegmentWords = 0;
+        }
+        else
+        {
+            // Bottom line contains only words from the active segment; all earlier committed words live on immutable lines above it.
+            ReadOnlySpan<char> bottomSpan = _working[bottomIdx].AsSpan();
+            int bottomWords = CountWords(bottomSpan);
+            immutableSegmentWords = prevWords.Length - bottomWords;
+            if (immutableSegmentWords < 0 || immutableSegmentWords > prevWords.Length)
             {
-                if (checkpointTipLength >= lineSpan.Length)
-                {
-                    continue;
-                }
-
-                lineSpan = lineSpan[checkpointTipLength..];
+                return false;
             }
 
-            immutableSegmentWords += CountWords(lineSpan);
-        }
-
-        if (immutableSegmentWords >= nextWords.Length)
-        {
-            return true;
+            // Guard against a hard-split unbreakable token spanning bottomIdx - 1 and bottomIdx.
+            if (bottomWords > 0
+                && !StripPunct(FirstWord(bottomSpan)).Equals(StripPunct(prevWords[immutableSegmentWords]), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
         }
 
         // Reset only the active segment's portion on the bottom line and re-layout the remaining words there.
-        bool bottomSharesCheckpoint = bottomIdx == checkpointTipLineIndex && checkpointTipLength > 0;
         if (bottomSharesCheckpoint)
         {
-            _working[bottomIdx].CopyFrom(ref _checkpoint[checkpointTipLineIndex]);
+            int checkpointIdx = FindBufferIndex(_checkpoint, _checkpointCount, _committedSnapshotStartLineId);
+            if (checkpointIdx < 0)
+            {
+                return false;
+            }
+
+            _working[bottomIdx].CopyFrom(ref _checkpoint[checkpointIdx]);
         }
         else
         {
@@ -920,9 +943,27 @@ internal sealed class CaptionLineLayouter : IDisposable
         return true;
     }
 
-    private static ReadOnlySpan<char> StripPunct(string word)
+    private static ReadOnlySpan<char> FirstWord(ReadOnlySpan<char> span)
     {
-        ReadOnlySpan<char> s = word.AsSpan();
+        int start = 0;
+        while (start < span.Length && char.IsWhiteSpace(span[start]))
+        {
+            start++;
+        }
+
+        int end = start;
+        while (end < span.Length && !char.IsWhiteSpace(span[end]))
+        {
+            end++;
+        }
+
+        return span[start..end];
+    }
+
+    private static ReadOnlySpan<char> StripPunct(string word) => StripPunct(word.AsSpan());
+
+    private static ReadOnlySpan<char> StripPunct(ReadOnlySpan<char> s)
+    {
         int start = 0;
         while (start < s.Length && char.IsPunctuation(s[start]) && s[start] is not ('\'' or '\u2019'))
         {

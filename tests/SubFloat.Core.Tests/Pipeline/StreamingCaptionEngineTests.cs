@@ -132,6 +132,30 @@ public sealed class StreamingCaptionEngineTests
     }
 
     [Fact]
+    public void Provisional_terminal_period_from_punctuator_is_stripped_on_prefixes_and_preserved_on_endpoints()
+    {
+        var recognizer = new FakeStreamingRecognizer("WHEN", "THE", "GPU", "IS", "FULL", "THE", "JOB", "SLOWS", "DOWN", string.Empty, string.Empty, string.Empty);
+        var punctuator = new TrailingPeriodPunctuator();
+        using var run = new EngineRun(recognizer, punctuator: punctuator);
+
+        run.Play(milliseconds: 320 * 12);
+
+        List<PartialUpdatedEvent> committedPartials = run.Partials.Where(static p => p.CommittedPrefix is not null).ToList();
+        Assert.NotEmpty(committedPartials);
+        // No non-endpoint prefix may carry a speculative trailing period/question/exclamation.
+        Assert.All(committedPartials, static p =>
+        {
+            Assert.DoesNotMatch("[.?!]$", p.Committed);
+            Assert.DoesNotMatch("[.?!]$", p.CommittedPrefix!);
+        });
+
+        // True endpoint preserves the punctuator's sentence-terminal period.
+        FinalizedEvent final = Assert.Single(run.Finals);
+        Assert.EndsWith(".", final.Text, StringComparison.Ordinal);
+        Assert.True(punctuator.Calls >= 2);
+    }
+
+    [Fact]
     public void Three_unchanged_chunks_after_text_end_the_utterance_with_a_sentence_final()
     {
         var recognizer = new FakeStreamingRecognizer("I", "THINK", "SO", string.Empty, string.Empty, string.Empty, "NEXT");
@@ -493,6 +517,26 @@ public sealed class StreamingCaptionEngineTests
         {
             Calls++;
             return PunctuationGuard.FallbackFormat(committedText, sentenceStart, glossary);
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class TrailingPeriodPunctuator : IOnlinePunctuator
+    {
+        public int Calls { get; private set; }
+        public bool IsAvailable => true;
+        public bool HasFailed => false;
+
+        public string Restore(string committedText, string? leftContext = null, bool sentenceStart = true, Glossary? glossary = null)
+        {
+            Calls++;
+            string formatted = PunctuationGuard.FallbackFormat(committedText, sentenceStart, glossary);
+            return formatted.Length > 0 && !char.IsPunctuation(formatted[^1])
+                ? string.Concat(formatted, ".")
+                : formatted;
         }
 
         public void Dispose()

@@ -27,12 +27,11 @@ namespace SubFloat.Core.Pipeline;
 /// IDs count up from 1 per run.
 /// </para>
 /// <para>
-/// Bounds: after <see cref="MaxUtteranceSamples"/> of audio in one session, the first chunk that adds no text (a gap
-/// between words) rolls the session over; without one, the first chunk with new text after
-/// <see cref="ForcedRolloverSamples"/> does; and <see cref="HardCapSamples"/> rolls it over whatever the text. A
-/// rollover flushes the model, publishes every word not yet published as a final and resets the session; the speech
-/// continues under a negative continuation ID. Every word is published exactly once; a word spoken across a forced
-/// rollover may be split in two. The native session therefore never holds more than ten seconds of audio state.
+/// Bounds: after <see cref="MaxUtteranceSamples"/> (10 s) of audio in one session, the first chunk that adds no text
+/// (a gap between words) rolls the session over; without a gap, <see cref="HardCapSamples"/> (12 s) rolls it over
+/// whatever the text. A rollover flushes the model, publishes every word not yet published as a continuation final,
+/// and resets the session; the speech continues under a negative continuation ID. Every word is published once, and
+/// the native session never holds more than twelve seconds of audio state.
 /// </para>
 /// <para>
 /// Translation: the stable words of a partial (all but the last) are committed for translation by
@@ -52,7 +51,7 @@ namespace SubFloat.Core.Pipeline;
 /// <para>
 /// Memory: one native session per run (opened on the first audible frame, so a silent run allocates nothing native),
 /// the detector's 320 ms pre-roll ring and a matching scratch buffer, one ring of <see cref="RecentDecodes"/> decode
-/// records, and the last model text (the words of at most ten seconds). Frames between model chunks allocate nothing;
+/// records, and the last model text (the words of at most twelve seconds). Frames between model chunks allocate nothing;
 /// a decoded chunk reads the text once and allocates partial strings only when the text changed. No timers, no
 /// worker, no queue.
 /// </para>
@@ -664,12 +663,13 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             return string.Empty;
         }
 
-        if (punctuator is not null)
-        {
-            return punctuator.Restore(committed, recentPunctuationContext, sentenceStart, glossary);
-        }
+        string formatted = punctuator is not null
+            ? punctuator.Restore(committed, recentPunctuationContext, sentenceStart, glossary)
+            : StreamingCaptionText.ApplyCommittedRewrites(committed, glossary);
 
-        return StreamingCaptionText.ApplyCommittedRewrites(committed, glossary);
+        // Non-endpoint committed prefixes must never show a provisional sentence-final period/question/exclamation
+        // on the final word (it would flip once subsequent words arrive in the same utterance).
+        return PunctuationGuard.StripTrailingTerminalPunctuation(formatted);
     }
 
     private string FormatFinalUtterance(string raw, bool sentenceStart, bool endSentence)
@@ -687,7 +687,12 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             ? punctuator.Restore(formatted, recentPunctuationContext, sentenceStart, glossary)
             : StreamingCaptionText.ApplyCommittedRewrites(formatted, glossary);
 
-        if (endSentence && restored.Length > 0 && !char.IsPunctuation(restored[^1]))
+        if (!endSentence)
+        {
+            return PunctuationGuard.StripTrailingTerminalPunctuation(restored);
+        }
+
+        if (restored.Length > 0 && !char.IsPunctuation(restored[^1]))
         {
             return string.Concat(restored, ".");
         }

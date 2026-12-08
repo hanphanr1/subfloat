@@ -112,7 +112,72 @@ public sealed class StreamingDisplayStabilizerTests
     }
 
     [Fact]
-    public void Fixed_seed_randomized_revisions_never_rewrite_committed_words_and_keep_tail_bounded()
+    public void Beam_merge_inside_committed_region_never_drops_or_duplicates_subsequent_words()
+    {
+        var stabilizer = new StreamingDisplayStabilizer();
+        stabilizer.Update("The A I model is");
+        DisplayStabilizerSnapshot beforeMerge = stabilizer.Update("The A I model is very fast");
+        Assert.Equal("The A I model is", beforeMerge.Committed);
+        Assert.Equal("very fast", beforeMerge.Tail);
+
+        // Beam merges "A I" -> "AI" inside the committed region while appending "today".
+        DisplayStabilizerSnapshot afterMerge = stabilizer.Update("The AI model is very fast today");
+        Assert.Equal("The A I model is very", afterMerge.Committed);
+        Assert.Equal("fast today", afterMerge.Tail);
+
+        // Endpoint final preserves committed prefix and appends only the aligned remaining tail ("fast today and").
+        string final = stabilizer.BuildFinalText("The AI model is very fast today and");
+        Assert.Equal("The A I model is very fast today and", final);
+    }
+
+    [Fact]
+    public void Beam_split_inside_committed_region_never_duplicates_or_drops_subsequent_words()
+    {
+        var stabilizer = new StreamingDisplayStabilizer();
+        stabilizer.Update("Use postgres for");
+        DisplayStabilizerSnapshot beforeSplit = stabilizer.Update("Use postgres for the data");
+        Assert.Equal("Use postgres for", beforeSplit.Committed);
+        Assert.Equal("the data", beforeSplit.Tail);
+
+        // Beam splits "postgres" -> "post gres" inside the committed region while appending "now".
+        DisplayStabilizerSnapshot afterSplit = stabilizer.Update("Use post gres for the data now");
+        Assert.Equal("Use postgres for the", afterSplit.Committed);
+        Assert.Equal("data now", afterSplit.Tail);
+
+        // Endpoint final must not duplicate "for" or drop any tail word.
+        string final = stabilizer.BuildFinalText("Use post gres for the data now please");
+        Assert.Equal("Use postgres for the data now please", final);
+    }
+
+    [Fact]
+    public void Long_utterance_with_early_merge_and_late_split_stays_aligned_beyond_window()
+    {
+        var stabilizer = new StreamingDisplayStabilizer();
+        string[] words =
+        [
+            "We", "built", "an", "A", "I", "pipeline", "for", "live", "caption", "streaming",
+            "across", "twenty", "different", "audio", "channels", "using", "postgres", "and",
+            "local", "models", "without", "dropping", "any", "spoken", "words",
+        ];
+
+        for (int len = 1; len <= 20; len++)
+        {
+            stabilizer.Update(string.Join(' ', words.Take(len)));
+        }
+
+        // Now committed > 12 words; beam merges early "A I" -> "AI" and splits late "postgres" -> "post gres".
+        string revised = "We built an AI pipeline for live caption streaming across twenty different audio channels using post gres and local models without dropping any spoken words";
+        DisplayStabilizerSnapshot snap = stabilizer.Update(revised);
+        Assert.StartsWith("We built an A I pipeline", snap.Committed, StringComparison.Ordinal);
+
+        string final = stabilizer.BuildFinalText(revised + " today");
+        Assert.Contains("without dropping any spoken words today", final, StringComparison.Ordinal);
+        Assert.DoesNotContain("and and", final, StringComparison.Ordinal);
+        Assert.DoesNotContain("words words", final, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Fixed_seed_randomized_revisions_with_merges_and_splits_never_rewrite_drop_or_duplicate_words()
     {
         var rng = new Random(133742);
         string[] vocab = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa"];
@@ -123,21 +188,42 @@ public sealed class StreamingDisplayStabilizerTests
             stabilizer.Reset();
             var hypothesis = new List<string>();
             var lockedCommitted = new List<string>();
+            int nextUnique = 0;
 
             for (int step = 0; step < 30; step++)
             {
-                // Append 0..3 new words.
+                // Append 0..3 new words (unique numbered tokens at the end let us assert zero drops/dupes on merges/splits).
                 int add = rng.Next(0, 4);
                 for (int k = 0; k < add && hypothesis.Count < 45; k++)
                 {
-                    hypothesis.Add(vocab[rng.Next(vocab.Length)]);
+                    hypothesis.Add(vocab[rng.Next(vocab.Length)] + nextUnique++.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 }
 
-                // Randomly revise an earlier word (simulating beam search / hotword revision).
-                if (hypothesis.Count > 0 && rng.NextDouble() < 0.35)
+                // Inject realistic beam events inside the hypothesis: substitution, 2->1 merge, or 1->2 split.
+                double roll = rng.NextDouble();
+                if (hypothesis.Count >= 4 && lockedCommitted.Count >= 3 && roll < 0.15)
+                {
+                    // Merge two adjacent words inside the committed prefix.
+                    int idx = rng.Next(0, Math.Min(lockedCommitted.Count - 1, hypothesis.Count - 2));
+                    hypothesis[idx] = hypothesis[idx] + hypothesis[idx + 1];
+                    hypothesis.RemoveAt(idx + 1);
+                }
+                else if (hypothesis.Count >= 4 && lockedCommitted.Count >= 2 && hypothesis.Count < 44 && roll < 0.30)
+                {
+                    // Split a word >= 4 chars inside the committed prefix.
+                    int idx = rng.Next(0, Math.Min(lockedCommitted.Count, hypothesis.Count - 1));
+                    string w = hypothesis[idx];
+                    if (w.Length >= 4)
+                    {
+                        int mid = w.Length / 2;
+                        hypothesis[idx] = w[..mid];
+                        hypothesis.Insert(idx + 1, w[mid..]);
+                    }
+                }
+                else if (hypothesis.Count > 0 && roll < 0.45)
                 {
                     int idx = rng.Next(hypothesis.Count);
-                    hypothesis[idx] = vocab[rng.Next(vocab.Length)];
+                    hypothesis[idx] = vocab[rng.Next(vocab.Length)] + "r";
                 }
 
                 string text = string.Join(' ', hypothesis);
@@ -160,6 +246,13 @@ public sealed class StreamingDisplayStabilizerTests
                 {
                     lockedCommitted.Add(committedWords[i]);
                 }
+            }
+
+            // Invariant 3: BuildFinalText starts with all committed words verbatim.
+            if (lockedCommitted.Count > 0)
+            {
+                string final = stabilizer.BuildFinalText(string.Join(' ', hypothesis));
+                Assert.StartsWith(string.Join(' ', lockedCommitted), final, StringComparison.Ordinal);
             }
         }
     }

@@ -40,13 +40,25 @@ internal sealed class StreamingDisplayStabilizer
     /// <summary>Maximum number of unstable tail words displayed at any time.</summary>
     public const int MaxTailWords = 3;
 
+    // Bounded word-level alignment window over the last committed words (zero per-chunk heap allocations).
+    private const int AlignmentCommittedWindow = 12;
+    private const int AlignmentMaxShift = 16;
+    private const int CostMatch = 0;
+    private const int CostMergeOrSplit = 1;
+    private const int CostSub = 2;
+    private const int CostInsertOrDelete = 3;
+
     private readonly string[] _committed = new string[MaxWords];
-    private readonly string[] _previous = new string[MaxWords];
+    private readonly string[] _previousTail = new string[MaxWords];
     private readonly string[] _current = new string[MaxWords];
+    private readonly string[] _finalTokens = new string[MaxWords];
+    private int[] _dpPrev2 = new int[MaxWords + 1];
+    private int[] _dpPrev1 = new int[MaxWords + 1];
+    private int[] _dpCurr = new int[MaxWords + 1];
     private readonly StringBuilder _builder = new(256);
 
     private int _committedCount;
-    private int _previousCount;
+    private int _previousTailCount;
     private int _currentCount;
     private string _lastInput = string.Empty;
     private string _cachedCommitted = string.Empty;
@@ -75,55 +87,58 @@ internal sealed class StreamingDisplayStabilizer
         }
 
         _lastInput = formattedHypothesis;
-        _currentCount = Tokenize(formattedHypothesis, _current, _previous, _previousCount, _committed, _committedCount);
+        _currentCount = Tokenize(formattedHypothesis, _current, _committed, _committedCount, _previousTail, _previousTailCount);
 
         int previousCommitted = _committedCount;
+        int tailStart = AlignCommittedEnd(_current, _currentCount);
 
-        // 1. LocalAgreement-2: extend committed prefix for words identical in previous and current chunks,
+        // 1. LocalAgreement-2: extend committed prefix for aligned tail words identical in previous and current chunks,
         //    excluding the last UnstableTailMargin (2) words of the current hypothesis.
-        int agreeLimit = Math.Min(_previousCount, _currentCount - UnstableTailMargin);
-        int candidate = _committedCount;
-        while (candidate < agreeLimit && candidate < MaxWords)
+        int remainingTail = _currentCount - tailStart;
+        int agreeLimit = Math.Min(_previousTailCount, remainingTail - UnstableTailMargin);
+        int agreed = 0;
+        while (agreed < agreeLimit && _committedCount < MaxWords)
         {
-            if (!string.Equals(_previous[candidate], _current[candidate], StringComparison.Ordinal))
+            if (!string.Equals(_previousTail[agreed], _current[tailStart + agreed], StringComparison.Ordinal))
             {
                 break;
             }
 
-            _committed[candidate] = _current[candidate];
-            candidate++;
+            _committed[_committedCount] = _current[tailStart + agreed];
+            _committedCount++;
+            agreed++;
         }
 
-        _committedCount = candidate;
+        tailStart += agreed;
 
-        // 2. Enforce tail <= MaxTailWords (3): if a burst or revision leaves > 3 words past _committedCount,
+        // 2. Enforce tail <= MaxTailWords (3): if a burst or revision leaves > 3 words past the aligned committed end,
         //    commit the oldest words beyond the 3-word tail so every spoken word stays visible and append-only.
-        int minCommittedForTailBound = Math.Min(_currentCount - MaxTailWords, MaxWords);
-        while (_committedCount < minCommittedForTailBound)
+        while (_currentCount - tailStart > MaxTailWords && _committedCount < MaxWords)
         {
-            _committed[_committedCount] = _current[_committedCount];
+            _committed[_committedCount] = _current[tailStart];
             _committedCount++;
+            tailStart++;
         }
 
         bool committedGrew = _committedCount > previousCommitted;
 
-        // Snapshot _current -> _previous for the next chunk's LocalAgreement-2 comparison (no array allocation).
-        for (int i = 0; i < _currentCount; i++)
+        // Snapshot remaining aligned tail into _previousTail for the next chunk's LocalAgreement-2 comparison (no allocation).
+        int newTailCount = Math.Max(0, _currentCount - tailStart);
+        for (int i = 0; i < newTailCount; i++)
         {
-            _previous[i] = _current[i];
+            _previousTail[i] = _current[tailStart + i];
         }
 
-        if (_previousCount > _currentCount)
+        if (_previousTailCount > newTailCount)
         {
-            Array.Clear(_previous, _currentCount, _previousCount - _currentCount);
+            Array.Clear(_previousTail, newTailCount, _previousTailCount - newTailCount);
         }
 
-        _previousCount = _currentCount;
+        _previousTailCount = newTailCount;
 
         string nextCommitted = committedGrew ? JoinWords(_committed, 0, _committedCount) : _cachedCommitted;
 
-        // Build tail from _current[_committedCount .. _currentCount) (guaranteed <= MaxTailWords when _currentCount <= MaxWords).
-        int tailStart = _committedCount;
+        // Build tail from aligned _current[tailStart .. _currentCount) (guaranteed <= MaxTailWords when _committedCount < MaxWords).
         int tailEnd = Math.Min(_currentCount, tailStart + MaxTailWords);
         string nextTail = tailStart < tailEnd
             ? BuildTailIfChanged(_current, tailStart, tailEnd, _cachedTail)
@@ -230,8 +245,9 @@ internal sealed class StreamingDisplayStabilizer
 
     /// <summary>
     /// Builds the finalized utterance text from <paramref name="formattedFinal"/> while preserving all already-displayed
-    /// committed words (indices <c>0 .. CommittedWordCount - 1</c>) and appending any flushed tail words beyond
-    /// <see cref="CommittedWordCount"/>, ensuring zero committed-word rewrites at utterance endpoints.
+    /// committed words (indices <c>0 .. CommittedWordCount - 1</c>) and aligning <paramref name="formattedFinal"/>
+    /// against the committed region before appending any remaining tail words, preventing dropped or duplicated words
+    /// when beam search merges or splits words inside the committed region.
     /// </summary>
     public string BuildFinalText(string formattedFinal)
     {
@@ -239,6 +255,13 @@ internal sealed class StreamingDisplayStabilizer
         if (_committedCount == 0 || string.IsNullOrWhiteSpace(formattedFinal))
         {
             return formattedFinal;
+        }
+
+        int finalTokenCount = Tokenize(formattedFinal, _finalTokens, _committed, _committedCount, _previousTail, _previousTailCount);
+        int alignedStart = AlignCommittedEnd(_finalTokens, finalTokenCount);
+        if (finalTokenCount > 0)
+        {
+            Array.Clear(_finalTokens, 0, finalTokenCount);
         }
 
         _builder.Clear();
@@ -273,7 +296,7 @@ internal sealed class StreamingDisplayStabilizer
                 pos++;
             }
 
-            if (wordIndex >= _committedCount)
+            if (wordIndex >= alignedStart)
             {
                 _builder.Append(' ');
                 _builder.Append(span[start..pos]);
@@ -293,9 +316,9 @@ internal sealed class StreamingDisplayStabilizer
             Array.Clear(_committed, 0, _committedCount);
         }
 
-        if (_previousCount > 0)
+        if (_previousTailCount > 0)
         {
-            Array.Clear(_previous, 0, _previousCount);
+            Array.Clear(_previousTail, 0, _previousTailCount);
         }
 
         if (_currentCount > 0)
@@ -304,20 +327,164 @@ internal sealed class StreamingDisplayStabilizer
         }
 
         _committedCount = 0;
-        _previousCount = 0;
+        _previousTailCount = 0;
         _currentCount = 0;
         _lastInput = string.Empty;
         _cachedCommitted = string.Empty;
         _cachedTail = string.Empty;
     }
 
+    /// <summary>
+    /// Finds the index in <paramref name="hypothesis"/> immediately following the words that correspond to
+    /// <c>_committed[0 .. _committedCount - 1]</c>, handling beam-search word merges (e.g. "A I" -> "AI") and
+    /// splits (e.g. "postgres" -> "post gres") inside the committed region with bounded O(W × H) DP and zero heap allocations.
+    /// </summary>
+    private int AlignCommittedEnd(string[] hypothesis, int hypothesisCount)
+    {
+        if (_committedCount == 0 || hypothesisCount == 0)
+        {
+            return 0;
+        }
+
+        // Fast path: unchanged word count at the end of the committed prefix (common case).
+        if (_committedCount <= hypothesisCount)
+        {
+            int anchorCheck = Math.Min(_committedCount, 4);
+            bool exactEnd = true;
+            for (int k = 1; k <= anchorCheck; k++)
+            {
+                if (!WordsCoreEqual(_committed[_committedCount - k], hypothesis[_committedCount - k]))
+                {
+                    exactEnd = false;
+                    break;
+                }
+            }
+
+            if (exactEnd)
+            {
+                return _committedCount;
+            }
+        }
+
+        int window = Math.Min(_committedCount, AlignmentCommittedWindow);
+        int cStart = _committedCount - window;
+        int hStart = cStart == 0 ? 0 : Math.Max(0, cStart - AlignmentMaxShift);
+        int hEnd = Math.Min(hypothesisCount, _committedCount + AlignmentMaxShift);
+        int hLen = hEnd - hStart;
+        if (hLen <= 0)
+        {
+            return Math.Min(_committedCount, hypothesisCount);
+        }
+
+        if (cStart == 0)
+        {
+            for (int j = 0; j <= hLen; j++)
+            {
+                _dpPrev1[j] = j * CostInsertOrDelete;
+            }
+        }
+        else
+        {
+            Array.Clear(_dpPrev1, 0, hLen + 1);
+        }
+
+        for (int i = 1; i <= window; i++)
+        {
+            string cWord = _committed[cStart + i - 1];
+            _dpCurr[0] = _dpPrev1[0] + CostInsertOrDelete;
+
+            for (int j = 1; j <= hLen; j++)
+            {
+                string hWord = hypothesis[hStart + j - 1];
+                int best = _dpPrev1[j - 1] + (WordsCoreEqual(cWord, hWord) ? CostMatch : CostSub);
+
+                int del = _dpPrev1[j] + CostInsertOrDelete;
+                if (del < best)
+                {
+                    best = del;
+                }
+
+                int ins = _dpCurr[j - 1] + CostInsertOrDelete;
+                if (ins < best)
+                {
+                    best = ins;
+                }
+
+                // 2-to-1 merge in hypothesis (e.g., committed "A I" -> hypothesis "AI").
+                if (i >= 2 && IsConcatCoreEqual(_committed[cStart + i - 2], cWord, hWord))
+                {
+                    int merge = _dpPrev2[j - 1] + CostMergeOrSplit;
+                    if (merge < best)
+                    {
+                        best = merge;
+                    }
+                }
+
+                // 1-to-2 split in hypothesis (e.g., committed "postgres" -> hypothesis "post gres").
+                if (j >= 2 && IsConcatCoreEqual(hypothesis[hStart + j - 2], hWord, cWord))
+                {
+                    int split = _dpPrev1[j - 2] + CostMergeOrSplit;
+                    if (split < best)
+                    {
+                        best = split;
+                    }
+                }
+
+                _dpCurr[j] = best;
+            }
+
+            (_dpPrev2, _dpPrev1, _dpCurr) = (_dpPrev1, _dpCurr, _dpPrev2);
+        }
+
+        int bestJ = 0;
+        int bestCost = _dpPrev1[0];
+        int bestDist = Math.Abs(hStart - _committedCount);
+        for (int j = 1; j <= hLen; j++)
+        {
+            int cost = _dpPrev1[j];
+            int dist = Math.Abs((hStart + j) - _committedCount);
+            if (cost < bestCost || (cost == bestCost && (dist < bestDist || (dist == bestDist && j > bestJ))))
+            {
+                bestCost = cost;
+                bestDist = dist;
+                bestJ = j;
+            }
+        }
+
+        return hStart + bestJ;
+    }
+
+    private static bool WordsCoreEqual(string a, string b)
+    {
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        ReadOnlySpan<char> coreA = StripPunctuation(a.AsSpan());
+        ReadOnlySpan<char> coreB = StripPunctuation(b.AsSpan());
+        return !coreA.IsEmpty && coreA.Equals(coreB, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsConcatCoreEqual(string first, string second, string combined)
+    {
+        ReadOnlySpan<char> a = StripPunctuation(first.AsSpan());
+        ReadOnlySpan<char> b = StripPunctuation(second.AsSpan());
+        ReadOnlySpan<char> c = StripPunctuation(combined.AsSpan());
+        return !a.IsEmpty
+            && !b.IsEmpty
+            && a.Length + b.Length == c.Length
+            && c.StartsWith(a, StringComparison.OrdinalIgnoreCase)
+            && c.EndsWith(b, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static int Tokenize(
         string text,
         string[] destination,
-        string[] previous,
-        int previousCount,
         string[] committed,
-        int committedCount)
+        int committedCount,
+        string[] previousTail,
+        int previousTailCount)
     {
         ReadOnlySpan<char> span = text.AsSpan();
         int count = 0;
@@ -342,13 +509,15 @@ internal sealed class StreamingDisplayStabilizer
             }
 
             ReadOnlySpan<char> token = span[start..pos];
-            if (count < previousCount && token.Equals(previous[count].AsSpan(), StringComparison.Ordinal))
-            {
-                destination[count] = previous[count];
-            }
-            else if (count < committedCount && token.Equals(committed[count].AsSpan(), StringComparison.Ordinal))
+            if (count < committedCount && token.Equals(committed[count].AsSpan(), StringComparison.Ordinal))
             {
                 destination[count] = committed[count];
+            }
+            else if (count >= committedCount
+                && count - committedCount < previousTailCount
+                && token.Equals(previousTail[count - committedCount].AsSpan(), StringComparison.Ordinal))
+            {
+                destination[count] = previousTail[count - committedCount];
             }
             else
             {

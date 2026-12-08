@@ -80,4 +80,13 @@ public sealed class PunctuationGuardTests
         string formatted = PunctuationGuard.FallbackFormat("WE USE GITHUB AND MYTOOL WITH O N N X", sentenceStart: true, glossary);
         Assert.Equal("We use GitHub and MyTool with ONNX", formatted);
     }
+
+    [Fact]
+    public void StripTrailingTerminalPunctuation_removes_final_terminal_only_and_keeps_interior_sentences()
+    {
+        Assert.Equal("When the GPU is full", PunctuationGuard.StripTrailingTerminalPunctuation("When the GPU is full."));
+        Assert.Equal("Hello world. How are you", PunctuationGuard.StripTrailingTerminalPunctuation("Hello world. How are you?"));
+        Assert.Equal("Watch out", PunctuationGuard.StripTrailingTerminalPunctuation("Watch out!"));
+        Assert.Equal("We use Docker, and", PunctuationGuard.StripTrailingTerminalPunctuation("We use Docker, and"));
+    }
 }

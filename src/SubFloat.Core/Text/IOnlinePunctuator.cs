@@ -145,6 +145,51 @@ public static class PunctuationGuard
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Strips provisional sentence-terminal punctuation (<c>.</c>, <c>?</c>, <c>!</c>) attached to the final word of a
+    /// non-endpoint committed prefix so mid-sentence prefixes never display a period that later flips when more words arrive.
+    /// Interior sentence-terminal punctuation is preserved.
+    /// </summary>
+    public static string StripTrailingTerminalPunctuation(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return text;
+        }
+
+        int end = text.Length;
+        while (end > 0 && char.IsWhiteSpace(text[end - 1]))
+        {
+            end--;
+        }
+
+        int trimmedEnd = end;
+        while (trimmedEnd > 0 && IsSentenceTerminal(text[trimmedEnd - 1]))
+        {
+            trimmedEnd--;
+        }
+
+        if (trimmedEnd == end)
+        {
+            return text;
+        }
+
+        // Only strip when at least one non-whitespace, non-terminal character remains in the final token
+        // so word count and sequence identity are never altered.
+        int tokenStart = trimmedEnd;
+        while (tokenStart > 0 && !char.IsWhiteSpace(text[tokenStart - 1]))
+        {
+            tokenStart--;
+        }
+
+        if (tokenStart == trimmedEnd)
+        {
+            return text;
+        }
+
+        return text[..trimmedEnd];
+    }
+
     /// <summary>Counts whitespace-delimited words in <paramref name="text"/>.</summary>
     public static int CountWords(string? text)
     {

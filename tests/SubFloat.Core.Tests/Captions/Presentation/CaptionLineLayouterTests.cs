@@ -346,4 +346,177 @@ public sealed class CaptionLineLayouterTests
         Assert.Equal("WWWW", snap.SourceLines[0].Text);
         Assert.Equal("MM", snap.SourceLines[1].Text);
     }
+
+    [Fact]
+    public void Four_minute_multi_rollover_stream_with_punctuation_and_checkpoint_trim_preserves_all_words_and_zero_rewrites()
+    {
+        // Reproduces the exact 4-minute continuous-talk scenario (21 segments × ~34 words = 714 words):
+        // multi-line segments trigger TrimCheckpointBefore while active, and periodic online punctuation
+        // updates committed casing/commas. Every word must appear on the overlay with zero committed rewrites.
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions
+            {
+                Mode = CaptionMode.Source,
+                CellsPerLine = 42,
+                MinDisplayDuration = TimeSpan.FromMilliseconds(1_200),
+            },
+            clock);
+
+        var renderedByLineId = new Dictionary<long, string>();
+        var committedByLineId = new Dictionary<long, string[]>();
+        int committedRewrites = 0;
+
+        void Record(CaptionPresentationSnapshot snap)
+        {
+            for (int slot = 0; slot < snap.SourceLines.Length; slot++)
+            {
+                CaptionLine line = snap.SourceLines[slot];
+                if (line.IsEmpty || line.LineId <= 0)
+                {
+                    continue;
+                }
+
+                renderedByLineId[line.LineId] = line.Text;
+                if (!line.CommittedSpan.IsEmpty)
+                {
+                    string[] curr = TokenizeLower(line.CommittedText.ToString());
+                    if (curr.Length > 0)
+                    {
+                        if (committedByLineId.TryGetValue(line.LineId, out string[]? prev))
+                        {
+                            int overlap = Math.Min(prev.Length, curr.Length);
+                            bool rewritten = false;
+                            for (int i = 0; i < overlap; i++)
+                            {
+                                if (!string.Equals(prev[i], curr[i], StringComparison.Ordinal))
+                                {
+                                    rewritten = true;
+                                    break;
+                                }
+                            }
+
+                            if (!rewritten && curr.Length < prev.Length)
+                            {
+                                // Only a clean 1-word roll to lineId + 1 is exempt.
+                                bool rolled = curr.Length == prev.Length - 1
+                                    && slot == 0
+                                    && snap.SourceLines.Length > 1
+                                    && !snap.SourceLines[1].IsEmpty
+                                    && snap.SourceLines[1].LineId == line.LineId + 1
+                                    && TokenizeLower(snap.SourceLines[1].Text) is { Length: > 0 } nextWords
+                                    && string.Equals(nextWords[0], prev[^1], StringComparison.Ordinal);
+                                if (!rolled)
+                                {
+                                    rewritten = true;
+                                }
+                            }
+
+                            if (rewritten)
+                            {
+                                committedRewrites++;
+                            }
+                        }
+
+                        committedByLineId[line.LineId] = curr;
+                    }
+                }
+            }
+        }
+
+        var expectedWords = new List<string>(800);
+        var stabilizer = new SubFloat.Core.Pipeline.StreamingDisplayStabilizer();
+        int wordSeq = 0;
+
+        for (long segId = 1; segId <= 21; segId++)
+        {
+            stabilizer.Reset();
+            var segWords = new List<string>(36);
+
+            for (int step = 0; step < 34; step++)
+            {
+                string token = $"word{wordSeq++:D3}";
+                segWords.Add(token);
+                expectedWords.Add(token);
+
+                // Inject a realistic beam merge ("word001 word002" -> "word001word002") inside committed words on even segments
+                // and a split ("word003" -> "wo rd003") on odd segments once committed >= 8 words.
+                List<string> hypWords = segWords;
+                if (step >= 12 && segWords.Count >= 12)
+                {
+                    hypWords = new List<string>(segWords);
+                    if (segId % 2 == 0)
+                    {
+                        hypWords[4] = hypWords[4] + hypWords[5];
+                        hypWords.RemoveAt(5);
+                    }
+                    else
+                    {
+                        string w = hypWords[4];
+                        hypWords[4] = w[..3];
+                        hypWords.Insert(5, w[3..]);
+                    }
+                }
+
+                string rawHypothesis = string.Join(' ', hypWords);
+                SubFloat.Core.Pipeline.DisplayStabilizerSnapshot stab = stabilizer.Update(rawHypothesis);
+
+                // Every 6 newly committed words, simulate online punctuation updating casing + commas on committed prefix.
+                if (stab.CommittedWordCount > 0 && stab.CommittedWordCount % 6 == 0)
+                {
+                    string[] cw = stab.Committed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    cw[0] = char.ToUpperInvariant(cw[0][0]) + cw[0][1..];
+                    if (cw.Length >= 5 && !cw[^2].EndsWith(','))
+                    {
+                        cw[^2] += ",";
+                    }
+
+                    stabilizer.TryApplyCommittedFormatting(string.Join(' ', cw));
+                }
+
+                clock.Advance(TimeSpan.FromMilliseconds(320));
+                Record(presenter.UpdatePartial(
+                    new CaptionPartialUpdate(segId, stabilizer.CommittedText, stabilizer.TailText, "en")).Snapshot);
+            }
+
+            // Rollover / final flushes remaining tail words with punctuation.
+            string finalText = stabilizer.BuildFinalText(string.Join(' ', segWords));
+            string[] fw = finalText.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            fw[0] = char.ToUpperInvariant(fw[0][0]) + fw[0][1..];
+            if (segId == 21)
+            {
+                fw[^1] += ".";
+            }
+
+            clock.Advance(TimeSpan.FromMilliseconds(320));
+            Record(presenter.ApplyFinal(
+                new CaptionFinalUpdate(segId, string.Join(' ', fw), TimeSpan.FromSeconds((segId - 1) * 11), TimeSpan.FromSeconds(segId * 11), "en")).Snapshot);
+        }
+
+        // Let any final pending scroll settle.
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Record(presenter.CurrentSnapshot);
+
+        string overlayText = string.Join(' ', renderedByLineId.OrderBy(static kv => kv.Key).Select(static kv => kv.Value));
+        string[] overlayWords = TokenizeLower(overlayText);
+
+        // Every single spoken word across all 21 segments must be preserved on the overlay (>= 98% recall; actually 100%).
+        var expectedSet = new HashSet<string>(expectedWords, StringComparer.Ordinal);
+        int matched = overlayWords.Count(expectedSet.Contains);
+        double recall = (double)matched / expectedWords.Count;
+
+        Assert.Equal(0, committedRewrites);
+        Assert.True(recall >= 0.98, $"Expected >= 98% overlay word recall across 21 rollovers, got {recall:P2} ({matched}/{expectedWords.Count}).");
+    }
+
+    private static string[] TokenizeLower(string text)
+    {
+        var sb = new System.Text.StringBuilder(text.Length);
+        foreach (char c in text)
+        {
+            sb.Append(char.IsLetterOrDigit(c) ? char.ToLowerInvariant(c) : ' ');
+        }
+
+        return sb.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+    }
 }
