@@ -83,7 +83,8 @@ public sealed record TranslationRequest
         IReadOnlyList<string>? contextFinals = null,
         Glossary? glossary = null,
         bool isPartial = false,
-        IReadOnlyList<TranslationContextPair>? contextPairs = null)
+        IReadOnlyList<TranslationContextPair>? contextPairs = null,
+        bool isRefinement = false)
     {
         ArgumentNullException.ThrowIfNull(sourceText);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceLanguage);
@@ -96,6 +97,7 @@ public sealed record TranslationRequest
         ContextPairs = contextPairs ?? Array.Empty<TranslationContextPair>();
         Glossary = glossary;
         IsPartial = isPartial;
+        IsRefinement = isRefinement;
     }
 
     public string SourceText { get; }
@@ -105,6 +107,7 @@ public sealed record TranslationRequest
     public IReadOnlyList<TranslationContextPair> ContextPairs { get; }
     public Glossary? Glossary { get; }
     public bool IsPartial { get; }
+    public bool IsRefinement { get; }
 
     public override string ToString() =>
         $"TranslationRequest({SourceLanguage}->{TargetLanguage}, SourceChars={SourceText.Length}, ContextCount={ContextFinals.Count}, IsPartial={IsPartial})";

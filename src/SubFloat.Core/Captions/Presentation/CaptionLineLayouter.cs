@@ -190,6 +190,63 @@ internal sealed class CaptionLineLayouter : IDisposable
         return true;
     }
 
+    internal readonly record struct FinalPosition(long LineId, int Length, int CellWidth, long SegmentId);
+
+    internal FinalPosition CheckpointTip
+    {
+        get
+        {
+            if (_checkpointCount == 0)
+            {
+                return new FinalPosition(_baseLineId, 0, 0, 0);
+            }
+
+            ref LineBuffer tip = ref _checkpoint[_checkpointCount - 1];
+            return new FinalPosition(tip.LineId, tip.Length, tip.CellWidth, tip.SegmentId);
+        }
+    }
+
+    /// <summary>Reflows the finalized sentence on the same lines, restoring the checkpoint if its footprint changes.</summary>
+    internal bool TryReplaceFinalSegmentInPlace(long segmentId, FinalPosition start, string text, string language)
+    {
+        if (!_activeWasFinal || _lastFinalizedSegmentId != segmentId || _activeSegmentId != segmentId)
+        {
+            return false;
+        }
+
+        int index = FindBufferIndex(_checkpoint, _checkpointCount, start.LineId);
+        if (index < 0 || start.Length > _checkpoint[index].Length)
+        {
+            return false;
+        }
+
+        int lineCount = _checkpointCount;
+        long tip = WorkingTipLineId;
+        long first = WorkingFirstLineId;
+
+        // Use the working buffers for the tentative layout while the checkpoint still owns the original text.
+        _workingCount = index + 1;
+        ref LineBuffer line = ref _working[index];
+        line.Length = start.Length;
+        line.CommittedLength = start.Length;
+        line.CellWidth = start.CellWidth;
+        line.SegmentId = start.SegmentId;
+        string nfc = TextUnits.NormalizeNfc(text);
+        bool charLanguage = TextUnits.IsCharacterLanguage(language);
+        ProcessTokens(nfc, charLanguage, isCommitted: true, segmentId,
+            spaceBeforeFirstToken: start.Length > 0 && (!charLanguage || StartsWithTokenSeparator(nfc)), out bool placed);
+
+        if (!placed || _workingCount != lineCount || WorkingFirstLineId != first || WorkingTipLineId != tip)
+        {
+            CopyBuffers(_checkpoint, _checkpointCount, _working, out _workingCount);
+            return false;
+        }
+
+        PromoteWorkingToCheckpoint(charLanguage);
+        _lastCommittedNfc = nfc;
+        return true;
+    }
+
     /// <summary>
     /// Retracts the active provisional segment so the final of an older segment can be placed before it, then laid out
     /// again after it (the caller re-applies it and calls <see cref="RestoreHighestSegmentSeen"/>). Only when nothing but

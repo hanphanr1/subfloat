@@ -105,7 +105,9 @@ public readonly record struct CaptionFinalUpdate(
 public readonly record struct CaptionTranslationUpdate(
     long SegmentId,
     string Text,
-    bool IsFinal);
+    bool IsFinal,
+    bool IsRefinement = false,
+    long? RefinementStartSegmentId = null);
 
 /// <summary>Immutable presentation snapshot consumed by the overlay view model.</summary>
 public sealed record CaptionPresentationSnapshot(

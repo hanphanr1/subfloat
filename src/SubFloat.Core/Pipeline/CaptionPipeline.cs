@@ -521,7 +521,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
         if (scheduler is not null)
         {
             scheduler.TranslationUpdated += value =>
-                Post(new Notice(NoticeKind.Translation, next, value.SegmentId, value.Text, IsFinal: value.IsFinal, HistoryOnly: value.HistoryOnly));
+                Post(new Notice(NoticeKind.Translation, next, value.SegmentId, value.Text, IsFinal: value.IsFinal, HistoryOnly: value.HistoryOnly,
+                    IsRefinement: value.IsRefinement, RefinementStartSegmentId: value.RefinementStartSegmentId));
             scheduler.TranslationUnavailable += value =>
             {
                 // A failed partial is retried by later text and never changes the state.
@@ -941,13 +942,14 @@ public sealed class CaptionPipeline : IAsyncDisposable
         WriteHistory(writer => writer.Append(start, end, text, language, null, target, Key(segment)));
 
         Presenter.ApplyFinal(new CaptionFinalUpdate(segment, text, notice.Start, notice.End, language));
-        current.Scheduler?.OnFinal(segment, text, notice.Start, notice.End, language);
+        current.Scheduler?.OnFinal(segment, text, notice.Start, notice.End, language,
+            endsUtterance: current.Engine is WindowedCaptionEngine && notice.Id >= 0);
     }
 
     private void ApplyTranslation(Run current, in Notice notice)
     {
         string text = notice.Text!;
-        if (text.Length > 0 && notice.Id > current.LatestTranslatedSegment)
+        if (!notice.IsRefinement && text.Length > 0 && notice.Id > current.LatestTranslatedSegment)
         {
             current.LatestTranslatedSegment = notice.Id;
         }
@@ -955,14 +957,14 @@ public sealed class CaptionPipeline : IAsyncDisposable
         if (notice.IsFinal)
         {
             int segment = notice.Id;
-            if (current.IsTracked(segment))
+            if (!notice.IsRefinement && current.IsTracked(segment))
             {
                 latency.RecordTranslation(segment, Elapsed());
             }
 
             string target = current.Options.TargetLanguage;
             WriteHistory(writer => writer.AppendTranslation(Key(segment), text, target));
-            if (!notice.HistoryOnly)
+            if (!notice.HistoryOnly && !notice.IsRefinement)
             {
                 translationIssue = null;
             }
@@ -970,8 +972,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
 
         if (!notice.HistoryOnly)
         {
-            Presenter.UpdateTranslation(new CaptionTranslationUpdate(notice.Id, text, notice.IsFinal),
-                replaceOlderProvisional: true);
+            Presenter.UpdateTranslation(new CaptionTranslationUpdate(notice.Id, text, notice.IsFinal,
+                notice.IsRefinement, notice.RefinementStartSegmentId), replaceOlderProvisional: true);
         }
     }
 
@@ -1144,7 +1146,9 @@ public sealed class CaptionPipeline : IAsyncDisposable
         TimeSpan At = default,
         Transition? Transition = null,
         string? Prefix = null,
-        bool HistoryOnly = false);
+        bool HistoryOnly = false,
+        bool IsRefinement = false,
+        int? RefinementStartSegmentId = null);
 
     /// <summary>A lifecycle change applied on the notification worker; an empty one is a barrier.</summary>
     private sealed class Transition

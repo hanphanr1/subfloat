@@ -165,6 +165,15 @@ public sealed class CaptionPresenter : IDisposable
             {
                 disposition = CaptionTranslationDisposition.SkippedSameLanguage;
             }
+            else if (update.IsRefinement)
+            {
+                disposition = TryRefineTranslationLocked(index, update, now)
+                    ? CaptionTranslationDisposition.Displayed : CaptionTranslationDisposition.HistoryOnly;
+                if (disposition == CaptionTranslationDisposition.Displayed)
+                {
+                    changedSnapshot = PublishSnapshotLocked(CaptionTrackTransition.None, CaptionTrackTransition.Updated, 0, 0);
+                }
+            }
             else if (string.IsNullOrWhiteSpace(update.Text))
             {
                 if (!update.IsFinal
@@ -227,6 +236,7 @@ public sealed class CaptionPresenter : IDisposable
                     _translation.SyncAfterRetraction(now, _options.MinDisplayDuration, out _, out _, out _);
                 }
 
+                CaptionLineLayouter.FinalPosition start = _translation.Layouter.CheckpointTip;
                 bool layoutChanged = _translation.Layouter.Apply(
                     update.SegmentId,
                     update.IsFinal ? update.Text : string.Empty,
@@ -240,6 +250,7 @@ public sealed class CaptionPresenter : IDisposable
                     _segments[index].TranslationText = update.Text;
                     _segments[index].IsTranslationFinal = update.IsFinal;
                     _segments[index].TranslationLastLineId = lastLineId;
+                    _segments[index].TranslationStart = start;
                     _highestTranslatedSegmentId = update.SegmentId;
 
                     _translation.SyncDisplay(now, _options.MinDisplayDuration, out CaptionTrackTransition transition, out int scrollDelta, out bool displayChanged);
@@ -632,6 +643,7 @@ public sealed class CaptionPresenter : IDisposable
                     || (seg.TranslationLastLineId >= prevTransTop && seg.TranslationLastLineId > 0));
             if (trVisible)
             {
+                seg.TranslationStart = _translation.Layouter.CheckpointTip;
                 _translation.Layouter.Apply(
                     seg.SegmentId,
                     seg.IsTranslationFinal ? seg.TranslationText : string.Empty,
@@ -1019,6 +1031,56 @@ public sealed class CaptionPresenter : IDisposable
         return false;
     }
 
+    private static bool IsSegmentVisible(long segmentId, ImmutableArray<CaptionLine> lines) =>
+        (!lines[0].IsEmpty && lines[0].SegmentId == segmentId) ||
+        (!lines[1].IsEmpty && lines[1].SegmentId == segmentId);
+
+    private bool TryRefineTranslationLocked(int index, CaptionTranslationUpdate update, DateTimeOffset now)
+    {
+        ref TrackedSegment anchor = ref _segments[index];
+        if (!update.IsFinal || !anchor.IsTranslationFinal || anchor.IsRefined ||
+            string.IsNullOrWhiteSpace(update.Text) || !IsSegmentVisible(anchor.SegmentId, _translation.DisplayedLines))
+        {
+            return false;
+        }
+
+        long firstSegmentId = update.RefinementStartSegmentId ?? update.SegmentId;
+        CaptionLineLayouter.FinalPosition start = anchor.TranslationStart;
+        for (int offset = 0; offset < _segmentCount; offset++)
+        {
+            ref TrackedSegment segment = ref _segments[(_segmentHead + offset) % MaxTrackedSegments];
+            if (segment.SegmentId >= firstSegmentId && segment.SegmentId < anchor.SegmentId &&
+                segment.IsTranslationFinal && !string.IsNullOrEmpty(segment.TranslationText))
+            {
+                start = segment.TranslationStart;
+                break;
+            }
+        }
+
+        if (!_translation.Layouter.TryReplaceFinalSegmentInPlace(anchor.SegmentId, start, update.Text, _targetLanguage))
+        {
+            return false;
+        }
+
+        // Absorbed segments stay finalized so a late result cannot restore their old text.
+        for (int offset = 0; offset < _segmentCount; offset++)
+        {
+            ref TrackedSegment segment = ref _segments[(_segmentHead + offset) % MaxTrackedSegments];
+            if (segment.SegmentId >= firstSegmentId && segment.SegmentId < anchor.SegmentId)
+            {
+                segment.TranslationText = string.Empty;
+                segment.TranslationLastLineId = 0;
+            }
+        }
+
+        anchor.TranslationText = update.Text;
+        anchor.TranslationStart = start;
+        anchor.IsRefined = true;
+        _translation.RefreshDisplayedText();
+        ResetExpiryLocked(now);
+        return true;
+    }
+
     /// <summary>
     /// Places a final translation of an older segment before the newest segment's provisional translation, when the
     /// older segment has no translation line yet and the provisional one is the only line after the last final.
@@ -1286,6 +1348,14 @@ public sealed class CaptionPresenter : IDisposable
             displayChanged = true;
         }
 
+        internal void RefreshDisplayedText()
+        {
+            var previous = DisplayedLines;
+            CaptionLine first = previous[0].IsEmpty ? CaptionLine.Empty : Layouter.BuildLine(previous[0].LineId, previous);
+            CaptionLine second = previous[1].IsEmpty ? CaptionLine.Empty : Layouter.BuildLine(previous[1].LineId, previous);
+            DisplayedLines = ImmutableCollectionsMarshal.AsImmutableArray([first, second]);
+        }
+
         internal void SyncAfterRetraction(
             DateTimeOffset now,
             TimeSpan minDisplayDuration,
@@ -1391,7 +1461,9 @@ public sealed class CaptionPresenter : IDisposable
         public long LastVisibleLineId;
         public string? TranslationText;
         public bool IsTranslationFinal;
+        public bool IsRefined;
         public long TranslationLastLineId;
+        public CaptionLineLayouter.FinalPosition TranslationStart;
 
         /// <summary>When the source text of this segment last changed (bounds late translations).</summary>
         public DateTimeOffset SourceUpdatedAtUtc;

@@ -64,6 +64,10 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private const int DefaultMaxContextFinals = 2;
     private const int MaxSupportedContextFinals = 3;
     private const double LocalIntervalFactor = 1.0;
+    private static readonly TimeSpan MaxRefinementAge = TimeSpan.FromMilliseconds(2_500);
+    private const int MaxSentenceChunks = 4;
+    private const int MaxSentenceChars = 300;
+    private const int MaxLocalRefinementCallMs = 450;
     private const double CallTimeSmoothing = 0.3;
 
     [ThreadStatic]
@@ -90,6 +94,10 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private int _contextPairCount;
 
     private Work? _pendingPartial;
+    private Work? _pendingRefinement;
+    private SentenceBuffer _sentence;
+    private int _incrementalPrefixes;
+    private long _lastDisplayedFinal = (long)int.MinValue - 1;
     private long _liveSegment = (long)int.MinValue - 1;
     private long _latestFinalSegment = (long)int.MinValue - 1;
     private long _finalPublishedSegment = (long)int.MinValue - 1;
@@ -246,6 +254,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 }
             }
 
+            GiveLiveWorkPriorityLocked(segmentId);
             _pendingPartial = new Work(segmentId, committedText, sourceLanguage, IsFinal: false, _time.GetTimestamp());
             CancelReplaceablePrefixesLocked(segmentId);
             WakeForPrefixLocked();
@@ -278,7 +287,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
     /// stays with its owner. Identical language pairs require no translation. A pending prefix of this or an earlier
     /// segment is dropped; a running prefix call is only cancelled while a newer one could replace it (see remarks).
     /// </summary>
-    public void OnFinal(int segmentId, string text, TimeSpan start, TimeSpan end, string? language)
+    public void OnFinal(int segmentId, string text, TimeSpan start, TimeSpan end, string? language, bool endsUtterance = false)
     {
         ArgumentNullException.ThrowIfNull(text);
         string sourceLanguage = SourceLanguage(language);
@@ -290,6 +299,8 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 return;
             }
 
+            GiveLiveWorkPriorityLocked(segmentId);
+            bool inOrder = segmentId > _latestFinalSegment;
             _latestFinalSegment = Math.Max(_latestFinalSegment, segmentId);
             if (_pendingPartial is { } pending && pending.SegmentId <= segmentId)
             {
@@ -324,6 +335,11 @@ public sealed class TranslationScheduler : IAsyncDisposable
             }
 
             _pendingFinal = final;
+            if (inOrder)
+            {
+                TrackSentenceLocked(segmentId, text, sourceLanguage, endsUtterance);
+            }
+
             _earliestFinal = _earlierFinal;
             _earlierFinal = _previousFinal;
             _previousFinal = text;
@@ -351,6 +367,8 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 _timerArmed = false;
                 _pendingFinal = null;
                 _pendingPartial = null;
+                _pendingRefinement = null;
+                _sentence = default;
                 _hasActiveStreamingSegment = false;
                 _activeStreamingPreviewLength = 0;
                 _earliestFinal = _earlierFinal = _previousFinal = null;
@@ -559,7 +577,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
         if (_pendingPartial is not { } pending)
         {
-            return false;
+            return TryDispatchRefinementLocked(free, activeFlights, slotAvailable, out launch, out notice);
         }
 
         if (IsStaleLocked(pending) || pending.SegmentId <= _latestFinalSegment)
@@ -597,6 +615,141 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
         return false;
     }
+
+    private void TrackSentenceLocked(int segmentId, string text, string language, bool endsUtterance)
+    {
+        ReadOnlySpan<char> trimmed = text.AsSpan().Trim();
+        if (trimmed.IsEmpty || trimmed.Length > MaxSentenceChars ||
+            string.Equals(language, _target, StringComparison.OrdinalIgnoreCase))
+        {
+            _sentence = default;
+            return;
+        }
+
+        bool continuation = _sentence is { Text: { } previous, Chunks: < MaxSentenceChunks } &&
+            (long)_sentence.LastSegmentId + 1 == segmentId &&
+            previous.Length + 1 + trimmed.Length <= MaxSentenceChars &&
+            string.Equals(language, _sentence.Language, StringComparison.OrdinalIgnoreCase);
+
+        _sentence = continuation
+            ? _sentence with { Text = string.Concat(_sentence.Text, " ", trimmed), LastSegmentId = segmentId, Chunks = _sentence.Chunks + 1 }
+            : new SentenceBuffer(segmentId, segmentId, language, text.Length == trimmed.Length ? text : trimmed.ToString(), 1);
+
+        if (!endsUtterance && trimmed[^1] is not ('.' or '?' or '!' or '。' or '？' or '！'))
+        {
+            return;
+        }
+
+        if (_sentence.Chunks >= 2 || (_lastPrefixSegment == segmentId && _incrementalPrefixes >= 2 &&
+            _lastPrefixSource is { } prefix && HasSixWords(prefix)))
+        {
+            if (_pendingRefinement is not null)
+            {
+                CountDroppedRefinementLocked();
+            }
+
+            _pendingRefinement = new Work(segmentId, _sentence.Text!, language, IsFinal: true, _time.GetTimestamp(),
+                _earliestFinal, _earlierFinal, _previousFinal, RefinementStartSegmentId: _sentence.FirstSegmentId);
+        }
+
+        _sentence = default;
+    }
+
+    private static bool HasSixWords(ReadOnlySpan<char> text)
+    {
+        int count = 0;
+        bool insideWord = false;
+        foreach (char c in text)
+        {
+            if (char.IsWhiteSpace(c))
+            {
+                insideWord = false;
+            }
+            else if (!insideWord)
+            {
+                insideWord = true;
+                if (++count >= 6)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private void GiveLiveWorkPriorityLocked(int segmentId)
+    {
+        if (_pendingRefinement is { } pending && segmentId > pending.SegmentId)
+        {
+            _pendingRefinement = null;
+            CountDroppedRefinementLocked();
+        }
+
+        int busy = _abandonedFlights;
+        Flight? refinement = null;
+        foreach (Flight flight in _flights)
+        {
+            if (flight.Cancellation is not null)
+            {
+                busy++;
+                if (flight.Work.IsRefinement && !flight.Suppressed)
+                {
+                    refinement = flight;
+                }
+            }
+        }
+
+        if (refinement is not null && busy >= _flights.Length)
+        {
+            CancelLocked(refinement);
+            CountDroppedRefinementLocked();
+        }
+    }
+
+    private bool TryDispatchRefinementLocked(Flight? free, int activeFlights, bool slotAvailable,
+        out Flight? launch, out Notice notice)
+    {
+        launch = null;
+        notice = default;
+        if (_pendingRefinement is not { } work)
+        {
+            return false;
+        }
+
+        if (!IsRecentRefinementLocked(work) || _failures != 0 ||
+            (_local && _hasCallTime && _callTicks > TimeSpan.FromMilliseconds(MaxLocalRefinementCallMs).Ticks))
+        {
+            _pendingRefinement = null;
+            CountDroppedRefinementLocked();
+            return true;
+        }
+
+        // Wait for the anchor's final, then use only spare capacity. A refinement never queues behind live work.
+        if (!slotAvailable || Array.Exists(_flights, static flight => flight.Work.IsRefinement) ||
+            (_lastDisplayedFinal != work.SegmentId && activeFlights > 0))
+        {
+            return false;
+        }
+
+        _pendingRefinement = null;
+        if (_lastDisplayedFinal != work.SegmentId)
+        {
+            CountDroppedRefinementLocked();
+            return true;
+        }
+
+        StartFlightLocked(work, free!, key: default);
+        launch = free;
+        return true;
+    }
+
+    private bool IsRecentRefinementLocked(in Work work) =>
+        (long)work.SegmentId + 1 >= Math.Max(_liveSegment, _latestFinalSegment) &&
+        work.SegmentId >= _highestDisplayedSegmentId && _time.GetElapsedTime(work.EnqueuedAt) <= MaxRefinementAge;
+
+    private void CountDroppedRefinementLocked() =>
+        _metrics = _metrics with { DroppedRefinements = _metrics.DroppedRefinements + 1 };
 
     /// <summary>
     /// A final whose text the last translated prefix of its segment already covers (the same words, give or take the
@@ -675,7 +828,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
         foreach (Flight flight in _flights)
         {
-            if (flight.Cancellation is not null && !flight.Suppressed && flight.Key == key)
+            if (flight.Cancellation is not null && !flight.Suppressed && !flight.Work.IsRefinement && flight.Key == key)
             {
                 // Keep the duplicate pending until the active result can populate the cache.
                 return false;
@@ -698,14 +851,19 @@ public sealed class TranslationScheduler : IAsyncDisposable
             }
         }
 
+        StartFlightLocked(work, free, key);
+        launch = free;
+        return true;
+    }
+
+    private void StartFlightLocked(Work work, Flight free, TranslationCacheKey key)
+    {
         free.Work = work;
         free.Key = key;
         free.Cancellation = new CancellationTokenSource();
         free.StartedAt = _time.GetTimestamp();
         free.FailureVersion = _failureVersion;
         _outstandingCalls++;
-        launch = free;
-        return true;
     }
 
     private bool IsStalledLocked() => _abandonedFlights >= _flights.Length;
@@ -731,7 +889,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             },
         };
         return new TranslationRequest(work.Text, work.SourceLanguage, _target, context, _glossary,
-            isPartial: !work.IsFinal, contextPairs: GetContextPairs(work.SegmentId));
+            isPartial: !work.IsFinal, contextPairs: GetContextPairs(work.SegmentId), isRefinement: work.IsRefinement);
     }
 
     private TranslationContextPair[]? GetContextPairs(int segmentId)
@@ -789,7 +947,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
         try
         {
             token.ThrowIfCancellationRequested();
-            if (_translator is IStreamingTranslator { SupportsStreaming: true } streamingTranslator)
+            if (!request.IsRefinement && _translator is IStreamingTranslator { SupportsStreaming: true } streamingTranslator)
             {
                 result = await streamingTranslator.TranslateStreamingAsync(
                     request,
@@ -838,7 +996,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             {
                 _abandonedFlights--;
                 flight.Clear();
-                if (_stop is null && (_pendingFinal is not null || _pendingPartial is not null))
+                if (_stop is null && (_pendingFinal is not null || _pendingPartial is not null || _pendingRefinement is not null))
                 {
                     WakeLocked();
                 }
@@ -895,7 +1053,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
         {
             Flight flight = _flights[index];
             if (flight.Cancellation is null || flight.Ready ||
-                _time.GetElapsedTime(flight.StartedAt) < _requestDeadline)
+                RemainingFlightTimeLocked(flight) > TimeSpan.Zero)
             {
                 continue;
             }
@@ -904,6 +1062,16 @@ public sealed class TranslationScheduler : IAsyncDisposable
             bool wasSuppressed = flight.Suppressed;
             bool hadStreaming = flight.PublishedStreamingText || (_hasActiveStreamingSegment && _activeStreamingSegment == work.SegmentId);
             AbandonLocked(index);
+
+            if (work.IsRefinement)
+            {
+                if (!wasSuppressed)
+                {
+                    CountDroppedRefinementLocked();
+                }
+
+                return true;
+            }
 
             // A prefix of a segment the speech has moved on from is superseded: its timeout does not back off.
             if (!wasSuppressed && (work.IsFinal || work.SegmentId == _liveSegment) && IsLiveLocked(work))
@@ -1055,7 +1223,14 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 continue;
             }
 
-            if (_stop is null && !flight.Suppressed && IsLiveLocked(flight.Work))
+            if (_stop is null && flight.Work.IsRefinement)
+            {
+                if (!flight.Suppressed)
+                {
+                    notice = AcceptRefinementLocked(flight);
+                }
+            }
+            else if (_stop is null && !flight.Suppressed && IsLiveLocked(flight.Work))
             {
                 notice = AcceptResultLocked(flight);
             }
@@ -1070,6 +1245,20 @@ public sealed class TranslationScheduler : IAsyncDisposable
         }
 
         return false;
+    }
+
+    private Notice AcceptRefinementLocked(Flight flight)
+    {
+        Work work = flight.Work;
+        if (IsRecentRefinementLocked(work) && flight.Result is { IsSuccess: true } && !string.IsNullOrWhiteSpace(flight.Result.Text))
+        {
+            _metrics = _metrics with { CompletedRefinements = _metrics.CompletedRefinements + 1 };
+            return new Notice(work.SegmentId, IsFinal: true, flight.Result.Text,
+                RefinementStartSegmentId: work.RefinementStartSegmentId);
+        }
+
+        CountDroppedRefinementLocked();
+        return default;
     }
 
     private Notice AcceptResultLocked(Flight flight)
@@ -1112,6 +1301,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
         (_cache ??= new TranslationCache()).Set(flight.Key, translation);
         if (!work.IsFinal && work.SegmentId >= _lastPrefixSegment)
         {
+            _incrementalPrefixes = work.SegmentId == _lastPrefixSegment ? Math.Min(2, _incrementalPrefixes + 1) : 1;
             _lastPrefixSegment = work.SegmentId;
             _lastPrefixSource = work.Text;
             _lastPrefixTranslation = translation;
@@ -1130,6 +1320,21 @@ public sealed class TranslationScheduler : IAsyncDisposable
         return remaining > TimeSpan.Zero ? remaining : null;
     }
 
+    private TimeSpan RemainingFlightTimeLocked(Flight flight)
+    {
+        TimeSpan remaining = _requestDeadline - _time.GetElapsedTime(flight.StartedAt);
+        if (flight.Work.IsRefinement)
+        {
+            TimeSpan freshness = MaxRefinementAge - _time.GetElapsedTime(flight.Work.EnqueuedAt);
+            if (freshness < remaining)
+            {
+                return freshness;
+            }
+        }
+
+        return remaining;
+    }
+
     private TimeSpan? ComputeNextDueLocked(TimeSpan? extraWait = null)
     {
         TimeSpan? earliest = extraWait;
@@ -1140,7 +1345,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 continue;
             }
 
-            TimeSpan remaining = _requestDeadline - _time.GetElapsedTime(flight.StartedAt);
+            TimeSpan remaining = RemainingFlightTimeLocked(flight);
             if (earliest is null || remaining < earliest.Value)
             {
                 earliest = remaining;
@@ -1201,6 +1406,11 @@ public sealed class TranslationScheduler : IAsyncDisposable
             return;
         }
 
+        if (notice.RefinementStartSegmentId.HasValue)
+        {
+            return;
+        }
+
         if (notice.IsFinal)
         {
             _finalPublishedSegment = Math.Max(_finalPublishedSegment, notice.SegmentId);
@@ -1232,6 +1442,11 @@ public sealed class TranslationScheduler : IAsyncDisposable
             }
 
             _highestDisplayedSegmentId = notice.SegmentId;
+            if (notice.IsFinal)
+            {
+                _lastDisplayedFinal = notice.SegmentId;
+            }
+
             _hasActiveStreamingSegment = !notice.IsFinal;
             _activeStreamingSegment = notice.SegmentId;
             _activeStreamingPreviewLength = notice.IsFinal ? 0 : notice.Text.Length;
@@ -1262,7 +1477,8 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
             if (notice.Text is { } text)
             {
-                Notify(TranslationUpdated, new TranslationUpdatedEvent(notice.SegmentId, text, notice.IsFinal, notice.HistoryOnly));
+                Notify(TranslationUpdated, new TranslationUpdatedEvent(notice.SegmentId, text, notice.IsFinal, notice.HistoryOnly,
+                    IsRefinement: notice.RefinementStartSegmentId.HasValue, notice.RefinementStartSegmentId));
             }
             else if (notice.Reason is { } reason)
             {
@@ -1293,7 +1509,13 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private static string SourceLanguage(string? language) => string.IsNullOrWhiteSpace(language) ? "auto" : language.Trim();
 
     private readonly record struct Work(int SegmentId, string Text, string SourceLanguage, bool IsFinal, long EnqueuedAt,
-        string? Earliest = null, string? Earlier = null, string? Previous = null);
+        string? Earliest = null, string? Earlier = null, string? Previous = null,
+        int? RefinementStartSegmentId = null)
+    {
+        public bool IsRefinement => RefinementStartSegmentId.HasValue;
+    }
+
+    private readonly record struct SentenceBuffer(int FirstSegmentId, int LastSegmentId, string Language, string? Text, int Chunks);
 
     private readonly record struct Notice(
         int SegmentId,
@@ -1302,7 +1524,8 @@ public sealed class TranslationScheduler : IAsyncDisposable
         TranslationUnavailableReason? Reason = null,
         bool RetractStreaming = false,
         bool HistoryOnly = false,
-        string? Source = null);
+        string? Source = null,
+        int? RefinementStartSegmentId = null);
 
     private sealed class Flight
     {

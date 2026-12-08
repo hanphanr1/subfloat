@@ -1,7 +1,8 @@
 namespace SubFloat.Core.Translation.Scheduling;
 
 /// <summary>A translation for the corresponding live caption or final history entry.</summary>
-public readonly record struct TranslationUpdatedEvent(int SegmentId, string Text, bool IsFinal, bool HistoryOnly = false);
+public readonly record struct TranslationUpdatedEvent(int SegmentId, string Text, bool IsFinal, bool HistoryOnly = false,
+    bool IsRefinement = false, int? RefinementStartSegmentId = null);
 
 /// <summary>
 /// A source-only outcome for either a live partial (<see cref="IsFinal"/> is <see langword="false"/>)
