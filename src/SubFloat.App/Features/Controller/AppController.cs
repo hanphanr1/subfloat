@@ -68,6 +68,7 @@ public sealed class AppController : IAsyncDisposable
     private readonly TimeProvider time;
     private readonly Action<bool>? releaseMemory;
     private readonly HardwareProfile? hardware;
+    private readonly IProcessPowerThrottling? powerThrottling;
 
     // Command queue: commands run one after another in arrival order. A stop or dispose bumps `stopEpoch` when it is
     // queued; a command queued before that bump finds its operation cancelled and skips any load or download.
@@ -122,7 +123,8 @@ public sealed class AppController : IAsyncDisposable
         ILogger<AppController>? logger = null,
         TimeProvider? time = null,
         Action<bool>? releaseMemory = null,
-        HardwareProfile? hardware = null)
+        HardwareProfile? hardware = null,
+        IProcessPowerThrottling? powerThrottling = null)
     {
         settingsStore = settings ?? throw new ArgumentNullException(nameof(settings));
         this.models = models ?? throw new ArgumentNullException(nameof(models));
@@ -135,6 +137,7 @@ public sealed class AppController : IAsyncDisposable
         this.time = time ?? TimeProvider.System;
         this.releaseMemory = releaseMemory;
         this.hardware = hardware;
+        this.powerThrottling = powerThrottling;
     }
 
     /// <summary>Raised with every new snapshot. See the class remarks for threading.</summary>
@@ -786,6 +789,7 @@ public sealed class AppController : IAsyncDisposable
             options.CellsPerLine);
         RaisePresenterChanged(pipeline.Presenter);
         await pipeline.StartAsync(source, title: null).ConfigureAwait(false);
+        powerThrottling?.DisableThrottling();
         s.Log.Resume();
     }
 
@@ -824,6 +828,7 @@ public sealed class AppController : IAsyncDisposable
 
         s.DisarmCooldown();
         await pipeline.PauseAsync().ConfigureAwait(false);
+        powerThrottling?.RestoreDefault();
         s.Paused = true;
         s.Log?.Pause();
         logger.LogInformation("Captions paused.");
@@ -853,6 +858,7 @@ public sealed class AppController : IAsyncDisposable
         if (s.Pipeline is { } pipeline)
         {
             await pipeline.ResumeAsync().ConfigureAwait(false);
+            powerThrottling?.DisableThrottling();
             s.Log?.Resume();
             logger.LogInformation("Captions resumed.");
         }
@@ -1479,6 +1485,7 @@ public sealed class AppController : IAsyncDisposable
 
         session = null;
         s.DisarmCooldown();
+        powerThrottling?.RestoreDefault();
         Task drained = await TearDownPipelineAsync(s).ConfigureAwait(false);
         logger.LogInformation("Captions stopped; speech model and translator released.");
         await ReleaseAfterAsync(drained, handBackMemory: true, s.Local, s.Remote, s.Asr).ConfigureAwait(false);
