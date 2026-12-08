@@ -189,12 +189,13 @@ public sealed class StreamingDisplayStabilizerTests
 
         DisplayStabilizerSnapshot afterMerge = stabilizer.Update("so we use postgres for it");
         Assert.StartsWith("so we use post", afterMerge.Committed, StringComparison.Ordinal);
-        Assert.Equal("so we use post gres", afterMerge.Committed);
+        Assert.Equal("so we use postgres", afterMerge.Committed);
         Assert.Equal("for it", afterMerge.Tail);
+        Assert.False(afterMerge.TailAttached);
         Assert.Equal(DeSpace("so we use postgres for it"), DeSpace(Combine(afterMerge)));
 
         string final = stabilizer.BuildFinalText("so we use postgres for it now");
-        Assert.Equal("so we use post gres for it now", final);
+        Assert.Equal("so we use postgres for it now", final);
         Assert.Equal(DeSpace("so we use postgres for it now"), DeSpace(final));
 
         // Case 2: endpoint final arrives directly on the boundary merge without an intervening update.
@@ -205,8 +206,8 @@ public sealed class StreamingDisplayStabilizerTests
         Assert.Equal("gres for", pre.Tail);
 
         string directFinal = direct.BuildFinalText("so we use postgres for it now");
-        Assert.StartsWith("so we use post ", directFinal, StringComparison.Ordinal);
-        Assert.Equal("so we use post gres for it now", directFinal);
+        Assert.StartsWith("so we use post", directFinal, StringComparison.Ordinal);
+        Assert.Equal("so we use postgres for it now", directFinal);
         Assert.Equal(DeSpace("so we use postgres for it now"), DeSpace(directFinal));
 
         // Case 3: earlier substitution inside committed forces the banded DP fallback alongside a boundary merge.
@@ -217,9 +218,33 @@ public sealed class StreamingDisplayStabilizerTests
         Assert.Equal("gres for", preDp.Tail);
 
         DisplayStabilizerSnapshot postDp = dpBoundary.Update("Two people of postgres for it");
-        Assert.Equal("Two pools of post gres", postDp.Committed);
+        Assert.Equal("Two pools of postgres", postDp.Committed);
         Assert.Equal("for it", postDp.Tail);
-        Assert.Equal("Two pools of post gres for it now", dpBoundary.BuildFinalText("Two people of postgres for it now"));
+        Assert.Equal("Two pools of postgres for it now", dpBoundary.BuildFinalText("Two people of postgres for it now"));
+    }
+
+    [Fact]
+    public void Buzz_word_boundary_merge_glues_suffix_with_no_space_in_partial_and_final()
+    {
+        var stabilizer = new StreamingDisplayStabilizer();
+        stabilizer.Update("we heard a buzz today");
+        DisplayStabilizerSnapshot before = stabilizer.Update("we heard a buzz today ok");
+        Assert.Equal("we heard a buzz", before.Committed);
+        Assert.Equal("today ok", before.Tail);
+        Assert.False(before.TailAttached);
+
+        // Beam merges committed "buzz" with tail suffix "word" -> "buzzword"; suffix stays attached with no space.
+        DisplayStabilizerSnapshot merged = stabilizer.Update("we heard a buzzword");
+        Assert.Equal("we heard a buzz", merged.Committed);
+        Assert.Equal("word", merged.Tail);
+        Assert.True(merged.TailAttached);
+        Assert.StartsWith(before.Committed, merged.Committed, StringComparison.Ordinal);
+        Assert.Equal("we heard a buzzword", Combine(merged));
+
+        // Final also glues "word" directly onto "buzz" without inserting a space.
+        string final = stabilizer.BuildFinalText("we heard a buzzword now");
+        Assert.StartsWith(before.Committed, final, StringComparison.Ordinal);
+        Assert.Equal("we heard a buzzword now", final);
     }
 
     [Theory]
@@ -279,7 +304,7 @@ public sealed class StreamingDisplayStabilizerTests
         Assert.StartsWith("prefix a b", postBoundary.Committed, StringComparison.Ordinal);
         Assert.Equal(DeSpace("prefix abc d e"), DeSpace(Combine(postBoundary)));
         string boundaryFinal = boundary.BuildFinalText("prefix abc d e f");
-        Assert.Equal("prefix a b c d e f", boundaryFinal);
+        Assert.Equal("prefix a bc d e f", boundaryFinal);
         Assert.Equal(DeSpace("prefix abc d e f"), DeSpace(boundaryFinal));
 
         // 1->3 interior split: "alphabetagamma" -> "alpha beta gamma".
@@ -313,6 +338,7 @@ public sealed class StreamingDisplayStabilizerTests
             stabilizer.Reset();
             var hypothesis = new List<string>();
             var lockedCommitted = new List<string>();
+            string lockedCommittedText = string.Empty;
             int nextUnique = 0;
 
             for (int step = 0; step < 25; step++)
@@ -373,17 +399,27 @@ public sealed class StreamingDisplayStabilizerTests
                 // Invariant 1: tail <= 3 words.
                 Assert.True(tailWords.Length <= StreamingDisplayStabilizer.MaxTailWords);
 
-                // Invariant 2: committed is strictly monotonic and append-only (zero rewrites).
+                // Invariant 2: committed is strictly monotonic and append-only by character prefix (zero rewrites;
+                // a boundary-glued suffix may append directly onto the last committed word with no space).
+                Assert.StartsWith(lockedCommittedText, snap.Committed, StringComparison.Ordinal);
                 Assert.True(committedWords.Length >= lockedCommitted.Count);
-                for (int i = 0; i < lockedCommitted.Count; i++)
+                for (int i = 0; i < lockedCommitted.Count - 1; i++)
                 {
                     Assert.Equal(lockedCommitted[i], committedWords[i]);
+                }
+
+                if (lockedCommitted.Count > 0)
+                {
+                    Assert.StartsWith(lockedCommitted[^1], committedWords[lockedCommitted.Count - 1], StringComparison.Ordinal);
+                    lockedCommitted[^1] = committedWords[lockedCommitted.Count - 1];
                 }
 
                 for (int i = lockedCommitted.Count; i < committedWords.Length; i++)
                 {
                     lockedCommitted.Add(committedWords[i]);
                 }
+
+                lockedCommittedText = snap.Committed;
 
                 // Invariant 3: live displayed character content equals hypothesis (zero lost/duplicated chars).
                 Assert.Equal(DeSpace(text), DeSpace(Combine(snap)));
@@ -393,7 +429,7 @@ public sealed class StreamingDisplayStabilizerTests
             {
                 string fullHyp = string.Join(' ', hypothesis);
                 string final = stabilizer.BuildFinalText(fullHyp);
-                Assert.StartsWith(string.Join(' ', lockedCommitted), final, StringComparison.Ordinal);
+                Assert.StartsWith(lockedCommittedText, final, StringComparison.Ordinal);
                 Assert.Equal(DeSpace(fullHyp), DeSpace(final));
             }
         }
@@ -411,6 +447,7 @@ public sealed class StreamingDisplayStabilizerTests
             stabilizer.Reset();
             var hypothesis = new List<string>();
             var lockedCommitted = new List<string>();
+            string lockedCommittedText = string.Empty;
             int nextUnique = 0;
 
             for (int step = 0; step < 30; step++)
@@ -452,22 +489,31 @@ public sealed class StreamingDisplayStabilizerTests
                 string[] tailWords = snap.Tail.Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
                 Assert.True(tailWords.Length <= StreamingDisplayStabilizer.MaxTailWords);
+                Assert.StartsWith(lockedCommittedText, snap.Committed, StringComparison.Ordinal);
                 Assert.True(committedWords.Length >= lockedCommitted.Count);
-                for (int i = 0; i < lockedCommitted.Count; i++)
+                for (int i = 0; i < lockedCommitted.Count - 1; i++)
                 {
                     Assert.Equal(lockedCommitted[i], committedWords[i]);
+                }
+
+                if (lockedCommitted.Count > 0)
+                {
+                    Assert.StartsWith(lockedCommitted[^1], committedWords[lockedCommitted.Count - 1], StringComparison.Ordinal);
+                    lockedCommitted[^1] = committedWords[lockedCommitted.Count - 1];
                 }
 
                 for (int i = lockedCommitted.Count; i < committedWords.Length; i++)
                 {
                     lockedCommitted.Add(committedWords[i]);
                 }
+
+                lockedCommittedText = snap.Committed;
             }
 
             if (lockedCommitted.Count > 0)
             {
                 string final = stabilizer.BuildFinalText(string.Join(' ', hypothesis));
-                Assert.StartsWith(string.Join(' ', lockedCommitted), final, StringComparison.Ordinal);
+                Assert.StartsWith(lockedCommittedText, final, StringComparison.Ordinal);
             }
         }
     }
@@ -557,7 +603,9 @@ public sealed class StreamingDisplayStabilizerTests
             ? snap.Tail
             : string.IsNullOrEmpty(snap.Tail)
                 ? snap.Committed
-                : string.Concat(snap.Committed, " ", snap.Tail);
+                : snap.TailAttached
+                    ? string.Concat(snap.Committed, snap.Tail)
+                    : string.Concat(snap.Committed, " ", snap.Tail);
 
     private static string DeSpace(string text) => text.Replace(" ", string.Empty, StringComparison.Ordinal);
 }

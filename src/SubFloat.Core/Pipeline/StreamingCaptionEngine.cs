@@ -481,7 +481,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         }
 
         idUsed = true;
-        Raise(PartialUpdated, new PartialUpdatedEvent(publishId, committed, tail, language, prefix));
+        Raise(PartialUpdated, new PartialUpdatedEvent(publishId, committed, tail, language, prefix, snapshot.TailAttached));
     }
 
     /// <summary>

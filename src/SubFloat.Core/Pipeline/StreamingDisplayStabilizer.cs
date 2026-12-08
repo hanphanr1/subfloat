@@ -7,13 +7,18 @@ namespace SubFloat.Core.Pipeline;
 /// <param name="Tail">Unstable trailing words (at most <see cref="StreamingDisplayStabilizer.MaxTailWords"/> words).</param>
 /// <param name="CommittedWordCount">Number of words in <paramref name="Committed"/> (monotonic within a segment).</param>
 /// <param name="CommittedGrew">True when at least one new word became display-committed on this update.</param>
-/// <param name="Changed">True when either <paramref name="Committed"/> or <paramref name="Tail"/> changed.</param>
+/// <param name="Changed">True when either <paramref name="Committed"/>, <paramref name="Tail"/>, or <paramref name="TailAttached"/> changed.</param>
+/// <param name="TailAttached">
+/// True when the leading tail token is a glued word suffix continuing the last committed word with no separating space
+/// (e.g. committed <c>"buzz"</c> + tail <c>"word"</c> renders as <c>"buzzword"</c>).
+/// </param>
 internal readonly record struct DisplayStabilizerSnapshot(
     string Committed,
     string Tail,
     int CommittedWordCount,
     bool CommittedGrew,
-    bool Changed);
+    bool Changed,
+    bool TailAttached = false);
 
 /// <summary>
 /// Word-level LocalAgreement-2 display stabilizer for streaming ASR segments.
@@ -77,6 +82,7 @@ internal sealed class StreamingDisplayStabilizer
     private string _lastInput = string.Empty;
     private string _cachedCommitted = string.Empty;
     private string _cachedTail = string.Empty;
+    private bool _cachedTailAttached;
 
     /// <summary>Current number of display-committed words in this segment (monotonic until <see cref="Reset"/>).</summary>
     public int CommittedWordCount => _committedCount;
@@ -112,7 +118,7 @@ internal sealed class StreamingDisplayStabilizer
 
         if (string.Equals(formattedHypothesis, _lastInput, StringComparison.Ordinal))
         {
-            return new DisplayStabilizerSnapshot(_cachedCommitted, _cachedTail, _committedCount, CommittedGrew: false, Changed: false);
+            return new DisplayStabilizerSnapshot(_cachedCommitted, _cachedTail, _committedCount, CommittedGrew: false, Changed: false, _cachedTailAttached);
         }
 
         _lastInput = formattedHypothesis;
@@ -120,12 +126,14 @@ internal sealed class StreamingDisplayStabilizer
 
         int previousCommitted = _committedCount;
         (int tailStart, string? boundarySuffix) = AlignCommittedEnd(_current, _currentCount);
+        bool boundarySuffixAtTailStart = false;
         if (boundarySuffix is not null)
         {
             // A boundary merge consumed the leading prefix of _current[tailStart - 1] inside _committed;
-            // keep _committed append-only and surface the unshown suffix as the leading tail token.
+            // keep _committed append-only and surface the unshown suffix as the leading tail token attached with no space.
             tailStart--;
             _current[tailStart] = boundarySuffix;
+            boundarySuffixAtTailStart = true;
         }
 
         // 1. LocalAgreement-2: extend committed prefix for aligned tail words identical in previous and current chunks,
@@ -133,15 +141,27 @@ internal sealed class StreamingDisplayStabilizer
         int remainingTail = _currentCount - tailStart;
         int agreeLimit = Math.Min(_previousTailCount, remainingTail - UnstableTailMargin);
         int agreed = 0;
-        while (agreed < agreeLimit && _committedCount < MaxWords)
+        bool gluedBoundarySuffix = false;
+        while (agreed < agreeLimit && (_committedCount < MaxWords || (boundarySuffixAtTailStart && agreed == 0)))
         {
             if (!string.Equals(_previousTail[agreed], _current[tailStart + agreed], StringComparison.Ordinal))
             {
                 break;
             }
 
-            _committed[_committedCount] = _current[tailStart + agreed];
-            _committedCount++;
+            if (boundarySuffixAtTailStart && agreed == 0 && _committedCount > 0)
+            {
+                // Glue the agreed suffix onto the last committed word with no space, preserving strict character-prefix stability.
+                _committed[_committedCount - 1] = string.Concat(_committed[_committedCount - 1], _current[tailStart]);
+                gluedBoundarySuffix = true;
+                boundarySuffixAtTailStart = false;
+            }
+            else
+            {
+                _committed[_committedCount] = _current[tailStart + agreed];
+                _committedCount++;
+            }
+
             agreed++;
         }
 
@@ -149,14 +169,24 @@ internal sealed class StreamingDisplayStabilizer
 
         // 2. Enforce tail <= MaxTailWords (3): if a burst or revision leaves > 3 words past the aligned committed end,
         //    commit the oldest words beyond the 3-word tail so every spoken word stays visible and append-only.
-        while (_currentCount - tailStart > MaxTailWords && _committedCount < MaxWords)
+        while (_currentCount - tailStart > MaxTailWords && (_committedCount < MaxWords || boundarySuffixAtTailStart))
         {
-            _committed[_committedCount] = _current[tailStart];
-            _committedCount++;
+            if (boundarySuffixAtTailStart && _committedCount > 0)
+            {
+                _committed[_committedCount - 1] = string.Concat(_committed[_committedCount - 1], _current[tailStart]);
+                gluedBoundarySuffix = true;
+                boundarySuffixAtTailStart = false;
+            }
+            else
+            {
+                _committed[_committedCount] = _current[tailStart];
+                _committedCount++;
+            }
+
             tailStart++;
         }
 
-        bool committedGrew = _committedCount > previousCommitted;
+        bool committedGrew = _committedCount > previousCommitted || gluedBoundarySuffix;
         _lastTailStart = tailStart;
 
         // Snapshot remaining aligned tail into _previousTail for the next chunk's LocalAgreement-2 comparison (no allocation).
@@ -180,12 +210,16 @@ internal sealed class StreamingDisplayStabilizer
         string nextTail = tailStart < tailEnd
             ? BuildTailIfChanged(_current, tailStart, tailEnd, _cachedTail)
             : string.Empty;
+        bool nextTailAttached = boundarySuffixAtTailStart && nextTail.Length > 0;
 
-        bool changed = committedGrew || !string.Equals(nextTail, _cachedTail, StringComparison.Ordinal);
+        bool changed = committedGrew
+            || nextTailAttached != _cachedTailAttached
+            || !string.Equals(nextTail, _cachedTail, StringComparison.Ordinal);
         _cachedCommitted = nextCommitted;
         _cachedTail = nextTail;
+        _cachedTailAttached = nextTailAttached;
 
-        return new DisplayStabilizerSnapshot(_cachedCommitted, _cachedTail, _committedCount, committedGrew, changed);
+        return new DisplayStabilizerSnapshot(_cachedCommitted, _cachedTail, _committedCount, committedGrew, changed, _cachedTailAttached);
     }
 
     /// <summary>
@@ -338,7 +372,6 @@ internal sealed class StreamingDisplayStabilizer
 
         if (boundarySuffix is not null)
         {
-            _builder.Append(' ');
             _builder.Append(boundarySuffix);
         }
 
@@ -400,6 +433,7 @@ internal sealed class StreamingDisplayStabilizer
         _lastInput = string.Empty;
         _cachedCommitted = string.Empty;
         _cachedTail = string.Empty;
+        _cachedTailAttached = false;
     }
 
     /// <summary>

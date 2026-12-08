@@ -543,7 +543,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
 
         engine.PartialUpdated += value =>
             Post(new Notice(NoticeKind.Partial, next, value.SegmentId, value.Committed, value.Tail, value.Language,
-                Prefix: value.CommittedPrefix));
+                Prefix: value.CommittedPrefix, TailAttached: value.TailAttached));
         engine.Finalized += value =>
         {
             Interlocked.Increment(ref emittedFinals);
@@ -949,7 +949,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
         }
 
         ClearError(CaptionPipelineError.TranscriptionFailed);
-        var result = Presenter.UpdatePartial(new CaptionPartialUpdate(segment, notice.Text!, notice.Tail!, notice.Language));
+        var result = Presenter.UpdatePartial(new CaptionPartialUpdate(segment, notice.Text!, notice.Tail!, notice.Language, notice.TailAttached));
         if (result.RequiresTranslation && notice.Prefix is { Length: > 0 } prefix)
         {
             // The engine committed a stable prefix: translate it now, so translation never waits for a final.
@@ -1181,7 +1181,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
         string? Prefix = null,
         bool HistoryOnly = false,
         bool IsRefinement = false,
-        int? RefinementStartSegmentId = null);
+        int? RefinementStartSegmentId = null,
+        bool TailAttached = false);
 
     /// <summary>A lifecycle change applied on the notification worker; an empty one is a barrier.</summary>
     private sealed class Transition
