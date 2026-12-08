@@ -199,6 +199,24 @@ public sealed class AppControllerStreamingTests
         Assert.Equal(Streaming, rig.Settings.Current.Asr.ModelId);
     }
 
+    [Theory]
+    [InlineData(0, 2, 1)]
+    [InlineData(0, 4, 2)]
+    [InlineData(0, 8, 2)]
+    [InlineData(1, 8, 1)]
+    [InlineData(2, 2, 2)]
+    [InlineData(3, 2, 3)]
+    [InlineData(4, 2, 4)]
+    [InlineData(-1, 4, 2)]
+    [InlineData(9, 4, 2)]
+    public void Streaming_thread_resolution_honours_explicit_override_and_uses_auto_otherwise(
+        int configuredThreads,
+        int physicalCores,
+        int expected)
+    {
+        Assert.Equal(expected, SubFloat.App.Features.Controller.Runtime.WhisperTranscriberFactory.ResolveStreamingThreads(configuredThreads, physicalCores));
+    }
+
     private static AppSettings Streams()
     {
         var settings = English();

@@ -8,17 +8,20 @@ namespace SubFloat.Engines.Tests.Text;
 public sealed class SherpaOnnxPunctuatorTests
 {
     [Fact]
-    public void Native_config_marshals_utf8_paths_cleanly()
+    public void Native_config_marshals_utf8_paths_and_provider_cleanly()
     {
         string root = Path.Combine(Path.GetTempPath(), "tiếng-việt-Nguyễn", "punct");
+        string provider = "cpu:" + Path.Combine(root, SherpaOnnxSessionConfig.NoSpinFileName);
         var files = new SherpaOnnxPunctuationFiles(
             Path.Combine(root, "model.int8.onnx"),
-            Path.Combine(root, "bpe.vocab"));
+            Path.Combine(root, "bpe.vocab"),
+            provider);
 
         using var config = new SherpaOnnxPunctuationNative.PunctuationConfig(files, threads: 1);
 
         Assert.Equal(files.CnnBiLstmModel, config.ReadUtf8(SherpaOnnxPunctuationNative.PunctuationConfig.CnnBiLstmOffset));
         Assert.Equal(files.BpeVocab, config.ReadUtf8(SherpaOnnxPunctuationNative.PunctuationConfig.BpeVocabOffset));
+        Assert.Equal(provider, config.ReadUtf8(SherpaOnnxPunctuationNative.PunctuationConfig.ProviderOffset));
     }
 
     [Fact]
@@ -99,19 +102,39 @@ public sealed class SherpaOnnxPunctuatorTests
         // When resolved to ASCII-safe short paths, native Create receives the resolved short paths.
         const string shortModel = @"Z:\Profiles\NGUYEN~1\punct\model.int8.onnx";
         const string shortVocab = @"Z:\Profiles\NGUYEN~1\punct\bpe.vocab";
+        const string shortConfig = @"Z:\Profiles\NGUYEN~1\punct\subfloat-ort-nospin.cfg";
         var shortNative = new FakePunctNative(static _ => "Hello, Docker.");
         using var resolved = new SherpaOnnxPunctuator(
             packDir.Path,
             threads: 1,
             shortNative,
-            resolveNativePath: static p => p.EndsWith("bpe.vocab", StringComparison.OrdinalIgnoreCase) ? shortVocab : shortModel);
+            resolveNativePath: static p => p.EndsWith("bpe.vocab", StringComparison.OrdinalIgnoreCase)
+                ? shortVocab
+                : p.EndsWith(SherpaOnnxSessionConfig.NoSpinFileName, StringComparison.OrdinalIgnoreCase)
+                    ? shortConfig
+                    : shortModel);
 
         Assert.True(resolved.TryLoad());
         Assert.True(resolved.IsAvailable);
         Assert.Equal(1, shortNative.Creates);
         Assert.Equal(shortModel, shortNative.LastFiles?.CnnBiLstmModel);
         Assert.Equal(shortVocab, shortNative.LastFiles?.BpeVocab);
+        Assert.Equal("cpu:" + shortConfig, shortNative.LastFiles?.Provider);
         Assert.Equal("Hello, Docker.", resolved.Restore("HELLO DOCKER", sentenceStart: true));
+
+        // If config file has no ASCII-safe path, model still loads cleanly with plain "cpu" provider.
+        var fallbackNative = new FakePunctNative(static _ => "Hello, Docker.");
+        using var configFallback = new SherpaOnnxPunctuator(
+            packDir.Path,
+            threads: 1,
+            fallbackNative,
+            resolveNativePath: static p => p.EndsWith(SherpaOnnxSessionConfig.NoSpinFileName, StringComparison.OrdinalIgnoreCase)
+                ? null
+                : p.EndsWith("bpe.vocab", StringComparison.OrdinalIgnoreCase)
+                    ? shortVocab
+                    : shortModel);
+        Assert.True(configFallback.TryLoad());
+        Assert.Equal("cpu", fallbackNative.LastFiles?.Provider);
     }
 
     private static TempDirectory CreatePunctPack()

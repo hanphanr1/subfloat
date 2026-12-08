@@ -16,10 +16,16 @@ public enum SherpaDecodingMethod
 /// <summary>Configuration for <see cref="SherpaOnnxStreamingRecognizer"/>.</summary>
 public sealed record SherpaOnnxStreamingOptions
 {
-    /// <summary>One thread keeps a 320 ms chunk well under real time (bench RTF 0.157) and leaves other cores for translation.</summary>
+    /// <summary>Default ONNX Runtime threads when no explicit count or auto topology is supplied.</summary>
     public const int DefaultThreads = 1;
 
     public const int MaxThreads = 8;
+
+    /// <summary>
+    /// Computes the automatic streaming ASR thread count from physical cores:
+    /// 1–3 physical cores → 1 thread, ≥ 4 physical cores → 2 threads (capped at 2 to stay CPU-light).
+    /// </summary>
+    public static int ResolveAutoThreads(int physicalCores) => Math.Clamp(physicalCores / 2, 1, 2);
 
     /// <summary>Default beam width for modified beam search.</summary>
     public const int DefaultMaxActivePaths = 4;
@@ -38,6 +44,12 @@ public sealed record SherpaOnnxStreamingOptions
 
     /// <summary>ONNX Runtime intra-op threads.</summary>
     public int Threads { get; init; } = DefaultThreads;
+
+    /// <summary>
+    /// When <see langword="true"/> (default), disables ONNX Runtime intra-op and inter-op busy-spinning via
+    /// <c>Provider = "cpu:&lt;config&gt;"</c> so multi-thread decoding does not burn idle CPU.
+    /// </summary>
+    public bool DisableSpinning { get; init; } = true;
 
     /// <summary>The language the model recognizes.</summary>
     public string Language { get; init; } = "en";

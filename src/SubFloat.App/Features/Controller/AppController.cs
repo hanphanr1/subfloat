@@ -587,7 +587,7 @@ public sealed class AppController : IAsyncDisposable
                 IReadOnlyList<string>? hotwords = AsrModelAdvisor.IsStreaming(asrId)
                     ? HotwordList.Build(Glossary.Create(snapshot.Translation.Glossary))
                     : null;
-                asr = await transcribers.LoadAsync(asrId, snapshot.Compute, hotwords, token).ConfigureAwait(false);
+                asr = await transcribers.LoadAsync(asrId, snapshot.Compute, hotwords, snapshot.Asr.Threads, token).ConfigureAwait(false);
                 logger.LogInformation("Speech model loaded: {ModelId} on {Backend} in {ElapsedMs} ms.",
                     asrId, asr.Backend, ElapsedMs(loadStarted));
                 break;
@@ -1814,7 +1814,7 @@ public sealed class AppController : IAsyncDisposable
     /// <summary>The model of the running session, or the one the next start would load.</summary>
     private string CurrentSpeechModel() => session?.AsrModelId ?? SpeechModel(settings);
 
-    private string AsrKey(AppSettings s) => $"{SpeechModel(s)}|{s.Compute.Mode}";
+    private string AsrKey(AppSettings s) => $"{SpeechModel(s)}|{s.Compute.Mode}|{s.Asr.Threads}";
 
     private static string TranslationKey(AppSettings s)
     {

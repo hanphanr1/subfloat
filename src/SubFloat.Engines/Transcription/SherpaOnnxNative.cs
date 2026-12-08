@@ -13,7 +13,8 @@ internal sealed record SherpaOnnxDecodingConfig(
     int MaxActivePaths = SherpaOnnxStreamingOptions.DefaultMaxActivePaths,
     float HotwordsScore = SherpaOnnxStreamingOptions.DefaultHotwordsScore,
     string? BpeVocabPath = null,
-    string? HotwordsBuffer = null)
+    string? HotwordsBuffer = null,
+    string Provider = SherpaOnnxSessionConfig.DefaultCpuProvider)
 {
     public static SherpaOnnxDecodingConfig Greedy { get; } = new(UseBeamSearch: false);
 }
@@ -71,16 +72,22 @@ internal sealed class SherpaOnnxNative : ISherpaOnnxNative
         // Defense in depth: never pass a non-ASCII BpeVocab path to sherpa-onnx's narrow-char std::ifstream on Windows,
         // which calls exit(-1) on open failure and terminates the host process.
         SherpaOnnxDecodingConfig safeDecoding = decoding;
+        string safeProvider = SherpaOnnxSessionConfig.SanitizeProviderForNative(decoding.Provider);
+        if (!string.Equals(safeProvider, safeDecoding.Provider, StringComparison.Ordinal))
+        {
+            safeDecoding = safeDecoding with { Provider = safeProvider };
+        }
+
         if (decoding.UseBeamSearch && !string.IsNullOrEmpty(decoding.BpeVocabPath))
         {
             string? safeVocab = SherpaOnnxNativePath.ResolveAsciiSafePath(decoding.BpeVocabPath);
             if (safeVocab is null)
             {
-                safeDecoding = SherpaOnnxDecodingConfig.Greedy;
+                safeDecoding = SherpaOnnxDecodingConfig.Greedy with { Provider = safeProvider };
             }
             else if (!string.Equals(safeVocab, decoding.BpeVocabPath, StringComparison.Ordinal))
             {
-                safeDecoding = decoding with { BpeVocabPath = safeVocab };
+                safeDecoding = safeDecoding with { BpeVocabPath = safeVocab };
             }
         }
 
@@ -181,7 +188,7 @@ internal sealed class SherpaOnnxNative : ISherpaOnnxNative
             config.FeatConfig.SampleRate = 16_000;
             config.FeatConfig.FeatureDim = 80;
             config.ModelConfig.NumThreads = threads;
-            config.ModelConfig.Provider = "cpu";
+            config.ModelConfig.Provider = SherpaOnnxSessionConfig.DefaultCpuProvider;
             config.ModelConfig.Debug = 0;
 
             if (useBeam)
@@ -223,6 +230,7 @@ internal sealed class SherpaOnnxNative : ISherpaOnnxNative
             SetUtf8(DecoderOffset, files.Decoder);
             SetUtf8(JoinerOffset, files.Joiner);
             SetUtf8(TokensOffset, files.Tokens);
+            SetUtf8(ProviderOffset, string.IsNullOrWhiteSpace(effective.Provider) ? SherpaOnnxSessionConfig.DefaultCpuProvider : effective.Provider);
 
             if (useBeam && hasVocab)
             {
@@ -242,6 +250,8 @@ internal sealed class SherpaOnnxNative : ISherpaOnnxNative
         public static int JoinerOffset { get; } = Transducer + Offset<OnlineTransducerModelConfig>(nameof(OnlineTransducerModelConfig.Joiner));
 
         public static int TokensOffset { get; } = ModelConfig + Offset<OnlineModelConfig>(nameof(OnlineModelConfig.Tokens));
+
+        public static int ProviderOffset { get; } = ModelConfig + Offset<OnlineModelConfig>(nameof(OnlineModelConfig.Provider));
 
         public static int ModelingUnitOffset { get; } = ModelConfig + Offset<OnlineModelConfig>(nameof(OnlineModelConfig.ModelingUnit));
 
