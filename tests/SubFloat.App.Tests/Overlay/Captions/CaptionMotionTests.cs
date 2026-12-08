@@ -34,12 +34,12 @@ public sealed class CaptionMotionTests
     }
 
     [Fact]
-    public void An_unstable_tail_that_becomes_committed_without_changing_settles()
+    public void An_unstable_tail_that_becomes_committed_changes_brush_without_settle_flash()
     {
         CaptionLine partial = Line(3, "hello world", tailFrom: 6);
         CaptionLine final = Line(3, "hello world", tailFrom: -1);
 
-        Assert.Equal(CaptionMotionKind.TailSettle, CaptionMotionPlanner.ForSlot(1, partial, Empty, final, CaptionTrackTransition.Updated));
+        Assert.Equal(CaptionMotionKind.None, CaptionMotionPlanner.ForSlot(1, partial, Empty, final, CaptionTrackTransition.Updated));
     }
 
     [Fact]
@@ -134,7 +134,8 @@ public sealed class CaptionMotionTests
         Assert.Equal(CaptionMotionStart.RiseBelow, CaptionMotion.Start(CaptionMotionKind.Enter));
         Assert.Equal(6.0, MotionPolicy.CaptionEnterRisePx);
 
-        CaptionMotionStep promote = Assert.Single(CaptionMotion.Steps(CaptionMotionKind.Promote).ToArray(), s => s.Target == CaptionMotionTarget.LineOffsetY);
+        CaptionMotionStep promote = Assert.Single(CaptionMotion.Steps(CaptionMotionKind.Promote).ToArray());
+        Assert.Equal(CaptionMotionTarget.LineOffsetY, promote.Target);
         Assert.Equal(MotionPolicy.CaptionPromote, promote.Duration);
         Assert.Equal(CaptionMotionCurve.Move, promote.Curve);
         Assert.Equal(CaptionMotionStart.SlotBelow, CaptionMotion.Start(CaptionMotionKind.Promote));
@@ -189,8 +190,8 @@ public sealed class CaptionMotionTests
     }
 
     [Fact]
-    public void The_unstable_tail_sits_at_sixty_percent_of_the_committed_text() =>
-        Assert.Equal(0.60, CaptionMotion.TailOpacity, 6);
+    public void The_unstable_tail_sits_at_seventy_five_percent_of_the_committed_text() =>
+        Assert.Equal(0.75, CaptionMotion.TailOpacity, 6);
 
     internal static CaptionLine Line(long id, string text, int tailFrom)
     {

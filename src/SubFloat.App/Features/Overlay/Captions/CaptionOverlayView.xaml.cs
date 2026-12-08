@@ -105,6 +105,26 @@ public partial class CaptionOverlayView
     /// <summary>Cells per line for the current width and font (SPEC §4.3), for <c>SetCellsPerLineAsync</c>.</summary>
     public int ComputeCellsPerLine() => ViewModel.CellsPerLine(ActualWidth, CellEm);
 
+    /// <summary>Builds a thread-safe cached glyph-advance width measurer for the active caption font and slot width.</summary>
+    public bool TryCreateWidthMeasurer(out CaptionTextWidthMeasurer? measurer, out double maxLineWidth)
+    {
+        double slotWidth = ActualWidth - (2.0 * ReadPlatePadding().Horizontal);
+        if (slotWidth <= 0 || !double.IsFinite(slotWidth))
+        {
+            measurer = null;
+            maxLineWidth = 0;
+            return false;
+        }
+
+        FontFamily family = ResolveFamily(ViewModel.FontFamily);
+        var typeface = new Typeface(family, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+        var wordMeasurer = new CaptionWordWidthMeasurer(typeface, ViewModel.FontSize, CellEm);
+        measurer = wordMeasurer.Measure;
+        // Leave a small 4 px safety margin so measured lines never clip or invoke FitScale.
+        maxLineWidth = Math.Max(16.0, slotWidth - 4.0);
+        return true;
+    }
+
     /// <summary>Draws what <paramref name="changes"/> says changed and starts the planned motions.</summary>
     public void Render(CaptionChanges changes)
     {

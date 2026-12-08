@@ -140,7 +140,7 @@ public sealed class CaptionFixR1WindowsTests
     }
 
     [Fact]
-    public void A_cross_track_update_during_tail_settle_keeps_the_settle_and_builds_nothing()
+    public void A_cross_track_update_after_commit_starts_no_animation_and_builds_only_new_translation()
     {
         RunOnSta(() =>
         {
@@ -158,8 +158,8 @@ public sealed class CaptionFixR1WindowsTests
                 SourceLines = [CaptionMotionTests.Line(5, "hello world", tailFrom: -1), CaptionLine.Empty],
                 SequenceNumber = 1,
             }));
-            Assert.Equal(CaptionMotionKind.TailSettle, vm.SourceMotion(0));
-            Assert.True(line.TailLayer.HasAnimatedProperties);
+            Assert.Equal(CaptionMotionKind.None, vm.SourceMotion(0));
+            Assert.False(line.TailLayer.HasAnimatedProperties);
             long built = view.GeometryCache.BuildCount;
 
             CaptionPresentationSnapshot crossTrack = CaptionOverlayViewModelTests.Snapshot(2, CaptionMode.Dual, translation: ["một hai"]) with
@@ -169,8 +169,8 @@ public sealed class CaptionFixR1WindowsTests
             view.Render(vm.ApplySnapshot(crossTrack));
 
             Assert.Equal(CaptionMotionKind.None, vm.SourceMotion(0));
-            Assert.True(line.TailLayer.HasAnimatedProperties, "the settle keeps running");
-            Assert.Equal(6, line.TailStart);
+            Assert.False(line.TailLayer.HasAnimatedProperties);
+            Assert.Equal("hello world".Length, line.TailStart);
             Assert.Equal(built + 1, view.GeometryCache.BuildCount); // only the new translation words
         });
     }

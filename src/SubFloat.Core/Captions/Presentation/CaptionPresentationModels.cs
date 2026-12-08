@@ -3,6 +3,9 @@ using SubFloat.Core.Settings;
 
 namespace SubFloat.Core.Captions.Presentation;
 
+/// <summary>Measures the advance width of a text span in layout units (pixels from WPF glyph advances, or cells fallback).</summary>
+public delegate double CaptionTextWidthMeasurer(ReadOnlySpan<char> text);
+
 /// <summary>Half-open character span within a <see cref="CaptionLine.Text"/> string.</summary>
 public readonly record struct CaptionTextSpan(int Start, int Length)
 {
@@ -169,6 +172,12 @@ public sealed record CaptionPresenterOptions
     public CaptionMode Mode { get; init; } = CaptionMode.Dual;
 
     public int CellsPerLine { get; init; } = 42;
+
+    /// <summary>Optional glyph-advance width measurer (e.g. WPF <c>GlyphTypeface</c>); when null, falls back to <see cref="CellsPerLine"/>.</summary>
+    public CaptionTextWidthMeasurer? MeasureWidth { get; init; }
+
+    /// <summary>Maximum line advance width in the units returned by <see cref="MeasureWidth"/> (ignored when <= 0).</summary>
+    public double MaxLineWidth { get; init; }
 
     public string TargetLanguage { get; init; } = "vi";
 

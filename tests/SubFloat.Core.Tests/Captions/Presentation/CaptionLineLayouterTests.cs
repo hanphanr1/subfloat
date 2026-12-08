@@ -223,4 +223,119 @@ public sealed class CaptionLineLayouterTests
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             new CaptionPresenter(new CaptionPresenterOptions { CellsPerLine = -5 }, clock));
     }
+
+    [Fact]
+    public void Growing_committed_sequence_never_moves_placed_words_and_rolls_bottom_to_top_exactly()
+    {
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions
+            {
+                Mode = CaptionMode.Source,
+                CellsPerLine = 16,
+                MinDisplayDuration = TimeSpan.FromMilliseconds(1_200),
+            },
+            clock);
+
+        string[] words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"];
+        var committed = new List<string>();
+        CaptionPresentationSnapshot prev = presenter.CurrentSnapshot;
+
+        for (int i = 0; i < words.Length; i++)
+        {
+            committed.Add(words[i]);
+            string committedText = string.Join(' ', committed);
+            string tail = i + 1 < words.Length ? words[i + 1] : string.Empty;
+
+            // Advance past MinDisplayDuration on rolls so roll-up happens immediately when bottom overflows.
+            clock.Advance(TimeSpan.FromMilliseconds(1_500));
+            CaptionPresentationSnapshot snap = presenter.UpdatePartial(
+                new CaptionPartialUpdate(1, committedText, tail, "en")).Snapshot;
+
+            if (snap.SourceTransition == CaptionTrackTransition.LineScrolled && snap.SourceScrollDelta == 1)
+            {
+                // Exact roll-up: previous bottom line (slot 1) becomes the new top line (slot 0) with the same LineId.
+                Assert.Equal(prev.SourceLines[1].LineId, snap.SourceLines[0].LineId);
+                Assert.StartsWith(prev.SourceLines[1].CommittedText.ToString(), snap.SourceLines[0].Text, StringComparison.Ordinal);
+            }
+            else if (!prev.SourceLines[0].IsEmpty && prev.SourceLines[0].LineId == snap.SourceLines[0].LineId)
+            {
+                // Top line committed prefix never moves or shrinks.
+                Assert.StartsWith(prev.SourceLines[0].CommittedText.ToString(), snap.SourceLines[0].CommittedText.ToString(), StringComparison.Ordinal);
+            }
+
+            prev = snap;
+        }
+    }
+
+    [Fact]
+    public void Punctuation_only_update_keeps_rolled_top_line_immutable_and_updates_bottom_line()
+    {
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions
+            {
+                Mode = CaptionMode.Source,
+                CellsPerLine = 18,
+                MinDisplayDuration = TimeSpan.Zero,
+            },
+            clock);
+
+        // "we deploy docker" (16) fits on line 1; "and" (3) overflows 18 -> line 2 gets "and github today" (16).
+        CaptionPresentationSnapshot s1 = presenter.UpdatePartial(
+            new CaptionPartialUpdate(1, "we deploy docker and github", "today", "en")).Snapshot;
+        string topBefore = s1.SourceLines[0].Text;
+        long topIdBefore = s1.SourceLines[0].LineId;
+        Assert.Equal("we deploy docker", topBefore);
+        Assert.Equal("and github today", s1.SourceLines[1].Text);
+
+        // Punctuation/casing-only refinement on committed prefix: rolled top line stays immutable, bottom line updates in place.
+        CaptionPresentationSnapshot s2 = presenter.UpdatePartial(
+            new CaptionPartialUpdate(1, "We deploy Docker, and GitHub,", "today", "en")).Snapshot;
+
+        Assert.Equal(topIdBefore, s2.SourceLines[0].LineId);
+        Assert.Equal(topBefore, s2.SourceLines[0].Text);
+        Assert.Equal("and GitHub, today", s2.SourceLines[1].Text);
+    }
+
+    [Fact]
+    public void Measured_width_callback_wraps_using_proportional_glyph_widths()
+    {
+        var clock = new ManualTimeProvider();
+        // Narrow letters ('i', 'l') = 4 px, wide letters ('W', 'M') = 16 px, others = 10 px, space = 5 px.
+        static double Measure(ReadOnlySpan<char> span)
+        {
+            double w = 0;
+            foreach (char c in span)
+            {
+                w += c switch
+                {
+                    ' ' => 5,
+                    'i' or 'l' => 4,
+                    'W' or 'M' => 16,
+                    _ => 10,
+                };
+            }
+
+            return w;
+        }
+
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions
+            {
+                Mode = CaptionMode.Source,
+                CellsPerLine = 42,
+                MeasureWidth = Measure,
+                MaxLineWidth = 80,
+                MinDisplayDuration = TimeSpan.Zero,
+            },
+            clock);
+
+        // "WWWW" = 64 px fits; adding " " (5) + "MM" (32) = 101 px > 80 px -> wraps to line 2 even though cell count is only 7!
+        CaptionPresentationSnapshot snap = presenter.UpdatePartial(
+            new CaptionPartialUpdate(1, "WWWW MM", string.Empty, "en")).Snapshot;
+
+        Assert.Equal("WWWW", snap.SourceLines[0].Text);
+        Assert.Equal("MM", snap.SourceLines[1].Text);
+    }
 }

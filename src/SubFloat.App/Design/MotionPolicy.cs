@@ -30,7 +30,7 @@ public static class MotionPolicy
     public static readonly TimeSpan SpinnerMinVisible = TimeSpan.FromMilliseconds(400);
 
     public const double CaptionEnterRisePx = 6.0;
-    public const double UnstableTailOpacity = 0.60;
+    public const double UnstableTailOpacity = 0.75;
     public const double PressScale = 0.97;
     public const double PopoverEnterScale = 0.96;
 

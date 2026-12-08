@@ -158,33 +158,49 @@ public sealed class CaptionRenderingWindowsTests
     }
 
     [Fact]
-    public void The_tail_is_drawn_at_sixty_percent_and_settles_to_full_opacity()
+    public void The_tail_stays_at_constant_75_percent_with_zero_swim_and_no_settle_flash()
     {
         RunOnSta(() =>
         {
             (_, CaptionOverlayView view) = ShowCaptionOverlay();
             CaptionOverlayViewModel vm = view.ViewModel;
             vm.AttachPresenter();
-            CaptionPresentationSnapshot partial = CaptionOverlayViewModelTests.Snapshot(0, CaptionMode.Dual) with
+            CaptionPresentationSnapshot partial1 = CaptionOverlayViewModelTests.Snapshot(0, CaptionMode.Dual) with
             {
-                SourceLines = [CaptionMotionTests.Line(5, "hello world", tailFrom: 6), CaptionLine.Empty],
+                SourceLines = [CaptionMotionTests.Line(5, "hello", tailFrom: 0), CaptionLine.Empty],
             };
-            view.Render(vm.ApplySnapshot(partial));
+            view.Render(vm.ApplySnapshot(partial1));
             OutlinedCaptionLine line = view.SourceLineElement(0);
+            double x1 = line.OriginX;
 
             Assert.Equal(1.0, line.Opacity);
-            Assert.Equal(CaptionMotion.TailOpacity, line.TailLayer.Opacity, 6);
-            Assert.Equal(6, line.TailStart);
+            Assert.Equal(0.75, line.TailLayer.Opacity, 6);
+            Assert.Equal(1.0, line.FitScale, 6);
+            Assert.False(line.TailLayer.HasAnimatedProperties);
 
-            CaptionPresentationSnapshot final = partial with
+            // Growing the line keeps OriginX completely constant (left-aligned inside centred fixed-width block).
+            CaptionPresentationSnapshot partial2 = partial1 with
             {
-                SourceLines = [CaptionMotionTests.Line(5, "hello world", tailFrom: -1), CaptionLine.Empty],
+                SourceLines = [CaptionMotionTests.Line(5, "hello world from subfloat", tailFrom: 12), CaptionLine.Empty],
                 SequenceNumber = 1,
+            };
+            view.Render(vm.ApplySnapshot(partial2));
+            Assert.Equal(x1, line.OriginX, 6);
+            Assert.Equal(0.75, line.TailLayer.Opacity, 6);
+            Assert.Equal(1.0, line.FitScale, 6);
+            Assert.False(line.TailLayer.HasAnimatedProperties);
+
+            // Committing the tail starts no opacity flash animation.
+            CaptionPresentationSnapshot final = partial2 with
+            {
+                SourceLines = [CaptionMotionTests.Line(5, "hello world from subfloat", tailFrom: -1), CaptionLine.Empty],
+                SequenceNumber = 2,
             };
             view.Render(vm.ApplySnapshot(final));
 
-            Assert.Equal(CaptionMotionKind.TailSettle, vm.SourceMotion(0));
-            Assert.True(line.TailLayer.HasAnimatedProperties);
+            Assert.Equal(CaptionMotionKind.None, vm.SourceMotion(0));
+            Assert.Equal(x1, line.OriginX, 6);
+            Assert.False(line.TailLayer.HasAnimatedProperties);
             Assert.False(line.Offset.HasAnimatedProperties);
         });
     }

@@ -22,11 +22,18 @@ internal sealed class CaptionLineLayouter : IDisposable
 
     private LineBuffer[] _checkpoint;
     private LineBuffer[] _working;
+    private LineBuffer[] _committedSnapshot;
 
     private int _cellsPerLine;
     private int _maxBufferedLines;
+    private CaptionTextWidthMeasurer? _measureWidth;
+    private double _maxLineWidth;
+    private double _spaceWidth;
     private int _checkpointCount;
     private int _workingCount;
+    private int _committedSnapshotCount;
+    private long _committedSnapshotSegmentId;
+    private string? _committedSnapshotPrefix;
     private bool _checkpointEndedInCharLang;
 
     private long _baseLineId = 1;
@@ -44,13 +51,15 @@ internal sealed class CaptionLineLayouter : IDisposable
     private string? _lastLanguage;
     private bool _disposed;
 
-    internal CaptionLineLayouter(int cellsPerLine)
+    internal CaptionLineLayouter(int cellsPerLine, CaptionTextWidthMeasurer? measureWidth = null, double maxLineWidth = 0)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(cellsPerLine);
         _cellsPerLine = cellsPerLine;
         _maxBufferedLines = ComputeMaxBufferedLines(cellsPerLine);
         _checkpoint = new LineBuffer[_maxBufferedLines];
         _working = new LineBuffer[_maxBufferedLines];
+        _committedSnapshot = new LineBuffer[_maxBufferedLines];
+        SetWidthMeasurer(measureWidth, maxLineWidth);
     }
 
     internal long BaseLineId => _baseLineId;
@@ -76,6 +85,27 @@ internal sealed class CaptionLineLayouter : IDisposable
         return Math.Max(MinBufferedLines, needed);
     }
 
+    internal void SetWidthMeasurer(CaptionTextWidthMeasurer? measureWidth, double maxLineWidth)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (measureWidth is not null && double.IsFinite(maxLineWidth) && maxLineWidth > 0)
+        {
+            _measureWidth = measureWidth;
+            _maxLineWidth = maxLineWidth;
+            double space = measureWidth(" ".AsSpan());
+            _spaceWidth = double.IsFinite(space) && space > 0 ? space : 0;
+        }
+        else
+        {
+            _measureWidth = null;
+            _maxLineWidth = 0;
+            _spaceWidth = 0;
+        }
+
+        ClearCommittedSnapshot();
+        InvalidateDuplicateCache();
+    }
+
     internal void SetCellsPerLine(int cellsPerLine)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -86,9 +116,11 @@ internal sealed class CaptionLineLayouter : IDisposable
         {
             ResizeBufferArray(ref _checkpoint, ref _checkpointCount, targetCapacity);
             ResizeBufferArray(ref _working, ref _workingCount, targetCapacity);
+            ResizeBufferArray(ref _committedSnapshot, ref _committedSnapshotCount, targetCapacity);
             _maxBufferedLines = targetCapacity;
         }
 
+        ClearCommittedSnapshot();
         InvalidateDuplicateCache();
     }
 
@@ -127,24 +159,79 @@ internal sealed class CaptionLineLayouter : IDisposable
         {
             PromoteWorkingToCheckpoint(TextUnits.IsCharacterLanguage(_lastLanguage));
             _lastPromotedProvisionalSegmentId = _activeSegmentId;
+            ClearCommittedSnapshot();
         }
 
-        CopyBuffers(_checkpoint, _checkpointCount, _working, out _workingCount);
-
         bool isCharLang = TextUnits.IsCharacterLanguage(language);
-        bool hadPriorContent = _workingCount > 0 && _working[_workingCount - 1].Length > 0;
         bool committedStartsWithSpace = StartsWithTokenSeparator(committedNfc);
         bool committedEndsWithSpace = EndsWithTokenSeparator(committedNfc);
         bool tailStartsWithSpace = StartsWithTokenSeparator(tailNfc);
 
         bool placedAny = false;
         bool hasCommittedTokens = false;
-        if (committedNfc.Length > 0)
+
+        // Incremental append-only fast path: never re-wrap already-placed committed words for the active segment.
+        bool usedIncremental = false;
+        if (!isCharLang
+            && segmentId == _activeSegmentId
+            && !_activeWasFinal
+            && _committedSnapshotSegmentId == segmentId
+            && _committedSnapshotPrefix is { Length: > 0 } prevCommitted
+            && committedNfc.Length >= prevCommitted.Length
+            && committedNfc.StartsWith(prevCommitted, StringComparison.Ordinal)
+            && (committedNfc.Length == prevCommitted.Length || char.IsWhiteSpace(committedNfc[prevCommitted.Length])))
         {
-            bool spaceBeforeCommitted = hadPriorContent
-                && (!isCharLang || !_checkpointEndedInCharLang || committedStartsWithSpace);
-            ProcessTokens(committedNfc, isCharLang, isCommitted: true, segmentId, spaceBeforeCommitted, out hasCommittedTokens);
-            placedAny |= hasCommittedTokens;
+            CopyBuffers(_committedSnapshot, _committedSnapshotCount, _working, out _workingCount);
+            hasCommittedTokens = true;
+            placedAny = true;
+            usedIncremental = true;
+
+            if (committedNfc.Length > prevCommitted.Length)
+            {
+                string delta = committedNfc[prevCommitted.Length..];
+                bool spaceBeforeDelta = _workingCount > 0 && _working[_workingCount - 1].Length > 0;
+                ProcessTokens(delta, isCharLang: false, isCommitted: true, segmentId, spaceBeforeDelta, out bool deltaPlaced);
+                placedAny |= deltaPlaced;
+                SaveCommittedSnapshot(segmentId, committedNfc);
+            }
+        }
+        else if (!isCharLang
+            && segmentId == _activeSegmentId
+            && !_activeWasFinal
+            && _committedSnapshotSegmentId == segmentId
+            && _committedSnapshotCount > 0
+            && _committedSnapshotPrefix is { Length: > 0 } prevForPunct
+            && TryUpdateCommittedBottomLineInPlace(committedNfc, prevForPunct, segmentId))
+        {
+            hasCommittedTokens = true;
+            placedAny = true;
+            usedIncremental = true;
+            SaveCommittedSnapshot(segmentId, committedNfc);
+        }
+
+        if (!usedIncremental)
+        {
+            CopyBuffers(_checkpoint, _checkpointCount, _working, out _workingCount);
+            bool hadPriorContent = _workingCount > 0 && _working[_workingCount - 1].Length > 0;
+            if (committedNfc.Length > 0)
+            {
+                bool spaceBeforeCommitted = hadPriorContent
+                    && (!isCharLang || !_checkpointEndedInCharLang || committedStartsWithSpace);
+                ProcessTokens(committedNfc, isCharLang, isCommitted: true, segmentId, spaceBeforeCommitted, out hasCommittedTokens);
+                placedAny |= hasCommittedTokens;
+                if (!isCharLang && !isFinal && hasCommittedTokens)
+                {
+                    SaveCommittedSnapshot(segmentId, committedNfc);
+                }
+                else
+                {
+                    ClearCommittedSnapshot();
+                }
+            }
+            else
+            {
+                ClearCommittedSnapshot();
+            }
         }
 
         if (tailNfc.Length > 0)
@@ -177,6 +264,7 @@ internal sealed class CaptionLineLayouter : IDisposable
         if (isFinal)
         {
             PromoteWorkingToCheckpoint(isCharLang);
+            ClearCommittedSnapshot();
             _lastFinalizedSegmentId = segmentId;
         }
 
@@ -190,7 +278,7 @@ internal sealed class CaptionLineLayouter : IDisposable
         return true;
     }
 
-    internal readonly record struct FinalPosition(long LineId, int Length, int CellWidth, long SegmentId);
+    internal readonly record struct FinalPosition(long LineId, int Length, int CellWidth, long SegmentId, double MeasuredWidth = 0);
 
     internal FinalPosition CheckpointTip
     {
@@ -198,11 +286,11 @@ internal sealed class CaptionLineLayouter : IDisposable
         {
             if (_checkpointCount == 0)
             {
-                return new FinalPosition(_baseLineId, 0, 0, 0);
+                return new FinalPosition(_baseLineId, 0, 0, 0, 0);
             }
 
             ref LineBuffer tip = ref _checkpoint[_checkpointCount - 1];
-            return new FinalPosition(tip.LineId, tip.Length, tip.CellWidth, tip.SegmentId);
+            return new FinalPosition(tip.LineId, tip.Length, tip.CellWidth, tip.SegmentId, tip.MeasuredWidth);
         }
     }
 
@@ -230,6 +318,7 @@ internal sealed class CaptionLineLayouter : IDisposable
         line.Length = start.Length;
         line.CommittedLength = start.Length;
         line.CellWidth = start.CellWidth;
+        line.MeasuredWidth = start.MeasuredWidth;
         line.SegmentId = start.SegmentId;
         string nfc = TextUnits.NormalizeNfc(text);
         bool charLanguage = TextUnits.IsCharacterLanguage(language);
@@ -298,6 +387,7 @@ internal sealed class CaptionLineLayouter : IDisposable
         }
 
         _activeSegmentId = 0;
+        ClearCommittedSnapshot();
         _activeWasFinal = false;
         InvalidateDuplicateCache();
         return true;
@@ -481,6 +571,7 @@ internal sealed class CaptionLineLayouter : IDisposable
         _slot0MaskBase = _baseLineId;
         _slot0Mask = 0;
         _activeSegmentId = 0;
+        ClearCommittedSnapshot();
         _activeWasFinal = false;
         _lastPromotedProvisionalSegmentId = 0;
         if (resetWatermark)
@@ -511,6 +602,7 @@ internal sealed class CaptionLineLayouter : IDisposable
         {
             _checkpoint[i].ReturnBuffer();
             _working[i].ReturnBuffer();
+            _committedSnapshot[i].ReturnBuffer();
         }
     }
 
@@ -603,8 +695,10 @@ internal sealed class CaptionLineLayouter : IDisposable
             _working[0].SegmentId = segmentId;
         }
 
+        double measuredTokenWidth = _measureWidth is not null ? MeasureSpanWidth(token) : 0;
+
         ref LineBuffer tip = ref _working[_workingCount - 1];
-        if (TryAppendTokenToLine(ref tip, token, tokenWidth, needsSpace, isCommitted, segmentId))
+        if (TryAppendTokenToLine(ref tip, token, tokenWidth, measuredTokenWidth, needsSpace, isCommitted, segmentId))
         {
             return;
         }
@@ -615,28 +709,35 @@ internal sealed class CaptionLineLayouter : IDisposable
             tip = ref _working[_workingCount - 1];
         }
 
-        if (tokenWidth <= _cellsPerLine)
+        bool fitsEmptyLine = _measureWidth is not null
+            ? measuredTokenWidth <= _maxLineWidth
+            : tokenWidth <= _cellsPerLine;
+        if (fitsEmptyLine)
         {
-            WriteSpan(ref tip, token, tokenWidth, isCommitted, segmentId);
+            WriteSpan(ref tip, token, tokenWidth, measuredTokenWidth, isCommitted, segmentId);
             return;
         }
 
-        // Unbreakable token wider than a full line: hard-split on grapheme-cluster cell boundaries.
+        // Unbreakable token wider than a full line: hard-split on grapheme-cluster boundaries.
         int index = 0;
         while (index < token.Length)
         {
             int elemLen = Math.Max(1, StringInfo.GetNextTextElementLength(token[index..]));
             ReadOnlySpan<char> elem = token.Slice(index, elemLen);
             MeasureElement(elem, out int elemWidth);
+            double elemMeasured = _measureWidth is not null ? MeasureSpanWidth(elem) : 0;
 
             tip = ref _working[_workingCount - 1];
-            if (tip.Length > 0 && tip.CellWidth + elemWidth > _cellsPerLine)
+            bool overflows = _measureWidth is not null
+                ? tip.Length > 0 && tip.MeasuredWidth + elemMeasured > _maxLineWidth
+                : tip.Length > 0 && tip.CellWidth + elemWidth > _cellsPerLine;
+            if (overflows)
             {
                 AdvanceWorkingLine(segmentId);
                 tip = ref _working[_workingCount - 1];
             }
 
-            WriteSpan(ref tip, elem, elemWidth, isCommitted, segmentId);
+            WriteSpan(ref tip, elem, elemWidth, elemMeasured, isCommitted, segmentId);
             index += elemLen;
         }
     }
@@ -645,11 +746,31 @@ internal sealed class CaptionLineLayouter : IDisposable
         ref LineBuffer line,
         ReadOnlySpan<char> token,
         int tokenWidth,
+        double measuredTokenWidth,
         bool needsSpace,
         bool isCommitted,
         long segmentId)
     {
         int sepCells = needsSpace && line.Length > 0 ? 1 : 0;
+        if (_measureWidth is not null)
+        {
+            double sepMeasured = sepCells == 1 ? _spaceWidth : 0;
+            if (line.MeasuredWidth + sepMeasured + measuredTokenWidth > _maxLineWidth)
+            {
+                return false;
+            }
+
+            if (sepCells == 1)
+            {
+                line.AppendChar(' ');
+                line.CellWidth += 1;
+                line.MeasuredWidth += _spaceWidth;
+            }
+
+            WriteSpan(ref line, token, tokenWidth, measuredTokenWidth, isCommitted, segmentId);
+            return true;
+        }
+
         if (line.CellWidth + sepCells + tokenWidth > _cellsPerLine)
         {
             return false;
@@ -661,7 +782,7 @@ internal sealed class CaptionLineLayouter : IDisposable
             line.CellWidth += 1;
         }
 
-        WriteSpan(ref line, token, tokenWidth, isCommitted, segmentId);
+        WriteSpan(ref line, token, tokenWidth, 0, isCommitted, segmentId);
         return true;
     }
 
@@ -669,16 +790,154 @@ internal sealed class CaptionLineLayouter : IDisposable
         ref LineBuffer line,
         ReadOnlySpan<char> span,
         int width,
+        double measuredWidth,
         bool isCommitted,
         long segmentId)
     {
         line.AppendSpan(span);
         line.CellWidth += width;
+        line.MeasuredWidth += measuredWidth;
         line.SegmentId = segmentId;
         if (isCommitted)
         {
             line.CommittedLength = line.Length;
         }
+    }
+
+    private double MeasureSpanWidth(ReadOnlySpan<char> span)
+    {
+        double w = _measureWidth!(span);
+        return double.IsFinite(w) && w >= 0 ? w : 0;
+    }
+
+    private void SaveCommittedSnapshot(long segmentId, string committedNfc)
+    {
+        CopyBuffers(_working, _workingCount, _committedSnapshot, out _committedSnapshotCount);
+        _committedSnapshotSegmentId = segmentId;
+        _committedSnapshotPrefix = committedNfc;
+    }
+
+    private void ClearCommittedSnapshot()
+    {
+        _committedSnapshotCount = 0;
+        _committedSnapshotSegmentId = 0;
+        _committedSnapshotPrefix = null;
+    }
+
+    /// <summary>
+    /// When a punctuation/casing-only update arrives for already-committed words, keeps rolled-up top lines
+    /// completely immutable and re-measures only the affected bottom committed line (at most moving its last word).
+    /// </summary>
+    private bool TryUpdateCommittedBottomLineInPlace(string nextCommitted, string prevCommitted, long segmentId)
+    {
+        string[] prevWords = prevCommitted.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        string[] nextWords = nextCommitted.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (prevWords.Length == 0 || prevWords.Length != nextWords.Length)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < prevWords.Length; i++)
+        {
+            if (!StripPunct(prevWords[i]).Equals(StripPunct(nextWords[i]), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        // Preserve any rolled-up top lines strictly immutable; only rebuild from the bottom line's segment start.
+        CopyBuffers(_committedSnapshot, _committedSnapshotCount, _working, out _workingCount);
+        int bottomIdx = _workingCount - 1;
+        if (bottomIdx < 0)
+        {
+            return false;
+        }
+
+        // Determine how many of the active segment's committed words live on the immutable lines above the bottom line.
+        int checkpointTipLineIndex = _checkpointCount > 0 ? _checkpointCount - 1 : -1;
+        int checkpointTipLength = _checkpointCount > 0 ? _checkpoint[checkpointTipLineIndex].Length : 0;
+        int immutableSegmentWords = 0;
+
+        for (int lineIdx = Math.Max(0, checkpointTipLineIndex); lineIdx < bottomIdx; lineIdx++)
+        {
+            ReadOnlySpan<char> lineSpan = _working[lineIdx].AsSpan();
+            if (lineIdx == checkpointTipLineIndex && checkpointTipLength > 0)
+            {
+                if (checkpointTipLength >= lineSpan.Length)
+                {
+                    continue;
+                }
+
+                lineSpan = lineSpan[checkpointTipLength..];
+            }
+
+            immutableSegmentWords += CountWords(lineSpan);
+        }
+
+        if (immutableSegmentWords >= nextWords.Length)
+        {
+            return true;
+        }
+
+        // Reset only the active segment's portion on the bottom line and re-layout the remaining words there.
+        bool bottomSharesCheckpoint = bottomIdx == checkpointTipLineIndex && checkpointTipLength > 0;
+        if (bottomSharesCheckpoint)
+        {
+            _working[bottomIdx].CopyFrom(ref _checkpoint[checkpointTipLineIndex]);
+        }
+        else
+        {
+            long preservedLineId = _working[bottomIdx].LineId;
+            _working[bottomIdx].Clear();
+            _working[bottomIdx].LineId = preservedLineId;
+            _working[bottomIdx].SegmentId = segmentId;
+        }
+
+        bool spaceBeforeFirst = bottomSharesCheckpoint;
+        for (int w = immutableSegmentWords; w < nextWords.Length; w++)
+        {
+            ProcessTokens(nextWords[w], isCharLang: false, isCommitted: true, segmentId, spaceBeforeFirst || w > immutableSegmentWords, out _);
+        }
+
+        return true;
+    }
+
+    private static ReadOnlySpan<char> StripPunct(string word)
+    {
+        ReadOnlySpan<char> s = word.AsSpan();
+        int start = 0;
+        while (start < s.Length && char.IsPunctuation(s[start]) && s[start] is not ('\'' or '\u2019'))
+        {
+            start++;
+        }
+
+        int end = s.Length;
+        while (end > start && char.IsPunctuation(s[end - 1]) && s[end - 1] is not ('\'' or '\u2019'))
+        {
+            end--;
+        }
+
+        return s[start..end];
+    }
+
+    private static int CountWords(ReadOnlySpan<char> span)
+    {
+        int count = 0;
+        bool inWord = false;
+        for (int i = 0; i < span.Length; i++)
+        {
+            if (char.IsWhiteSpace(span[i]))
+            {
+                inWord = false;
+            }
+            else if (!inWord)
+            {
+                inWord = true;
+                count++;
+            }
+        }
+
+        return count;
     }
 
     private void AdvanceWorkingLine(long segmentId)
@@ -861,6 +1120,7 @@ internal sealed class CaptionLineLayouter : IDisposable
         public int Length;
         public int CommittedLength;
         public int CellWidth;
+        public double MeasuredWidth;
 
         public readonly ReadOnlySpan<char> AsSpan() =>
             _chars is null || Length == 0 ? ReadOnlySpan<char>.Empty : _chars.AsSpan(0, Length);
@@ -889,6 +1149,7 @@ internal sealed class CaptionLineLayouter : IDisposable
             SegmentId = other.SegmentId;
             CommittedLength = other.CommittedLength;
             CellWidth = other.CellWidth;
+            MeasuredWidth = other.MeasuredWidth;
             Length = 0;
             if (other.Length > 0)
             {
@@ -903,6 +1164,7 @@ internal sealed class CaptionLineLayouter : IDisposable
             Length = 0;
             CommittedLength = 0;
             CellWidth = 0;
+            MeasuredWidth = 0;
             if (trimOversized && _chars is not null && _chars.Length > MaxRetainedBufferCapacity)
             {
                 ArrayPool<char>.Shared.Return(_chars);

@@ -80,7 +80,6 @@ public static class CaptionMotion
 
     private static readonly CaptionMotionStep[] PromoteSteps =
     [
-        new(CaptionMotionTarget.LineOpacity, 1, MotionPolicy.CaptionPromote, CaptionMotionCurve.Enter, MotionKind.Opacity),
         new(CaptionMotionTarget.LineOffsetY, 0, MotionPolicy.CaptionPromote, CaptionMotionCurve.Move, MotionKind.Transform),
     ];
 
@@ -171,10 +170,8 @@ public static class CaptionMotionPlanner
 
         if (!previous.IsEmpty && previous.LineId == next.LineId)
         {
-            // Text inside a line updates many times a second: it never animates. A tail that turns committed unchanged settles.
-            return !previous.TailSpan.IsEmpty && next.TailSpan.IsEmpty && string.Equals(previous.Text, next.Text, StringComparison.Ordinal)
-                ? CaptionMotionKind.TailSettle
-                : CaptionMotionKind.None;
+            // Text and committed/tail transitions inside a line change brush immediately with zero pulse or settle flash.
+            return CaptionMotionKind.None;
         }
 
         return transition switch

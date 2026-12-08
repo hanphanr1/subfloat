@@ -13,8 +13,8 @@ public sealed record CaptionTextStyle(Typeface Typeface, double FontSize, Brush 
 
 /// <summary>
 /// One caption line slot (SPEC §5.2): glyph outlines drawn with a near-black outline and a soft shadow under the fill,
-/// committed text at full opacity and the unstable tail at 60 %, centred, scaled down only if a line is wider than the
-/// slot so it never clips.
+/// committed text at full opacity and the unstable tail at constant 75 %, left-aligned inside the centred fixed-width
+/// block (zero horizontal swim as words append), scaled down only if a single unbreakable token exceeds the slot width.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -76,6 +76,9 @@ public sealed class OutlinedCaptionLine : FrameworkElement
     /// <summary>Horizontal scale applied because the line was wider than the slot (1 when it fits).</summary>
     public double FitScale { get; private set; } = 1;
 
+    /// <summary>Horizontal draw origin inside the fixed-width slot (constant 0 for left-aligned rolling captions).</summary>
+    public double OriginX => _origin.X;
+
     public void SetStyle(CaptionTextStyle style)
     {
         ArgumentNullException.ThrowIfNull(style);
@@ -99,34 +102,17 @@ public sealed class OutlinedCaptionLine : FrameworkElement
     }
 
     /// <summary>
-    /// Shows <paramref name="line"/>. Text changes are instant: the tail layer snaps back to 60 % and no animation starts.
-    /// With <paramref name="keepSplitForSettle"/> the previous committed/tail split is kept so the old tail can settle.
+    /// Shows <paramref name="line"/>. Text and committed/tail transitions update immediately with constant tail opacity
+    /// (75 %) and zero per-chunk opacity snap or settle flash.
     /// </summary>
     public void SetLine(in CaptionLine line, bool keepSplitForSettle = false)
     {
         string text = line.Text ?? string.Empty;
         int tailStart = line.TailSpan.IsEmpty ? text.Length : Math.Clamp(line.TailSpan.Start, 0, text.Length);
         LineId = line.IsEmpty ? 0 : line.LineId;
-        bool sameText = string.Equals(text, _text, StringComparison.Ordinal);
-        if (keepSplitForSettle && sameText)
+        if (keepSplitForSettle && string.Equals(text, _text, StringComparison.Ordinal))
         {
             return;
-        }
-
-        // A settle in flight (or finished) for these exact words: keep its split and animation, rebuild nothing.
-        if (sameText && line.TailSpan.IsEmpty && _tailLayer.HasAnimatedProperties)
-        {
-            return;
-        }
-
-        if (_tailLayer.HasAnimatedProperties)
-        {
-            _tailLayer.BeginAnimation(DrawingGroup.OpacityProperty, null);
-        }
-
-        if (_tailLayer.Opacity != CaptionMotion.TailOpacity)
-        {
-            _tailLayer.Opacity = CaptionMotion.TailOpacity;
         }
 
         if (string.Equals(text, _text, StringComparison.Ordinal) && tailStart == _tailStart)
@@ -256,7 +242,8 @@ public sealed class OutlinedCaptionLine : FrameworkElement
         double width = TotalAdvance();
         FitScale = width > 0 && size.Width > 0 && width > size.Width ? size.Width / width : 1;
         double height = _committed?.Height ?? _tail?.Height ?? 0;
-        double x = Math.Round((size.Width - (width * FitScale)) / 2);
+        // Left-align runs inside the centred fixed-width block so appending words never shifts earlier words horizontally.
+        const double x = 0;
         double y = Math.Round((size.Height - height) / 2);
         double tailX = _committed?.Advance ?? 0;
         if (_origin.X != x)

@@ -99,8 +99,8 @@ public sealed class CaptionPresenter : IDisposable
         _cellsPerLine = _options.CellsPerLine;
         _targetLanguage = string.IsNullOrWhiteSpace(_options.TargetLanguage) ? "vi" : _options.TargetLanguage.Trim();
 
-        _source = new CaptionTrack(_cellsPerLine);
-        _translation = new CaptionTrack(_cellsPerLine);
+        _source = new CaptionTrack(_cellsPerLine, _options.MeasureWidth, _options.MaxLineWidth);
+        _translation = new CaptionTrack(_cellsPerLine, _options.MeasureWidth, _options.MaxLineWidth);
         _currentSnapshot = BuildSnapshotLocked(CaptionTrackTransition.None, CaptionTrackTransition.None, 0, 0);
 
         _timer = _timeProvider.CreateTimer(
@@ -298,6 +298,17 @@ public sealed class CaptionPresenter : IDisposable
             RecomputeExpiryForModeSwitchLocked(now);
             return PublishSnapshotLocked(CaptionTrackTransition.ModeChanged, CaptionTrackTransition.ModeChanged, 0, 0);
         });
+
+    /// <summary>Updates the optional glyph-advance width measurer for both tracks (null restores cell-width fallback).</summary>
+    public void SetLineWidthMeasurer(CaptionTextWidthMeasurer? measureWidth, double maxLineWidth)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _source.Layouter.SetWidthMeasurer(measureWidth, maxLineWidth);
+            _translation.Layouter.SetWidthMeasurer(measureWidth, maxLineWidth);
+        }
+    }
 
     /// <summary>Updates overlay cell width and re-layouts currently visible segments.</summary>
     public CaptionPresentationSnapshot SetCellsPerLine(int cellsPerLine)
@@ -1195,9 +1206,9 @@ public sealed class CaptionPresenter : IDisposable
         private DateTimeOffset _slot1ShownAt;
         private long _maxDisplayedLineId;
 
-        internal CaptionTrack(int cellsPerLine)
+        internal CaptionTrack(int cellsPerLine, CaptionTextWidthMeasurer? measureWidth = null, double maxLineWidth = 0)
         {
-            Layouter = new CaptionLineLayouter(cellsPerLine);
+            Layouter = new CaptionLineLayouter(cellsPerLine, measureWidth, maxLineWidth);
             DisplayedLines = EmptyTwoLines;
             TopLineId = Layouter.BaseLineId;
         }

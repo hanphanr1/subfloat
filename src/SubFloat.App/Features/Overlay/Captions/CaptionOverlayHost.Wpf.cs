@@ -499,6 +499,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
             if (presenter is not null)
             {
                 _viewModel.AttachPresenter();
+                ApplyWidthMeasurer(presenter);
                 Render(_viewModel.ApplySnapshot(presenter.CurrentSnapshot));
             }
         }
@@ -668,6 +669,8 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
             return;
         }
 
+        ApplyWidthMeasurer(_uiPresenter);
+
         int cells = _view.ComputeCellsPerLine();
         if (cells == _lastCells)
         {
@@ -676,6 +679,25 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
 
         _lastCells = cells;
         Observe(_controller.SetCellsPerLineAsync(cells), "cells per line");
+    }
+
+    private void ApplyWidthMeasurer(CaptionPresenter? presenter)
+    {
+        if (presenter is null || _view is null)
+        {
+            return;
+        }
+
+        if (_view.TryCreateWidthMeasurer(out CaptionTextWidthMeasurer? measurer, out double maxLineWidth))
+        {
+            try
+            {
+                presenter.SetLineWidthMeasurer(measurer, maxLineWidth);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
     }
 
     private void OnWindowLockChanged(object? sender, bool locked)
