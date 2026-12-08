@@ -171,15 +171,238 @@ public sealed class StreamingDisplayStabilizerTests
         Assert.StartsWith("We built an A I pipeline", snap.Committed, StringComparison.Ordinal);
 
         string final = stabilizer.BuildFinalText(revised + " today");
-        Assert.Contains("without dropping any spoken words today", final, StringComparison.Ordinal);
-        Assert.DoesNotContain("and and", final, StringComparison.Ordinal);
-        Assert.DoesNotContain("words words", final, StringComparison.Ordinal);
+        const string expectedFinal =
+            "We built an A I pipeline for live caption streaming across twenty different audio channels using postgres and local models without dropping any spoken words today";
+        Assert.Equal(expectedFinal, final);
+        Assert.Equal(DeSpace(revised + " today"), DeSpace(final));
     }
 
     [Fact]
-    public void Fixed_seed_randomized_revisions_with_merges_and_splits_never_rewrite_drop_or_duplicate_words()
+    public void Boundary_merge_of_last_committed_word_and_first_tail_word_never_drops_suffix()
     {
-        var rng = new Random(133742);
+        // Case 1: live update after boundary merge, then final.
+        var stabilizer = new StreamingDisplayStabilizer();
+        stabilizer.Update("so we use post gres");
+        DisplayStabilizerSnapshot beforeMerge = stabilizer.Update("so we use post gres for");
+        Assert.Equal("so we use post", beforeMerge.Committed);
+        Assert.Equal("gres for", beforeMerge.Tail);
+
+        DisplayStabilizerSnapshot afterMerge = stabilizer.Update("so we use postgres for it");
+        Assert.StartsWith("so we use post", afterMerge.Committed, StringComparison.Ordinal);
+        Assert.Equal("so we use post gres", afterMerge.Committed);
+        Assert.Equal("for it", afterMerge.Tail);
+        Assert.Equal(DeSpace("so we use postgres for it"), DeSpace(Combine(afterMerge)));
+
+        string final = stabilizer.BuildFinalText("so we use postgres for it now");
+        Assert.Equal("so we use post gres for it now", final);
+        Assert.Equal(DeSpace("so we use postgres for it now"), DeSpace(final));
+
+        // Case 2: endpoint final arrives directly on the boundary merge without an intervening update.
+        var direct = new StreamingDisplayStabilizer();
+        direct.Update("so we use post gres");
+        DisplayStabilizerSnapshot pre = direct.Update("so we use post gres for");
+        Assert.Equal("so we use post", pre.Committed);
+        Assert.Equal("gres for", pre.Tail);
+
+        string directFinal = direct.BuildFinalText("so we use postgres for it now");
+        Assert.StartsWith("so we use post ", directFinal, StringComparison.Ordinal);
+        Assert.Equal("so we use post gres for it now", directFinal);
+        Assert.Equal(DeSpace("so we use postgres for it now"), DeSpace(directFinal));
+
+        // Case 3: earlier substitution inside committed forces the banded DP fallback alongside a boundary merge.
+        var dpBoundary = new StreamingDisplayStabilizer();
+        dpBoundary.Update("Two pools of post gres");
+        DisplayStabilizerSnapshot preDp = dpBoundary.Update("Two pools of post gres for");
+        Assert.Equal("Two pools of post", preDp.Committed);
+        Assert.Equal("gres for", preDp.Tail);
+
+        DisplayStabilizerSnapshot postDp = dpBoundary.Update("Two people of postgres for it");
+        Assert.Equal("Two pools of post gres", postDp.Committed);
+        Assert.Equal("for it", postDp.Tail);
+        Assert.Equal("Two pools of post gres for it now", dpBoundary.BuildFinalText("Two people of postgres for it now"));
+    }
+
+    [Theory]
+    [InlineData("welcome here every", "one", "everyone", "today")]
+    [InlineData("not waiting any", "more", "anymore", "please")]
+    [InlineData("we found some", "thing", "something", "useful")]
+    public void Common_english_boundary_merges_preserve_all_characters_and_never_rewrite_committed(
+        string committedPrefix,
+        string firstTailWord,
+        string mergedWord,
+        string nextWord)
+    {
+        var stabilizer = new StreamingDisplayStabilizer();
+        stabilizer.Update($"{committedPrefix} {firstTailWord}");
+        DisplayStabilizerSnapshot before = stabilizer.Update($"{committedPrefix} {firstTailWord} now");
+        Assert.Equal(committedPrefix, before.Committed);
+        Assert.Equal($"{firstTailWord} now", before.Tail);
+
+        string[] prefixParts = committedPrefix.Split(' ');
+        string beforeLast = string.Join(' ', prefixParts[..^1]);
+        string mergedHyp = $"{beforeLast} {mergedWord} now {nextWord}";
+        DisplayStabilizerSnapshot after = stabilizer.Update(mergedHyp);
+        Assert.StartsWith(committedPrefix, after.Committed, StringComparison.Ordinal);
+        Assert.Equal(DeSpace(mergedHyp), DeSpace(Combine(after)));
+
+        string finalHyp = $"{mergedHyp} ok";
+        string final = stabilizer.BuildFinalText(finalHyp);
+        Assert.StartsWith(after.Committed, final, StringComparison.Ordinal);
+        Assert.Equal(DeSpace(finalHyp), DeSpace(final));
+    }
+
+    [Fact]
+    public void Three_way_interior_and_boundary_merges_and_splits_preserve_all_characters()
+    {
+        // 3->1 interior merge: "epsilon beta theta" -> "epsilonbetatheta".
+        var interior = new StreamingDisplayStabilizer();
+        interior.Update("start epsilon beta theta end");
+        DisplayStabilizerSnapshot preInterior = interior.Update("start epsilon beta theta end next");
+        Assert.Equal("start epsilon beta theta", preInterior.Committed);
+        Assert.Equal("end next", preInterior.Tail);
+
+        DisplayStabilizerSnapshot postInterior = interior.Update("start epsilonbetatheta end next done");
+        Assert.StartsWith("start epsilon beta theta", postInterior.Committed, StringComparison.Ordinal);
+        Assert.Equal(DeSpace("start epsilonbetatheta end next done"), DeSpace(Combine(postInterior)));
+        string interiorFinal = interior.BuildFinalText("start epsilonbetatheta end next done now");
+        Assert.Equal("start epsilon beta theta end next done now", interiorFinal);
+        Assert.Equal(DeSpace("start epsilonbetatheta end next done now"), DeSpace(interiorFinal));
+
+        // 3->1 boundary merge: committed ends with "a b", tail starts with "c", beam merges to "abc".
+        var boundary = new StreamingDisplayStabilizer();
+        boundary.Update("prefix a b c");
+        DisplayStabilizerSnapshot preBoundary = boundary.Update("prefix a b c d");
+        Assert.Equal("prefix a b", preBoundary.Committed);
+        Assert.Equal("c d", preBoundary.Tail);
+
+        DisplayStabilizerSnapshot postBoundary = boundary.Update("prefix abc d e");
+        Assert.StartsWith("prefix a b", postBoundary.Committed, StringComparison.Ordinal);
+        Assert.Equal(DeSpace("prefix abc d e"), DeSpace(Combine(postBoundary)));
+        string boundaryFinal = boundary.BuildFinalText("prefix abc d e f");
+        Assert.Equal("prefix a b c d e f", boundaryFinal);
+        Assert.Equal(DeSpace("prefix abc d e f"), DeSpace(boundaryFinal));
+
+        // 1->3 interior split: "alphabetagamma" -> "alpha beta gamma".
+        var split = new StreamingDisplayStabilizer();
+        split.Update("use alphabetagamma here");
+        DisplayStabilizerSnapshot preSplit = split.Update("use alphabetagamma here now");
+        Assert.Equal("use alphabetagamma", preSplit.Committed);
+        Assert.Equal("here now", preSplit.Tail);
+
+        DisplayStabilizerSnapshot postSplit = split.Update("use alpha beta gamma here now please");
+        Assert.StartsWith("use alphabetagamma", postSplit.Committed, StringComparison.Ordinal);
+        Assert.Equal(DeSpace("use alpha beta gamma here now please"), DeSpace(Combine(postSplit)));
+        string splitFinal = split.BuildFinalText("use alpha beta gamma here now please ok");
+        Assert.Equal("use alphabetagamma here now please ok", splitFinal);
+        Assert.Equal(DeSpace("use alpha beta gamma here now please ok"), DeSpace(splitFinal));
+    }
+
+    [Theory]
+    [InlineData(133742, false)]
+    [InlineData(133743, true)]
+    public void Fixed_seed_randomized_interior_and_boundary_merges_and_splits_preserve_exact_character_content(
+        int seed,
+        bool repeatedVocab)
+    {
+        var rng = new Random(seed);
+        string[] vocab = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa"];
+        var stabilizer = new StreamingDisplayStabilizer();
+
+        for (int segment = 0; segment < 500; segment++)
+        {
+            stabilizer.Reset();
+            var hypothesis = new List<string>();
+            var lockedCommitted = new List<string>();
+            int nextUnique = 0;
+
+            for (int step = 0; step < 25; step++)
+            {
+                int add = rng.Next(0, 4);
+                for (int k = 0; k < add && hypothesis.Count < 45; k++)
+                {
+                    string word = repeatedVocab
+                        ? vocab[rng.Next(4)]
+                        : vocab[rng.Next(vocab.Length)] + nextUnique++.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    hypothesis.Add(word);
+                }
+
+                // Inject realistic interior and boundary merges (2->1 and 3->1) and splits (1->2 and 1->3).
+                double roll = rng.NextDouble();
+                if (hypothesis.Count >= 3 && lockedCommitted.Count >= 1 && roll < 0.25)
+                {
+                    // Choose an index that hits either inside committed or right across the committed/tail boundary.
+                    int maxIdx = Math.Min(lockedCommitted.Count, hypothesis.Count - 2);
+                    int idx = rng.Next(0, maxIdx + 1);
+                    if (hypothesis[idx].Length + hypothesis[idx + 1].Length <= 24)
+                    {
+                        hypothesis[idx] = hypothesis[idx] + hypothesis[idx + 1];
+                        hypothesis.RemoveAt(idx + 1);
+                    }
+                }
+                else if (hypothesis.Count >= 4 && lockedCommitted.Count >= 2 && roll < 0.35)
+                {
+                    // 3->1 merge (interior or boundary).
+                    int maxIdx = Math.Min(lockedCommitted.Count, hypothesis.Count - 3);
+                    int idx = rng.Next(0, maxIdx + 1);
+                    if (hypothesis[idx].Length + hypothesis[idx + 1].Length + hypothesis[idx + 2].Length <= 28)
+                    {
+                        hypothesis[idx] = hypothesis[idx] + hypothesis[idx + 1] + hypothesis[idx + 2];
+                        hypothesis.RemoveRange(idx + 1, 2);
+                    }
+                }
+                else if (hypothesis.Count >= 3 && lockedCommitted.Count >= 1 && hypothesis.Count < 43 && roll < 0.55)
+                {
+                    // 1->2 split inside committed or at boundary.
+                    int maxIdx = Math.Min(lockedCommitted.Count, hypothesis.Count - 1);
+                    int idx = rng.Next(0, maxIdx + 1);
+                    string w = hypothesis[idx];
+                    if (w.Length >= 4)
+                    {
+                        int mid = w.Length / 2;
+                        hypothesis[idx] = w[..mid];
+                        hypothesis.Insert(idx + 1, w[mid..]);
+                    }
+                }
+
+                string text = string.Join(' ', hypothesis);
+                DisplayStabilizerSnapshot snap = stabilizer.Update(text);
+
+                string[] committedWords = snap.Committed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                string[] tailWords = snap.Tail.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+                // Invariant 1: tail <= 3 words.
+                Assert.True(tailWords.Length <= StreamingDisplayStabilizer.MaxTailWords);
+
+                // Invariant 2: committed is strictly monotonic and append-only (zero rewrites).
+                Assert.True(committedWords.Length >= lockedCommitted.Count);
+                for (int i = 0; i < lockedCommitted.Count; i++)
+                {
+                    Assert.Equal(lockedCommitted[i], committedWords[i]);
+                }
+
+                for (int i = lockedCommitted.Count; i < committedWords.Length; i++)
+                {
+                    lockedCommitted.Add(committedWords[i]);
+                }
+
+                // Invariant 3: live displayed character content equals hypothesis (zero lost/duplicated chars).
+                Assert.Equal(DeSpace(text), DeSpace(Combine(snap)));
+            }
+
+            if (lockedCommitted.Count > 0)
+            {
+                string fullHyp = string.Join(' ', hypothesis);
+                string final = stabilizer.BuildFinalText(fullHyp);
+                Assert.StartsWith(string.Join(' ', lockedCommitted), final, StringComparison.Ordinal);
+                Assert.Equal(DeSpace(fullHyp), DeSpace(final));
+            }
+        }
+    }
+
+    [Fact]
+    public void Fixed_seed_randomized_revisions_with_substitutions_never_rewrite_committed_prefix()
+    {
+        var rng = new Random(99123);
         string[] vocab = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa"];
         var stabilizer = new StreamingDisplayStabilizer();
 
@@ -192,25 +415,21 @@ public sealed class StreamingDisplayStabilizerTests
 
             for (int step = 0; step < 30; step++)
             {
-                // Append 0..3 new words (unique numbered tokens at the end let us assert zero drops/dupes on merges/splits).
                 int add = rng.Next(0, 4);
                 for (int k = 0; k < add && hypothesis.Count < 45; k++)
                 {
                     hypothesis.Add(vocab[rng.Next(vocab.Length)] + nextUnique++.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 }
 
-                // Inject realistic beam events inside the hypothesis: substitution, 2->1 merge, or 1->2 split.
                 double roll = rng.NextDouble();
                 if (hypothesis.Count >= 4 && lockedCommitted.Count >= 3 && roll < 0.15)
                 {
-                    // Merge two adjacent words inside the committed prefix.
                     int idx = rng.Next(0, Math.Min(lockedCommitted.Count - 1, hypothesis.Count - 2));
                     hypothesis[idx] = hypothesis[idx] + hypothesis[idx + 1];
                     hypothesis.RemoveAt(idx + 1);
                 }
                 else if (hypothesis.Count >= 4 && lockedCommitted.Count >= 2 && hypothesis.Count < 44 && roll < 0.30)
                 {
-                    // Split a word >= 4 chars inside the committed prefix.
                     int idx = rng.Next(0, Math.Min(lockedCommitted.Count, hypothesis.Count - 1));
                     string w = hypothesis[idx];
                     if (w.Length >= 4)
@@ -232,10 +451,7 @@ public sealed class StreamingDisplayStabilizerTests
                 string[] committedWords = snap.Committed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
                 string[] tailWords = snap.Tail.Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
-                // Invariant 1: tail <= 3 words.
                 Assert.True(tailWords.Length <= StreamingDisplayStabilizer.MaxTailWords);
-
-                // Invariant 2: committed word count is strictly monotonic and every previously committed word is untouched.
                 Assert.True(committedWords.Length >= lockedCommitted.Count);
                 for (int i = 0; i < lockedCommitted.Count; i++)
                 {
@@ -248,7 +464,6 @@ public sealed class StreamingDisplayStabilizerTests
                 }
             }
 
-            // Invariant 3: BuildFinalText starts with all committed words verbatim.
             if (lockedCommitted.Count > 0)
             {
                 string final = stabilizer.BuildFinalText(string.Join(' ', hypothesis));
@@ -256,4 +471,13 @@ public sealed class StreamingDisplayStabilizerTests
             }
         }
     }
+
+    private static string Combine(DisplayStabilizerSnapshot snap) =>
+        string.IsNullOrEmpty(snap.Committed)
+            ? snap.Tail
+            : string.IsNullOrEmpty(snap.Tail)
+                ? snap.Committed
+                : string.Concat(snap.Committed, " ", snap.Tail);
+
+    private static string DeSpace(string text) => text.Replace(" ", string.Empty, StringComparison.Ordinal);
 }

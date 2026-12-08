@@ -40,25 +40,33 @@ internal sealed class StreamingDisplayStabilizer
     /// <summary>Maximum number of unstable tail words displayed at any time.</summary>
     public const int MaxTailWords = 3;
 
-    // Bounded word-level alignment window over the last committed words (zero per-chunk heap allocations).
-    private const int AlignmentCommittedWindow = 12;
-    private const int AlignmentMaxShift = 16;
+    // Bounded full-prefix banded word-level alignment over the committed region (zero per-chunk heap allocations).
+    private const int AlignmentMaxShift = 24;
+    private const int MaxMergeArity = 4;
+    private const int DpRowCount = MaxMergeArity + 1;
     private const int CostMatch = 0;
     private const int CostMergeOrSplit = 1;
-    private const int CostSub = 2;
-    private const int CostInsertOrDelete = 3;
+    private const int CostSub = 5;
+    private const int CostInsertOrDelete = 6;
+    private const int CostInf = 1_000_000;
 
     private readonly string[] _committed = new string[MaxWords];
     private readonly string[] _previousTail = new string[MaxWords];
     private readonly string[] _current = new string[MaxWords];
     private readonly string[] _finalTokens = new string[MaxWords];
-    private int[] _dpPrev2 = new int[MaxWords + 1];
-    private int[] _dpPrev1 = new int[MaxWords + 1];
-    private int[] _dpCurr = new int[MaxWords + 1];
+    private readonly int[][] _dpRows =
+    [
+        new int[MaxWords + 1],
+        new int[MaxWords + 1],
+        new int[MaxWords + 1],
+        new int[MaxWords + 1],
+        new int[MaxWords + 1],
+    ];
     private readonly StringBuilder _builder = new(256);
 
     private int _committedCount;
     private int _previousTailCount;
+    private int _lastTailStart;
     private int _currentCount;
     private string _lastInput = string.Empty;
     private string _cachedCommitted = string.Empty;
@@ -87,10 +95,17 @@ internal sealed class StreamingDisplayStabilizer
         }
 
         _lastInput = formattedHypothesis;
-        _currentCount = Tokenize(formattedHypothesis, _current, _committed, _committedCount, _previousTail, _previousTailCount);
+        _currentCount = Tokenize(formattedHypothesis, _current, _committed, _committedCount, _previousTail, _previousTailCount, _lastTailStart);
 
         int previousCommitted = _committedCount;
-        int tailStart = AlignCommittedEnd(_current, _currentCount);
+        (int tailStart, string? boundarySuffix) = AlignCommittedEnd(_current, _currentCount);
+        if (boundarySuffix is not null)
+        {
+            // A boundary merge consumed the leading prefix of _current[tailStart - 1] inside _committed;
+            // keep _committed append-only and surface the unshown suffix as the leading tail token.
+            tailStart--;
+            _current[tailStart] = boundarySuffix;
+        }
 
         // 1. LocalAgreement-2: extend committed prefix for aligned tail words identical in previous and current chunks,
         //    excluding the last UnstableTailMargin (2) words of the current hypothesis.
@@ -121,6 +136,7 @@ internal sealed class StreamingDisplayStabilizer
         }
 
         bool committedGrew = _committedCount > previousCommitted;
+        _lastTailStart = tailStart;
 
         // Snapshot remaining aligned tail into _previousTail for the next chunk's LocalAgreement-2 comparison (no allocation).
         int newTailCount = Math.Max(0, _currentCount - tailStart);
@@ -257,8 +273,8 @@ internal sealed class StreamingDisplayStabilizer
             return formattedFinal;
         }
 
-        int finalTokenCount = Tokenize(formattedFinal, _finalTokens, _committed, _committedCount, _previousTail, _previousTailCount);
-        int alignedStart = AlignCommittedEnd(_finalTokens, finalTokenCount);
+        int finalTokenCount = Tokenize(formattedFinal, _finalTokens, _committed, _committedCount, _previousTail, _previousTailCount, _lastTailStart);
+        (int alignedStart, string? boundarySuffix) = AlignCommittedEnd(_finalTokens, finalTokenCount);
         if (finalTokenCount > 0)
         {
             Array.Clear(_finalTokens, 0, finalTokenCount);
@@ -273,6 +289,12 @@ internal sealed class StreamingDisplayStabilizer
             }
 
             _builder.Append(_committed[i]);
+        }
+
+        if (boundarySuffix is not null)
+        {
+            _builder.Append(' ');
+            _builder.Append(boundarySuffix);
         }
 
         ReadOnlySpan<char> span = formattedFinal.AsSpan();
@@ -328,6 +350,7 @@ internal sealed class StreamingDisplayStabilizer
 
         _committedCount = 0;
         _previousTailCount = 0;
+        _lastTailStart = 0;
         _currentCount = 0;
         _lastInput = string.Empty;
         _cachedCommitted = string.Empty;
@@ -336,127 +359,341 @@ internal sealed class StreamingDisplayStabilizer
 
     /// <summary>
     /// Finds the index in <paramref name="hypothesis"/> immediately following the words that correspond to
-    /// <c>_committed[0 .. _committedCount - 1]</c>, handling beam-search word merges (e.g. "A I" -> "AI") and
-    /// splits (e.g. "postgres" -> "post gres") inside the committed region with bounded O(W × H) DP and zero heap allocations.
+    /// <c>_committed[0 .. _committedCount - 1]</c>, handling interior merges/splits up to k ≤ 4 (e.g. "A I" -> "AI",
+    /// "a b c" -> "abc", "postgres" -> "post gres"), 2-to-2 respaces, and boundary merges where the last 1–3 committed
+    /// words form a strict prefix of a merged hypothesis word (e.g. "post | gres" -> "postgres"), with bounded banded DP
+    /// and zero heap allocations.
     /// </summary>
-    private int AlignCommittedEnd(string[] hypothesis, int hypothesisCount)
+    private (int TailStart, string? BoundarySuffix) AlignCommittedEnd(string[] hypothesis, int hypothesisCount)
     {
         if (_committedCount == 0 || hypothesisCount == 0)
         {
-            return 0;
+            return (0, null);
         }
 
-        // Fast path: unchanged word count at the end of the committed prefix (common case).
+        // Fast path 1: full committed prefix matches word-for-word (common case; O(committedCount) with interned refs).
         if (_committedCount <= hypothesisCount)
         {
-            int anchorCheck = Math.Min(_committedCount, 4);
-            bool exactEnd = true;
-            for (int k = 1; k <= anchorCheck; k++)
+            bool exactPrefix = true;
+            for (int k = 0; k < _committedCount; k++)
             {
-                if (!WordsCoreEqual(_committed[_committedCount - k], hypothesis[_committedCount - k]))
+                if (!WordsCoreEqual(_committed[k], hypothesis[k]))
                 {
-                    exactEnd = false;
+                    exactPrefix = false;
                     break;
                 }
             }
 
-            if (exactEnd)
+            if (exactPrefix)
             {
-                return _committedCount;
+                return (_committedCount, null);
             }
         }
 
-        int window = Math.Min(_committedCount, AlignmentCommittedWindow);
-        int cStart = _committedCount - window;
-        int hStart = cStart == 0 ? 0 : Math.Max(0, cStart - AlignmentMaxShift);
-        int hEnd = Math.Min(hypothesisCount, _committedCount + AlignmentMaxShift);
-        int hLen = hEnd - hStart;
-        if (hLen <= 0)
+        // Fast path 2: exact character-prefix match ignoring spaces, case, and attached punctuation.
+        // Handles arbitrary interior/boundary merges, splits, and respaces of any arity (including repeated vocab)
+        // in O(total committed chars) time with zero allocations.
+        if (TryAlignByCoreCharacters(hypothesis, hypothesisCount, out int charTailStart, out string? charBoundarySuffix))
         {
-            return Math.Min(_committedCount, hypothesisCount);
+            return (charTailStart, charBoundarySuffix);
         }
 
-        if (cStart == 0)
+        int cLen = _committedCount;
+        int hLimit = Math.Min(hypothesisCount, cLen + AlignmentMaxShift);
+        if (hLimit <= 0)
         {
-            for (int j = 0; j <= hLen; j++)
+            return (Math.Min(cLen, hypothesisCount), null);
+        }
+
+        int[] row0 = _dpRows[0];
+        Array.Fill(row0, CostInf, 0, hLimit + 1);
+        int initMaxJ = Math.Min(hLimit, AlignmentMaxShift);
+        for (int j = 0; j <= initMaxJ; j++)
+        {
+            row0[j] = j * CostInsertOrDelete;
+        }
+
+        for (int i = 1; i <= cLen; i++)
+        {
+            int[] curr = _dpRows[i % DpRowCount];
+            int[] prev1 = _dpRows[(i - 1) % DpRowCount];
+            Array.Fill(curr, CostInf, 0, hLimit + 1);
+
+            if (i <= AlignmentMaxShift)
             {
-                _dpPrev1[j] = j * CostInsertOrDelete;
+                curr[0] = i * CostInsertOrDelete;
             }
-        }
-        else
-        {
-            Array.Clear(_dpPrev1, 0, hLen + 1);
-        }
 
-        for (int i = 1; i <= window; i++)
-        {
-            string cWord = _committed[cStart + i - 1];
-            _dpCurr[0] = _dpPrev1[0] + CostInsertOrDelete;
+            string cWord = _committed[i - 1];
+            ReadOnlySpan<char> cCore = StripPunctuation(cWord.AsSpan());
+            int jMin = Math.Max(1, i - AlignmentMaxShift);
+            int jMax = Math.Min(hLimit, i + AlignmentMaxShift);
 
-            for (int j = 1; j <= hLen; j++)
+            for (int j = jMin; j <= jMax; j++)
             {
-                string hWord = hypothesis[hStart + j - 1];
-                int best = _dpPrev1[j - 1] + (WordsCoreEqual(cWord, hWord) ? CostMatch : CostSub);
+                string hWord = hypothesis[j - 1];
+                ReadOnlySpan<char> hCore = StripPunctuation(hWord.AsSpan());
+                bool coreEq = (!cCore.IsEmpty && cCore.Equals(hCore, StringComparison.OrdinalIgnoreCase))
+                    || string.Equals(cWord, hWord, StringComparison.OrdinalIgnoreCase);
 
-                int del = _dpPrev1[j] + CostInsertOrDelete;
+                int best = prev1[j - 1] + (coreEq ? CostMatch : CostSub);
+
+                int del = prev1[j] + CostInsertOrDelete;
                 if (del < best)
                 {
                     best = del;
                 }
 
-                int ins = _dpCurr[j - 1] + CostInsertOrDelete;
+                int ins = curr[j - 1] + CostInsertOrDelete;
                 if (ins < best)
                 {
                     best = ins;
                 }
 
-                // 2-to-1 merge in hypothesis (e.g., committed "A I" -> hypothesis "AI").
-                if (i >= 2 && IsConcatCoreEqual(_committed[cStart + i - 2], cWord, hWord))
+                // k-to-1 interior merge in hypothesis (2 <= k <= MaxMergeArity, e.g., "A I" -> "AI", "a b c" -> "abc").
+                if (i >= 2 && !cCore.IsEmpty && cCore.Length < hCore.Length
+                    && hCore.EndsWith(cCore, StringComparison.OrdinalIgnoreCase))
                 {
-                    int merge = _dpPrev2[j - 1] + CostMergeOrSplit;
-                    if (merge < best)
+                    int sumLen = cCore.Length;
+                    int maxK = Math.Min(MaxMergeArity, i);
+                    for (int k = 2; k <= maxK; k++)
                     {
-                        best = merge;
+                        ReadOnlySpan<char> cPrev = StripPunctuation(_committed[i - k].AsSpan());
+                        if (cPrev.IsEmpty)
+                        {
+                            break;
+                        }
+
+                        sumLen += cPrev.Length;
+                        if (sumLen > hCore.Length)
+                        {
+                            break;
+                        }
+
+                        if (!hCore.Slice(hCore.Length - sumLen, cPrev.Length).Equals(cPrev, StringComparison.OrdinalIgnoreCase))
+                        {
+                            break;
+                        }
+
+                        if (sumLen == hCore.Length)
+                        {
+                            int merge = _dpRows[(i - k) % DpRowCount][j - 1] + ((k - 1) * CostMergeOrSplit);
+                            if (merge < best)
+                            {
+                                best = merge;
+                            }
+
+                            break;
+                        }
                     }
                 }
 
-                // 1-to-2 split in hypothesis (e.g., committed "postgres" -> hypothesis "post gres").
-                if (j >= 2 && IsConcatCoreEqual(hypothesis[hStart + j - 2], hWord, cWord))
+                // 1-to-k interior split in hypothesis (2 <= k <= MaxMergeArity, e.g., "postgres" -> "post gres").
+                if (j >= 2 && !hCore.IsEmpty && hCore.Length < cCore.Length
+                    && cCore.EndsWith(hCore, StringComparison.OrdinalIgnoreCase))
                 {
-                    int split = _dpPrev1[j - 2] + CostMergeOrSplit;
-                    if (split < best)
+                    int sumLen = hCore.Length;
+                    int maxK = Math.Min(MaxMergeArity, j);
+                    for (int k = 2; k <= maxK; k++)
                     {
-                        best = split;
+                        ReadOnlySpan<char> hPrev = StripPunctuation(hypothesis[j - k].AsSpan());
+                        if (hPrev.IsEmpty)
+                        {
+                            break;
+                        }
+
+                        sumLen += hPrev.Length;
+                        if (sumLen > cCore.Length)
+                        {
+                            break;
+                        }
+
+                        if (!cCore.Slice(cCore.Length - sumLen, hPrev.Length).Equals(hPrev, StringComparison.OrdinalIgnoreCase))
+                        {
+                            break;
+                        }
+
+                        if (sumLen == cCore.Length)
+                        {
+                            int split = prev1[j - k] + ((k - 1) * CostMergeOrSplit);
+                            if (split < best)
+                            {
+                                best = split;
+                            }
+
+                            break;
+                        }
                     }
                 }
 
-                _dpCurr[j] = best;
+                // 2-to-2 respace across adjacent words (e.g., "post gres" -> "pos tgres").
+                if (i >= 2 && j >= 2 && !coreEq && IsPairConcatCoreEqual(_committed[i - 2], cWord, hypothesis[j - 2], hWord))
+                {
+                    int respace = _dpRows[(i - 2) % DpRowCount][j - 2] + CostMergeOrSplit;
+                    if (respace < best)
+                    {
+                        best = respace;
+                    }
+                }
+
+                curr[j] = best;
             }
-
-            (_dpPrev2, _dpPrev1, _dpCurr) = (_dpPrev1, _dpCurr, _dpPrev2);
         }
 
-        int bestJ = 0;
-        int bestCost = _dpPrev1[0];
-        int bestDist = Math.Abs(hStart - _committedCount);
-        for (int j = 1; j <= hLen; j++)
+        // Whole-token end states: committed[0..cLen) aligns to hypothesis[0..j).
+        int[] finalRow = _dpRows[cLen % DpRowCount];
+        int bestTailStart = 0;
+        int bestCost = finalRow[0];
+        int bestDist = cLen;
+        int bestBoundaryWordIndex = -1;
+        int bestSuffixStart = -1;
+
+        for (int j = 1; j <= hLimit; j++)
         {
-            int cost = _dpPrev1[j];
-            int dist = Math.Abs((hStart + j) - _committedCount);
-            if (cost < bestCost || (cost == bestCost && (dist < bestDist || (dist == bestDist && j > bestJ))))
+            int cost = finalRow[j];
+            int dist = Math.Abs(j - cLen);
+            if (cost < bestCost || (cost == bestCost && (dist < bestDist || (dist == bestDist && j > bestTailStart))))
             {
                 bestCost = cost;
                 bestDist = dist;
-                bestJ = j;
+                bestTailStart = j;
             }
         }
 
-        return hStart + bestJ;
+        // Boundary-merge end states: the last k committed words (1 <= k < MaxMergeArity) form a strict core-prefix
+        // of hypothesis[j] (e.g., committed "post" + tail "gres" merged into hypothesis "postgres").
+        int boundaryMaxJ = Math.Min(hypothesisCount - 1, hLimit);
+        int maxBoundaryK = Math.Min(MaxMergeArity - 1, cLen);
+        for (int k = 1; k <= maxBoundaryK; k++)
+        {
+            int[] prevKRow = _dpRows[(cLen - k) % DpRowCount];
+            int mergePenalty = k * CostMergeOrSplit;
+            for (int j = 0; j <= boundaryMaxJ; j++)
+            {
+                int baseCost = prevKRow[j];
+                if (baseCost >= CostInf || baseCost + mergePenalty > bestCost)
+                {
+                    continue;
+                }
+
+                if (!TryGetBoundarySuffixStart(_committed, cLen - k, k, hypothesis[j], out int suffixStart))
+                {
+                    continue;
+                }
+
+                int cost = baseCost + mergePenalty;
+                int dist = Math.Abs((j + 1) - cLen);
+                if (cost < bestCost || (cost == bestCost && bestSuffixStart >= 0 && dist < bestDist))
+                {
+                    bestCost = cost;
+                    bestDist = dist;
+                    bestTailStart = j + 1;
+                    bestBoundaryWordIndex = j;
+                    bestSuffixStart = suffixStart;
+                }
+            }
+        }
+
+        if (bestCost >= CostInf)
+        {
+            return (Math.Min(cLen, hypothesisCount), null);
+        }
+
+        if (bestSuffixStart >= 0)
+        {
+            ReadOnlySpan<char> suffixSpan = hypothesis[bestBoundaryWordIndex].AsSpan(bestSuffixStart);
+            string suffix = _previousTailCount > 0 && suffixSpan.Equals(_previousTail[0].AsSpan(), StringComparison.Ordinal)
+                ? _previousTail[0]
+                : suffixSpan.ToString();
+            return (bestTailStart, suffix);
+        }
+
+        return (bestTailStart, null);
+    }
+
+    private bool TryAlignByCoreCharacters(
+        string[] hypothesis,
+        int hypothesisCount,
+        out int tailStart,
+        out string? boundarySuffix)
+    {
+        tailStart = 0;
+        boundarySuffix = null;
+
+        int hIdx = 0;
+        int hCoreStart = 0;
+        int hCoreEnd = 0;
+        int hPos = 0;
+
+        for (int cIdx = 0; cIdx < _committedCount; cIdx++)
+        {
+            ReadOnlySpan<char> cCore = StripPunctuation(_committed[cIdx].AsSpan());
+            if (cCore.IsEmpty)
+            {
+                return false;
+            }
+
+            for (int cPos = 0; cPos < cCore.Length; cPos++)
+            {
+                while (hPos >= hCoreEnd)
+                {
+                    if (hIdx >= hypothesisCount)
+                    {
+                        return false;
+                    }
+
+                    ReadOnlySpan<char> nextSpan = hypothesis[hIdx].AsSpan();
+                    GetCoreBounds(nextSpan, out hCoreStart, out hCoreEnd);
+                    hIdx++;
+                    if (hCoreStart >= hCoreEnd)
+                    {
+                        return false;
+                    }
+
+                    hPos = hCoreStart;
+                }
+
+                char cChar = cCore[cPos];
+                char hChar = hypothesis[hIdx - 1][hPos];
+                if (cChar != hChar && char.ToUpperInvariant(cChar) != char.ToUpperInvariant(hChar))
+                {
+                    return false;
+                }
+
+                hPos++;
+            }
+        }
+
+        tailStart = hIdx;
+        if (hIdx > 0 && hPos < hCoreEnd)
+        {
+            ReadOnlySpan<char> suffixSpan = hypothesis[hIdx - 1].AsSpan(hPos);
+            boundarySuffix = _previousTailCount > 0 && suffixSpan.Equals(_previousTail[0].AsSpan(), StringComparison.Ordinal)
+                ? _previousTail[0]
+                : suffixSpan.ToString();
+        }
+
+        return true;
+    }
+
+    private static void GetCoreBounds(ReadOnlySpan<char> span, out int coreStart, out int coreEnd)
+    {
+        coreStart = 0;
+        while (coreStart < span.Length && IsAttachedPunctuation(span[coreStart]))
+        {
+            coreStart++;
+        }
+
+        coreEnd = span.Length;
+        while (coreEnd > coreStart && IsAttachedPunctuation(span[coreEnd - 1]))
+        {
+            coreEnd--;
+        }
     }
 
     private static bool WordsCoreEqual(string a, string b)
     {
-        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
+        if (ReferenceEquals(a, b) || string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -466,16 +703,67 @@ internal sealed class StreamingDisplayStabilizer
         return !coreA.IsEmpty && coreA.Equals(coreB, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsConcatCoreEqual(string first, string second, string combined)
+    private static bool IsPairConcatCoreEqual(string c1, string c2, string h1, string h2)
     {
-        ReadOnlySpan<char> a = StripPunctuation(first.AsSpan());
-        ReadOnlySpan<char> b = StripPunctuation(second.AsSpan());
-        ReadOnlySpan<char> c = StripPunctuation(combined.AsSpan());
-        return !a.IsEmpty
-            && !b.IsEmpty
-            && a.Length + b.Length == c.Length
-            && c.StartsWith(a, StringComparison.OrdinalIgnoreCase)
-            && c.EndsWith(b, StringComparison.OrdinalIgnoreCase);
+        ReadOnlySpan<char> ca = StripPunctuation(c1.AsSpan());
+        ReadOnlySpan<char> cb = StripPunctuation(c2.AsSpan());
+        ReadOnlySpan<char> ha = StripPunctuation(h1.AsSpan());
+        ReadOnlySpan<char> hb = StripPunctuation(h2.AsSpan());
+
+        int total = ca.Length + cb.Length;
+        if (ca.IsEmpty || cb.IsEmpty || ha.IsEmpty || hb.IsEmpty || total != ha.Length + hb.Length)
+        {
+            return false;
+        }
+
+        for (int idx = 0; idx < total; idx++)
+        {
+            char cChar = idx < ca.Length ? ca[idx] : cb[idx - ca.Length];
+            char hChar = idx < ha.Length ? ha[idx] : hb[idx - ha.Length];
+            if (char.ToUpperInvariant(cChar) != char.ToUpperInvariant(hChar))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryGetBoundarySuffixStart(
+        string[] committed,
+        int startIndex,
+        int count,
+        string hWord,
+        out int suffixStart)
+    {
+        suffixStart = -1;
+        ReadOnlySpan<char> hSpan = hWord.AsSpan();
+        GetCoreBounds(hSpan, out int hCoreStart, out int hCoreEnd);
+        ReadOnlySpan<char> hCore = hSpan[hCoreStart..hCoreEnd];
+        if (hCore.IsEmpty)
+        {
+            return false;
+        }
+
+        int offset = 0;
+        for (int idx = 0; idx < count; idx++)
+        {
+            ReadOnlySpan<char> cCore = StripPunctuation(committed[startIndex + idx].AsSpan());
+            if (cCore.IsEmpty || offset + cCore.Length >= hCore.Length)
+            {
+                return false;
+            }
+
+            if (!hCore.Slice(offset, cCore.Length).Equals(cCore, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            offset += cCore.Length;
+        }
+
+        suffixStart = hCoreStart + offset;
+        return true;
     }
 
     private static int Tokenize(
@@ -484,7 +772,8 @@ internal sealed class StreamingDisplayStabilizer
         string[] committed,
         int committedCount,
         string[] previousTail,
-        int previousTailCount)
+        int previousTailCount,
+        int lastTailStart)
     {
         ReadOnlySpan<char> span = text.AsSpan();
         int count = 0;
@@ -512,6 +801,12 @@ internal sealed class StreamingDisplayStabilizer
             if (count < committedCount && token.Equals(committed[count].AsSpan(), StringComparison.Ordinal))
             {
                 destination[count] = committed[count];
+            }
+            else if (count >= lastTailStart
+                && count - lastTailStart < previousTailCount
+                && token.Equals(previousTail[count - lastTailStart].AsSpan(), StringComparison.Ordinal))
+            {
+                destination[count] = previousTail[count - lastTailStart];
             }
             else if (count >= committedCount
                 && count - committedCount < previousTailCount
@@ -571,18 +866,7 @@ internal sealed class StreamingDisplayStabilizer
 
     private static ReadOnlySpan<char> StripPunctuation(ReadOnlySpan<char> span)
     {
-        int start = 0;
-        while (start < span.Length && IsAttachedPunctuation(span[start]))
-        {
-            start++;
-        }
-
-        int end = span.Length;
-        while (end > start && IsAttachedPunctuation(span[end - 1]))
-        {
-            end--;
-        }
-
+        GetCoreBounds(span, out int start, out int end);
         return span[start..end];
     }
 
