@@ -493,6 +493,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         var firstTranslationAppearBySegment = new Dictionary<long, TimeSpan>();
         var renderedSourceLines = new Dictionary<long, string>();
         var committedWordsByLineId = new Dictionary<long, string[]>();
+        var pendingOneWordRolls = new List<(long LineId, string DroppedWord)>();
         int committedTextRewrites = 0;
         int vietnameseDiacriticHits = 0;
         bool badgeEverActiveDuringSpeech = false;
@@ -505,8 +506,8 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
                 badgeEverActiveDuringSpeech = true;
             }
 
-            RecordLineMetrics(frame.Src0, elapsed, stream.IntroDuration, renderedSourceLines, committedWordsByLineId, ref committedTextRewrites, firstSourceAppearBySegment, firstCommitAppearBySegment);
-            RecordLineMetrics(frame.Src1, elapsed, stream.IntroDuration, renderedSourceLines, committedWordsByLineId, ref committedTextRewrites, firstSourceAppearBySegment, firstCommitAppearBySegment);
+            RecordLineMetrics(frame.Src0, elapsed, stream.IntroDuration, renderedSourceLines, committedWordsByLineId, pendingOneWordRolls, ref committedTextRewrites, firstSourceAppearBySegment, firstCommitAppearBySegment);
+            RecordLineMetrics(frame.Src1, elapsed, stream.IntroDuration, renderedSourceLines, committedWordsByLineId, pendingOneWordRolls, ref committedTextRewrites, firstSourceAppearBySegment, firstCommitAppearBySegment);
             RecordTranslationAppearance(frame.Tr0, elapsed, firstTranslationAppearBySegment);
             RecordTranslationAppearance(frame.Tr1, elapsed, firstTranslationAppearBySegment);
 
@@ -534,6 +535,18 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
                 {
                     vietnameseDiacriticHits++;
                 }
+            }
+        }
+
+        // Any 1-word committed shrink is a rewrite unless that trailing word cleanly rolled to the start of lineId + 1.
+        foreach ((long lineId, string droppedWord) in pendingOneWordRolls)
+        {
+            bool cleanRoll = renderedSourceLines.TryGetValue(lineId + 1, out string? nextText)
+                && OverlayRealtimeGateFixture.Tokenize(nextText) is { Length: > 0 } nextWords
+                && string.Equals(nextWords[0], droppedWord, StringComparison.Ordinal);
+            if (!cleanRoll)
+            {
+                committedTextRewrites++;
             }
         }
 
@@ -1417,6 +1430,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         TimeSpan introDuration,
         Dictionary<long, string> renderedSourceLines,
         Dictionary<long, string[]> committedWordsByLineId,
+        List<(long LineId, string DroppedWord)> pendingOneWordRolls,
         ref int committedTextRewrites,
         Dictionary<long, TimeSpan> firstSourceAppearBySegment,
         Dictionary<long, TimeSpan> firstCommitAppearBySegment)
@@ -1448,9 +1462,16 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
                             }
                         }
 
-                        if (!rewritten && currCommitted.Length < prevCommitted.Length - 1)
+                        if (!rewritten && currCommitted.Length < prevCommitted.Length)
                         {
-                            rewritten = true;
+                            if (currCommitted.Length == prevCommitted.Length - 1)
+                            {
+                                pendingOneWordRolls.Add((line.LineId, prevCommitted[^1]));
+                            }
+                            else
+                            {
+                                rewritten = true;
+                            }
                         }
 
                         if (rewritten)

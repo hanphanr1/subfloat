@@ -568,7 +568,7 @@ public sealed class CaptionSettingsViewModelTests
         Assert.Equal(28.0, style.TranslationFontSize);
         Assert.Equal(22.4, style.SourceFontSize, precision: 1);
         Assert.Equal(2.0, style.OutlineThickness, precision: 2);
-        Assert.Equal(0.60, style.UnstableTailOpacity, precision: 2);
+        Assert.Equal(0.75, style.UnstableTailOpacity, precision: 2);
         Assert.True(style.EffectiveOutline);
         Assert.False(style.IsOutlineForced);
 

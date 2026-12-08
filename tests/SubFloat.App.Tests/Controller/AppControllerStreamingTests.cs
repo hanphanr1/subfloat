@@ -63,6 +63,7 @@ public sealed class AppControllerStreamingTests
     {
         await using var rig = new ControllerRig(Streams());
         rig.Models.Set(Streaming, ModelReadiness.Missing);
+        rig.Models.Set(AsrModelAdvisor.StreamingEnglishLight, ModelReadiness.Missing);
 
         await rig.Controller.StartAsync().WaitAsync(ControllerRig.Bound, Token);
         AppState setup = await rig.WaitForAsync(s => s.Status == AppStatus.SetupRequired);
@@ -72,6 +73,19 @@ public sealed class AppControllerStreamingTests
         await rig.WaitForAsync(s => s.Status == AppStatus.Silence);
         Assert.Equal(Streaming, rig.Models.Downloads[0]);
         Assert.Equal([Streaming], rig.Transcribers.Loads);
+    }
+
+    [Fact]
+    public async Task Missing_giga_with_installed_light_runs_light_without_entering_setup_required()
+    {
+        await using var rig = new ControllerRig(Streams());
+        rig.Models.Set(Streaming, ModelReadiness.Missing);
+        rig.Models.Set(AsrModelAdvisor.StreamingEnglishLight, ModelReadiness.Ready);
+
+        await rig.StartListeningAsync();
+
+        Assert.Equal([AsrModelAdvisor.StreamingEnglishLight], rig.Transcribers.Loads);
+        Assert.Null(rig.Controller.State.Issue);
     }
 
     [Fact]
