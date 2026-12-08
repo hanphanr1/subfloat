@@ -217,8 +217,33 @@ public sealed class TranslationSettingsViewModelTests
         Assert.False(h.ViewModel.IsKeySaved);
 
         store.ReleaseFirstContains();
-        Assert.True(SpinWait.SpinUntil(() => h.ViewModel.IsKeySaved, Bound));
-        Assert.Equal(h.Localizer["Translation", "Key_StatusSaved"], h.ViewModel.KeyStatusText);
+        string savedText = h.Localizer["Translation", "Key_StatusSaved"];
+        Assert.True(SpinWait.SpinUntil(() => h.ViewModel.IsKeySaved && h.ViewModel.KeyStatusText == savedText, Bound));
+    }
+
+    [Fact]
+    public async Task A_stale_load_does_not_overwrite_the_key_state_of_a_newer_key_slot()
+    {
+        var secrets = new InMemorySecretStore();
+        secrets.Set(SecretNames.MiniMaxApiKey, new Secret(SampleKey));
+        var store = new GatedSecretStore(secrets) { HoldFirstContains = true };
+        var settings = new AppSettings();
+        settings.Translation.Provider = TranslationProvider.OpenAiCompatible;
+        settings.Translation.ConsentGiven = true;
+        settings.Translation.Endpoint.Preset = RemoteTranslationPreset.MiniMax;
+        settings.Translation.Endpoint.BaseUrl = RemoteTranslationPresets.MiniMaxDefaultBaseUrl;
+        settings.Translation.Endpoint.Model = RemoteTranslationPresets.MiniMaxDefaultModel;
+        settings.Translation.Endpoint.UseDedicatedMiniMaxAccount = true;
+        using var h = new Harness(settings, store);
+
+        Task load = h.ViewModel.LoadAsync();
+        await store.FirstContainsEntered.WaitAsync(Bound, TestContext.Current.CancellationToken);
+        h.Controller.PublishSettingsSnapshot(h.Controller.SettingsVersion + 100, new AppSettings());
+        store.ReleaseFirstContains();
+        await load.WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.False(h.ViewModel.IsMiniMaxPresetSelected);
+        Assert.False(h.ViewModel.IsKeySaved);
     }
 
     [Fact]
@@ -1114,12 +1139,12 @@ public sealed class TranslationSettingsViewModelTests
     {
         using Harness h = await new Harness(culture: "vi").LoadedAsync();
         Assert.Contains("MiniMax", h.ViewModel.Copy.PresetMiniMax, StringComparison.Ordinal);
-        Assert.Contains("Chất lượng cao", h.ViewModel.Copy.PresetMiniMax, StringComparison.Ordinal);
+        Assert.Contains("Khuyên dùng", h.ViewModel.Copy.PresetMiniMax, StringComparison.Ordinal);
         string viCustomOption = h.ViewModel.MiniMaxModelOptions.Last().Label;
         Assert.Contains("tùy chỉnh", viCustomOption, StringComparison.OrdinalIgnoreCase);
 
         h.Localizer.SetCulture("en");
-        Assert.Contains("High quality", h.ViewModel.Copy.PresetMiniMax, StringComparison.Ordinal);
+        Assert.Contains("Recommended", h.ViewModel.Copy.PresetMiniMax, StringComparison.Ordinal);
         string enCustomOption = h.ViewModel.MiniMaxModelOptions.Last().Label;
         Assert.Contains("Custom", enCustomOption, StringComparison.Ordinal);
     }

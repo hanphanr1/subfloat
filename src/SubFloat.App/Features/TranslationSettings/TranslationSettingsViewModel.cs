@@ -283,11 +283,12 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
 
         long keyVersion = Volatile.Read(ref _keyStateVersion);
         SettingsSnapshot snapshot;
+        string keyName;
         bool keySaved;
         try
         {
             snapshot = await _controller.GetSettingsSnapshotAsync().ConfigureAwait(false);
-            string keyName = SecretNames.ForTranslationEndpoint(snapshot.Settings.Translation.Endpoint);
+            keyName = SecretNames.ForTranslationEndpoint(snapshot.Settings.Translation.Endpoint);
             keySaved = await Task.Run(() => ReadKeySaved(keyName)).ConfigureAwait(false);
         }
         catch (ObjectDisposedException)
@@ -308,7 +309,12 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
                 ApplySnapshot(snapshot.Settings, keySlotRead: true);
             }
 
-            ApplyKeySaved(keyVersion, keySaved);
+            // A newer snapshot may have moved the page to another key slot; this read only answers for its own slot.
+            if (SecretNames.ForTranslationEndpoint(_persisted.Endpoint) == keyName)
+            {
+                ApplyKeySaved(keyVersion, keySaved);
+            }
+
             RefreshKeyText();
         });
     }
