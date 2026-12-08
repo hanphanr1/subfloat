@@ -36,7 +36,12 @@ internal readonly record struct DisplayStabilizerSnapshot(
 /// </summary>
 internal sealed class StreamingDisplayStabilizer
 {
-    /// <summary>Fixed capacity sized for a <= 24 s utterance (~96 words at fast speech, 33%+ headroom).</summary>
+    /// <summary>
+    /// Fixed committed-word capacity sized for a &lt;= 24 s utterance (~96 words at fast speech, 33%+ headroom).
+    /// If an unusually fast utterance exceeds 128 words, additional words remain in the tail without overflowing
+    /// <see cref="_committed"/> and <see cref="BuildFinalText"/> preserves the first 128 committed words while
+    /// appending all aligned remaining words from the final hypothesis.
+    /// </summary>
     public const int MaxWords = 128;
 
     /// <summary>Minimum number of newest words held back from LocalAgreement-2 commit.</summary>
@@ -86,7 +91,6 @@ internal sealed class StreamingDisplayStabilizer
     private bool _cachedTailAttached;
     private string _previousLastWord = string.Empty;
     private bool _hasHeldTailWord;
-    private int _consecutiveBlankHolds;
 
     /// <summary>Current number of display-committed words in this segment (monotonic until <see cref="Reset"/>).</summary>
     public int CommittedWordCount => _committedCount;
@@ -133,7 +137,6 @@ internal sealed class StreamingDisplayStabilizer
             // Release the held last word after 1 unchanged chunk WITHOUT re-running LocalAgreement-2 commit,
             // so a provisional word that only appeared in one decoded hypothesis is never prematurely committed.
             _hasHeldTailWord = false;
-            _consecutiveBlankHolds = 0;
             _previousLastWord = _currentCount > 0 ? _current[_currentCount - 1] : string.Empty;
             int releasedEnd = Math.Min(_currentCount, _lastTailStart + MaxTailWords);
             string releasedTail = _lastTailStart < releasedEnd
@@ -150,13 +153,12 @@ internal sealed class StreamingDisplayStabilizer
         _lastInput = formattedHypothesis;
         _currentCount = Tokenize(formattedHypothesis, _current, _committed, _committedCount, _previousTail, _previousTailCount, _lastTailStart);
         string currentLastWord = _currentCount > 0 ? _current[_currentCount - 1] : string.Empty;
-        // Hold back the final hypothesis word while it may still be growing unless it stayed unchanged from the previous chunk.
-        // Cap consecutive blank-segment holds (single growing opening word) at 1 chunk so a multi-syllable opening word
-        // (e.g. "Scaff" -> "Scaffold" -> "Scaffolding") never stalls an empty new segment for >1 s while still hiding the initial half-word.
-        bool wouldLeaveBlank = _committedCount == 0 && _cachedTail.Length == 0 && _currentCount == 1;
+        // Hold back the final hypothesis word while it may still be growing unless it stayed unchanged from the previous chunk,
+        // except when holding would leave an empty segment completely blank (preserves first-chunk ~320 ms TTFT).
+        bool wouldLeaveBlank = _committedCount == 0 && _currentCount <= 1;
         bool holdLastWord = _currentCount > 0
-            && !string.Equals(currentLastWord, _previousLastWord, StringComparison.Ordinal)
-            && (!wouldLeaveBlank || _consecutiveBlankHolds < 1);
+            && !wouldLeaveBlank
+            && !string.Equals(currentLastWord, _previousLastWord, StringComparison.Ordinal);
 
         int previousCommitted = _committedCount;
         (int tailStart, string? boundarySuffix) = AlignCommittedEnd(_current, _currentCount);
@@ -164,10 +166,11 @@ internal sealed class StreamingDisplayStabilizer
         if (boundarySuffix is not null)
         {
             // A boundary merge consumed the leading prefix of _current[tailStart - 1] inside _committed;
-            // keep _committed append-only and surface the unshown suffix as the leading tail token attached with no space.
+            // keep _committed append-only and surface the unshown suffix as the leading tail token.
+            // Glue with no space only when the last committed word has no trailing punctuation (never "buzz,word").
             tailStart--;
             _current[tailStart] = boundarySuffix;
-            boundarySuffixAtTailStart = true;
+            boundarySuffixAtTailStart = !LastCommittedHasTrailingPunctuation();
         }
 
         // 1. LocalAgreement-2: extend committed prefix for aligned tail words identical in previous and current chunks,
@@ -254,9 +257,6 @@ internal sealed class StreamingDisplayStabilizer
         string nextTail = tailStart < tailEnd
             ? BuildTailIfChanged(_current, tailStart, tailEnd, _cachedTail)
             : string.Empty;
-        _consecutiveBlankHolds = _committedCount == 0 && nextTail.Length == 0 && _hasHeldTailWord
-            ? _consecutiveBlankHolds + 1
-            : 0;
         bool nextTailAttached = boundarySuffixAtTailStart && nextTail.Length > 0;
 
         bool changed = committedGrew
@@ -419,6 +419,11 @@ internal sealed class StreamingDisplayStabilizer
 
         if (boundarySuffix is not null)
         {
+            if (LastCommittedHasTrailingPunctuation())
+            {
+                _builder.Append(' ');
+            }
+
             _builder.Append(boundarySuffix);
         }
 
@@ -484,7 +489,6 @@ internal sealed class StreamingDisplayStabilizer
         _cachedTailAttached = false;
         _previousLastWord = string.Empty;
         _hasHeldTailWord = false;
-        _consecutiveBlankHolds = 0;
     }
 
     /// <summary>
@@ -1021,6 +1025,11 @@ internal sealed class StreamingDisplayStabilizer
         GetCoreBounds(span, out int start, out int end);
         return span[start..end];
     }
+
+    private bool LastCommittedHasTrailingPunctuation() =>
+        _committedCount > 0
+        && _committed[_committedCount - 1].Length > 0
+        && IsAttachedPunctuation(_committed[_committedCount - 1][^1]);
 
     private static bool IsAttachedPunctuation(char c) =>
         c is '.' or ',' or '?' or '!' or ';' or ':' or '"' or '(' or ')' or '[' or ']' or '\u201C' or '\u201D' or '\u2026';
