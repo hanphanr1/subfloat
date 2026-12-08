@@ -62,7 +62,10 @@ namespace SubFloat.Core.Pipeline;
 internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 {
     /// <summary>Minimum committed characters before a clean sentence-terminal boundary (<c>.</c>/<c>?</c>/<c>!</c>) triggers a warm soft split without resetting the native stream.</summary>
-    public const int SoftSplitSentenceMinChars = 80;
+    public const int SoftSplitSentenceMinChars = 15;
+
+    /// <summary>Minimum committed words required before a sentence-terminal warm soft split (avoids splitting single-word abbreviations like <c>Dr.</c>).</summary>
+    public const int SoftSplitSentenceMinWords = 3;
 
     /// <summary>Maximum committed characters in one continuous utterance before a warm soft split publishes a bounded segment without resetting the native stream.</summary>
     public const int MaxCommittedSegmentChars = 200;
@@ -139,6 +142,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private int lastTranslatedWordCount;
     private int lastPunctuatedWordCount;
     private int lastPublishedCommittedWordCount;
+    private bool lastRestoreHadTrailingTerminal;
     private long pendingSamples;
     private long pendingTicks;
 
@@ -476,7 +480,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         UpdateAndPublishPartial(text);
     }
 
-    private void UpdateAndPublishPartial(string text, bool allowWarmSplit = true)
+    private void UpdateAndPublishPartial(string text, bool allowWarmSplit = true, bool allowPunctuate = true)
     {
         DisplayStabilizerSnapshot snapshot = stabilizer.Update(text);
         if (!snapshot.Changed)
@@ -489,13 +493,15 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         string? prefix = null;
 
         // P0-E punctuation-aware prefix commits: punctuate the unfrozen committed suffix BEFORE filler filtering and
-        // prefix evaluation whenever CommittedWordCount grew by >= 2 OR dwell reached with >= 1 new committed word,
-        // so SimultaneousPrefixPolicy sees real clause punctuation and PrefixCommitTracker.LastPrefix never diverges
-        // from the emitted prefix. Strictly bounded to at most one punctuator call per decoded chunk.
+        // prefix evaluation whenever CommittedWordCount grew by >= 2, dwell reached with >= 1 new committed word, or
+        // the previous restore ended with a sentence terminal (so the first word of the next sentence confirms the
+        // period with zero shrink). Strictly bounded to at most one punctuator call per decoded chunk (skipped on
+        // warm-split re-seed via allowPunctuate: false).
         bool dwellReached = samplesSinceCommit >= PrefixCommitIntervalSamples;
-        if (snapshot.CommittedWordCount > 0
+        if (allowPunctuate
+            && snapshot.CommittedWordCount > 0
             && (snapshot.CommittedWordCount >= lastPunctuatedWordCount + 2
-                || ((dwellReached || committed.Length >= SoftSplitSentenceMinChars)
+                || ((dwellReached || (lastRestoreHadTrailingTerminal && committed.Length >= SoftSplitSentenceMinChars))
                     && snapshot.CommittedWordCount > lastPunctuatedWordCount)))
         {
             lastPunctuatedWordCount = snapshot.CommittedWordCount;
@@ -558,14 +564,17 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         bool continuation = true;
 
         // Rule 1: Clean zero-shrink sentence boundary (a committed word at or after the last published committed word
-        // ends with '.', '?', or '!' and the resulting sentence slice is >= SoftSplitSentenceMinChars).
-        int minSplitCount = Math.Max(1, lastPublishedCommittedWordCount);
+        // ends with '.', '?', or '!' and the resulting sentence slice has >= SoftSplitSentenceMinWords words and
+        // >= SoftSplitSentenceMinChars chars). Keeping each live segment to a single sentence prevents single-sentence
+        // local NMT models (Opus-MT) from emitting <eos> after the first sentence and dropping the second sentence.
+        int minSplitCount = Math.Max(SoftSplitSentenceMinWords, lastPublishedCommittedWordCount);
         int sentenceEndWord = FindLastSentenceTerminalWordIndex(minSplitCount - 1, snapshot.CommittedWordCount);
         if (sentenceEndWord >= 0)
         {
             string candidateSlice = stabilizer.GetCommittedSlice(0, sentenceEndWord + 1);
             string candidateDisplay = hideFillers ? StreamingCaptionText.RemoveFillers(candidateSlice) : candidateSlice;
-            if (candidateDisplay.Length >= SoftSplitSentenceMinChars)
+            if (candidateDisplay.Length >= SoftSplitSentenceMinChars
+                && PunctuationGuard.CountWords(candidateDisplay) >= SoftSplitSentenceMinWords)
             {
                 splitWordCount = sentenceEndWord + 1;
                 continuation = false;
@@ -632,14 +641,15 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         Raise(Finalized, new FinalizedEvent(id, finalText, start, audioEnd, language));
 
         // Immediately re-seed the next warm segment with the remaining uncommitted words so there is zero display gap.
-        // Carry over half the dwell interval because the remaining tail words were already spoken before the split.
+        // Carry over half the dwell interval because the remaining tail words were already spoken before the split,
+        // and skip punctuation on this re-seed so decoded chunks strictly stay <= 1 punctuator call per chunk.
         string remainingRaw = ExtractRawAfterPublished(lastRaw);
         string remainingText = StreamingCaptionText.Format(remainingRaw, 0, sentenceStart: !midSentence, endSentence: false);
         if (remainingText.Length > 0)
         {
             samplesSinceCommit = PrefixCommitIntervalSamples / 2;
             lastPartial = remainingText;
-            UpdateAndPublishPartial(remainingText, allowWarmSplit: false);
+            UpdateAndPublishPartial(remainingText, allowWarmSplit: false, allowPunctuate: false);
         }
 
         return true;
@@ -793,6 +803,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         lastTranslatedWordCount = 0;
         lastPunctuatedWordCount = 0;
         lastPublishedCommittedWordCount = 0;
+        lastRestoreHadTrailingTerminal = false;
         utteranceStart = audioEnd;
         if (keepId)
         {
@@ -1205,6 +1216,9 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 
         // Non-endpoint committed prefixes must never show a provisional sentence-final period/question/exclamation
         // on the final word (it would flip once subsequent words arrive in the same utterance).
+        // Remember whether the restore produced a trailing terminal so the next single committed word can confirm
+        // a sentence boundary with zero shrink without running the punctuator on every word mid-sentence.
+        lastRestoreHadTrailingTerminal = PunctuationGuard.EndsWithTerminal(formatted);
         string stripped = PunctuationGuard.StripTrailingTerminalPunctuation(formatted);
         return stabilizer.TryApplyCommittedSuffixFormatting(freezeEnd, stripped);
     }

@@ -244,6 +244,104 @@ public sealed class StreamingCaptionEngineTests
     }
 
     [Fact]
+    public void Short_opening_sentence_warm_splits_immediately_so_next_sentence_never_shares_a_prefix()
+    {
+        // Regression for NB2: a short 23-char opening sentence ("Good evening, everyone.") followed without pause
+        // by a longer sentence must warm-split immediately at "everyone." so local single-sentence NMT (Opus-MT)
+        // never receives a 2-sentence prefix and truncates at the first sentence's EOS.
+        string[] words =
+        [
+            "GOOD", "EVENING", "EVERYONE",
+            "TOMORROW", "MORNING", "BRINGS", "CLEAR", "SKIES", "ACROSS", "THE", "NORTHERN", "VALLEY",
+            "FOLLOWED", "BY", "LIGHT", "AFTERNOON", "RAIN", "NEAR", "THE", "COAST",
+        ];
+        var punctuator = new GreetingPunctuator();
+        var recognizer = new FakeStreamingRecognizer(words);
+        using var run = new EngineRun(recognizer, punctuator: punctuator);
+
+        int previousCalls = 0;
+        for (int i = 0; i < words.Length; i++)
+        {
+            run.Play(milliseconds: 320);
+            int delta = punctuator.Calls - previousCalls;
+            Assert.True(delta <= 1, $"Expected <= 1 punctuator call per chunk, saw {delta} at chunk {i}.");
+            previousCalls = punctuator.Calls;
+        }
+
+        Assert.Equal(0, recognizer.Resets);
+        FinalizedEvent opening = Assert.Single(run.Finals);
+        Assert.Equal("Good evening, everyone.", opening.Text);
+        Assert.True(opening.SegmentId > 0);
+
+        // No live CommittedPrefix on segment 2 may carry the already-split opening sentence.
+        List<PartialUpdatedEvent> seg2Prefixes = run.Partials
+            .Where(p => p.SegmentId != opening.SegmentId && p.CommittedPrefix is not null)
+            .ToList();
+        Assert.NotEmpty(seg2Prefixes);
+        Assert.All(seg2Prefixes, static p =>
+        {
+            Assert.DoesNotContain("Good evening", p.CommittedPrefix!, StringComparison.OrdinalIgnoreCase);
+            Assert.StartsWith("Tomorrow", p.CommittedPrefix!, StringComparison.Ordinal);
+        });
+
+        run.Engine.EndAudio();
+        string[] emitted = run.Finals
+            .SelectMany(static f => f.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            .Select(static w => w.TrimEnd('.', ',', '?', '!').ToLowerInvariant())
+            .ToArray();
+        Assert.Equal(words.Select(static w => w.ToLowerInvariant()), emitted);
+    }
+
+    [Fact]
+    public void Warm_split_with_multi_word_burst_never_exceeds_one_punctuator_call_per_chunk()
+    {
+        // Regression for mi3: 16 words ending a sentence at "soup." followed by a 6-word burst in the same chunk.
+        // Re-seeding the next warm segment must NOT trigger a 2nd punctuator.Restore call in the same decoded chunk.
+        string prefix16 = "RINSE THE FRESH CARROTS AND SLICE THE GINGER INTO THIN STRIPS FOR THE VERY WARM SOUP";
+        string[] prefixWords = prefix16.Split(' ');
+        var chunks = new List<string>(prefixWords.Length + 4);
+        for (int i = 1; i <= prefixWords.Length; i++)
+        {
+            chunks.Add(string.Join(' ', prefixWords.Take(i)));
+        }
+
+        // Next chunks: add a 6-word burst at once so >= 5 words remain after the Rule 1 split at "soup.".
+        chunks.Add(prefix16 + " SIMMER THE BROTH GENTLY FOR TWENTY");
+        chunks.Add(prefix16 + " SIMMER THE BROTH GENTLY FOR TWENTY MINUTES");
+        chunks.Add(prefix16 + " SIMMER THE BROTH GENTLY FOR TWENTY MINUTES SO");
+
+        var punctuator = new CountingSentenceEndPunctuator(["soup"]);
+        var recognizer = new ScriptedRawRecognizer([.. chunks]);
+        using var run = new EngineRun(recognizer, punctuator: punctuator);
+
+        int previousCalls = 0;
+        int maxCallsPerChunk = 0;
+        for (int i = 0; i < chunks.Count; i++)
+        {
+            run.Play(milliseconds: 320);
+            int delta = punctuator.Calls - previousCalls;
+            maxCallsPerChunk = Math.Max(maxCallsPerChunk, delta);
+            Assert.True(delta <= 1, $"Chunk {i} invoked punctuator {delta} times (expected <= 1).");
+            previousCalls = punctuator.Calls;
+        }
+
+        Assert.Equal(1, maxCallsPerChunk);
+        Assert.Equal(0, recognizer.Resets);
+        Assert.NotEmpty(run.Finals);
+
+        run.Engine.EndAudio();
+        string[] expectedWords = (prefix16 + " SIMMER THE BROTH GENTLY FOR TWENTY MINUTES SO")
+            .Split(' ')
+            .Select(static w => w.ToLowerInvariant())
+            .ToArray();
+        string[] actualWords = run.Finals
+            .SelectMany(static f => f.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            .Select(static w => w.TrimEnd('.', ',', '?', '!').ToLowerInvariant())
+            .ToArray();
+        Assert.Equal(expectedWords, actualWords);
+    }
+
+    [Fact]
     public void Punctuation_only_updates_do_not_retrigger_live_translation_and_finals_deliver_punctuated_text()
     {
         var recognizer = new FakeStreamingRecognizer("WE", "USE", "DOCKER", "AND", "GITHUB", "FOR", "BUILD", "SYSTEMS", string.Empty, string.Empty, string.Empty);
@@ -292,7 +390,9 @@ public sealed class StreamingCaptionEngineTests
 
         Assert.NotEmpty(committedPrefixes);
         Assert.Contains(committedPrefixes, static p => p.EndsWith(",", StringComparison.Ordinal));
-        Assert.Contains(committedPrefixes, static p => p.EndsWith(".", StringComparison.Ordinal));
+        // Once the sentence ends at "down.", warm soft split immediately publishes it as a clean single-sentence final
+        // without resetting the native stream, keeping subsequent words in the next segment.
+        Assert.Contains(run.Finals, static f => f.Text.EndsWith("down.", StringComparison.Ordinal));
 
         // Without any punctuation, forced cut still happens at the 6-word cap.
         var plainRecognizer = new FakeStreamingRecognizer(
@@ -1093,6 +1193,87 @@ public sealed class StreamingCaptionEngineTests
                     ? char.ToUpperInvariant(bare[0]) + bare[1..].ToLowerInvariant()
                     : bare.ToLowerInvariant();
                 if (terminalWords.Contains(bare))
+                {
+                    words[i] = formatted + ".";
+                    capNext = true;
+                }
+                else
+                {
+                    words[i] = formatted;
+                    capNext = false;
+                }
+            }
+
+            return string.Join(' ', words);
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class GreetingPunctuator : IOnlinePunctuator
+    {
+        public int Calls { get; private set; }
+        public bool IsAvailable => true;
+        public bool HasFailed => false;
+
+        public string Restore(string committedText, string? leftContext = null, bool sentenceStart = true, Glossary? glossary = null)
+        {
+            Calls++;
+            string[] words = committedText.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            bool capNext = sentenceStart;
+            for (int i = 0; i < words.Length; i++)
+            {
+                string bare = words[i].TrimEnd('.', ',', '?', '!');
+                string formatted = capNext && bare.Length > 0
+                    ? char.ToUpperInvariant(bare[0]) + bare[1..].ToLowerInvariant()
+                    : bare.ToLowerInvariant();
+                if (string.Equals(bare, "evening", StringComparison.OrdinalIgnoreCase))
+                {
+                    words[i] = formatted + ",";
+                    capNext = false;
+                }
+                else if (string.Equals(bare, "everyone", StringComparison.OrdinalIgnoreCase))
+                {
+                    words[i] = formatted + ".";
+                    capNext = true;
+                }
+                else
+                {
+                    words[i] = formatted;
+                    capNext = false;
+                }
+            }
+
+            return string.Join(' ', words);
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class CountingSentenceEndPunctuator(IEnumerable<string> terminalWords) : IOnlinePunctuator
+    {
+        private readonly HashSet<string> terminals = new(terminalWords, StringComparer.OrdinalIgnoreCase);
+
+        public int Calls { get; private set; }
+        public bool IsAvailable => true;
+        public bool HasFailed => false;
+
+        public string Restore(string committedText, string? leftContext = null, bool sentenceStart = true, Glossary? glossary = null)
+        {
+            Calls++;
+            string[] words = committedText.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            bool capNext = sentenceStart;
+            for (int i = 0; i < words.Length; i++)
+            {
+                string bare = words[i].TrimEnd('.', ',', '?', '!');
+                string formatted = capNext && bare.Length > 0
+                    ? char.ToUpperInvariant(bare[0]) + bare[1..].ToLowerInvariant()
+                    : bare.ToLowerInvariant();
+                if (terminals.Contains(bare))
                 {
                     words[i] = formatted + ".";
                     capNext = true;
