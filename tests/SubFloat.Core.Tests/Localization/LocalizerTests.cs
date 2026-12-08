@@ -184,6 +184,7 @@ public sealed class LocalizerTests
         };
         firstThread.Start();
 
+        bool firstJoined = false;
         try
         {
             Assert.True(enteredHandler.Wait(TimeSpan.FromSeconds(10), ct));
@@ -214,9 +215,11 @@ public sealed class LocalizerTests
         finally
         {
             releaseHandler.Set();
-            Assert.True(firstThread.Join(TimeSpan.FromSeconds(10)));
-            Assert.Null(firstFailure);
+            firstJoined = firstThread.Join(TimeSpan.FromSeconds(10));
         }
+
+        Assert.True(firstJoined, "Timed out waiting for first SetCulture thread to exit.");
+        Assert.Null(firstFailure);
     }
 
     [Fact]
@@ -380,6 +383,7 @@ public sealed class LocalizerTests
         };
         firstThread.Start();
 
+        bool firstJoined = false;
         try
         {
             Assert.True(enteredV1.Wait(TimeSpan.FromSeconds(10), ct));
@@ -409,9 +413,11 @@ public sealed class LocalizerTests
         finally
         {
             releaseV1.Set();
-            Assert.True(firstThread.Join(TimeSpan.FromSeconds(10)));
-            Assert.Null(firstFailure);
+            firstJoined = firstThread.Join(TimeSpan.FromSeconds(10));
         }
+
+        Assert.True(firstJoined, "Timed out waiting for first SetCulture thread to exit.");
+        Assert.Null(firstFailure);
 
         Assert.Equal("vi", localizer.CurrentCulture.Name);
 
