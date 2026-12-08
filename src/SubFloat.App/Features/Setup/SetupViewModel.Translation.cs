@@ -82,9 +82,17 @@ public sealed partial class SetupViewModel
     private void OpenMiniMaxKeyPage() =>
         _linkOpener.TryOpenLicenceUrl("https://platform.minimax.io/user-center/basic-information/interface-key");
 
-    partial void OnIsMiniMaxSelectedChanged(bool value) => RebuildModelPlan();
+    partial void OnIsMiniMaxSelectedChanged(bool value)
+    {
+        RefreshSpeechRecommendation();
+        RebuildModelPlan();
+    }
 
-    partial void OnDownloadOfflineFallbackChanged(bool value) => RebuildModelPlan();
+    partial void OnDownloadOfflineFallbackChanged(bool value)
+    {
+        RefreshSpeechRecommendation();
+        RebuildModelPlan();
+    }
 
     partial void OnIsTestingMiniMaxKeyChanged(bool value) => UpdateConfirmState();
 

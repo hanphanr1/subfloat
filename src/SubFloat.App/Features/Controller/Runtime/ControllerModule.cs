@@ -58,7 +58,8 @@ internal sealed class ControllerModule : IFeatureModule
                 {
                     NativeHeap.Trim();
                 }
-            }));
+            },
+            HardwareProfile.Detect(null)));
         services.AddSingleton(sp => new LocalizedAppState(
             sp.GetRequiredService<Core.Localization.Localizer>(), sp.GetRequiredService<AppController>()));
     }

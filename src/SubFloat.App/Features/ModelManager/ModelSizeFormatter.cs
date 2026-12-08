@@ -130,6 +130,7 @@ public static class ModelSizeFormatter
         return error.Kind switch
         {
             ModelDownloadErrorKind.HashMismatch => localizer[ResourceArea, "Error_HashMismatch"],
+            ModelDownloadErrorKind.ArchiveError => localizer[ResourceArea, "Error_Archive"],
             ModelDownloadErrorKind.SizeMismatch => localizer[ResourceArea, "Error_SizeMismatch"],
             ModelDownloadErrorKind.DiskFull or ModelDownloadErrorKind.InsufficientDiskSpace when
                 error.RequiredBytes is > 0 && error.AvailableBytes is >= 0 =>
@@ -165,6 +166,8 @@ public static class ModelSizeFormatter
             "whisper-small" => "ModelDesc_WhisperSmall",
             "whisper-large-v3-turbo-q5" => "ModelDesc_WhisperLargeTurbo",
             AsrModelAdvisor.StreamingEnglish => "ModelDesc_StreamingEnglish",
+            AsrModelAdvisor.StreamingEnglishLight => "ModelDesc_StreamingEnglishLight",
+            AsrModelAdvisor.OnlinePunctuationEnglish => "ModelDesc_PunctuationEnglish",
             "opus-mt-en-vi" => "ModelDesc_OpusEnVi",
             "opus-mt-vi-en" => "ModelDesc_OpusViEn",
             "opus-mt-ja-en" => "ModelDesc_OpusJaEn",
@@ -172,7 +175,12 @@ public static class ModelSizeFormatter
             "opus-mt-zh-en" => "ModelDesc_OpusZhEn",
             "qwen2.5-1.5b-instruct-q4km" => "ModelDesc_Qwen15B",
             "qwen3-4b-q4km" => "ModelDesc_Qwen4B",
-            _ => entry.Role == ModelRole.Asr ? "ModelDesc_GenericAsr" : "ModelDesc_GenericTranslation",
+            _ => entry.Role switch
+            {
+                ModelRole.Asr => "ModelDesc_GenericAsr",
+                ModelRole.Punctuation => "ModelDesc_GenericPunctuation",
+                _ => "ModelDesc_GenericTranslation",
+            },
         };
 
         return localizer[ResourceArea, key];

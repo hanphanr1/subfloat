@@ -8,4 +8,7 @@ public enum ModelRole
 
     /// <summary>Offline text translation.</summary>
     Translation,
+
+    /// <summary>Online punctuation and true-casing restoration.</summary>
+    Punctuation,
 }

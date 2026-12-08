@@ -271,6 +271,10 @@ public static partial class ModelCatalogValidator
         {
             ValidateUnpublishedEntry(label, entry, errors);
         }
+        else if (entry.Archive is not null)
+        {
+            ValidateArchivePack(label, entry, errors);
+        }
         else if (entry.Files is not null)
         {
             ValidateMultiFilePack(label, entry, errors);
@@ -399,8 +403,184 @@ public static partial class ModelCatalogValidator
         }
     }
 
+    private static void ValidateArchivePack(string label, ModelCatalogEntry entry, List<string> errors)
+    {
+        if (!string.IsNullOrEmpty(entry.FileName)
+            || !string.IsNullOrEmpty(entry.DownloadUrl)
+            || !string.IsNullOrEmpty(entry.Sha256)
+            || entry.Bytes != 0)
+        {
+            errors.Add($"Model '{label}': archive pack entries must not mix legacy single-file fields with 'archive'.");
+        }
+
+        ModelCatalogArchive archive = entry.Archive!;
+        if (!string.Equals(archive.Format, "tar.bz2", StringComparison.OrdinalIgnoreCase))
+        {
+            errors.Add($"Model '{label}': archive format '{archive.Format}' is not supported (expected 'tar.bz2').");
+        }
+
+        if (!IsHttpsUrl(archive.DownloadUrl, allowQuery: false, out Uri? archiveUri))
+        {
+            errors.Add($"Model '{label}': archive downloadUrl must be a plain https:// URL without user-info, query, or fragment.");
+        }
+        else if (HasFloatingRevision(archiveUri!.AbsolutePath))
+        {
+            errors.Add($"Model '{label}': archive downloadUrl must pin an immutable revision rather than a floating branch reference.");
+        }
+
+        if (archive.Bytes <= 0 || archive.Bytes > MaxFileBytes)
+        {
+            errors.Add($"Model '{label}': archive bytes must be between 1 and {MaxFileBytes}.");
+        }
+
+        if (!IsValidSha256(archive.Sha256))
+        {
+            errors.Add($"Model '{label}': archive sha256 must be exactly 64 hexadecimal characters.");
+        }
+
+        if (archive.MaxExtractedBytes < 0 || archive.MaxExtractedBytes > MaxPackBytes)
+        {
+            errors.Add($"Model '{label}': archive maxExtractedBytes must be between 0 and {MaxPackBytes}.");
+        }
+
+        IReadOnlyList<ModelCatalogFile>? files = entry.Files;
+        if (files is null || files.Count == 0)
+        {
+            errors.Add($"Model '{label}': archive pack must declare at least one extracted file.");
+            return;
+        }
+
+        if (files.Count > MaxFilesPerPack)
+        {
+            errors.Add($"Model '{label}': pack declares {files.Count} files, exceeding the limit of {MaxFilesPerPack}.");
+        }
+
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenEntryPaths = new HashSet<string>(StringComparer.Ordinal);
+        long packTotalBytes = 0;
+        bool packCapReported = false;
+
+        for (int i = 0; i < files.Count; i++)
+        {
+            ModelCatalogFile? file = files[i];
+            if (file is null)
+            {
+                errors.Add($"Model '{label}': file at index {i} is null.");
+                continue;
+            }
+
+            string fileLabel = string.IsNullOrWhiteSpace(file.Name) ? $"#{i}" : file.Name;
+
+            if (!IsValidFileName(file.Name))
+            {
+                errors.Add($"Model '{label}' file '{fileLabel}': name must be a safe single file name ([A-Za-z0-9][A-Za-z0-9._-], no '..', no '.part', no reserved names).");
+            }
+            else if (!seenNames.Add(file.Name))
+            {
+                errors.Add($"Model '{label}' file '{file.Name}': duplicate file name in pack.");
+            }
+
+            if (!string.IsNullOrEmpty(file.DownloadUrl))
+            {
+                errors.Add($"Model '{label}' file '{fileLabel}': archive pack files must not specify per-file downloadUrl.");
+            }
+
+            if (!IsValidArchiveEntryPath(file.ArchiveEntryPath, out string normalizedPath))
+            {
+                errors.Add($"Model '{label}' file '{fileLabel}': archiveEntryPath must be a safe relative POSIX path with no traversal.");
+            }
+            else if (!seenEntryPaths.Add(normalizedPath))
+            {
+                errors.Add($"Model '{label}' file '{fileLabel}': duplicate archiveEntryPath '{normalizedPath}'.");
+            }
+
+            if (file.Bytes <= 0 || file.Bytes > MaxFileBytes)
+            {
+                errors.Add($"Model '{label}' file '{fileLabel}': bytes must be between 1 and {MaxFileBytes}.");
+            }
+            else if (!packCapReported)
+            {
+                if (packTotalBytes > MaxPackBytes - file.Bytes)
+                {
+                    errors.Add($"Model '{label}': aggregate pack size exceeds the {MaxPackBytes} byte limit.");
+                    packCapReported = true;
+                }
+                else
+                {
+                    packTotalBytes += file.Bytes;
+                }
+            }
+
+            if (!IsValidSha256(file.Sha256))
+            {
+                errors.Add($"Model '{label}' file '{fileLabel}': sha256 must be exactly 64 hexadecimal characters.");
+            }
+        }
+
+        if (archive.MaxExtractedBytes > 0 && packTotalBytes > archive.MaxExtractedBytes)
+        {
+            errors.Add($"Model '{label}': expected extracted file bytes ({packTotalBytes}) exceed archive maxExtractedBytes ({archive.MaxExtractedBytes}).");
+        }
+    }
+
+    /// <summary>Validates and normalizes a relative POSIX archive entry path, rejecting rooted paths, backslashes, drive prefixes, and traversal.</summary>
+    public static bool IsValidArchiveEntryPath(string? path, out string normalized)
+    {
+        normalized = string.Empty;
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> span = path.AsSpan();
+        while (span.StartsWith("./", StringComparison.Ordinal))
+        {
+            span = span[2..];
+        }
+
+        if (span.IsEmpty || span[0] == '/' || span[^1] == '/')
+        {
+            return false;
+        }
+
+        for (int i = 0; i < span.Length; i++)
+        {
+            char c = span[i];
+            if (c < 0x20 || c == '\\' || c == ':')
+            {
+                return false;
+            }
+        }
+
+        int start = 0;
+        while (start < span.Length)
+        {
+            int slash = span[start..].IndexOf('/');
+            ReadOnlySpan<char> segment = slash < 0 ? span[start..] : span.Slice(start, slash);
+            if (segment.IsEmpty || segment.Equals(".", StringComparison.Ordinal) || segment.Equals("..", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (slash < 0)
+            {
+                break;
+            }
+
+            start += slash + 1;
+        }
+
+        normalized = span.ToString();
+        return true;
+    }
+
     private static void ValidateUnpublishedEntry(string label, ModelCatalogEntry entry, List<string> errors)
     {
+        if (entry.Archive is not null)
+        {
+            errors.Add($"Model '{label}': unpublished entries must not populate 'archive'.");
+        }
+
         if (entry.Files is { Count: > 0 })
         {
             errors.Add($"Model '{label}': unpublished entries must have an empty file list.");

@@ -311,6 +311,11 @@ public sealed class ModelDownloader : IDisposable
         IProgress<ModelDownloadProgress>? progress,
         CancellationToken cancellationToken)
     {
+        if (entry.IsArchivePack)
+        {
+            return await DownloadArchivePackCoreAsync(entry, progress, cancellationToken).ConfigureAwait(false);
+        }
+
         if (entry.IsMultiFile)
         {
             return await DownloadPackCoreAsync(entry, progress, cancellationToken).ConfigureAwait(false);
@@ -606,6 +611,202 @@ public sealed class ModelDownloader : IDisposable
 
         ReportPhase(progress, entry.Id, packTotalBytes, ModelDownloadPhase.Completed, packTotalBytes, progressTracker.SmoothedBytesPerSecond, TimeSpan.Zero);
         return finalDir;
+    }
+
+    private async Task<string> DownloadArchivePackCoreAsync(
+        ModelCatalogEntry entry,
+        IProgress<ModelDownloadProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        ModelCatalogArchive archive = entry.Archive!;
+        IReadOnlyList<ModelCatalogFile> files = entry.GetFiles();
+        long archiveBytes = archive.Bytes;
+        string finalDir = _store.GetModelDirectory(entry);
+        string stagingDir = _store.GetStagingDirectory(entry);
+        var progressTracker = new ProgressTracker(entry.Id, archiveBytes, _options, _timeProvider, progress);
+
+        // Short-circuit if the extracted pack directory is already installed with a matching manifest and passes full SHA-256 verification.
+        if (Directory.Exists(finalDir)
+            && !ModelStore.IsSymbolicLinkOrReparsePoint(finalDir)
+            && ModelStore.HasValidManifest(finalDir, entry))
+        {
+            bool allAlreadyValid = true;
+            for (int i = 0; i < files.Count; i++)
+            {
+                ModelCatalogFile file = files[i];
+                string existingFilePath = _store.GetPackFilePath(entry, file.Name);
+                if (ModelStore.IsSymbolicLinkOrReparsePoint(existingFilePath))
+                {
+                    allAlreadyValid = false;
+                    break;
+                }
+
+                byte[] expectedHash = Convert.FromHexString(file.Sha256);
+                bool valid = await ModelStore.VerifyFileHashAsync(
+                    existingFilePath,
+                    file.Bytes,
+                    expectedHash,
+                    onBytesHashed: null,
+                    cancellationToken).ConfigureAwait(false);
+                if (!valid)
+                {
+                    allAlreadyValid = false;
+                    break;
+                }
+            }
+
+            if (allAlreadyValid)
+            {
+                ModelStore.SafeDeleteDirectoryNoFollow(stagingDir, _store.RootWithSeparator);
+                ReportPhase(progress, entry.Id, archiveBytes, ModelDownloadPhase.Completed, archiveBytes, 0, TimeSpan.Zero);
+                return finalDir;
+            }
+        }
+
+        if (ModelStore.IsSymbolicLinkOrReparsePoint(stagingDir))
+        {
+            ModelStore.TryUnlinkPath(stagingDir);
+        }
+
+        Directory.CreateDirectory(stagingDir);
+        string archivePartName = ModelStore.StagedArchiveFileName + ModelStore.PartialFileSuffix;
+        CleanUnexpectedArchiveStagingEntries(stagingDir, archivePartName);
+
+        string stagedArchivePartPath = Path.Combine(stagingDir, archivePartName);
+        byte[] expectedArchiveHash = Convert.FromHexString(archive.Sha256);
+        long resumeOffset = ReadCurrentPartLength(stagedArchivePartPath, fallback: 0, long.MaxValue);
+        bool archiveVerified = false;
+
+        if (resumeOffset > archiveBytes)
+        {
+            ModelStore.TryDeleteFile(stagedArchivePartPath);
+            resumeOffset = 0L;
+        }
+        else if (resumeOffset == archiveBytes)
+        {
+            bool valid = await VerifyLocalFileAsync(
+                entry,
+                stagedArchivePartPath,
+                archiveBytes,
+                expectedArchiveHash,
+                progressTracker,
+                0L,
+                cancellationToken).ConfigureAwait(false);
+            if (valid)
+            {
+                archiveVerified = true;
+            }
+            else
+            {
+                ModelStore.TryDeleteFile(stagedArchivePartPath);
+                resumeOffset = 0L;
+            }
+        }
+
+        if (!archiveVerified)
+        {
+            long remainingArchiveBytes = Math.Max(0L, archiveBytes - resumeOffset);
+            long requiredDiskBytes = remainingArchiveBytes > long.MaxValue - entry.InstalledBytes
+                ? long.MaxValue
+                : remainingArchiveBytes + entry.InstalledBytes;
+            EnsureSufficientDiskSpace(entry.Id, _store.RootDirectory, requiredDiskBytes);
+            ReportPhase(progress, entry.Id, archiveBytes, ModelDownloadPhase.Starting, resumeOffset, 0, null);
+
+            byte[]? inlineSha256 = await DownloadFileToPartAsync(
+                entry,
+                archive.DownloadUrl,
+                archiveBytes,
+                stagedArchivePartPath,
+                resumeOffset,
+                progressBaseOffset: 0L,
+                progressTracker,
+                cancellationToken).ConfigureAwait(false);
+
+            bool hashValid;
+            if (inlineSha256 is not null)
+            {
+                ReportPhase(
+                    progress,
+                    entry.Id,
+                    archiveBytes,
+                    ModelDownloadPhase.Verifying,
+                    archiveBytes,
+                    progressTracker.SmoothedBytesPerSecond,
+                    TimeSpan.Zero);
+                hashValid = CryptographicOperations.FixedTimeEquals(inlineSha256, expectedArchiveHash);
+            }
+            else
+            {
+                hashValid = await VerifyLocalFileAsync(
+                    entry,
+                    stagedArchivePartPath,
+                    archiveBytes,
+                    expectedArchiveHash,
+                    progressTracker,
+                    0L,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!hashValid)
+            {
+                ModelStore.TryDeleteFile(stagedArchivePartPath);
+                throw new ModelDownloadException(
+                    ModelDownloadErrorKind.HashMismatch,
+                    entry.Id,
+                    $"SHA-256 verification failed for archive of model '{entry.Id}'; corrupt partial archive removed.");
+            }
+        }
+        else
+        {
+            EnsureSufficientDiskSpace(entry.Id, _store.RootDirectory, entry.InstalledBytes);
+            ReportPhase(progress, entry.Id, archiveBytes, ModelDownloadPhase.Verifying, archiveBytes, 0, TimeSpan.Zero);
+        }
+
+        try
+        {
+            await ModelArchiveExtractor.ExtractTarBz2Async(
+                entry,
+                stagedArchivePartPath,
+                stagingDir,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        catch (ModelDownloadException ex) when (ex.Kind is ModelDownloadErrorKind.ArchiveError
+            or ModelDownloadErrorKind.HashMismatch
+            or ModelDownloadErrorKind.SizeMismatch)
+        {
+            ModelStore.TryDeleteFile(stagedArchivePartPath);
+            throw;
+        }
+
+        ModelStore.TryDeleteFile(stagedArchivePartPath);
+
+        await WriteAndFlushPackManifestAsync(entry, stagingDir, cancellationToken).ConfigureAwait(false);
+        await InstallVerifiedPackDirectoryAsync(entry, stagingDir, finalDir, cancellationToken).ConfigureAwait(false);
+
+        ReportPhase(progress, entry.Id, archiveBytes, ModelDownloadPhase.Completed, archiveBytes, progressTracker.SmoothedBytesPerSecond, TimeSpan.Zero);
+        return finalDir;
+    }
+
+    private void CleanUnexpectedArchiveStagingEntries(string stagingDir, string expectedArchivePartName)
+    {
+        if (!Directory.Exists(stagingDir))
+        {
+            return;
+        }
+
+        string stagingWithSep = ModelStore.EnsureTrailingSeparator(stagingDir);
+        foreach (string child in Directory.EnumerateFileSystemEntries(stagingDir))
+        {
+            string name = Path.GetFileName(child);
+            if (string.Equals(name, expectedArchivePartName, StringComparison.OrdinalIgnoreCase)
+                && !ModelStore.IsSymbolicLinkOrReparsePoint(child)
+                && File.Exists(child))
+            {
+                continue;
+            }
+
+            ModelStore.SafeDeleteDirectoryNoFollow(child, stagingWithSep);
+        }
     }
 
     private async Task<byte[]?> DownloadFileToPartAsync(

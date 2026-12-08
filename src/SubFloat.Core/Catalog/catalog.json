@@ -109,6 +109,49 @@
       "isDefault": false
     },
     {
+      "id": "sherpa-zipformer-en-giga-int8",
+      "role": "Asr",
+      "publicationState": "Published",
+      "files": [
+        {
+          "name": "encoder-epoch-99-avg-1.int8.onnx",
+          "downloadUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-21/resolve/9a65b6ea94c311ca770c2bf895b30f456a22d703/encoder-epoch-99-avg-1.int8.onnx",
+          "bytes": 187823992,
+          "sha256": "32c98281c7bd8b63e3e142d007251b37f120572e8fdea9a4f5a79ce22b10ec4f"
+        },
+        {
+          "name": "decoder-epoch-99-avg-1.int8.onnx",
+          "downloadUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-21/resolve/9a65b6ea94c311ca770c2bf895b30f456a22d703/decoder-epoch-99-avg-1.int8.onnx",
+          "bytes": 539246,
+          "sha256": "093e23c90869898f761f60aa3363f96d43b9c6e5c06a57860c3a5b3407ab8320"
+        },
+        {
+          "name": "joiner-epoch-99-avg-1.int8.onnx",
+          "downloadUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-21/resolve/9a65b6ea94c311ca770c2bf895b30f456a22d703/joiner-epoch-99-avg-1.int8.onnx",
+          "bytes": 259335,
+          "sha256": "831477d390e59a61f1b6a6f763b9903e6c6366ff6034f1ddba613be82637122f"
+        },
+        {
+          "name": "tokens.txt",
+          "downloadUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-21/resolve/9a65b6ea94c311ca770c2bf895b30f456a22d703/tokens.txt",
+          "bytes": 5048,
+          "sha256": "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb"
+        },
+        {
+          "name": "bpe.model",
+          "downloadUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/bpe.model",
+          "bytes": 244865,
+          "sha256": "c53433de083c4a6ad12d034550ef22de68cec62c4f58932a7b6b8b2f1e743fa5"
+        }
+      ],
+      "upstreamSource": "csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-21@9a65b6ea94c311ca770c2bf895b30f456a22d703",
+      "conversionNote": "Streaming Zipformer transducer (k2-fsa/icefall PR #984, trained on LibriSpeech + GigaSpeech) exported to ONNX and int8-quantized by the sherpa-onnx project; the five files (including shared LibriSpeech BPE-500 bpe.model) are downloaded unchanged from pinned Hugging Face revisions.",
+      "licence": "Apache-2.0",
+      "licenceUrl": "https://spdx.org/licenses/Apache-2.0.html",
+      "attribution": "Streaming Zipformer English, LibriSpeech + GigaSpeech (Apache-2.0) by the Next-gen Kaldi team (k2-fsa/icefall, sherpa-onnx); training recipe icefall PR #984, torchscript model marcoyang/icefall-libri-giga-pruned-transducer-stateless7-streaming-2023-04-04",
+      "isDefault": false
+    },
+    {
       "id": "sherpa-zipformer-en-int8",
       "role": "Asr",
       "publicationState": "Published",
@@ -136,14 +179,54 @@
           "downloadUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/tokens.txt",
           "bytes": 5048,
           "sha256": "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb"
+        },
+        {
+          "name": "bpe.model",
+          "downloadUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/bpe.model",
+          "bytes": 244865,
+          "sha256": "c53433de083c4a6ad12d034550ef22de68cec62c4f58932a7b6b8b2f1e743fa5"
         }
       ],
       "upstreamSource": "csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26@672fbf1b30579d6585301139bb363f42a0ad4a24",
-      "conversionNote": "Streaming Zipformer transducer (k2-fsa/icefall, trained on LibriSpeech) exported to ONNX and int8-quantized by the sherpa-onnx project; the four files are downloaded unchanged from the pinned Hugging Face revision (chunk 16, left context 128).",
+      "conversionNote": "Light streaming Zipformer transducer (k2-fsa/icefall, trained on LibriSpeech; lower RAM, lower accuracy) exported to ONNX and int8-quantized by the sherpa-onnx project; the five files are downloaded unchanged from the pinned Hugging Face revision (chunk 16, left context 128).",
       "licence": "Apache-2.0",
       "licenceUrl": "https://spdx.org/licenses/Apache-2.0.html",
-      "attribution": "Streaming Zipformer English (Apache-2.0) by the Next-gen Kaldi team (k2-fsa/icefall, sherpa-onnx)",
+      "attribution": "Streaming Zipformer English Light (Apache-2.0) by the Next-gen Kaldi team (k2-fsa/icefall, sherpa-onnx)",
       "isDefault": false
+    },
+    {
+      "id": "sherpa-online-punct-en",
+      "role": "Punctuation",
+      "publicationState": "Published",
+      "archive": {
+        "format": "tar.bz2",
+        "downloadUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-online-punct-en-2024-08-06.tar.bz2",
+        "bytes": 30667839,
+        "sha256": "9f5e5a72c7d2829635bd074fce92b6bbd5b78da8a52e7ad8ed1be933f366b99d",
+        "maxExtractedBytes": 16777216
+      },
+      "files": [
+        {
+          "name": "model.int8.onnx",
+          "archiveEntryPath": "sherpa-onnx-online-punct-en-2024-08-06/model.int8.onnx",
+          "downloadUrl": "",
+          "bytes": 7490500,
+          "sha256": "9d611f445fe4a46186080fe161be6059d87d72eb88d3a8cb00c1a06e83a6067e"
+        },
+        {
+          "name": "bpe.vocab",
+          "archiveEntryPath": "sherpa-onnx-online-punct-en-2024-08-06/bpe.vocab",
+          "downloadUrl": "",
+          "bytes": 149430,
+          "sha256": "e118b7ad88c54db562517df49e1cffd4836d166c34fb190fd311d7f34eb238f5"
+        }
+      ],
+      "upstreamSource": "frankyoujian/Edge-Punct-Casing@bde453bde24b544f38ffdd56398bfadcd22ce935",
+      "conversionNote": "CNN-BiLSTM online English punctuation and true-casing model (int8) packaged in the official k2-fsa/sherpa-onnx punctuation-models release (sherpa-onnx-online-punct-en-2024-08-06.tar.bz2); archive SHA-256 is verified before extracting model.int8.onnx and bpe.vocab.",
+      "licence": "Apache-2.0",
+      "licenceUrl": "https://spdx.org/licenses/Apache-2.0.html",
+      "attribution": "Edge-Punct-Casing (Apache-2.0) by frankyoujian, packaged for sherpa-onnx by the Next-gen Kaldi team",
+      "isDefault": true
     },
     {
       "id": "opus-mt-en-vi",

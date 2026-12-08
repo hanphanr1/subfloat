@@ -174,6 +174,9 @@
   <data name="Error_HashMismatch" xml:space="preserve">
     <value>Kiểm tra tính toàn vẹn thất bại và tệp lỗi đã bị xóa. Hãy thử tải lại bản sạch.</value>
   </data>
+  <data name="Error_Archive" xml:space="preserve">
+    <value>Không thể giải nén an toàn gói mô hình tải về và tệp lỗi đã bị xóa. Hãy thử tải lại.</value>
+  </data>
   <data name="Error_SizeMismatch" xml:space="preserve">
     <value>Kích thước tệp tải về không khớp danh mục và đã bị xóa. Hãy thử tải lại.</value>
   </data>
@@ -262,10 +265,19 @@
     <value>Mô hình cục bộ 4B tùy chọn cho máy tính có nhiều RAM.</value>
   </data>
   <data name="ModelDesc_StreamingEnglish" xml:space="preserve">
-    <value>Chỉ tiếng Anh. Phụ đề trực tiếp từng từ, tải CPU nhẹ nhất.</value>
+    <value>Chỉ tiếng Anh. Phụ đề trực tiếp từng từ độ chính xác cao với tải CPU nhẹ.</value>
+  </data>
+  <data name="ModelDesc_StreamingEnglishLight" xml:space="preserve">
+    <value>Chỉ tiếng Anh (Bản nhẹ). Tốn ít RAM hơn với độ chính xác thấp hơn; tự chọn trên máy dưới 8 GB RAM khi dùng dịch ngoại tuyến.</value>
+  </data>
+  <data name="ModelDesc_PunctuationEnglish" xml:space="preserve">
+    <value>Mô hình thêm dấu câu và viết hoa tiếng Anh chạy trực tiếp trên máy cho phụ đề trực tiếp.</value>
   </data>
   <data name="ModelDesc_GenericAsr" xml:space="preserve">
     <value>Mô hình nhận dạng giọng nói chạy trên máy.</value>
+  </data>
+  <data name="ModelDesc_GenericPunctuation" xml:space="preserve">
+    <value>Mô hình dấu câu và chữ hoa chạy trên máy.</value>
   </data>
   <data name="ModelDesc_GenericTranslation" xml:space="preserve">
     <value>Mô hình dịch chạy trên máy.</value>

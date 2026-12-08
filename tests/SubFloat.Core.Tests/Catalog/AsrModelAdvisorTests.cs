@@ -71,8 +71,82 @@ public sealed class AsrModelAdvisorTests
         Assert.False(entry.IsDefault);
         Assert.True(AsrModelAdvisor.IsEnglishOnly(entry.Id));
         Assert.True(AsrModelAdvisor.IsStreaming(entry.Id));
+        Assert.True(AsrModelAdvisor.IsStreaming(AsrModelAdvisor.StreamingEnglishLight));
+        Assert.True(AsrModelAdvisor.IsEnglishOnly(AsrModelAdvisor.StreamingEnglishLight));
         Assert.False(AsrModelAdvisor.IsStreaming("whisper-base.en-q5_1"));
         Assert.False(AsrModelAdvisor.IsStreaming(null));
+    }
+
+    [Theory]
+    // Under 8 GiB RAM with local Opus-MT active -> Light streaming pack.
+    [InlineData(4, true, AsrModelAdvisor.StreamingEnglishLight)]
+    [InlineData(6, true, AsrModelAdvisor.StreamingEnglishLight)]
+    [InlineData(0, true, AsrModelAdvisor.StreamingEnglishLight)]
+    // Under 8 GiB RAM without local translation (Source-only or MiniMax) -> default Giga pack.
+    [InlineData(4, false, AsrModelAdvisor.StreamingEnglish)]
+    // 8 GiB or more (including firmware reporting slack) with local Opus-MT -> default Giga pack.
+    [InlineData(8, true, AsrModelAdvisor.StreamingEnglish)]
+    [InlineData(16, true, AsrModelAdvisor.StreamingEnglish)]
+    public void Recommends_light_streaming_model_under_8gb_only_when_local_translation_is_active(
+        long memoryGiB, bool localTranslationActive, string expected)
+    {
+        long reported = memoryGiB == 0 ? 0 : memoryGiB * GiB - 300L * 1024 * 1024;
+        var profile = new HardwareProfile(reported, GpuProbeResult.Unknown);
+        Assert.Equal(expected, AsrModelAdvisor.Recommend(Catalog, profile, "en", localTranslationActive));
+    }
+
+    [Fact]
+    public void ForSource_falls_back_to_light_on_existing_install_and_under_8gb_with_local_translation()
+    {
+        // Existing install with only Light on disk keeps working without forced re-download.
+        Assert.Equal(
+            AsrModelAdvisor.StreamingEnglishLight,
+            AsrModelAdvisor.ForSource(
+                Catalog,
+                AsrModelAdvisor.StreamingEnglish,
+                "en",
+                id => id == AsrModelAdvisor.StreamingEnglishLight));
+
+        // When Giga IS installed on >= 8 GiB, Giga wins.
+        Assert.Equal(
+            AsrModelAdvisor.StreamingEnglish,
+            AsrModelAdvisor.ForSource(
+                Catalog,
+                AsrModelAdvisor.StreamingEnglish,
+                "en",
+                id => id is AsrModelAdvisor.StreamingEnglish or AsrModelAdvisor.StreamingEnglishLight,
+                hardware: new HardwareProfile(16 * GiB, GpuProbeResult.Unknown),
+                localTranslationActive: true));
+
+        // Under 8 GiB with local Opus-MT active auto-picks Light even if Giga is configured.
+        Assert.Equal(
+            AsrModelAdvisor.StreamingEnglishLight,
+            AsrModelAdvisor.ForSource(
+                Catalog,
+                AsrModelAdvisor.StreamingEnglish,
+                "en",
+                id => id is AsrModelAdvisor.StreamingEnglish or AsrModelAdvisor.StreamingEnglishLight,
+                hardware: new HardwareProfile(4 * GiB, GpuProbeResult.Unknown),
+                localTranslationActive: true));
+
+        // Under 8 GiB without local translation stays on Giga.
+        Assert.Equal(
+            AsrModelAdvisor.StreamingEnglish,
+            AsrModelAdvisor.ForSource(
+                Catalog,
+                AsrModelAdvisor.StreamingEnglish,
+                "en",
+                id => id == AsrModelAdvisor.StreamingEnglish,
+                hardware: new HardwareProfile(4 * GiB, GpuProbeResult.Unknown),
+                localTranslationActive: false));
+    }
+
+    [Fact]
+    public void Detect_supports_injected_memory_provider_for_deterministic_tests()
+    {
+        var profile = HardwareProfile.Detect(null, () => 6 * GiB);
+        Assert.Equal(6 * GiB, profile.TotalMemoryBytes);
+        Assert.True(AsrModelAdvisor.IsUnder8GiB(profile.TotalMemoryBytes));
     }
 
     [Theory]
@@ -116,13 +190,17 @@ public sealed class AsrModelAdvisorTests
     public void The_streaming_model_is_never_a_step_on_the_whisper_ladder()
     {
         string[] everything = [.. Catalog.GetByRole(ModelRole.Asr).Select(static e => e.Id)];
+        Assert.Equal(AsrModelAdvisor.StreamingEnglish, AsrModelAdvisor.StreamingEnglish);
         Assert.Null(AsrModelAdvisor.Faster(Catalog, AsrModelAdvisor.StreamingEnglish, everything.Contains, false, "en"));
+        Assert.Null(AsrModelAdvisor.Faster(Catalog, AsrModelAdvisor.StreamingEnglishLight, everything.Contains, false, "en"));
         foreach (string current in everything)
         {
             foreach (string? source in new[] { "en", "vi", null })
             {
                 Assert.NotEqual(AsrModelAdvisor.StreamingEnglish, AsrModelAdvisor.Faster(Catalog, current, everything.Contains, false, source));
                 Assert.NotEqual(AsrModelAdvisor.StreamingEnglish, AsrModelAdvisor.Faster(Catalog, current, everything.Contains, true, source));
+                Assert.NotEqual(AsrModelAdvisor.StreamingEnglishLight, AsrModelAdvisor.Faster(Catalog, current, everything.Contains, false, source));
+                Assert.NotEqual(AsrModelAdvisor.StreamingEnglishLight, AsrModelAdvisor.Faster(Catalog, current, everything.Contains, true, source));
             }
         }
     }

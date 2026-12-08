@@ -38,17 +38,24 @@ public static class FirstRunDefaults
     /// <paramref name="settings"/> changed.
     /// </summary>
     public static bool PreferStreaming(AppSettings settings, bool streamingInstalled)
+        => PreferStreaming(settings, streamingInstalled ? SpeechModelId : null);
+
+    /// <summary>
+    /// Moves an auto-detect source nobody chose (older Setup versions preselected it) to English on
+    /// <paramref name="installedStreamingModelId"/>, once, when a streaming English model is installed.
+    /// </summary>
+    public static bool PreferStreaming(AppSettings settings, string? installedStreamingModelId)
     {
         ArgumentNullException.ThrowIfNull(settings);
         LanguageSettings languages = settings.Languages;
-        if (!streamingInstalled || languages.SourceExplicit || !IsAutoDetect(languages.Source) ||
-            AsrModelAdvisor.IsEnglishSource(languages.Target))
+        if (string.IsNullOrWhiteSpace(installedStreamingModelId) || languages.SourceExplicit ||
+            !IsAutoDetect(languages.Source) || AsrModelAdvisor.IsEnglishSource(languages.Target))
         {
             return false;
         }
 
         languages.Source = SourceLanguage;
-        settings.Asr.ModelId = SpeechModelId;
+        settings.Asr.ModelId = installedStreamingModelId;
         return true;
     }
 

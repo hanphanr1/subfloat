@@ -71,7 +71,7 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
             var item = new ModelItemViewModel(entry, info, _localizer);
             _itemsById[entry.Id] = item;
 
-            if (entry.Role == ModelRole.Asr)
+            if (entry.Role is ModelRole.Asr or ModelRole.Punctuation)
             {
                 SpeechModels.Add(item);
             }

@@ -14,7 +14,7 @@ public sealed partial class ModelCatalogTests
         ModelCatalog catalog = ModelCatalog.LoadDefault();
 
         Assert.NotEmpty(catalog.Entries);
-        Assert.Equal(17, catalog.Entries.Count);
+        Assert.Equal(19, catalog.Entries.Count);
 
         ModelCatalogEntry? defaultAsr = catalog.GetDefault(ModelRole.Asr);
         Assert.NotNull(defaultAsr);
@@ -35,7 +35,9 @@ public sealed partial class ModelCatalogTests
         Assert.NotNull(catalog.FindById("whisper-tiny.en-q5_1"));
         Assert.NotNull(catalog.FindById("whisper-base.en-q5_1"));
         Assert.NotNull(catalog.FindById("whisper-small.en-q5_1"));
+        Assert.NotNull(catalog.FindById("sherpa-zipformer-en-giga-int8"));
         Assert.NotNull(catalog.FindById("sherpa-zipformer-en-int8"));
+        Assert.NotNull(catalog.FindById("sherpa-online-punct-en"));
         Assert.NotNull(catalog.FindById("opus-mt-en-vi"));
         Assert.NotNull(catalog.FindById("opus-mt-vi-en"));
         Assert.NotNull(catalog.FindById("opus-mt-ja-en"));
@@ -56,6 +58,25 @@ public sealed partial class ModelCatalogTests
                 Assert.Empty(entry.GetFiles());
                 Assert.False(string.IsNullOrWhiteSpace(entry.UpstreamSource));
                 Assert.False(string.IsNullOrWhiteSpace(entry.ConversionNote));
+                continue;
+            }
+
+            if (entry.IsArchivePack)
+            {
+                ModelCatalogArchive archive = entry.Archive!;
+                Assert.StartsWith("https://", archive.DownloadUrl, StringComparison.Ordinal);
+                Assert.True(archive.Bytes > 0);
+                Assert.Equal(64, archive.Sha256.Length);
+                Assert.Matches(PinnedRevisionRegex(), archive.DownloadUrl);
+                Assert.NotEmpty(entry.GetFiles());
+                foreach (ModelCatalogFile file in entry.GetFiles())
+                {
+                    Assert.True(string.IsNullOrEmpty(file.DownloadUrl));
+                    Assert.True(ModelCatalogValidator.IsValidArchiveEntryPath(file.ArchiveEntryPath, out _));
+                    Assert.True(file.Bytes > 0);
+                    Assert.Equal(64, file.Sha256.Length);
+                }
+
                 continue;
             }
 
@@ -272,7 +293,7 @@ public sealed partial class ModelCatalogTests
         Attribution: "OpenAI Whisper / whisper.cpp contributors");
 
     [GeneratedRegex(
-        @"(/resolve/[0-9a-f]{40}/|\Ahttps://github\.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/)",
+        @"(/resolve/[0-9a-f]{40}/|\Ahttps://github\.com/hanphanr1/subfloat-models/releases/download/models-opus-mt-v1/|\Ahttps://github\.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-online-punct-en-2024-08-06\.tar\.bz2\z)",
         RegexOptions.CultureInvariant)]
     private static partial Regex PinnedRevisionRegex();
 
@@ -300,11 +321,12 @@ public sealed partial class ModelCatalogTests
 
     [Theory]
     // Sizes and SHA-256 read from the Hugging Face LFS metadata at the pinned revision and re-verified against the files.
-    [InlineData("encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx", 71_083_163L, "563fde436d16cf7607cf408cd6b30909819d03162652ef389c2450ced3f45ac1")]
-    [InlineData("decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx", 1_307_236L, "98da299f471e38bb4e1a8df579b8cc9122d6039576a77e357b3c60f17dd83b02")]
-    [InlineData("joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx", 259_335L, "d944208d660d67c8d72cd2acaeac971fa5ceb8c80e76c1968148846fedd6e297")]
-    [InlineData("tokens.txt", 5_048L, "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb")]
-    public void Streaming_english_pack_files_are_pinned_to_the_verified_revision(string name, long bytes, string sha256)
+    [InlineData("encoder-epoch-99-avg-1.int8.onnx", 187_823_992L, "32c98281c7bd8b63e3e142d007251b37f120572e8fdea9a4f5a79ce22b10ec4f", "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-21/resolve/9a65b6ea94c311ca770c2bf895b30f456a22d703/encoder-epoch-99-avg-1.int8.onnx")]
+    [InlineData("decoder-epoch-99-avg-1.int8.onnx", 539_246L, "093e23c90869898f761f60aa3363f96d43b9c6e5c06a57860c3a5b3407ab8320", "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-21/resolve/9a65b6ea94c311ca770c2bf895b30f456a22d703/decoder-epoch-99-avg-1.int8.onnx")]
+    [InlineData("joiner-epoch-99-avg-1.int8.onnx", 259_335L, "831477d390e59a61f1b6a6f763b9903e6c6366ff6034f1ddba613be82637122f", "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-21/resolve/9a65b6ea94c311ca770c2bf895b30f456a22d703/joiner-epoch-99-avg-1.int8.onnx")]
+    [InlineData("tokens.txt", 5_048L, "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb", "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-21/resolve/9a65b6ea94c311ca770c2bf895b30f456a22d703/tokens.txt")]
+    [InlineData("bpe.model", 244_865L, "c53433de083c4a6ad12d034550ef22de68cec62c4f58932a7b6b8b2f1e743fa5", "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/bpe.model")]
+    public void Streaming_english_giga_pack_files_are_pinned_to_the_verified_revision(string name, long bytes, string sha256, string url)
     {
         ModelCatalogEntry entry = ModelCatalog.LoadDefault().GetRequired(AsrModelAdvisor.StreamingEnglish);
 
@@ -312,13 +334,63 @@ public sealed partial class ModelCatalogTests
         Assert.True(entry.IsMultiFile);
         Assert.False(entry.IsDefault);
         Assert.Equal("Apache-2.0", entry.Licence);
-        Assert.Equal(4, entry.GetFiles().Count);
-        Assert.Equal(72_654_782L, entry.TotalBytes);
+        Assert.Equal(5, entry.GetFiles().Count);
+        Assert.Equal(188_872_486L, entry.TotalBytes);
+        ModelCatalogFile file = Assert.Single(entry.GetFiles(), f => f.Name == name);
+        Assert.Equal(bytes, file.Bytes);
+        Assert.Equal(sha256, file.Sha256);
+        Assert.Equal(url, file.DownloadUrl);
+    }
+
+    [Theory]
+    [InlineData("encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx", 71_083_163L, "563fde436d16cf7607cf408cd6b30909819d03162652ef389c2450ced3f45ac1")]
+    [InlineData("decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx", 1_307_236L, "98da299f471e38bb4e1a8df579b8cc9122d6039576a77e357b3c60f17dd83b02")]
+    [InlineData("joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx", 259_335L, "d944208d660d67c8d72cd2acaeac971fa5ceb8c80e76c1968148846fedd6e297")]
+    [InlineData("tokens.txt", 5_048L, "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb")]
+    [InlineData("bpe.model", 244_865L, "c53433de083c4a6ad12d034550ef22de68cec62c4f58932a7b6b8b2f1e743fa5")]
+    public void Streaming_english_light_pack_files_are_pinned_to_the_verified_revision(string name, long bytes, string sha256)
+    {
+        ModelCatalogEntry entry = ModelCatalog.LoadDefault().GetRequired(AsrModelAdvisor.StreamingEnglishLight);
+
+        Assert.Equal(ModelRole.Asr, entry.Role);
+        Assert.True(entry.IsMultiFile);
+        Assert.False(entry.IsDefault);
+        Assert.Equal("Apache-2.0", entry.Licence);
+        Assert.Equal(5, entry.GetFiles().Count);
+        Assert.Equal(72_899_647L, entry.TotalBytes);
         ModelCatalogFile file = Assert.Single(entry.GetFiles(), f => f.Name == name);
         Assert.Equal(bytes, file.Bytes);
         Assert.Equal(sha256, file.Sha256);
         Assert.Equal(
             "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/" + name,
             file.DownloadUrl);
+    }
+
+    [Fact]
+    public void Online_punctuation_pack_is_pinned_archive_with_verified_extracted_hashes()
+    {
+        ModelCatalogEntry entry = ModelCatalog.LoadDefault().GetRequired(AsrModelAdvisor.OnlinePunctuationEnglish);
+
+        Assert.Equal(ModelRole.Punctuation, entry.Role);
+        Assert.True(entry.IsPublished);
+        Assert.True(entry.IsArchivePack);
+        Assert.True(entry.IsMultiFile);
+        Assert.True(entry.IsDefault);
+        Assert.Equal("Apache-2.0", entry.Licence);
+        Assert.NotNull(entry.Archive);
+        Assert.Equal("tar.bz2", entry.Archive.Format);
+        Assert.Equal(30_667_839L, entry.Archive.Bytes);
+        Assert.Equal("9f5e5a72c7d2829635bd074fce92b6bbd5b78da8a52e7ad8ed1be933f366b99d", entry.Archive.Sha256);
+        Assert.Equal(2, entry.GetFiles().Count);
+
+        ModelCatalogFile model = Assert.Single(entry.GetFiles(), static f => f.Name == "model.int8.onnx");
+        Assert.Equal(7_490_500L, model.Bytes);
+        Assert.Equal("9d611f445fe4a46186080fe161be6059d87d72eb88d3a8cb00c1a06e83a6067e", model.Sha256);
+        Assert.Equal("sherpa-onnx-online-punct-en-2024-08-06/model.int8.onnx", model.ArchiveEntryPath);
+
+        ModelCatalogFile vocab = Assert.Single(entry.GetFiles(), static f => f.Name == "bpe.vocab");
+        Assert.Equal(149_430L, vocab.Bytes);
+        Assert.Equal("e118b7ad88c54db562517df49e1cffd4836d166c34fb190fd311d7f34eb238f5", vocab.Sha256);
+        Assert.Equal("sherpa-onnx-online-punct-en-2024-08-06/bpe.vocab", vocab.ArchiveEntryPath);
     }
 }

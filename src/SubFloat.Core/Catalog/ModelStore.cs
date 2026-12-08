@@ -56,6 +56,9 @@ public sealed class ModelStore
     /// <summary>Manifest file written last inside a published multi-file pack directory.</summary>
     public const string ManifestFileName = ".subfloat-manifest.json";
 
+    /// <summary>Temporary archive file name kept inside staging while downloading an archive-backed pack.</summary>
+    internal const string StagedArchiveFileName = ".archive.tar.bz2";
+
     /// <summary>Suffix used for per-model staging directories (<c>.&lt;id&gt;.staging</c>) under <see cref="RootDirectory"/>.</summary>
     public const string StagingDirectorySuffix = ".staging";
 
@@ -761,6 +764,15 @@ public sealed class ModelStore
 
         string stagingWithSep = EnsureTrailingSeparator(stagingDir);
         long total = 0;
+
+        if (entry.IsArchivePack)
+        {
+            string archivePartPath = Path.GetFullPath(Path.Combine(stagingDir, StagedArchiveFileName + PartialFileSuffix));
+            EnsureContainedIn(archivePartPath, stagingWithSep, entry.Id);
+            long archivePartLen = !IsSymbolicLinkOrReparsePoint(archivePartPath) ? TryGetFileLength(archivePartPath) : -1L;
+            return Math.Max(0L, archivePartLen);
+        }
+
         IReadOnlyList<ModelCatalogFile> files = entry.GetFiles();
         for (int i = 0; i < files.Count; i++)
         {

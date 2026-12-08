@@ -27,7 +27,7 @@ public sealed class AppControllerRealtimeTests
         Assert.Equal("en", rig.Pipeline.Options.SourceLanguage);
         Assert.NotNull(rig.Pipeline.Local);
         string engine = Assert.Single(log.Entries, e => e.Message.StartsWith("ASR engine active:", StringComparison.Ordinal)).Message;
-        Assert.Equal("ASR engine active: StreamingZipformer (sherpa-zipformer-en-int8); source en.", engine);
+        Assert.Equal($"ASR engine active: StreamingZipformer ({AsrModelAdvisor.StreamingEnglish}); source en.", engine);
         Assert.Equal(LogLevel.Information, Assert.Single(log.Entries, e => e.Message == engine).Level);
     }
 
@@ -53,7 +53,7 @@ public sealed class AppControllerRealtimeTests
         Assert.True(whisper.Disposed);
         Assert.Equal(["whisper-base", AsrModelAdvisor.StreamingEnglish], rig.Transcribers.Loads);
         Assert.Equal("en", rig.Pipeline.Options.SourceLanguage);
-        Assert.Contains(log.Entries, e => e.Message == "ASR engine active: StreamingZipformer (sherpa-zipformer-en-int8); source en.");
+        Assert.Contains(log.Entries, e => e.Message == $"ASR engine active: StreamingZipformer ({AsrModelAdvisor.StreamingEnglish}); source en.");
 
         // The lock is per run, not a settings change: the user's auto-detect choice is kept.
         Assert.Equal(LanguageSettings.AutoDetect, rig.Settings.Current.Languages.Source);
@@ -127,6 +127,7 @@ public sealed class AppControllerRealtimeTests
         if (!streamingInstalled)
         {
             rig.Models.Set(AsrModelAdvisor.StreamingEnglish, ModelReadiness.Missing);
+            rig.Models.Set(AsrModelAdvisor.StreamingEnglishLight, ModelReadiness.Missing);
         }
 
         await rig.StartListeningAsync();

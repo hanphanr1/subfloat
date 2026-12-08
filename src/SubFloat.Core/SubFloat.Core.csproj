@@ -4,6 +4,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- BZip2InputStream only (MIT, zero transitive deps), paired with BCL System.Formats.Tar for official .tar.bz2 model packs. -->
+    <PackageReference Include="SharpZipLib" />
+  </ItemGroup>
+
+  <ItemGroup>
     <EmbeddedResource Include="Catalog/*.json" />
     <EmbeddedResource Include="Text/Data/**/*" />
   </ItemGroup>

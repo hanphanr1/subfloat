@@ -78,6 +78,9 @@
   <data name="Role_Translation" xml:space="preserve">
     <value>Translation</value>
   </data>
+  <data name="Role_Punctuation" xml:space="preserve">
+    <value>Punctuation and casing</value>
+  </data>
   <data name="Badge_Default" xml:space="preserve">
     <value>Default</value>
   </data>

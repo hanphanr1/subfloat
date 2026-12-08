@@ -540,9 +540,12 @@ public sealed class AboutViewModel : ObservableObject, IDisposable
         for (int i = 0; i < _catalog.Entries.Count; i++)
         {
             ModelCatalogEntry entry = _catalog.Entries[i];
-            string roleLabel = entry.Role == ModelRole.Asr
-                ? _localizer.GetString(Area, "Role_Asr")
-                : _localizer.GetString(Area, "Role_Translation");
+            string roleLabel = entry.Role switch
+            {
+                ModelRole.Asr => _localizer.GetString(Area, "Role_Asr"),
+                ModelRole.Punctuation => _localizer.GetString(Area, "Role_Punctuation"),
+                _ => _localizer.GetString(Area, "Role_Translation"),
+            };
             modelItems.Add(new AboutModelViewItem(
                 Id: entry.Id,
                 Role: entry.Role,

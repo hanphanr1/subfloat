@@ -174,6 +174,9 @@
   <data name="Error_HashMismatch" xml:space="preserve">
     <value>File verification failed after download and the damaged file was removed. Retry to download a clean copy.</value>
   </data>
+  <data name="Error_Archive" xml:space="preserve">
+    <value>The downloaded model archive could not be extracted safely and was removed. Retry the download.</value>
+  </data>
   <data name="Error_SizeMismatch" xml:space="preserve">
     <value>The downloaded file size did not match the catalog and was removed. Retry the download.</value>
   </data>
@@ -262,10 +265,19 @@
     <value>Optional 4B local model for desktop systems with ample memory.</value>
   </data>
   <data name="ModelDesc_StreamingEnglish" xml:space="preserve">
-    <value>English only. Live captions word by word with the lightest CPU load.</value>
+    <value>English only. Accurate live captions word by word (LibriSpeech + GigaSpeech) with low CPU load.</value>
+  </data>
+  <data name="ModelDesc_StreamingEnglishLight" xml:space="preserve">
+    <value>English only (Light). Lower memory usage and lower accuracy; auto-selected on systems with under 8 GB RAM when offline translation is active.</value>
+  </data>
+  <data name="ModelDesc_PunctuationEnglish" xml:space="preserve">
+    <value>On-device English punctuation and true-casing model for live streaming captions.</value>
   </data>
   <data name="ModelDesc_GenericAsr" xml:space="preserve">
     <value>On-device speech recognition model.</value>
+  </data>
+  <data name="ModelDesc_GenericPunctuation" xml:space="preserve">
+    <value>On-device punctuation and casing model.</value>
   </data>
   <data name="ModelDesc_GenericTranslation" xml:space="preserve">
     <value>On-device translation model.</value>

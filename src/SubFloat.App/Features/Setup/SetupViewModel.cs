@@ -113,6 +113,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         // A budget CPU-only or 8 GiB machine cannot run the accurate default in real time: recommend what it can.
         // The GPU only counts once its probe has passed, so a first run (probe not run yet) is sized for the CPU.
         _hardware = hardware;
+        _includeTranslation = true;
         string? recommendedSpeechId = RecommendSpeechModel(_selectedSourceLanguage);
         SpeechOptions = [];
         foreach (ModelCatalogEntry entry in _catalog.GetByRole(ModelRole.Asr))
@@ -148,7 +149,6 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         }
 
         _selectedSpeechModelId = defaultSpeechId;
-        _includeTranslation = true;
 
         SelectVietnameseCommand = new AsyncRelayCommand(() => SelectUiLanguageAsync("vi"));
         SelectEnglishCommand = new AsyncRelayCommand(() => SelectUiLanguageAsync("en"));
@@ -620,8 +620,20 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
     /// <summary>The model the advisor sizes for this machine and <paramref name="sourceLanguage"/> (catalog default without a hardware profile).</summary>
     private string? RecommendSpeechModel(string? sourceLanguage)
         => _hardware is { } profile
-            ? AsrModelAdvisor.Recommend(_catalog, profile, sourceLanguage)
+            ? AsrModelAdvisor.Recommend(_catalog, profile, sourceLanguage, IsLocalTranslationActive(sourceLanguage))
             : _catalog.GetDefault(ModelRole.Asr)?.Id;
+
+    private bool IsLocalTranslationActive(string? sourceLanguage)
+    {
+        if (!IncludeTranslation || string.Equals(sourceLanguage, SelectedTargetLanguage, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        // Offline Opus-MT is active when MiniMax is not selected or no MiniMax key is configured yet.
+        bool willUseMiniMax = IsMiniMaxSelected && HasMiniMaxKey();
+        return !willUseMiniMax || DownloadOfflineFallback;
+    }
 
     /// <summary>Moves the badge (and, until the user picks a model, the selection) to the model for the new source language.</summary>
     private void RefreshSpeechRecommendation()
@@ -684,6 +696,13 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         if (!speechAlreadyInstalled)
         {
             toDownload.Add(speechEntry);
+        }
+
+        if (AsrModelAdvisor.IsStreaming(speechEntry.Id)
+            && _catalog.FindById(AsrModelAdvisor.OnlinePunctuationEnglish) is { IsPublished: true } punctEntry
+            && !_transferService.GetInstallInfo(punctEntry).IsInstalled)
+        {
+            toDownload.Add(punctEntry);
         }
 
         if (useLocalTranslation)
@@ -987,6 +1006,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
     {
         if (!_disposed)
         {
+            RefreshSpeechRecommendation();
             RebuildModelPlan();
             UpdateDoneSummary();
         }
@@ -1005,6 +1025,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
     {
         if (!_disposed)
         {
+            RefreshSpeechRecommendation();
             RebuildModelPlan();
         }
     }
@@ -1380,6 +1401,25 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
                 if (!acceptanceStore.HasAccepted(speechEntry))
                 {
                     unacceptedKeys.Add($"{speechEntry.Id}|{speechEntry.Licence}|{speechEntry.LicenceUrl}");
+                }
+            }
+
+            if (AsrModelAdvisor.IsStreaming(speechEntry.Id)
+                && _catalog.FindById(AsrModelAdvisor.OnlinePunctuationEnglish) is { IsPublished: true } punctEntry)
+            {
+                LicenceEntries.Add(new SetupLicenceItemViewModel(
+                    punctEntry.Id,
+                    punctEntry.Licence,
+                    punctEntry.LicenceUrl,
+                    punctEntry.Attribution));
+
+                if (!_transferService.GetInstallInfo(punctEntry).IsInstalled)
+                {
+                    downloadBytes += punctEntry.TotalBytes;
+                    if (!acceptanceStore.HasAccepted(punctEntry))
+                    {
+                        unacceptedKeys.Add($"{punctEntry.Id}|{punctEntry.Licence}|{punctEntry.LicenceUrl}");
+                    }
                 }
             }
         }

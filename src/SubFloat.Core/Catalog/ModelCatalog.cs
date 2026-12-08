@@ -191,6 +191,7 @@ public sealed class ModelCatalog
         public string? DownloadUrl { get; set; }
         public long Bytes { get; set; }
         public string? Sha256 { get; set; }
+        public ModelCatalogArchive? Archive { get; set; }
         public List<ModelCatalogFile>? Files { get; set; }
         public ModelPublicationState PublicationState { get; set; } = ModelPublicationState.Published;
         public string? UpstreamSource { get; set; }
@@ -212,6 +213,7 @@ public sealed class ModelCatalog
             Attribution: Attribution ?? string.Empty,
             IsDefault: IsDefault)
         {
+            Archive = Archive,
             Files = Files?.ToArray(),
             PublicationState = PublicationState,
             UpstreamSource = UpstreamSource,

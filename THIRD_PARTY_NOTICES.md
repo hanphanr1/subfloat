@@ -60,6 +60,7 @@ Direct and transitive packages resolved across `src/SubFloat.App`, `src/SubFloat
 | `org.k2fsa.sherpa.onnx.runtime.win-arm64` | 1.13.8 | Apache-2.0 | Copyright 2019-2023 Xiaomi Corporation (The Next-gen Kaldi development team) | https://github.com/k2-fsa/sherpa-onnx |
 | `org.k2fsa.sherpa.onnx.runtime.win-x64` | 1.13.8 | Apache-2.0 | Copyright 2019-2023 Xiaomi Corporation (The Next-gen Kaldi development team) | https://github.com/k2-fsa/sherpa-onnx |
 | `org.k2fsa.sherpa.onnx.runtime.win-x86` | 1.13.8 | Apache-2.0 | Copyright 2019-2023 Xiaomi Corporation (The Next-gen Kaldi development team) | https://github.com/k2-fsa/sherpa-onnx |
+| `SharpZipLib` | 1.4.2 | MIT | Copyright (c) 2000-2026 AlphaSierraPapa for the SharpDevelop Team | https://github.com/icsharpcode/SharpZipLib |
 | `System.Diagnostics.EventLog` | 10.0.15 | MIT | Copyright (c) Microsoft Corporation | https://dot.net/ |
 | `System.Drawing.Common` | 10.0.0 | MIT | Copyright (c) Microsoft Corporation | https://github.com/dotnet/winforms |
 | `System.Numerics.Tensors` | 9.0.0 | MIT | Copyright (c) Microsoft Corporation | https://dot.net/ |
@@ -170,12 +171,23 @@ Converted to ggml format by `ggml-org/whisper.cpp` (`ggerganov/whisper.cpp` @ `5
 
 ### Speech recognition models: streaming Zipformer (English)
 
-A streaming Zipformer transducer trained with [k2-fsa/icefall](https://github.com/k2-fsa/icefall) on LibriSpeech and
-exported to int8 ONNX by the sherpa-onnx project (The Next-gen Kaldi team). The four files are downloaded unchanged.
+Streaming Zipformer transducers trained with [k2-fsa/icefall](https://github.com/k2-fsa/icefall) on LibriSpeech +
+GigaSpeech (default) and LibriSpeech (Light) and exported to int8 ONNX by the sherpa-onnx project (The Next-gen Kaldi
+team). Files are downloaded unchanged from pinned Hugging Face revisions.
 
 | Model | Upstream revision | Licence | Attribution | Source |
 |---|---|---|---|---|
-| `sherpa-zipformer-en-int8` | `csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26` @ `672fbf1b30579d6585301139bb363f42a0ad4a24` | Apache-2.0 | Streaming Zipformer English by the Next-gen Kaldi team (k2-fsa/icefall, sherpa-onnx) | https://spdx.org/licenses/Apache-2.0.html |
+| `sherpa-zipformer-en-giga-int8` | `csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-21` @ `9a65b6ea94c311ca770c2bf895b30f456a22d703` | Apache-2.0 | Streaming Zipformer English, LibriSpeech + GigaSpeech by the Next-gen Kaldi team (k2-fsa/icefall, sherpa-onnx) | https://spdx.org/licenses/Apache-2.0.html |
+| `sherpa-zipformer-en-int8` | `csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26` @ `672fbf1b30579d6585301139bb363f42a0ad4a24` | Apache-2.0 | Streaming Zipformer English Light by the Next-gen Kaldi team (k2-fsa/icefall, sherpa-onnx) | https://spdx.org/licenses/Apache-2.0.html |
+
+### Online punctuation and true-casing model (English)
+
+CNN-BiLSTM online English punctuation and true-casing model (`frankyoujian/Edge-Punct-Casing`) exported to int8 ONNX
+and packaged by the sherpa-onnx project.
+
+| Model | Upstream revision | Licence | Attribution | Source |
+|---|---|---|---|---|
+| `sherpa-online-punct-en` | `frankyoujian/Edge-Punct-Casing` @ `bde453bde24b544f38ffdd56398bfadcd22ce935` (`k2-fsa/sherpa-onnx` release `punctuation-models`, `sherpa-onnx-online-punct-en-2024-08-06.tar.bz2`) | Apache-2.0 | Edge-Punct-Casing by frankyoujian, packaged for sherpa-onnx by the Next-gen Kaldi team | https://spdx.org/licenses/Apache-2.0.html |
 
 ### Translation models: OPUS-MT
 

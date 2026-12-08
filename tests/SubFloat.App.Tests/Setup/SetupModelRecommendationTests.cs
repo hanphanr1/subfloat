@@ -114,11 +114,26 @@ public sealed class SetupModelRecommendationTests
         Assert.Equal(AsrModelAdvisor.StreamingEnglish, vm.SelectedSpeechModelId);
         Assert.Equal(AsrModelAdvisor.StreamingEnglish, Assert.Single(vm.SpeechOptions, option => option.IsRecommended).Id);
 
-        // The translation pack the default path needs is part of the same plan.
+        // The translation pack and online punctuation pack the default path needs are part of the same plan.
         vm.ContinueFromLanguage();
         Assert.Contains(vm.RequiredTranslationPacks, pack => pack.Id == "opus-mt-en-vi");
         Assert.Contains(vm.LicenceEntries, entry => entry.ModelId == AsrModelAdvisor.StreamingEnglish);
+        Assert.Contains(vm.LicenceEntries, entry => entry.ModelId == AsrModelAdvisor.OnlinePunctuationEnglish);
         Assert.Contains(vm.LicenceEntries, entry => entry.ModelId == "opus-mt-en-vi");
+    }
+
+    [Fact]
+    public void Sub_8gb_machine_with_local_translation_auto_picks_light_streaming_model()
+    {
+        using var vm = Create(new HardwareProfile(4 * GiB, GpuProbeResult.Unknown));
+
+        Assert.Equal("en", vm.SelectedSourceLanguage);
+        Assert.Equal(AsrModelAdvisor.StreamingEnglishLight, vm.SelectedSpeechModelId);
+        Assert.Equal(AsrModelAdvisor.StreamingEnglishLight, Assert.Single(vm.SpeechOptions, option => option.IsRecommended).Id);
+
+        // Turning off translation removes local Opus-MT RAM pressure -> recommends Giga again.
+        vm.IncludeTranslation = false;
+        Assert.Equal(AsrModelAdvisor.StreamingEnglish, vm.SelectedSpeechModelId);
     }
 
     [Fact]

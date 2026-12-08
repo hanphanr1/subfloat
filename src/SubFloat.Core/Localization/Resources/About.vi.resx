@@ -78,6 +78,9 @@
   <data name="Role_Translation" xml:space="preserve">
     <value>Dịch thuật</value>
   </data>
+  <data name="Role_Punctuation" xml:space="preserve">
+    <value>Dấu câu và chữ hoa</value>
+  </data>
   <data name="Badge_Default" xml:space="preserve">
     <value>Mặc định</value>
   </data>

@@ -9,12 +9,14 @@ namespace SubFloat.Core.Catalog;
 public readonly record struct HardwareProfile(long TotalMemoryBytes, GpuProbeResult Gpu, bool CpuOnly = false)
 {
     /// <summary>Reads physical memory (BCL only, no native calls) and the persisted GPU probe.</summary>
-    public static HardwareProfile Detect(ComputeSettings? compute)
+    public static HardwareProfile Detect(ComputeSettings? compute, Func<long>? getTotalMemoryBytes = null)
     {
         long memory;
         try
         {
-            memory = Math.Max(0, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes);
+            memory = Math.Max(0, getTotalMemoryBytes is not null
+                ? getTotalMemoryBytes()
+                : GC.GetGCMemoryInfo().TotalAvailableMemoryBytes);
         }
         catch (Exception ex) when (ex is InvalidOperationException or PlatformNotSupportedException)
         {
@@ -52,8 +54,14 @@ public static class AsrModelAdvisor
     public const string BaseEnglish = "whisper-base.en-q5_1";
     public const string SmallEnglish = "whisper-small.en-q5_1";
 
-    /// <summary>The streaming English recognizer pack (sherpa-onnx Zipformer transducer).</summary>
-    public const string StreamingEnglish = "sherpa-zipformer-en-int8";
+    /// <summary>The default streaming English recognizer pack (LibriSpeech + GigaSpeech Zipformer transducer).</summary>
+    public const string StreamingEnglish = "sherpa-zipformer-en-giga-int8";
+
+    /// <summary>The Light streaming English recognizer pack (LibriSpeech-only Zipformer; lower RAM, lower accuracy).</summary>
+    public const string StreamingEnglishLight = "sherpa-zipformer-en-int8";
+
+    /// <summary>The default online English punctuation and true-casing model pack.</summary>
+    public const string OnlinePunctuationEnglish = "sherpa-online-punct-en";
 
     /// <summary>At or below this much memory (8 GiB) the lightest model is recommended.</summary>
     public const long LowMemoryBytes = 8L * 1024 * 1024 * 1024;
@@ -74,7 +82,15 @@ public static class AsrModelAdvisor
 
     /// <summary>True for a streaming recognizer pack (decoded incrementally, not by Whisper).</summary>
     public static bool IsStreaming(string? modelId)
-        => string.Equals(modelId, StreamingEnglish, StringComparison.OrdinalIgnoreCase);
+        => string.Equals(modelId, StreamingEnglish, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(modelId, StreamingEnglishLight, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// True when the machine has strictly less than 8 GiB of installed RAM (or unknown RAM), accounting for
+    /// firmware/GPU reporting slack so an 8 GiB machine reporting ~7.7 GiB is not misclassified as sub-8 GiB.
+    /// </summary>
+    public static bool IsUnder8GiB(long totalMemoryBytes)
+        => totalMemoryBytes <= 0 || totalMemoryBytes + ReportingSlackBytes < LowMemoryBytes;
 
     /// <summary>True when <paramref name="sourceLanguage"/> is English (<c>en</c> or a regional form such as <c>en-US</c>).</summary>
     public static bool IsEnglishSource(string? sourceLanguage)
@@ -98,7 +114,11 @@ public static class AsrModelAdvisor
     /// (lighter and faster than any Whisper model on a CPU), and the GPU default its English-only variant. Falls back to
     /// the English-only Whisper model of the same size, then the catalog default, when the choice is not published.
     /// </summary>
-    public static string? Recommend(ModelCatalog catalog, HardwareProfile hardware, string? sourceLanguage = null)
+    public static string? Recommend(
+        ModelCatalog catalog,
+        HardwareProfile hardware,
+        string? sourceLanguage = null,
+        bool localTranslationActive = false)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         string? fallback = catalog.GetDefault(ModelRole.Asr)?.Id;
@@ -109,9 +129,21 @@ public static class AsrModelAdvisor
             : Base;
         if (IsEnglishSource(sourceLanguage))
         {
-            if (choice is Tiny or Base && IsPublishedAsr(catalog, StreamingEnglish))
+            if (choice is Tiny or Base)
             {
-                return StreamingEnglish;
+                bool preferLight = localTranslationActive && IsUnder8GiB(memory);
+                string primaryStreaming = preferLight ? StreamingEnglishLight : StreamingEnglish;
+                string secondaryStreaming = preferLight ? StreamingEnglish : StreamingEnglishLight;
+
+                if (IsPublishedAsr(catalog, primaryStreaming))
+                {
+                    return primaryStreaming;
+                }
+
+                if (IsPublishedAsr(catalog, secondaryStreaming))
+                {
+                    return secondaryStreaming;
+                }
             }
 
             if (EnglishVariant(choice) is { } english && IsPublishedAsr(catalog, english))
@@ -125,13 +157,21 @@ public static class AsrModelAdvisor
 
     /// <summary>
     /// The model to load for <paramref name="configured"/> and <paramref name="sourceLanguage"/>. A configured Whisper
-    /// model is always used as chosen. The configured streaming English model runs for an English source while
+    /// model is always used as chosen. A configured streaming English model runs for an English source while
     /// <paramref name="streamingUsable"/> (it did not fail to load in this run), and stays the model to download while it
-    /// is missing. A source it cannot take (another language, auto-detect, or a failed load) runs a Whisper model
-    /// instead: an installed one suited to the source, fastest first, otherwise the one to download.
+    /// is missing. When <see cref="StreamingEnglish"/> is configured, existing installs that only have
+    /// <see cref="StreamingEnglishLight"/> installed fall back to Light seamlessly, and machines with under 8 GiB RAM
+    /// running local Opus-MT automatically select Light. A source streaming cannot take (another language, auto-detect,
+    /// or a failed load) runs a Whisper model instead.
     /// </summary>
     public static string ForSource(
-        ModelCatalog catalog, string configured, string? sourceLanguage, Func<string, bool> isInstalled, bool streamingUsable = true)
+        ModelCatalog catalog,
+        string configured,
+        string? sourceLanguage,
+        Func<string, bool> isInstalled,
+        bool streamingUsable = true,
+        HardwareProfile? hardware = null,
+        bool localTranslationActive = false)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(isInstalled);
@@ -140,9 +180,69 @@ public static class AsrModelAdvisor
             return configured;
         }
 
-        return IsEnglishSource(sourceLanguage) && streamingUsable && IsPublishedAsr(catalog, StreamingEnglish)
-            ? StreamingEnglish
-            : WhisperFor(catalog, sourceLanguage, isInstalled);
+        if (!IsEnglishSource(sourceLanguage) || !streamingUsable)
+        {
+            return WhisperFor(catalog, sourceLanguage, isInstalled);
+        }
+
+        bool explicitlyLight = string.Equals(configured, StreamingEnglishLight, StringComparison.OrdinalIgnoreCase);
+        bool preferLight = explicitlyLight
+            || (hardware is { } hw && localTranslationActive && IsUnder8GiB(hw.TotalMemoryBytes));
+
+        if (preferLight && IsPublishedAsr(catalog, StreamingEnglishLight))
+        {
+            return StreamingEnglishLight;
+        }
+
+        if (IsPublishedAsr(catalog, StreamingEnglish))
+        {
+            // Keep existing installs working without a forced re-download when only the Light pack is on disk.
+            if (!isInstalled(StreamingEnglish)
+                && IsPublishedAsr(catalog, StreamingEnglishLight)
+                && isInstalled(StreamingEnglishLight))
+            {
+                return StreamingEnglishLight;
+            }
+
+            return StreamingEnglish;
+        }
+
+        if (IsPublishedAsr(catalog, StreamingEnglishLight))
+        {
+            return StreamingEnglishLight;
+        }
+
+        return WhisperFor(catalog, sourceLanguage, isInstalled);
+    }
+
+    /// <summary>
+    /// Returns the best installed streaming English model for the current hardware and translation mode, or
+    /// <see langword="null"/> when neither streaming pack is installed.
+    /// </summary>
+    public static string? InstalledStreamingModel(
+        ModelCatalog catalog,
+        Func<string, bool> isInstalled,
+        HardwareProfile? hardware = null,
+        bool localTranslationActive = false)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentNullException.ThrowIfNull(isInstalled);
+
+        bool preferLight = hardware is { } hw && localTranslationActive && IsUnder8GiB(hw.TotalMemoryBytes);
+        string first = preferLight ? StreamingEnglishLight : StreamingEnglish;
+        string second = preferLight ? StreamingEnglish : StreamingEnglishLight;
+
+        if (IsPublishedAsr(catalog, first) && isInstalled(first))
+        {
+            return first;
+        }
+
+        if (IsPublishedAsr(catalog, second) && isInstalled(second))
+        {
+            return second;
+        }
+
+        return null;
     }
 
     /// <summary>

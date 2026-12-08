@@ -13,12 +13,21 @@ public enum ModelPublicationState
     Unpublished,
 }
 
+/// <summary>Archive download metadata for a pack whose files are extracted from a pinned archive.</summary>
+public sealed record ModelCatalogArchive(
+    string Format,
+    string DownloadUrl,
+    long Bytes,
+    string Sha256,
+    long MaxExtractedBytes = 0);
+
 /// <summary>Immutable metadata for a single file within a multi-file model pack.</summary>
 public sealed record ModelCatalogFile(
     string Name,
     string DownloadUrl,
     long Bytes,
-    string Sha256);
+    string Sha256,
+    string? ArchiveEntryPath = null);
 
 /// <summary>
 /// Immutable metadata for a downloadable model from the pinned catalog (SPEC §4.5).
@@ -45,6 +54,9 @@ public sealed record ModelCatalogEntry(
     /// </summary>
     public IReadOnlyList<ModelCatalogFile>? Files { get; init; }
 
+    /// <summary>Archive source metadata when this pack is downloaded as a single compressed archive and verified before extraction.</summary>
+    public ModelCatalogArchive? Archive { get; init; }
+
     /// <summary>Whether this entry is published for download or awaiting hosting.</summary>
     public ModelPublicationState PublicationState { get; init; } = ModelPublicationState.Published;
 
@@ -60,11 +72,36 @@ public sealed record ModelCatalogEntry(
     /// <summary><c>true</c> when the entry is a published multi-file pack installed atomically as a directory.</summary>
     public bool IsMultiFile => Files is not null && PublicationState == ModelPublicationState.Published;
 
+    /// <summary><c>true</c> when the entry is downloaded as a pinned archive and extracted into a verified pack directory.</summary>
+    public bool IsArchivePack => Archive is not null && Files is not null && PublicationState == ModelPublicationState.Published;
+
     /// <summary>
-    /// Total expected byte size across all files in the entry (saturates at <see cref="long.MaxValue"/> on overflow).
-    /// Returns <see cref="Bytes"/> for legacy single-file entries and <c>0</c> for unpublished entries.
+    /// Total expected download byte size (saturates at <see cref="long.MaxValue"/> on overflow).
+    /// Returns <see cref="ModelCatalogArchive.Bytes"/> for archive packs, the sum of <see cref="Files"/> for
+    /// multi-file packs, <see cref="Bytes"/> for legacy single-file entries, and <c>0</c> for unpublished entries.
     /// </summary>
     public long TotalBytes
+    {
+        get
+        {
+            if (PublicationState == ModelPublicationState.Unpublished)
+            {
+                return 0L;
+            }
+
+            if (Archive is not null)
+            {
+                return Archive.Bytes;
+            }
+
+            return InstalledBytes;
+        }
+    }
+
+    /// <summary>
+    /// Total expected installed byte size on disk across all files in the entry (saturates at <see cref="long.MaxValue"/> on overflow).
+    /// </summary>
+    public long InstalledBytes
     {
         get
         {
@@ -141,6 +178,37 @@ public sealed record ModelCatalogEntry(
         };
     }
 
+    /// <summary>Creates a published archive-backed multi-file model pack entry.</summary>
+    public static ModelCatalogEntry CreateArchivePack(
+        string id,
+        ModelRole role,
+        ModelCatalogArchive archive,
+        IReadOnlyList<ModelCatalogFile> files,
+        string licence,
+        string licenceUrl,
+        string attribution,
+        bool isDefault = false)
+    {
+        ArgumentNullException.ThrowIfNull(archive);
+        ArgumentNullException.ThrowIfNull(files);
+        return new ModelCatalogEntry(
+            Id: id,
+            Role: role,
+            FileName: string.Empty,
+            DownloadUrl: string.Empty,
+            Bytes: 0,
+            Sha256: string.Empty,
+            Licence: licence,
+            LicenceUrl: licenceUrl,
+            Attribution: attribution,
+            IsDefault: isDefault)
+        {
+            Archive = archive,
+            Files = [.. files],
+            PublicationState = ModelPublicationState.Published,
+        };
+    }
+
     /// <summary>Creates an explicitly unpublished catalog entry with documented upstream provenance.</summary>
     public static ModelCatalogEntry CreateUnpublished(
         string id,
@@ -191,6 +259,7 @@ public sealed record ModelCatalogEntry(
             || !string.Equals(Attribution, other.Attribution, StringComparison.Ordinal)
             || IsDefault != other.IsDefault
             || PublicationState != other.PublicationState
+            || Archive != other.Archive
             || !string.Equals(UpstreamSource, other.UpstreamSource, StringComparison.Ordinal)
             || !string.Equals(ConversionNote, other.ConversionNote, StringComparison.Ordinal))
         {
@@ -232,6 +301,7 @@ public sealed record ModelCatalogEntry(
         hash.Add(Attribution, StringComparer.Ordinal);
         hash.Add(IsDefault);
         hash.Add(PublicationState);
+        hash.Add(Archive);
         hash.Add(UpstreamSource, StringComparer.Ordinal);
         hash.Add(ConversionNote, StringComparer.Ordinal);
         if (Files is not null)

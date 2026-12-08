@@ -57,6 +57,9 @@ public enum ModelDownloadErrorKind
 
     /// <summary>The catalog entry is explicitly marked unpublished and has no hosted files to download yet.</summary>
     NotPublished,
+
+    /// <summary>The downloaded model archive was corrupt, violated extraction safety limits, or missed expected files.</summary>
+    ArchiveError,
 }
 
 /// <summary>Typed exception describing why a model download could not complete.</summary>

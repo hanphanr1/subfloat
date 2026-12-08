@@ -66,6 +66,7 @@ public sealed class AppController : IAsyncDisposable
     private readonly ILogger logger;
     private readonly TimeProvider time;
     private readonly Action<bool>? releaseMemory;
+    private readonly HardwareProfile? hardware;
 
     // Command queue: commands run one after another in arrival order. A stop or dispose bumps `stopEpoch` when it is
     // queued; a command queued before that bump finds its operation cancelled and skips any load or download.
@@ -119,7 +120,8 @@ public sealed class AppController : IAsyncDisposable
         ICaptionPipelineFactory pipelines,
         ILogger<AppController>? logger = null,
         TimeProvider? time = null,
-        Action<bool>? releaseMemory = null)
+        Action<bool>? releaseMemory = null,
+        HardwareProfile? hardware = null)
     {
         settingsStore = settings ?? throw new ArgumentNullException(nameof(settings));
         this.models = models ?? throw new ArgumentNullException(nameof(models));
@@ -131,6 +133,7 @@ public sealed class AppController : IAsyncDisposable
         this.logger = logger ?? NullLogger<AppController>.Instance;
         this.time = time ?? TimeProvider.System;
         this.releaseMemory = releaseMemory;
+        this.hardware = hardware;
     }
 
     /// <summary>Raised with every new snapshot. See the class remarks for threading.</summary>
@@ -503,7 +506,7 @@ public sealed class AppController : IAsyncDisposable
             settings = new AppSettings();
         }
 
-        if (FirstRunDefaults.PreferStreaming(settings, IsReady(AsrModelAdvisor.StreamingEnglish)))
+        if (FirstRunDefaults.PreferStreaming(settings, InstalledStreamingModel(settings)))
         {
             // Older versions preselected auto-detect, which never reaches the realtime model.
             logger.LogInformation("Source language set to English (was auto-detect, never chosen): the streaming English model is installed.");
@@ -750,7 +753,7 @@ public sealed class AppController : IAsyncDisposable
             streamingEngine ? "StreamingZipformer" : "WindowedWhisper", s.AsrModelId,
             options.SourceLanguage ?? LanguageSettings.AutoDetect);
         s.CanLockToStreaming = !streamingEngine && options.SourceLanguage is null && !streamingFailed &&
-            IsReady(AsrModelAdvisor.StreamingEnglish);
+            InstalledStreamingModel(settings) is not null;
         if (!streamingEngine && options.SourceLanguage is null)
         {
             logger.LogInformation(s.CanLockToStreaming
@@ -1772,16 +1775,29 @@ public sealed class AppController : IAsyncDisposable
     /// </summary>
     private string SpeechModel(AppSettings s) =>
         LockedToStreaming(s)
-            ? AsrModelAdvisor.StreamingEnglish
-            : AsrModelAdvisor.ForSource(catalog, s.Asr.ModelId, s.Languages.Source, IsReady, streamingUsable: !streamingFailed);
+            ? InstalledStreamingModel(s) ?? AsrModelAdvisor.StreamingEnglish
+            : AsrModelAdvisor.ForSource(
+                catalog,
+                s.Asr.ModelId,
+                s.Languages.Source,
+                IsReady,
+                streamingUsable: !streamingFailed,
+                hardware: hardware,
+                localTranslationActive: IsLocalTranslationActive(s));
 
     /// <summary>
-    /// Auto-detect identified English in this run and the streaming English model is installed and loads: captions
+    /// Auto-detect identified English in this run and a streaming English model is installed and loads: captions
     /// run on it whatever Whisper model is configured, because auto-detect only chose Whisper to identify the language.
     /// </summary>
     private bool LockedToStreaming(AppSettings s) =>
         detectedSource is not null && !streamingFailed && FirstRunDefaults.IsAutoDetect(s.Languages.Source) &&
-        AsrModelAdvisor.IsEnglishSource(detectedSource) && IsReady(AsrModelAdvisor.StreamingEnglish);
+        AsrModelAdvisor.IsEnglishSource(detectedSource) && InstalledStreamingModel(s) is not null;
+
+    private string? InstalledStreamingModel(AppSettings s) =>
+        AsrModelAdvisor.InstalledStreamingModel(catalog, IsReady, hardware, IsLocalTranslationActive(s));
+
+    private static bool IsLocalTranslationActive(AppSettings s) =>
+        s.Captions.Mode != CaptionMode.Source && s.Translation.Provider == TranslationProvider.Local;
 
     /// <summary>Pipeline options for <paramref name="s"/>, with the language auto-detect identified in this run.</summary>
     private CaptionPipelineOptions OptionsFor(AppSettings s)
