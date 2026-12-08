@@ -1,5 +1,7 @@
 using SubFloat.Core.Audio;
 using SubFloat.Core.Captions.Engine;
+using SubFloat.Core.Text;
+using SubFloat.Core.Translation.Primitives;
 using SubFloat.Core.Vad;
 
 namespace SubFloat.Core.Pipeline;
@@ -57,14 +59,11 @@ namespace SubFloat.Core.Pipeline;
 /// </remarks>
 internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 {
-    /// <summary>After six seconds of audio in one session, the first chunk that adds no text rolls it over.</summary>
-    public const int MaxUtteranceSamples = 6 * AudioFormat.CaptionSampleRate;
+    /// <summary>After ten seconds of audio in one session, the first chunk that adds no text rolls it over at a word gap.</summary>
+    public const int MaxUtteranceSamples = 10 * AudioFormat.CaptionSampleRate;
 
-    /// <summary>After eight seconds, the next chunk with new text rolls the session over.</summary>
-    public const int ForcedRolloverSamples = 8 * AudioFormat.CaptionSampleRate;
-
-    /// <summary>The session rolls over after ten seconds of audio whatever its text.</summary>
-    public const int HardCapSamples = 10 * AudioFormat.CaptionSampleRate;
+    /// <summary>The session rolls over after twelve seconds of audio whatever its text (native left-context stays bounded).</summary>
+    public const int HardCapSamples = 12 * AudioFormat.CaptionSampleRate;
 
     /// <summary>Unchanged chunks after text that end an utterance (about 0.96 s with 320 ms chunks).</summary>
     public const int EndpointChunks = 3;
@@ -90,8 +89,12 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private readonly IStreamingRecognizer recognizer;
     private readonly TimeProvider time;
     private readonly string language;
+    private readonly IOnlinePunctuator? punctuator;
+    private readonly bool ownsPunctuator;
+    private readonly Glossary? glossary;
     private readonly DigitalSilenceDetector silence = new();
     private readonly PrefixCommitTracker prefixes = new();
+    private readonly StreamingDisplayStabilizer stabilizer = new();
     private readonly float[] preRoll;
 
     // Owned by the feeding thread.
@@ -113,6 +116,9 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private bool idUsed;
     private string lastRaw = string.Empty;
     private string lastPartial = string.Empty;
+    private string recentPunctuationContext = string.Empty;
+    private int lastTranslatedSegmentId;
+    private int lastTranslatedWordCount;
     private long pendingSamples;
     private long pendingTicks;
 
@@ -130,12 +136,20 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private long lastSamples;
     private double recentFactor;
 
-    public StreamingCaptionEngine(IStreamingRecognizer recognizer, TimeProvider time)
+    public StreamingCaptionEngine(
+        IStreamingRecognizer recognizer,
+        TimeProvider time,
+        IOnlinePunctuator? punctuator = null,
+        Glossary? glossary = null,
+        bool ownsPunctuator = false)
     {
         ArgumentNullException.ThrowIfNull(recognizer);
         ArgumentNullException.ThrowIfNull(time);
         this.recognizer = recognizer;
         this.time = time;
+        this.punctuator = punctuator;
+        this.glossary = glossary;
+        this.ownsPunctuator = ownsPunctuator;
         language = string.IsNullOrWhiteSpace(recognizer.Language) ? "en" : recognizer.Language.Trim();
         preRoll = new float[silence.PreRollSamples];
         publishId = nextUtterance++;
@@ -264,6 +278,20 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             disposed = true;
             running = false;
             CloseSession();
+            stabilizer.Reset();
+            recentPunctuationContext = string.Empty;
+            if (ownsPunctuator)
+            {
+                try
+                {
+                    punctuator?.Dispose();
+                }
+                catch (Exception)
+                {
+                    // Punctuator disposal must never prevent engine shutdown.
+                }
+            }
+
             Raise(StateChanged, new CaptionEngineStateChange(CaptionEngineState.Stopped));
         }
 
@@ -378,12 +406,6 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             return;
         }
 
-        if (samplesInSession >= ForcedRolloverSamples)
-        {
-            EndUtterance(flush: true, endSentence: false, continuation: true);
-            return;
-        }
-
         if (string.Equals(text, lastPartial, StringComparison.Ordinal))
         {
             return;
@@ -391,14 +413,40 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 
         lastPartial = text;
         ClearFailure();
-        (string committed, string tail) = StreamingCaptionText.SplitPartial(text);
-        string? prefix = committed.Length == 0
-            ? null
-            : prefixes.Evaluate(text.AsSpan(0, committed.Length + 1), committed, language,
-                samplesSinceCommit >= PrefixCommitIntervalSamples);
-        if (prefix is not null)
+
+        DisplayStabilizerSnapshot snapshot = stabilizer.Update(text);
+        if (!snapshot.Changed)
         {
-            samplesSinceCommit = 0;
+            return;
+        }
+
+        string committed = snapshot.Committed;
+        string tail = snapshot.Tail;
+        string? prefix = null;
+
+        // Key live translation emission by (segmentId, committedWordCount) so casing/punctuation-only updates never re-trigger translation.
+        bool hasNewCommittedWords = snapshot.CommittedWordCount > 0
+            && (publishId != lastTranslatedSegmentId || snapshot.CommittedWordCount > lastTranslatedWordCount);
+        if (hasNewCommittedWords)
+        {
+            // Evaluate prefix commit cadence on stabilized committed words only.
+            string committedWithBoundary = string.Concat(committed, " ");
+            prefix = prefixes.Evaluate(committedWithBoundary.AsSpan(), committed, language,
+                samplesSinceCommit >= PrefixCommitIntervalSamples);
+            if (prefix is not null)
+            {
+                samplesSinceCommit = 0;
+                lastTranslatedSegmentId = publishId;
+                lastTranslatedWordCount = snapshot.CommittedWordCount;
+
+                // Run online punctuation + tech/glossary casing on the committed prefix at prefix-commit cadence only.
+                string punctuatedCommitted = FormatCommittedPrefix(committed, sentenceStart: !midSentence);
+                if (stabilizer.TryApplyCommittedFormatting(punctuatedCommitted))
+                {
+                    committed = stabilizer.CommittedText;
+                    prefix = committed;
+                }
+            }
         }
 
         idUsed = true;
@@ -443,10 +491,15 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             RecordDecode(recent: false);
         }
 
-        string text = StreamingCaptionText.Format(raw, 0, sentenceStart: !midSentence, endSentence);
+        string text = FormatFinalUtterance(raw, sentenceStart: !midSentence, endSentence);
         int id = publishId;
         TimeSpan start = utteranceStart;
         bool published = text.Length > 0;
+        if (published)
+        {
+            UpdatePunctuationContext(text);
+        }
+
         idUsed |= published;
         ResetState(continuation: published && continuation);
         if (published)
@@ -480,6 +533,9 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         lastRaw = string.Empty;
         lastPartial = string.Empty;
         prefixes.Reset();
+        stabilizer.Reset();
+        lastTranslatedSegmentId = 0;
+        lastTranslatedWordCount = 0;
         utteranceStart = audioEnd;
         if (keepId)
         {
@@ -599,6 +655,49 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         {
             Raise(StateChanged, new CaptionEngineStateChange(state));
         }
+    }
+
+    private string FormatCommittedPrefix(string committed, bool sentenceStart)
+    {
+        if (string.IsNullOrWhiteSpace(committed))
+        {
+            return string.Empty;
+        }
+
+        if (punctuator is not null)
+        {
+            return punctuator.Restore(committed, recentPunctuationContext, sentenceStart, glossary);
+        }
+
+        return StreamingCaptionText.ApplyCommittedRewrites(committed, glossary);
+    }
+
+    private string FormatFinalUtterance(string raw, bool sentenceStart, bool endSentence)
+    {
+        string formatted = StreamingCaptionText.Format(raw, 0, sentenceStart, endSentence: false);
+        if (formatted.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        string restored = punctuator is not null
+            ? punctuator.Restore(formatted, recentPunctuationContext, sentenceStart, glossary)
+            : StreamingCaptionText.ApplyCommittedRewrites(formatted, glossary);
+
+        if (endSentence && restored.Length > 0 && !char.IsPunctuation(restored[^1]))
+        {
+            return string.Concat(restored, ".");
+        }
+
+        return restored;
+    }
+
+    private void UpdatePunctuationContext(string finalizedText)
+    {
+        string combined = string.IsNullOrEmpty(recentPunctuationContext)
+            ? finalizedText
+            : string.Concat(recentPunctuationContext, " ", finalizedText);
+        recentPunctuationContext = PunctuationGuard.BoundLeftContext(combined);
     }
 
     private static TimeSpan SampleTime(long samples) =>

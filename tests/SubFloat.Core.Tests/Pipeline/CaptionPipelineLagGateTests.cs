@@ -282,9 +282,9 @@ public sealed class CaptionPipelineLagGateTests
         using var probe = new PipelineProbe(pipeline);
         await pipeline.StartAsync(source);
 
-        // Feed a continuous run one model chunk at a time until the streaming engine rolls the utterance over.
+        // Feed a continuous run one model chunk at a time until the streaming engine rolls the utterance over (<= 12 s hard cap).
         float[] chunk = Speech.Tone(320);
-        for (int index = 0; index < 26 && pipeline.EmittedFinals == 0; index++)
+        for (int index = 0; index < 42 && pipeline.EmittedFinals == 0; index++)
         {
             long expected = recognizer.Accepted + chunk.Length;
             source.Push(chunk);

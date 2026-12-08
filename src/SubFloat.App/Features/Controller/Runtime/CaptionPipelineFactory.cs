@@ -3,18 +3,23 @@ using SubFloat.Core.Captions.Presentation;
 using SubFloat.Core.History;
 using SubFloat.Core.Pipeline;
 using SubFloat.Core.Settings;
+using SubFloat.Core.Text;
 using SubFloat.Core.Transcription;
 using SubFloat.Core.Translation.Primitives;
 
 namespace SubFloat.App.Features.Controller.Runtime;
 
 /// <summary>Builds the Core <see cref="CaptionPipeline"/> with history in the app's history folder.</summary>
-public sealed class CaptionPipelineFactory(TimeProvider time, string historyDirectory) : ICaptionPipelineFactory
+public sealed class CaptionPipelineFactory(
+    TimeProvider time,
+    string historyDirectory,
+    Func<IOnlinePunctuator?>? punctuatorFactory = null) : ICaptionPipelineFactory
 {
     private readonly TimeProvider time = time ?? throw new ArgumentNullException(nameof(time));
     private readonly string historyDirectory = string.IsNullOrWhiteSpace(historyDirectory)
         ? throw new ArgumentException("A history folder is required.", nameof(historyDirectory))
         : historyDirectory;
+    private readonly Func<IOnlinePunctuator?>? punctuatorFactory = punctuatorFactory;
 
     public ICaptionPipeline Create(
         ITranscriber transcriber,
@@ -25,7 +30,7 @@ public sealed class CaptionPipelineFactory(TimeProvider time, string historyDire
     {
         ArgumentNullException.ThrowIfNull(history);
         var store = new HistoryStore(historyDirectory, time, history.Enabled);
-        return new Adapter(new CaptionPipeline(transcriber, time, options, localTranslator, remoteTranslator, store), store);
+        return new Adapter(new CaptionPipeline(transcriber, time, options, localTranslator, remoteTranslator, store, punctuatorFactory), store);
     }
 
     private sealed class Adapter(CaptionPipeline pipeline, HistoryStore history) : ICaptionPipeline

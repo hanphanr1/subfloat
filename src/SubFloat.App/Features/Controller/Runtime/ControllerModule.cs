@@ -3,7 +3,9 @@ using Microsoft.Extensions.Logging;
 using SubFloat.App.Hosting;
 using SubFloat.Core.Catalog;
 using SubFloat.Core.Settings;
+using SubFloat.Core.Text;
 using SubFloat.Engines.Memory;
+using SubFloat.Engines.Text;
 
 namespace SubFloat.App.Features.Controller.Runtime;
 
@@ -36,8 +38,15 @@ internal sealed class ControllerModule : IFeatureModule
             context.Options.Demo ? context.Options.DemoSource ?? WindowsAudioSourceFactory.BuiltInDemoFile : null,
             context.Options.DumpAsrWav,
             sp.GetService<ILogger<WindowsAudioSourceFactory>>()));
-        services.AddSingleton<ICaptionPipelineFactory>(sp => new CaptionPipelineFactory(
-            sp.GetRequiredService<TimeProvider>(), context.Paths.HistoryDirectory));
+        services.AddSingleton<ICaptionPipelineFactory>(sp =>
+        {
+            ModelStore store = sp.GetRequiredService<ModelStore>();
+            ModelCatalog catalog = sp.GetRequiredService<ModelCatalog>();
+            return new CaptionPipelineFactory(
+                sp.GetRequiredService<TimeProvider>(),
+                context.Paths.HistoryDirectory,
+                () => CreatePunctuatorIfInstalled(store, catalog));
+        });
         services.AddSingleton(sp => new AppController(
             sp.GetRequiredService<IControllerSettings>(),
             sp.GetRequiredService<IModelInventory>(),
@@ -62,5 +71,16 @@ internal sealed class ControllerModule : IFeatureModule
             HardwareProfile.Detect(null)));
         services.AddSingleton(sp => new LocalizedAppState(
             sp.GetRequiredService<Core.Localization.Localizer>(), sp.GetRequiredService<AppController>()));
+    }
+
+    private static IOnlinePunctuator? CreatePunctuatorIfInstalled(ModelStore store, ModelCatalog catalog)
+    {
+        ModelCatalogEntry? entry = catalog.FindById(AsrModelAdvisor.OnlinePunctuationEnglish);
+        if (entry is null || !store.GetInstallInfo(entry).IsInstalled)
+        {
+            return null;
+        }
+
+        return new SherpaOnnxPunctuator(store.GetModelDirectory(entry));
     }
 }

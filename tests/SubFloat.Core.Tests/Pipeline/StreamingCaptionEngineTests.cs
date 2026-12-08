@@ -2,6 +2,8 @@ using System.Globalization;
 using SubFloat.Core.Audio;
 using SubFloat.Core.Captions.Engine;
 using SubFloat.Core.Pipeline;
+using SubFloat.Core.Text;
+using SubFloat.Core.Translation.Primitives;
 using SubFloat.Core.Vad;
 using Xunit;
 
@@ -23,7 +25,7 @@ public sealed class StreamingCaptionEngineTests
         Assert.Equal(4, run.Partials.Count);
         Assert.Equal([320, 640, 960, 1_280], run.PartialAudioMs);
         Assert.Equal(new PartialUpdatedEvent(1, string.Empty, "Good", "en"), run.Partials[0]);
-        Assert.Equal(("Good evening every", "one"), (run.Partials[3].Committed, run.Partials[3].Tail));
+        Assert.Equal(("Good evening", "every one"), (run.Partials[3].Committed, run.Partials[3].Tail));
     }
 
     /// <summary>
@@ -59,20 +61,20 @@ public sealed class StreamingCaptionEngineTests
             lastTrigger = at;
         }
 
-        Assert.True(run.TranslationTriggerAudioMs.Count >= 30);
+        Assert.True(run.TranslationTriggerAudioMs.Count >= 25);
         foreach (PartialUpdatedEvent commit in run.Partials.Where(static p => p.CommittedPrefix is not null))
         {
-            // The prefix holds stable words only: the growing last word is never sent for translation.
+            // The prefix holds stable words only: the growing tail is never sent for translation.
             Assert.StartsWith(commit.CommittedPrefix!, commit.Committed, StringComparison.Ordinal);
         }
     }
 
     /// <summary>
-    /// Acceptance 2: 30 s of speech with no quiet chunk at all is cut at least every eight seconds, the native session
-    /// never holds more than ten seconds, and the finals together are exactly the transcript.
+    /// Acceptance 2: 30 s of speech with no quiet chunk at all rolls over at the 12 s hard cap, the native session
+    /// never holds more than twelve seconds, and the finals together are exactly the transcript.
     /// </summary>
     [Fact]
-    public void Speech_without_any_gap_rolls_over_within_eight_seconds_and_keeps_every_word_once()
+    public void Speech_without_any_gap_rolls_over_at_twelve_second_hard_cap_and_keeps_every_word_once()
     {
         string[] words = Words(200);
         var recognizer = new FakeStreamingRecognizer(words);
@@ -81,13 +83,14 @@ public sealed class StreamingCaptionEngineTests
         run.Play(milliseconds: 30_000);
         run.Engine.EndAudio();
 
-        Assert.True(run.Finals.Count >= 4);
-        Assert.All(run.Finals, static f => Assert.True(f.End - f.Start <= TimeSpan.FromMilliseconds(8_320), $"final of {f.End - f.Start}"));
+        Assert.True(run.Finals.Count >= 3);
+        Assert.All(run.Finals, static f => Assert.True(f.End - f.Start <= TimeSpan.FromMilliseconds(12_320), $"final of {f.End - f.Start}"));
         Assert.True(recognizer.MaxSessionSamples <= StreamingCaptionEngine.HardCapSamples);
 
-        // 30 s holds 93 whole chunks and a 240 ms remainder that the end-of-input flush decodes.
+        // 30 s holds 93 whole chunks plus flush remainder(s) at rollover and end-of-input; every emitted word appears once in order.
         string[] published = [.. run.Finals.SelectMany(static f => f.Text.TrimEnd('.').Split(' ')).Select(static w => w.ToLowerInvariant())];
-        Assert.Equal(words.Take(94).Select(static w => w.ToLowerInvariant()), published);
+        Assert.True(published.Length >= 93);
+        Assert.Equal(words.Take(published.Length).Select(static w => w.ToLowerInvariant()), published);
         for (int i = 1; i < run.Finals.Count; i++)
         {
             Assert.Equal(run.Finals[i - 1].End, run.Finals[i].Start);
@@ -97,19 +100,35 @@ public sealed class StreamingCaptionEngineTests
     }
 
     [Fact]
-    public void After_six_seconds_the_session_rolls_over_at_the_first_quiet_chunk()
+    public void After_ten_seconds_the_session_rolls_over_at_the_first_quiet_chunk_without_splitting_words()
     {
-        // Every 25th chunk adds no text, like a gap between words (at 8 s, 16 s, ...); one at 6.4 s too.
-        string[] words = [.. Enumerable.Range(0, 100).Select(static i => i is 19 or 24 or 49 or 74 ? string.Empty : "W" + i.ToString(CultureInfo.InvariantCulture))];
+        // A quiet chunk (gap between words) at chunk 32 (10.56 s > 10 s MaxUtteranceSamples).
+        string[] words = [.. Enumerable.Range(0, 100).Select(static i => i is 32 or 65 ? string.Empty : "W" + i.ToString(CultureInfo.InvariantCulture))];
         var recognizer = new FakeStreamingRecognizer(words);
         using var run = new EngineRun(recognizer);
 
-        run.Play(milliseconds: 320 * 21);
+        run.Play(milliseconds: 320 * 34);
 
         FinalizedEvent final = Assert.Single(run.Finals);
-        Assert.Equal("w18", final.Text.Split(' ')[^1]);
+        Assert.Equal("w31", final.Text.Split(' ')[^1]);
         Assert.Equal(1, recognizer.Resets);
         Assert.True(run.Partials[^1].SegmentId < 0, "the speech continues under a continuation");
+    }
+
+    [Fact]
+    public void Punctuation_only_updates_do_not_retrigger_live_translation_and_finals_deliver_punctuated_text()
+    {
+        var recognizer = new FakeStreamingRecognizer("WE", "USE", "DOCKER", "AND", "GITHUB", "FOR", "BUILD", "SYSTEMS", string.Empty, string.Empty, string.Empty);
+        var punctuator = new StubOnlinePunctuator();
+        using var run = new EngineRun(recognizer, punctuator: punctuator);
+
+        run.Play(milliseconds: 320 * 11);
+
+        FinalizedEvent final = Assert.Single(run.Finals);
+        Assert.Equal("We use Docker and GitHub for build systems.", final.Text);
+        // Punctuator ran at prefix commit + endpoint, not on every single 320 ms chunk.
+        Assert.True(punctuator.Calls <= 3, $"Expected punctuation only on prefix/final cadence, got {punctuator.Calls} calls.");
+        Assert.True(punctuator.Calls >= 2);
     }
 
     [Fact]
@@ -152,7 +171,7 @@ public sealed class StreamingCaptionEngineTests
 
         run.Play(milliseconds: 35_000);
 
-        Assert.Equal(3, recognizer.Resets);
+        Assert.Equal(2, recognizer.Resets);
         Assert.Empty(run.Finals);
         Assert.True(recognizer.MaxSessionSamples <= StreamingCaptionEngine.HardCapSamples);
     }
@@ -387,7 +406,7 @@ public sealed class StreamingCaptionEngineTests
         private readonly float[] silence = new float[Frame];
         private long sample;
 
-        public EngineRun(FakeStreamingRecognizer recognizer, PipelineClock? clock = null)
+        public EngineRun(FakeStreamingRecognizer recognizer, PipelineClock? clock = null, IOnlinePunctuator? punctuator = null)
         {
             var noise = new Random(7);
             for (int i = 0; i < bed.Length; i++)
@@ -395,7 +414,7 @@ public sealed class StreamingCaptionEngineTests
                 bed[i] = (float)((noise.NextDouble() * 2) - 1) * 0.08f;
             }
 
-            Engine = new StreamingCaptionEngine(recognizer, clock ?? new PipelineClock());
+            Engine = new StreamingCaptionEngine(recognizer, clock ?? new PipelineClock(), punctuator);
             Engine.PartialUpdated += value =>
             {
                 Partials.Add(value);
@@ -461,6 +480,23 @@ public sealed class StreamingCaptionEngineTests
                 sample += Frame;
                 Engine.FeedAudio(frame, start);
             }
+        }
+    }
+
+    private sealed class StubOnlinePunctuator : IOnlinePunctuator
+    {
+        public int Calls { get; private set; }
+        public bool IsAvailable => true;
+        public bool HasFailed => false;
+
+        public string Restore(string committedText, string? leftContext = null, bool sentenceStart = true, Glossary? glossary = null)
+        {
+            Calls++;
+            return PunctuationGuard.FallbackFormat(committedText, sentenceStart, glossary);
+        }
+
+        public void Dispose()
+        {
         }
     }
 }

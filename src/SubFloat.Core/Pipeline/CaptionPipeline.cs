@@ -4,6 +4,7 @@ using SubFloat.Core.Captions.Engine;
 using SubFloat.Core.Captions.Presentation;
 using SubFloat.Core.History;
 using SubFloat.Core.Metrics;
+using SubFloat.Core.Text;
 using SubFloat.Core.Transcription;
 using SubFloat.Core.Translation.Primitives;
 using SubFloat.Core.Translation.Scheduling;
@@ -72,6 +73,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
     private readonly ProviderCalls calls = new();
     private readonly SerialTranscriber transcriber;
     private readonly IStreamingRecognizer? streaming;
+    private readonly Func<IOnlinePunctuator?>? punctuatorFactory;
     private readonly GatedTranslator? localTranslator;
     private readonly GatedTranslator? remoteTranslator;
     private readonly AudioFramePool frames = new(AudioQueueCapacity + 2);
@@ -126,7 +128,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
         CaptionPipelineOptions? options = null,
         ITranslator? localTranslator = null,
         ITranslator? remoteTranslator = null,
-        HistoryStore? history = null)
+        HistoryStore? history = null,
+        Func<IOnlinePunctuator?>? punctuatorFactory = null)
     {
         ArgumentNullException.ThrowIfNull(transcriber);
         ArgumentNullException.ThrowIfNull(timeProvider);
@@ -139,6 +142,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
         this.history = history;
         this.transcriber = new SerialTranscriber(transcriber, calls);
         streaming = transcriber as IStreamingRecognizer;
+        this.punctuatorFactory = punctuatorFactory;
         this.localTranslator = localTranslator is null ? null : new GatedTranslator(localTranslator, calls);
         this.remoteTranslator = remoteTranslator is null ? null : new GatedTranslator(remoteTranslator, calls);
         latency = new LatencyTracker(timeProvider);
@@ -470,7 +474,25 @@ public sealed class CaptionPipeline : IAsyncDisposable
         AutoLanguageTranscriber? detector = null;
         if (streaming is not null && SameLanguage(streaming.Language, settings.SourceLanguage))
         {
-            engine = new StreamingCaptionEngine(streaming, time);
+            IOnlinePunctuator? punctuator = null;
+            if (punctuatorFactory is not null)
+            {
+                try
+                {
+                    punctuator = punctuatorFactory();
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    punctuator = null;
+                }
+            }
+
+            engine = new StreamingCaptionEngine(
+                streaming,
+                time,
+                punctuator,
+                settings.Glossary,
+                ownsPunctuator: punctuator is not null);
         }
         else
         {
