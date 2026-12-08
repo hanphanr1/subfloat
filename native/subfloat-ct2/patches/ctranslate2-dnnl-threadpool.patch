@@ -1,0 +1,180 @@
+diff --git a/src/cpu/parallel.cc b/src/cpu/parallel.cc
+index 6215d90..9443715 100644
+--- a/src/cpu/parallel.cc
++++ b/src/cpu/parallel.cc
+@@ -1,5 +1,9 @@
+ #include "parallel.h"
+ 
++#if !defined(_OPENMP) && defined(CT2_WITH_DNNL)
++#  include <dnnl_threadpool_iface.hpp>
++#endif
++
+ namespace ctranslate2 {
+   namespace cpu {
+ 
+@@ -37,6 +41,62 @@ namespace ctranslate2 {
+     }
+ #  endif
+ 
++#  ifdef CT2_WITH_DNNL
++    namespace {
++      // Runs oneDNN's parallel regions on the replica's own pool, so GEMMs use the same intra threads as the
++      // other operators and no OpenMP runtime is needed. The pool workers sleep on a condition variable when idle.
++      class DnnlThreadPool final : public dnnl::threadpool_interop::threadpool_iface {
++      public:
++        void bind(BS::light_thread_pool& pool) {
++          _pool = &pool;
++        }
++
++        // The calling thread works too (see parallel_for), so a pool of N threads yields N workers and N - 1 sleep.
++        int get_num_threads() const override {
++          return static_cast<int>(_pool->get_thread_count());
++        }
++
++        bool get_in_parallel() const override {
++          const std::optional<void*> owner = BS::this_thread::get_pool();
++          return owner.has_value() && *owner == static_cast<void*>(_pool);
++        }
++
++        void parallel_for(int n, const std::function<void(int, int)>& fn) override {
++          if (n <= 1 || get_in_parallel()) {
++            for (int i = 0; i < n; ++i)
++              fn(i, n);
++            return;
++          }
++
++          // Like an OpenMP master thread, the caller runs chunk 0 itself and wakes only n - 1 workers.
++          _pool->detach_blocks(1, n, [&fn, n](const int begin, const int end) {
++            for (int i = begin; i < end; ++i)
++              fn(i, n);
++          }, static_cast<size_t>(n - 1));
++          fn(0, n);
++          _pool->wait();
++        }
++
++        uint64_t get_flags() const override {
++          return 0;
++        }
++
++      private:
++        BS::light_thread_pool* _pool = nullptr;
++      };
++    }
++
++    void* get_dnnl_threadpool() {
++      BS::light_thread_pool& pool = get_thread_pool();
++      if (pool.get_thread_count() <= 1)
++        return nullptr;
++
++      static thread_local DnnlThreadPool adapter;
++      adapter.bind(pool);
++      return &adapter;
++    }
++#  endif
++
+ #endif
+ 
+   }
+diff --git a/src/cpu/parallel.h b/src/cpu/parallel.h
+index 86a4460..1b8c733 100644
+--- a/src/cpu/parallel.h
++++ b/src/cpu/parallel.h
+@@ -36,6 +36,10 @@ namespace ctranslate2 {
+ #  ifdef _WIN32
+     void clear_thread_pool();
+ #  endif
++#  ifdef CT2_WITH_DNNL
++    // oneDNN threadpool backed by the calling thread's pool, or nullptr when that pool has a single thread.
++    void* get_dnnl_threadpool();
++#  endif
+ #endif
+ 
+     template <typename Function>
+diff --git a/src/cpu/primitives.cc b/src/cpu/primitives.cc
+index 3f910c6..ff7af84 100644
+--- a/src/cpu/primitives.cc
++++ b/src/cpu/primitives.cc
+@@ -11,6 +11,10 @@
+ 
+ #ifdef CT2_WITH_DNNL
+ #  include <dnnl.h>
++#  ifndef _OPENMP
++#    include <dnnl_threadpool.h>
++#    include "cpu/parallel.h"
++#  endif
+ #endif
+ 
+ #ifdef CT2_WITH_ACCELERATE
+@@ -688,6 +692,7 @@ namespace ctranslate2 {
+ 
+ #ifdef CT2_WITH_DNNL
+     case cpu::GemmBackend::DNNL: {
++#  ifdef _OPENMP
+       dnnl_sgemm(transpose_a ? 'T' : 'N',
+                  transpose_b ? 'T' : 'N',
+                  m, n, k,
+@@ -696,6 +701,17 @@ namespace ctranslate2 {
+                  b, ldb,
+                  beta,
+                  c, ldc);
++#  else
++      dnnl_threadpool_interop_sgemm(transpose_a ? 'T' : 'N',
++                                    transpose_b ? 'T' : 'N',
++                                    m, n, k,
++                                    alpha,
++                                    a, lda,
++                                    b, ldb,
++                                    beta,
++                                    c, ldc,
++                                    cpu::get_dnnl_threadpool());
++#  endif
+       break;
+     }
+ #endif
+@@ -986,6 +1002,7 @@ namespace ctranslate2 {
+ 
+       if (a_shift_compensation) {
+         // If the compensation term is passed as argument, we assume a is already shifted.
++#  ifdef _OPENMP
+         dnnl_gemm_u8s8s32(transa, transb,
+                           'R',
+                           m, n, k,
+@@ -994,8 +1011,20 @@ namespace ctranslate2 {
+                           b, ldb, 0,
+                           beta,
+                           c, ldc, a_shift_compensation);
++#  else
++        dnnl_threadpool_interop_gemm_u8s8s32(transa, transb,
++                                             'R',
++                                             m, n, k,
++                                             alpha,
++                                             reinterpret_cast<const uint8_t*>(a), lda, 0,
++                                             b, ldb, 0,
++                                             beta,
++                                             c, ldc, a_shift_compensation,
++                                             cpu::get_dnnl_threadpool());
++#  endif
+       } else {
+         const int32_t co = 0;
++#  ifdef _OPENMP
+         dnnl_gemm_s8s8s32(transa, transb,
+                           'F',
+                           m, n, k,
+@@ -1004,6 +1033,17 @@ namespace ctranslate2 {
+                           b, ldb, 0,
+                           beta,
+                           c, ldc, &co);
++#  else
++        dnnl_threadpool_interop_gemm_s8s8s32(transa, transb,
++                                             'F',
++                                             m, n, k,
++                                             alpha,
++                                             a, lda, 0,
++                                             b, ldb, 0,
++                                             beta,
++                                             c, ldc, &co,
++                                             cpu::get_dnnl_threadpool());
++#  endif
+       }
+       break;
+     }

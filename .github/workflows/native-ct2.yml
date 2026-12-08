@@ -1,8 +1,9 @@
 name: Native CT2
 
-# Builds the subfloat_ct2 translator library from pinned CTranslate2 + SentencePiece source tags
+# Builds the subfloat_ct2 translator library from pinned CTranslate2 + SentencePiece + oneDNN source tags
 # (native/subfloat-ct2/build.sh) for Linux x64 and Windows x64, caches it by the hash of its sources,
-# runs the native smoke tests against it, and uploads it as an artifact.
+# checks it links no runtime library beyond the OS C runtime, runs the native smoke tests against it,
+# and uploads it as an artifact.
 
 on:
   push:
@@ -41,7 +42,8 @@ jobs:
             rid: win-x64
             lib: subfloat_ct2.dll
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    # A cold build compiles oneDNN as well; cache hits skip it.
+    timeout-minutes: 150
     defaults:
       run:
         shell: bash
@@ -73,6 +75,17 @@ jobs:
             exit 1
           fi
 
+      - name: Check dependencies (Linux)
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          lib=native/subfloat-ct2/out/${{ matrix.rid }}/${{ matrix.lib }}
+          needed=$(readelf -d "$lib" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort)
+          echo "$needed"
+          if echo "$needed" | grep -vE '^(libc\.so\.6|libm\.so\.6|ld-linux-x86-64\.so\.2)$'; then
+            echo "unexpected runtime dependency" >&2
+            exit 1
+          fi
+
       - name: Check exports (Windows)
         if: ${{ runner.os == 'Windows' }}
         shell: pwsh
@@ -90,6 +103,13 @@ jobs:
           $expected = @('sf_ct2_abi_version', 'sf_ct2_load', 'sf_ct2_translate_batch', 'sf_ct2_unload')
           $diff = Compare-Object ($names | Sort-Object) $expected
           if ($diff) { $diff | Format-Table | Out-String | Write-Host; throw 'unexpected exported symbols' }
+          # Static /MT build: only OS DLLs, never an OpenMP (vcomp/libomp/libiomp), TBB or VC++ runtime DLL.
+          $deps = @(& $dumpbin /nologo /dependents 'native/subfloat-ct2/out/${{ matrix.rid }}/${{ matrix.lib }}' |
+            ForEach-Object { if ($_ -match '^\s+(\S+\.dll)\s*$') { $Matches[1].ToLowerInvariant() } })
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /dependents failed with exit code $LASTEXITCODE" }
+          $deps
+          $bad = @($deps | Where-Object { $_ -match '^(vcomp|libomp|libiomp|tbb|mkl_|msvcp|vcruntime|concrt|ucrtbase|api-ms-win-crt-)' })
+          if ($bad.Count -gt 0) { throw "unexpected runtime dependencies: $($bad -join ', ')" }
 
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:

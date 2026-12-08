@@ -107,23 +107,27 @@ Used only in automated test suites (`tests/**`) and build-time packaging (`.conf
 
 ## Native library `subfloat_ct2`
 
-Built from source by `native/subfloat-ct2/build.sh` at pinned upstream tags. The following projects are compiled
-into the library:
+Built from source by `native/subfloat-ct2/build.sh` at pinned upstream tags, statically linked into one library with
+no further runtime DLLs (no OpenMP, TBB or MKL runtime). The following projects are compiled into the library:
 
 | Project | Version | Licence | Copyright |
 |---|---|---|---|
-| [CTranslate2](https://github.com/OpenNMT/CTranslate2) | v4.9.2 (`270f605ba80d3c4dc5a73e6a40351420b3deab25`) | MIT | Copyright (c) 2018- SYSTRAN; Copyright (c) 2019- The OpenNMT Authors |
+| [CTranslate2](https://github.com/OpenNMT/CTranslate2) | v4.9.2 (`270f605ba80d3c4dc5a73e6a40351420b3deab25`), with `native/subfloat-ct2/patches/ctranslate2-dnnl-threadpool.patch` applied | MIT | Copyright (c) 2018- SYSTRAN; Copyright (c) 2019- The OpenNMT Authors |
+| [oneDNN](https://github.com/uxlfoundation/oneDNN) | v3.1.1 (`64f6bcbcbab628e96f33a62c3e975f8535a7bde4`) | Apache-2.0 | Copyright 2016-2023 Intel Corporation |
+| [Xbyak](https://github.com/herumi/xbyak) (vendored in oneDNN) | as vendored in oneDNN v3.1.1 | BSD-3-Clause | Copyright (c) 2007 MITSUNARI Shigeo |
 | [SentencePiece](https://github.com/google/sentencepiece) | v0.2.1 (`31646a467d2051eb904e0b45de3a73e91fe1c1e3`) | Apache-2.0 | Copyright Google LLC |
-| [Ruy](https://github.com/google/ruy) (CTranslate2 submodule) | pinned by CTranslate2 v4.9.2 | Apache-2.0 | Copyright Google LLC |
 | [cpu_features](https://github.com/google/cpu_features) (CTranslate2 submodule) | pinned by CTranslate2 v4.9.2 | Apache-2.0 | Copyright Google LLC |
-| [cpuinfo](https://github.com/pytorch/cpuinfo) (Ruy submodule) | pinned by Ruy | BSD-2-Clause | Copyright (c) 2019 Google LLC; (c) 2017-2018 Facebook Inc.; (C) 2012-2017 Georgia Institute of Technology; (C) 2010-2012 Marat Dukhan |
 | [spdlog](https://github.com/gabime/spdlog) (CTranslate2 submodule, header-only) | pinned by CTranslate2 v4.9.2 | MIT | Copyright (c) 2016 Gabi Melman |
 | Protocol Buffers lite (vendored in SentencePiece) | as vendored in SentencePiece v0.2.1 | BSD-3-Clause | Copyright 2008 Google Inc. |
 | Abseil subset (vendored in SentencePiece) | as vendored in SentencePiece v0.2.1 | Apache-2.0 | Copyright The Abseil Authors |
 | Darts-clone (vendored in SentencePiece) | as vendored in SentencePiece v0.2.1 | BSD-2-Clause | Copyright (c) 2008-2011 Susumu Yata |
 
 The full licence texts ship in the `LICENSE` files of each upstream source tree at the pinned revision and in the
-**Full licence texts** section below.
+**Full licence texts** section below. oneDNN is built with only its GEMM, convolution and reorder code (inference
+workload, `THREADPOOL` CPU runtime, ITT/VTune instrumentation off), so its other third-party components are not
+compiled in. Its `hash_combine` helper in `src/common/primitive_hashing.hpp` is derived from the Boost C++ Libraries
+(Copyright 2005-2014 Daniel James, Boost Software License 1.0, which requires no notice for machine-executable object
+code); the licence text is reproduced in oneDNN's `THIRD-PARTY-PROGRAMS` file at the pinned revision.
 
 ## Native library `sherpa-onnx` and ONNX Runtime
 

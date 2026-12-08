@@ -10,8 +10,10 @@ project(subfloat_ct2 LANGUAGES C CXX)
 
 set(SUBFLOAT_CT2_SOURCE_DIR "" CACHE PATH "CTranslate2 source tree at the pinned tag")
 set(SUBFLOAT_SPM_SOURCE_DIR "" CACHE PATH "SentencePiece source tree at the pinned tag")
-if(NOT EXISTS "${SUBFLOAT_CT2_SOURCE_DIR}/CMakeLists.txt" OR NOT EXISTS "${SUBFLOAT_SPM_SOURCE_DIR}/CMakeLists.txt")
-  message(FATAL_ERROR "Set SUBFLOAT_CT2_SOURCE_DIR and SUBFLOAT_SPM_SOURCE_DIR (see build.sh).")
+set(SUBFLOAT_DNNL_SOURCE_DIR "" CACHE PATH "oneDNN source tree at the pinned tag")
+if(NOT EXISTS "${SUBFLOAT_CT2_SOURCE_DIR}/CMakeLists.txt" OR NOT EXISTS "${SUBFLOAT_SPM_SOURCE_DIR}/CMakeLists.txt"
+   OR NOT EXISTS "${SUBFLOAT_DNNL_SOURCE_DIR}/CMakeLists.txt")
+  message(FATAL_ERROR "Set SUBFLOAT_CT2_SOURCE_DIR, SUBFLOAT_SPM_SOURCE_DIR and SUBFLOAT_DNNL_SOURCE_DIR (see build.sh).")
 endif()
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -22,11 +24,30 @@ endif()
 set(CMAKE_POSITION_INDEPENDENT_CODE ON CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
-# CTranslate2: CPU only, int8 through the bundled Ruy backend, no prebuilt MKL/OpenMP runtimes.
+# oneDNN: static, GEMM-only inference build on the THREADPOOL CPU runtime. patches/ctranslate2-dnnl-threadpool.patch
+# hands it CTranslate2's own per-replica thread pool (intra_threads), so the library needs no OpenMP/TBB DLL and no
+# thread ever spin-waits. ITT/VTune hooks stay out of the binary.
+set(DNNL_LIBRARY_TYPE "STATIC" CACHE STRING "" FORCE)
+set(DNNL_CPU_RUNTIME "THREADPOOL" CACHE STRING "" FORCE)
+set(DNNL_GPU_RUNTIME "NONE" CACHE STRING "" FORCE)
+set(DNNL_ENABLE_WORKLOAD "INFERENCE" CACHE STRING "" FORCE)
+set(DNNL_ENABLE_PRIMITIVE "CONVOLUTION;REORDER" CACHE STRING "" FORCE)
+set(DNNL_ENABLE_JIT_PROFILING OFF CACHE BOOL "" FORCE)
+set(DNNL_ENABLE_ITT_TASKS OFF CACHE BOOL "" FORCE)
+set(DNNL_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(DNNL_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(ONEDNN_BUILD_GRAPH OFF CACHE BOOL "" FORCE)
+add_subdirectory("${SUBFLOAT_DNNL_SOURCE_DIR}" onednn EXCLUDE_FROM_ALL)
+
+# CTranslate2 looks oneDNN up with find_path/find_library; pre-seeding the cache points it at the target built above.
+set(DNNL_INCLUDE_DIR "${SUBFLOAT_DNNL_SOURCE_DIR}/include" CACHE PATH "" FORCE)
+set(DNNL_LIBRARY dnnl CACHE STRING "" FORCE)
+
+# CTranslate2: CPU only, int8 GEMM through the static oneDNN above, no prebuilt MKL/OpenMP runtimes.
 set(WITH_MKL OFF CACHE BOOL "" FORCE)
-set(WITH_DNNL OFF CACHE BOOL "" FORCE)
+set(WITH_DNNL ON CACHE BOOL "" FORCE)
 set(WITH_OPENBLAS OFF CACHE BOOL "" FORCE)
-set(WITH_RUY ON CACHE BOOL "" FORCE)
+set(WITH_RUY OFF CACHE BOOL "" FORCE)
 set(WITH_CUDA OFF CACHE BOOL "" FORCE)
 set(OPENMP_RUNTIME "NONE" CACHE STRING "" FORCE)
 set(ENABLE_CPU_DISPATCH ON CACHE BOOL "" FORCE)
