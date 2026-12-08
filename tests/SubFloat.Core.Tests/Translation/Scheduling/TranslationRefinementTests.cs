@@ -36,6 +36,23 @@ public sealed class TranslationRefinementTests
     }
 
     [Fact]
+    public async Task Local_refinement_skips_sentences_over_300_chars_so_local_slot_never_stalls()
+    {
+        await using var probe = new SchedulerProbe(TranslatorKind.Local, concurrency: 1);
+        string firstChunk = string.Join(' ', Enumerable.Repeat("when the GPU is full the job slows down", 8));
+        Assert.InRange(firstChunk.Length, 310, 450);
+
+        probe.Final(1, firstChunk);
+        Assert.Equal(1, (await probe.Next()).Id);
+        probe.Final(2, "so we flush the queue.");
+        Assert.Equal("[vi] so we flush the queue.", (await probe.Next()).Text);
+        Assert.True(SpinWait.SpinUntil(() => !probe.Scheduler.IsDispatching, TimeSpan.FromSeconds(5)));
+        Assert.Equal(0, probe.Scheduler.GetMetrics().CompletedRefinements);
+        Assert.Equal(1, probe.Scheduler.GetMetrics().DroppedRefinements);
+        Assert.Equal(2, probe.Translator.CallCount);
+    }
+
+    [Fact]
     public async Task Refinement_context_holds_only_lines_before_the_sentence_start()
     {
         await using var probe = new SchedulerProbe(TranslatorKind.Remote, concurrency: 3);
