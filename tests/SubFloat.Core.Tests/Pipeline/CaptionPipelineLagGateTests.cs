@@ -93,6 +93,128 @@ public sealed class CaptionPipelineLagGateTests
     }
 
     [Fact]
+    public async Task Overlapping_remote_slots_with_a_slow_tail_keep_the_overlay_current_and_ordered()
+    {
+        const int segments = 120;
+        const int arrivalMs = 600;
+        const int tickMs = 100;
+        const int spikeMs = 1_800;
+        int[] delays = [250, 900, 500, 1_100];
+        var clock = new PipelineClock();
+        var decoder = new LagTranscriber();
+        var source = new FakeAudioSource();
+        var translator = new LagTranslator(TranslatorKind.Remote);
+        await using var pipeline = CreatePipeline(decoder, clock, translator);
+        var commitTicks = new long[segments + 1];
+        var shown = new bool[segments + 1];
+        var lagMs = new List<double>(segments);
+        int highestShown = 0;
+        string? regression = null;
+        pipeline.Presenter.SnapshotChanged += (_, snapshot) =>
+        {
+            long now = clock.GetTimestamp();
+            foreach (CaptionLine line in snapshot.SourceLines)
+            {
+                if (line.SegmentId is > 0 and <= segments && line.TailSpan.IsEmpty && commitTicks[line.SegmentId] == 0)
+                {
+                    commitTicks[line.SegmentId] = now;
+                }
+            }
+
+            int previousLine = 0;
+            foreach (CaptionLine line in snapshot.TranslationLines)
+            {
+                if (line.IsEmpty || line.IsSourceFallback || line.SegmentId is <= 0 or > segments)
+                {
+                    continue;
+                }
+
+                if (line.SegmentId < previousLine)
+                {
+                    regression ??= $"lines out of order: {line.SegmentId} after {previousLine}";
+                }
+
+                previousLine = (int)line.SegmentId;
+                if (!shown[line.SegmentId] && commitTicks[line.SegmentId] > 0)
+                {
+                    shown[line.SegmentId] = true;
+                    lagMs.Add(TimeSpan.FromTicks(now - commitTicks[line.SegmentId]).TotalMilliseconds);
+                }
+            }
+
+            if (previousLine > 0 && previousLine < highestShown)
+            {
+                regression ??= $"newest line went back from {highestShown} to {previousLine}";
+            }
+
+            highestShown = Math.Max(highestShown, previousLine);
+        };
+
+        using var probe = new PipelineProbe(pipeline);
+        await pipeline.StartAsync(source);
+        clock.AdvanceMs(1);
+        var inFlight = new List<(int Id, LagTranslator.Call Call, int DueMs)>(3);
+        var spikes = new List<int>();
+        int maxBehind = 0;
+        int maxInFlight = 0;
+        int completedHighest = 0;
+        int elapsedMs = 0;
+        for (int id = 1; id <= segments || inFlight.Count > 0; elapsedMs += tickMs)
+        {
+            // Completions first: a slot freed this tick is free for the chunk arriving on the same tick.
+            for (int index = 0; index < inFlight.Count; index++)
+            {
+                (int doneId, LagTranslator.Call call, int dueMs) = inFlight[index];
+                if (dueMs > elapsedMs)
+                {
+                    continue;
+                }
+
+                inFlight.RemoveAt(index--);
+                call.Complete(Vietnamese(doneId));
+                if (doneId > completedHighest)
+                {
+                    completedHighest = doneId;
+                    await probe.SnapshotAsync(snapshot => ShowsTranslation(snapshot, doneId));
+                }
+            }
+
+            if (id <= segments && elapsedMs == (id - 1) * arrivalMs)
+            {
+                decoder.Text = English(id);
+                source.Push(Speech.Tone(800));
+                source.Push(Speech.Silence(600));
+                LagTranslator.Call call = await translator.NextAsync();
+                Assert.Equal(English(id), call.Request.SourceText);
+                bool spike = id % 8 == 1 && id > 1;
+                if (spike)
+                {
+                    spikes.Add(id);
+                }
+
+                inFlight.Add((id, call, elapsedMs + (spike ? spikeMs : delays[(id - 1) % delays.Length])));
+                maxInFlight = Math.Max(maxInFlight, inFlight.Count);
+                id++;
+            }
+
+            maxBehind = Math.Max(maxBehind, pipeline.PendingTranslationFinalCount);
+            clock.AdvanceMs(tickMs);
+        }
+
+        await pipeline.StopAsync();
+        lagMs.Sort();
+        double p95 = lagMs[(int)Math.Ceiling(lagMs.Count * 0.95) - 1];
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"Remote overlap: {lagMs.Count} live chunks shown, p95 {p95:F0} ms, maxBehind {maxBehind}, max in flight {maxInFlight}");
+        Assert.Equal(3, maxInFlight);
+        Assert.InRange(maxBehind, 0, 1);
+        Assert.Null(regression);
+        Assert.All(spikes, spike => Assert.False(shown[spike], $"slow segment {spike} came back after newer lines"));
+        Assert.InRange(lagMs.Count, segments / 2, segments);
+        Assert.InRange(p95, 0, 1_500);
+    }
+
+    [Fact]
     public async Task A_stalled_local_provider_keeps_only_one_pending_committed_chunk()
     {
         var clock = new PipelineClock();

@@ -653,7 +653,8 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
         _sentence = continuation
             ? _sentence with { Text = string.Concat(_sentence.Text, " ", trimmed), LastSegmentId = segmentId, Chunks = _sentence.Chunks + 1 }
-            : new SentenceBuffer(segmentId, segmentId, language, text.Length == trimmed.Length ? text : trimmed.ToString(), 1);
+            : new SentenceBuffer(segmentId, segmentId, language, text.Length == trimmed.Length ? text : trimmed.ToString(), 1,
+                _earliestFinal, _earlierFinal, _previousFinal);
 
         if (!endsUtterance && trimmed[^1] is not ('.' or '?' or '!' or '。' or '？' or '！'))
         {
@@ -668,8 +669,9 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 CountDroppedRefinementLocked();
             }
 
+            // Context is what preceded the sentence: its own chunks are the text being re-translated.
             _pendingRefinement = new Work(segmentId, _sentence.Text!, language, IsFinal: true, _time.GetTimestamp(),
-                _earliestFinal, _earlierFinal, _previousFinal, RefinementStartSegmentId: _sentence.FirstSegmentId);
+                _sentence.Earliest, _sentence.Earlier, _sentence.Previous, RefinementStartSegmentId: _sentence.FirstSegmentId);
         }
 
         _sentence = default;
@@ -909,7 +911,8 @@ public sealed class TranslationScheduler : IAsyncDisposable
             },
         };
         return new TranslationRequest(work.Text, work.SourceLanguage, _target, context, _glossary,
-            isPartial: !work.IsFinal, contextPairs: GetContextPairs(work.SegmentId), isRefinement: work.IsRefinement);
+            isPartial: !work.IsFinal, contextPairs: GetContextPairs(work.RefinementStartSegmentId ?? work.SegmentId),
+            isRefinement: work.IsRefinement);
     }
 
     private TranslationContextPair[]? GetContextPairs(int segmentId)
@@ -936,6 +939,20 @@ public sealed class TranslationScheduler : IAsyncDisposable
             if (count == 0)
             {
                 return null;
+            }
+
+            // Out-of-order remote completions insert pairs out of order; the prompt reads them oldest first.
+            for (int index = 1; index < count; index++)
+            {
+                int slot = eligible[index];
+                int insert = index;
+                while (insert > 0 && pairs[eligible[insert - 1]].Segment > pairs[slot].Segment)
+                {
+                    eligible[insert] = eligible[insert - 1];
+                    insert--;
+                }
+
+                eligible[insert] = slot;
             }
 
             var snapshot = new TranslationContextPair[count];
@@ -1535,7 +1552,8 @@ public sealed class TranslationScheduler : IAsyncDisposable
         public bool IsRefinement => RefinementStartSegmentId.HasValue;
     }
 
-    private readonly record struct SentenceBuffer(int FirstSegmentId, int LastSegmentId, string Language, string? Text, int Chunks);
+    private readonly record struct SentenceBuffer(int FirstSegmentId, int LastSegmentId, string Language, string? Text, int Chunks,
+        string? Earliest, string? Earlier, string? Previous);
 
     private readonly record struct Notice(
         int SegmentId,

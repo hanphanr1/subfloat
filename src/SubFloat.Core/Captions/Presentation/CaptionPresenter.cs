@@ -254,7 +254,7 @@ public sealed class CaptionPresenter : IDisposable
                     _highestTranslatedSegmentId = update.SegmentId;
 
                     // A ready live translation advances the overlay even when the source track is holding a line.
-                    TimeSpan hold = replaceOlderProvisional && _options.Mode == CaptionMode.Dual
+                    TimeSpan hold = replaceOlderProvisional && _mode == CaptionMode.Dual
                         ? TimeSpan.Zero : _options.MinDisplayDuration;
                     _translation.SyncDisplay(now, hold, out CaptionTrackTransition transition, out int scrollDelta, out bool displayChanged);
                     if (displayChanged)
@@ -1116,8 +1116,10 @@ public sealed class CaptionPresenter : IDisposable
         // updates, published as one snapshot.
         TimeSpan minDisplay = _options.MinDisplayDuration;
         _translation.SyncAfterRetraction(now, minDisplay, out _, out _, out _);
+        _segments[index].TranslationStart = layouter.CheckpointTip;
         layouter.Apply(update.SegmentId, update.Text, string.Empty, _targetLanguage, isFinal: true, out long olderLastLine);
         _translation.SyncDisplay(now, minDisplay, out _, out _, out _);
+        _segments[provisional].TranslationStart = layouter.CheckpointTip;
         layouter.Apply(provisionalId, string.Empty, provisionalText, _targetLanguage, isFinal: false, out long provisionalLastLine);
         layouter.RestoreHighestSegmentSeen(highestSeen);
         _translation.SyncDisplay(now, minDisplay, out _, out int scrollDelta, out _);

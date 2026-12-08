@@ -21,6 +21,44 @@ public sealed class TranslationRefinementTests
     }
 
     [Fact]
+    public async Task Refinement_context_holds_only_lines_before_the_sentence_start()
+    {
+        await using var probe = new SchedulerProbe(TranslatorKind.Remote, concurrency: 3);
+        probe.Final(1, "The demo starts now.");
+        Assert.Equal(1, (await probe.Next()).Id);
+        probe.Final(2, "When the GPU is full,");
+        Assert.Equal(2, (await probe.Next()).Id);
+        probe.Final(3, "the job slows down.");
+        Assert.Equal("[vi] the job slows down.", (await probe.Next()).Text);
+        Assert.Equal("[vi] When the GPU is full, the job slows down.", (await probe.Next()).Text);
+
+        TranslationRequest refinement = Assert.Single(probe.Translator.Calls, static call => call.Request.IsRefinement).Request;
+        Assert.Equal("When the GPU is full, the job slows down.", refinement.SourceText);
+        Assert.Equal(new[] { "The demo starts now." }, refinement.ContextFinals);
+        TranslationContextPair pair = Assert.Single(refinement.ContextPairs);
+        Assert.Equal(new TranslationContextPair("The demo starts now.", "[vi] The demo starts now."), pair);
+    }
+
+    [Fact]
+    public async Task Context_pairs_stay_chronological_after_an_out_of_order_completion()
+    {
+        var hold = SchedulerProbe.Gate();
+        await using var probe = new SchedulerProbe(TranslatorKind.Remote, concurrency: 3,
+            gate: (request, token) => request.SourceText == "First line." ? hold.Task.WaitAsync(token) : Task.CompletedTask);
+        probe.Final(1, "First line.");
+        Assert.Equal("First line.", (await probe.Started()).SourceText);
+        probe.Final(2, "Second line.");
+        Assert.Equal((2, "[vi] Second line."), Shape(await probe.Next()));
+        hold.SetResult();
+        Assert.Equal((1, "[vi] First line."), Shape(await probe.Next()));
+
+        probe.Final(3, "Third line.");
+        Assert.Equal((3, "[vi] Third line."), Shape(await probe.Next()));
+        TranslationRequest third = probe.Translator.Calls.Single(static call => call.Request.SourceText == "Third line.").Request;
+        Assert.Equal(new[] { "First line.", "Second line." }, third.ContextPairs.Select(static pair => pair.Source));
+    }
+
+    [Fact]
     public async Task Slow_local_calls_drop_refinement_without_using_the_live_slot()
     {
         var hold = SchedulerProbe.Gate();
@@ -72,4 +110,6 @@ public sealed class TranslationRefinementTests
         Assert.Equal(CaptionTranslationDisposition.HistoryOnly,
             presenter.UpdateTranslation(new CaptionTranslationUpdate(2, "Bản dịch khác.", IsFinal: true, IsRefinement: true)).Disposition);
     }
+
+    private static (int, string?) Shape(SchedulerProbe.Notice notice) => (notice.Id, notice.Text);
 }

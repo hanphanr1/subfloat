@@ -552,6 +552,41 @@ public sealed class CaptionPresenterTests
         Assert.Equal("model_missing", snapshot.Pill.ReasonCode);
     }
 
+    [Theory]
+    [InlineData(CaptionMode.Translation, CaptionMode.Dual, true)]
+    [InlineData(CaptionMode.Dual, CaptionMode.Translation, false)]
+    public void Live_translation_hold_follows_the_mode_set_at_runtime(
+        CaptionMode initial, CaptionMode switchedTo, bool scrollsImmediately)
+    {
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions
+            {
+                Mode = initial,
+                CellsPerLine = 20,
+                TargetLanguage = "vi",
+                MinDisplayDuration = TimeSpan.FromMilliseconds(1_200),
+            },
+            clock);
+        presenter.SetStatus(CaptionOverlayStatus.Listening);
+        presenter.SetMode(switchedTo);
+
+        for (int id = 1; id <= 3; id++)
+        {
+            presenter.ApplyFinal(new CaptionFinalUpdate(
+                id, $"Line {id}.", TimeSpan.FromSeconds(id - 1), TimeSpan.FromSeconds(id), "en"));
+            presenter.UpdateTranslation(new CaptionTranslationUpdate(id, $"Dòng số {id} đã dịch.", IsFinal: true),
+                replaceOlderProvisional: true);
+            clock.Advance(TimeSpan.FromMilliseconds(100));
+        }
+
+        bool shown = presenter.CurrentSnapshot.TranslationLines.Any(static line => line.Text == "Dòng số 3 đã dịch.");
+        Assert.Equal(scrollsImmediately, shown);
+
+        clock.Advance(TimeSpan.FromMilliseconds(1_200));
+        Assert.Contains(presenter.CurrentSnapshot.TranslationLines, static line => line.Text == "Dòng số 3 đã dịch.");
+    }
+
     [Fact]
     public void Shorter_partial_after_speculative_scroll_never_blanks_source_or_translation()
     {

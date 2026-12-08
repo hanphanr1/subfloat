@@ -2,14 +2,14 @@ namespace SubFloat.Core.Translation.Primitives;
 
 /// <summary>
 /// Wraps a primary translator (typically a remote LLM) with an automatic offline fallback (such as local Opus-MT).
-/// Enforces a 2.5 s time-to-first-visible-token (TTFT) deadline and per-chunk idle-gap timeout for streaming calls
-/// (plus an overall 8 s hard ceiling), falling back seamlessly on network error, HTTP/provider failure, or timeout.
+/// Enforces a 1.8 s time-to-first-visible-token (TTFT) deadline and per-chunk idle-gap timeout for streaming calls
+/// (plus an overall 5 s hard ceiling), falling back seamlessly on network error, HTTP/provider failure, or timeout.
 /// Uses timestamp-based bounded exponential backoff and half-open recovery via <see cref="TimeProvider"/> (zero
 /// background polling timers), and automatically unloads a lazily-loaded fallback after consecutive primary successes.
 /// </summary>
 public sealed class FallbackTranslator : IStreamingTranslator, IAsyncDisposable, IDisposable
 {
-    /// <summary>Default per-request / TTFT deadline for the primary translator before falling back (2.5 seconds).</summary>
+    /// <summary>Default per-request / TTFT deadline for the primary translator before falling back (1.8 seconds).</summary>
     public static readonly TimeSpan DefaultPrimaryTimeout = TimeSpan.FromMilliseconds(1_800);
 
     /// <summary>Default maximum silent gap allowed between visible streaming deltas once tokens begin arriving.</summary>
