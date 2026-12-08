@@ -65,6 +65,265 @@ public static class StreamingCaptionText
         return space < 0 ? (string.Empty, formatted) : (formatted[..space], formatted[(space + 1)..]);
     }
 
+    /// <summary>
+    /// Single-pass committed-prefix-only rewrite for spelled acronyms (e.g. <c>O N N X</c> → <c>ONNX</c>,
+    /// <c>postgres q l</c> → <c>PostgreSQL</c>, <c>node j s</c> → <c>Node.js</c>) and canonical casing for known
+    /// tech terms and optional <paramref name="glossary"/> source terms. Never run on the unstable partial tail.
+    /// Idempotent and regex-free.
+    /// </summary>
+    public static string ApplyCommittedRewrites(
+        string committed,
+        SubFloat.Core.Translation.Primitives.Glossary? glossary = null)
+    {
+        if (string.IsNullOrWhiteSpace(committed))
+        {
+            return committed ?? string.Empty;
+        }
+
+        string[] words = committed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        Dictionary<string, string>? glossaryCasing = BuildGlossaryCasing(glossary);
+        var output = new List<string>(words.Length);
+        bool changed = false;
+
+        int i = 0;
+        while (i < words.Length)
+        {
+            if (TryMatchMultiWordRewrite(words, i, out int consumed, out string replacement))
+            {
+                // Preserve any trailing punctuation from the last word of the matched span.
+                ExtractPunctuation(words[i], out ReadOnlySpan<char> leadPunct, out _);
+                ExtractPunctuation(words[i + consumed - 1], out _, out ReadOnlySpan<char> trailPunct);
+                string formatted = leadPunct.IsEmpty && trailPunct.IsEmpty
+                    ? replacement
+                    : string.Concat(leadPunct, replacement, trailPunct);
+                output.Add(formatted);
+                changed = true;
+                i += consumed;
+                continue;
+            }
+
+            string word = words[i];
+            string rewritten = RewriteSingleWord(word, glossaryCasing);
+            if (!string.Equals(rewritten, word, StringComparison.Ordinal))
+            {
+                changed = true;
+            }
+
+            output.Add(rewritten);
+            i++;
+        }
+
+        return changed ? string.Join(' ', output) : committed;
+    }
+
+    private static readonly Dictionary<string, string> CanonicalTechWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["git"] = "Git",
+        ["github"] = "GitHub",
+        ["docker"] = "Docker",
+        ["kubernetes"] = "Kubernetes",
+        ["api"] = "API",
+        ["apis"] = "APIs",
+        ["graphql"] = "GraphQL",
+        ["gpt"] = "GPT",
+        ["nginx"] = "NGINX",
+        ["openai"] = "OpenAI",
+        ["python"] = "Python",
+        ["javascript"] = "JavaScript",
+        ["typescript"] = "TypeScript",
+        ["react"] = "React",
+        ["rust"] = "Rust",
+        ["linux"] = "Linux",
+        ["windows"] = "Windows",
+        ["redis"] = "Redis",
+        ["postgresql"] = "PostgreSQL",
+        ["postgres"] = "Postgres",
+        ["mysql"] = "MySQL",
+        ["whisper"] = "Whisper",
+        ["minimax"] = "MiniMax",
+        ["onnx"] = "ONNX",
+        ["nvidia"] = "NVIDIA",
+        ["cuda"] = "CUDA",
+        ["gpu"] = "GPU",
+        ["gpus"] = "GPUs",
+        ["cpu"] = "CPU",
+        ["cpus"] = "CPUs",
+        ["json"] = "JSON",
+        ["yaml"] = "YAML",
+        ["http"] = "HTTP",
+        ["https"] = "HTTPS",
+        ["llm"] = "LLM",
+        ["llms"] = "LLMs",
+        ["ai"] = "AI",
+        ["npm"] = "NPM",
+        ["aws"] = "AWS",
+        ["azure"] = "Azure",
+        ["terraform"] = "Terraform",
+        ["subfloat"] = "SubFloat",
+        ["ctranslate2"] = "CTranslate2",
+        ["nodejs"] = "Node.js",
+        ["vscode"] = "VS Code",
+    };
+
+    private static readonly (string[] Sequence, string Replacement)[] MultiWordRewrites =
+    [
+        (["h", "t", "t", "p", "s"], "HTTPS"),
+        (["o", "n", "n", "x"], "ONNX"),
+        (["a", "p", "i", "s"], "APIs"),
+        (["h", "t", "t", "p"], "HTTP"),
+        (["j", "s", "o", "n"], "JSON"),
+        (["y", "a", "m", "l"], "YAML"),
+        (["c", "u", "d", "a"], "CUDA"),
+        (["postgre", "s", "q", "l"], "PostgreSQL"),
+        (["my", "s", "q", "l"], "MySQL"),
+        (["postgres", "q", "l"], "PostgreSQL"),
+        (["node", "j", "s"], "Node.js"),
+        (["graph", "q", "l"], "GraphQL"),
+        (["v", "s", "code"], "VS Code"),
+        (["open", "a", "i"], "OpenAI"),
+        (["a", "p", "i"], "API"),
+        (["g", "p", "u"], "GPU"),
+        (["c", "p", "u"], "CPU"),
+        (["l", "l", "m"], "LLM"),
+        (["n", "p", "m"], "NPM"),
+        (["a", "w", "s"], "AWS"),
+        (["s", "q", "l"], "SQL"),
+        (["g", "p", "t"], "GPT"),
+        (["a", "i"], "AI"),
+        (["vs", "code"], "VS Code"),
+        (["node", "js"], "Node.js"),
+        (["git", "hub"], "GitHub"),
+        (["type", "script"], "TypeScript"),
+        (["java", "script"], "JavaScript"),
+    ];
+
+    private static bool TryMatchMultiWordRewrite(string[] words, int index, out int consumed, out string replacement)
+    {
+        int remaining = words.Length - index;
+        for (int r = 0; r < MultiWordRewrites.Length; r++)
+        {
+            string[] seq = MultiWordRewrites[r].Sequence;
+            if (seq.Length > remaining)
+            {
+                continue;
+            }
+
+            bool matched = true;
+            for (int k = 0; k < seq.Length; k++)
+            {
+                ReadOnlySpan<char> core = ExtractPunctuation(words[index + k], out ReadOnlySpan<char> lead, out ReadOnlySpan<char> trail);
+                // Intermediate tokens must not have internal sentence punctuation breaking the acronym.
+                if ((k > 0 && !lead.IsEmpty) || (k < seq.Length - 1 && !trail.IsEmpty))
+                {
+                    matched = false;
+                    break;
+                }
+
+                if (!core.Equals(seq[k].AsSpan(), StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = false;
+                    break;
+                }
+            }
+
+            if (matched)
+            {
+                consumed = seq.Length;
+                replacement = MultiWordRewrites[r].Replacement;
+                return true;
+            }
+        }
+
+        consumed = 0;
+        replacement = string.Empty;
+        return false;
+    }
+
+    private static string RewriteSingleWord(string word, Dictionary<string, string>? glossaryCasing)
+    {
+        ReadOnlySpan<char> core = ExtractPunctuation(word, out ReadOnlySpan<char> lead, out ReadOnlySpan<char> trail);
+        if (core.IsEmpty)
+        {
+            return word;
+        }
+
+        string coreString = lead.IsEmpty && trail.IsEmpty ? word : core.ToString();
+        string? canonical = null;
+
+        if (glossaryCasing is not null && glossaryCasing.TryGetValue(coreString, out string? glossaryForm))
+        {
+            canonical = glossaryForm;
+        }
+        else if (CanonicalTechWords.TryGetValue(coreString, out string? builtInForm))
+        {
+            canonical = builtInForm;
+        }
+
+        if (canonical is null || string.Equals(coreString, canonical, StringComparison.Ordinal))
+        {
+            return word;
+        }
+
+        return lead.IsEmpty && trail.IsEmpty
+            ? canonical
+            : string.Concat(lead, canonical, trail);
+    }
+
+    private static Dictionary<string, string>? BuildGlossaryCasing(SubFloat.Core.Translation.Primitives.Glossary? glossary)
+    {
+        if (glossary is null || glossary.IsEmpty)
+        {
+            return null;
+        }
+
+        Dictionary<string, string>? map = null;
+        IReadOnlyList<SubFloat.Core.Translation.Primitives.GlossaryTerm> entries = glossary.Entries;
+        for (int i = 0; i < entries.Count; i++)
+        {
+            string source = entries[i].Source;
+            if (source.Length == 0 || source.Contains(' ', StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            map ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            map.TryAdd(source, source);
+        }
+
+        return map;
+    }
+
+    private static ReadOnlySpan<char> ExtractPunctuation(
+        string word,
+        out ReadOnlySpan<char> leading,
+        out ReadOnlySpan<char> trailing)
+    {
+        ReadOnlySpan<char> span = word.AsSpan();
+        int start = 0;
+        while (start < span.Length && IsBoundaryPunctuation(span[start]))
+        {
+            start++;
+        }
+
+        int end = span.Length;
+        while (end > start && IsBoundaryPunctuation(span[end - 1]))
+        {
+            end--;
+        }
+
+        leading = span[..start];
+        trailing = span[end..];
+        return span[start..end];
+    }
+
+    private static bool IsBoundaryPunctuation(char c) =>
+        char.IsPunctuation(c) && c != '\'' && c != '\u2019';
+
     private static bool HasLowerCase(ReadOnlySpan<char> text)
     {
         foreach (char c in text)

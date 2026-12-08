@@ -354,6 +354,82 @@ public sealed class SherpaOnnxStreamingRecognizerTests : IDisposable
         Assert.All(offsets, static offset => Assert.Equal(0, offset % IntPtr.Size));
     }
 
+    [Fact]
+    public void Beam_hotwords_and_bpe_vocab_reach_the_native_config_as_utf8()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "tiếng-việt-Nguyễn", "模型");
+        var files = new SherpaOnnxModelFiles(
+            Path.Combine(root, "encoder.onnx"), Path.Combine(root, "decoder.onnx"), Path.Combine(root, "joiner.onnx"), Path.Combine(root, "tokens.txt"));
+        string vocabPath = Path.Combine(root, "bpe.vocab");
+        string hotwordsBuf = "KUBERNETES\nDOCKER\nGITHUB";
+        var decoding = new SherpaOnnxDecodingConfig(
+            UseBeamSearch: true,
+            MaxActivePaths: 4,
+            HotwordsScore: 2.5f,
+            BpeVocabPath: vocabPath,
+            HotwordsBuffer: hotwordsBuf);
+
+        using var config = new SherpaOnnxNative.RecognizerConfig(files, threads: 1, decoding);
+
+        Assert.Equal("modified_beam_search", config.ReadUtf8(SherpaOnnxNative.RecognizerConfig.DecodingMethodOffset));
+        Assert.Equal("bpe", config.ReadUtf8(SherpaOnnxNative.RecognizerConfig.ModelingUnitOffset));
+        Assert.Equal(vocabPath, config.ReadUtf8(SherpaOnnxNative.RecognizerConfig.BpeVocabOffset));
+        Assert.Equal(hotwordsBuf, config.ReadUtf8(SherpaOnnxNative.RecognizerConfig.HotwordsBufOffset));
+        Assert.Equal(System.Text.Encoding.UTF8.GetByteCount(hotwordsBuf), config.ReadInt32(SherpaOnnxNative.RecognizerConfig.HotwordsBufSizeOffset));
+    }
+
+    [Fact]
+    public async Task Missing_bpe_vocab_degrades_gracefully_to_greedy_without_stopping_captions()
+    {
+        var native = new FakeSherpaOnnxNative();
+        await using var recognizer = new SherpaOnnxStreamingRecognizer(
+            new SherpaOnnxStreamingOptions
+            {
+                ModelDirectory = pack.Path,
+                DecodingMethod = SherpaDecodingMethod.Beam,
+                Hotwords = ["DOCKER", "KUBERNETES"],
+            },
+            native);
+
+        await recognizer.LoadAsync(Ct).WaitAsync(Bound, Ct);
+
+        Assert.True(recognizer.IsLoaded);
+        Assert.True(recognizer.UsedVocabFallback);
+        Assert.NotNull(native.LastDecoding);
+        Assert.False(native.LastDecoding.UseBeamSearch);
+        Assert.Contains("decoding=greedy", recognizer.Describe(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Present_bpe_vocab_enables_modified_beam_search_with_hotwords()
+    {
+        string vocabPath = pack.Combine("bpe.vocab");
+        File.WriteAllText(vocabPath, "<unk>\t0.0\n\u2581DOCKER\t-1.5\n");
+        var native = new FakeSherpaOnnxNative();
+        await using var recognizer = new SherpaOnnxStreamingRecognizer(
+            new SherpaOnnxStreamingOptions
+            {
+                ModelDirectory = pack.Path,
+                DecodingMethod = SherpaDecodingMethod.Beam,
+                MaxActivePaths = 4,
+                HotwordsScore = 2.5f,
+                Hotwords = ["DOCKER", "KUBERNETES"],
+            },
+            native);
+
+        await recognizer.LoadAsync(Ct).WaitAsync(Bound, Ct);
+
+        Assert.True(recognizer.IsLoaded);
+        Assert.False(recognizer.UsedVocabFallback);
+        Assert.NotNull(native.LastDecoding);
+        Assert.True(native.LastDecoding.UseBeamSearch);
+        Assert.Equal(4, native.LastDecoding.MaxActivePaths);
+        Assert.Equal(2.5f, native.LastDecoding.HotwordsScore);
+        Assert.Equal(Path.GetFullPath(vocabPath), native.LastDecoding.BpeVocabPath);
+        Assert.Equal("DOCKER\nKUBERNETES", native.LastDecoding.HotwordsBuffer);
+        Assert.Contains("decoding=beam(4) hotwords=2", recognizer.Describe(), StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(9)]
@@ -362,6 +438,27 @@ public sealed class SherpaOnnxStreamingRecognizerTests : IDisposable
         var error = Assert.Throws<StreamingRecognizerException>(() => new SherpaOnnxStreamingRecognizer(
             new SherpaOnnxStreamingOptions { ModelDirectory = "x", Threads = threads }, new FakeSherpaOnnxNative()));
         Assert.Equal(StreamingRecognizerErrorKind.InvalidConfiguration, error.ErrorKind);
+    }
+
+    [Fact]
+    public void Invalid_beam_and_hotword_options_are_rejected()
+    {
+        Assert.Throws<StreamingRecognizerException>(() => new SherpaOnnxStreamingRecognizer(
+            new SherpaOnnxStreamingOptions { ModelDirectory = "x", HotwordsScore = -0.1f }, new FakeSherpaOnnxNative()));
+        Assert.Throws<StreamingRecognizerException>(() => new SherpaOnnxStreamingRecognizer(
+            new SherpaOnnxStreamingOptions { ModelDirectory = "x", HotwordsScore = 10.1f }, new FakeSherpaOnnxNative()));
+        Assert.Throws<StreamingRecognizerException>(() => new SherpaOnnxStreamingRecognizer(
+            new SherpaOnnxStreamingOptions { ModelDirectory = "x", MaxActivePaths = 0 }, new FakeSherpaOnnxNative()));
+        Assert.Throws<StreamingRecognizerException>(() => new SherpaOnnxStreamingRecognizer(
+            new SherpaOnnxStreamingOptions { ModelDirectory = "x", MaxActivePaths = 9 }, new FakeSherpaOnnxNative()));
+
+        string[] tooMany = Enumerable.Range(0, 201).Select(static i => $"TERM{i:D3}").ToArray();
+        Assert.Throws<StreamingRecognizerException>(() => new SherpaOnnxStreamingRecognizer(
+            new SherpaOnnxStreamingOptions { ModelDirectory = "x", Hotwords = tooMany }, new FakeSherpaOnnxNative()));
+
+        string[] hugeBuf = Enumerable.Range(0, 100).Select(static i => new string('A', 100) + i).ToArray();
+        Assert.Throws<StreamingRecognizerException>(() => new SherpaOnnxStreamingRecognizer(
+            new SherpaOnnxStreamingOptions { ModelDirectory = "x", Hotwords = hugeBuf }, new FakeSherpaOnnxNative()));
     }
 
     private SherpaOnnxStreamingRecognizer Create(FakeSherpaOnnxNative native) =>

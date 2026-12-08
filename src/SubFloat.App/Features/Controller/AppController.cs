@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using SubFloat.Core.Asr;
 using SubFloat.Core.Captions.Presentation;
 using SubFloat.Core.Catalog;
 using SubFloat.Core.Pipeline;
@@ -582,7 +583,11 @@ public sealed class AppController : IAsyncDisposable
             long loadStarted = time.GetTimestamp();
             try
             {
-                asr = await transcribers.LoadAsync(asrId, Clone(settings).Compute, token).ConfigureAwait(false);
+                AppSettings snapshot = Clone(settings);
+                IReadOnlyList<string>? hotwords = AsrModelAdvisor.IsStreaming(asrId)
+                    ? HotwordList.Build(Glossary.Create(snapshot.Translation.Glossary))
+                    : null;
+                asr = await transcribers.LoadAsync(asrId, snapshot.Compute, hotwords, token).ConfigureAwait(false);
                 logger.LogInformation("Speech model loaded: {ModelId} on {Backend} in {ElapsedMs} ms.",
                     asrId, asr.Backend, ElapsedMs(loadStarted));
                 break;

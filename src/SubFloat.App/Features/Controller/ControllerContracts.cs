@@ -83,6 +83,13 @@ public interface ITranscriberFactory
 {
     /// <exception cref="ControllerIssueException">A typed failure (missing or corrupt model).</exception>
     Task<LoadedTranscriber> LoadAsync(string modelId, ComputeSettings compute, CancellationToken cancellationToken);
+
+    /// <summary>Loads <paramref name="modelId"/> with optional session-start contextual-biasing hotwords.</summary>
+    Task<LoadedTranscriber> LoadAsync(
+        string modelId,
+        ComputeSettings compute,
+        IReadOnlyList<string>? hotwords,
+        CancellationToken cancellationToken) => LoadAsync(modelId, compute, cancellationToken);
 }
 
 /// <summary>Creates the local or remote translator for the current settings.</summary>

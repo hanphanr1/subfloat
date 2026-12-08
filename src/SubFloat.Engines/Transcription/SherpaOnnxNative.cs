@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 using SherpaOnnx;
 
 namespace SubFloat.Engines.Transcription;
@@ -6,13 +7,24 @@ namespace SubFloat.Engines.Transcription;
 /// <summary>The four files of a streaming transducer pack.</summary>
 internal sealed record SherpaOnnxModelFiles(string Encoder, string Decoder, string Joiner, string Tokens);
 
+/// <summary>Resolved native decoding settings for a sherpa-onnx online recognizer.</summary>
+internal sealed record SherpaOnnxDecodingConfig(
+    bool UseBeamSearch,
+    int MaxActivePaths = SherpaOnnxStreamingOptions.DefaultMaxActivePaths,
+    float HotwordsScore = SherpaOnnxStreamingOptions.DefaultHotwordsScore,
+    string? BpeVocabPath = null,
+    string? HotwordsBuffer = null)
+{
+    public static SherpaOnnxDecodingConfig Greedy { get; } = new(UseBeamSearch: false);
+}
+
 /// <summary>
 /// The part of the sherpa-onnx C API the streaming recognizer uses. Handles are opaque native pointers; a zero handle
 /// from a create call means the native side rejected the input.
 /// </summary>
 internal interface ISherpaOnnxNative
 {
-    IntPtr CreateRecognizer(SherpaOnnxModelFiles files, int threads);
+    IntPtr CreateRecognizer(SherpaOnnxModelFiles files, int threads, SherpaOnnxDecodingConfig decoding);
 
     void DestroyRecognizer(IntPtr recognizer);
 
@@ -54,9 +66,9 @@ internal sealed class SherpaOnnxNative : ISherpaOnnxNative
     {
     }
 
-    public IntPtr CreateRecognizer(SherpaOnnxModelFiles files, int threads)
+    public IntPtr CreateRecognizer(SherpaOnnxModelFiles files, int threads, SherpaOnnxDecodingConfig decoding)
     {
-        using var config = new RecognizerConfig(files, threads);
+        using var config = new RecognizerConfig(files, threads, decoding);
         return SherpaOnnxCreateOnlineRecognizer(config.Pointer);
     }
 
@@ -140,18 +152,44 @@ internal sealed class SherpaOnnxNative : ISherpaOnnxNative
 
         private bool disposed;
 
-        public RecognizerConfig(SherpaOnnxModelFiles files, int threads)
+        public RecognizerConfig(SherpaOnnxModelFiles files, int threads, SherpaOnnxDecodingConfig? decoding = null)
         {
             ArgumentNullException.ThrowIfNull(files);
+            SherpaOnnxDecodingConfig effective = decoding ?? SherpaOnnxDecodingConfig.Greedy;
+            bool hasVocab = !string.IsNullOrEmpty(effective.BpeVocabPath);
+            bool useBeam = effective.UseBeamSearch;
+            bool hasHotwords = useBeam && hasVocab && !string.IsNullOrEmpty(effective.HotwordsBuffer);
+            int hotwordsUtf8Bytes = hasHotwords ? Encoding.UTF8.GetByteCount(effective.HotwordsBuffer!) : 0;
+
             var config = new OnlineRecognizerConfig();
             config.FeatConfig.SampleRate = 16_000;
             config.FeatConfig.FeatureDim = 80;
             config.ModelConfig.NumThreads = threads;
             config.ModelConfig.Provider = "cpu";
             config.ModelConfig.Debug = 0;
-            config.DecodingMethod = "greedy_search";
 
-            // Utterances are cut by SubFloat's VAD, not by the model's endpoint rules.
+            if (useBeam)
+            {
+                config.DecodingMethod = "modified_beam_search";
+                config.MaxActivePaths = effective.MaxActivePaths;
+                config.HotwordsScore = effective.HotwordsScore;
+                if (hasVocab)
+                {
+                    config.ModelConfig.ModelingUnit = "bpe";
+                }
+
+                if (hasHotwords)
+                {
+                    config.HotwordsBufSize = hotwordsUtf8Bytes;
+                }
+            }
+            else
+            {
+                config.DecodingMethod = "greedy_search";
+                config.MaxActivePaths = SherpaOnnxStreamingOptions.DefaultMaxActivePaths;
+            }
+
+            // Utterances are cut by SubFloat's streaming engine, not by the model's endpoint rules.
             config.EnableEndpoint = 0;
 
             Pointer = Marshal.AllocHGlobal(Marshal.SizeOf<OnlineRecognizerConfig>());
@@ -169,6 +207,16 @@ internal sealed class SherpaOnnxNative : ISherpaOnnxNative
             SetUtf8(DecoderOffset, files.Decoder);
             SetUtf8(JoinerOffset, files.Joiner);
             SetUtf8(TokensOffset, files.Tokens);
+
+            if (useBeam && hasVocab)
+            {
+                SetUtf8(BpeVocabOffset, effective.BpeVocabPath!);
+            }
+
+            if (hasHotwords)
+            {
+                SetUtf8(HotwordsBufOffset, effective.HotwordsBuffer!);
+            }
         }
 
         public static int EncoderOffset { get; } = Transducer + Offset<OnlineTransducerModelConfig>(nameof(OnlineTransducerModelConfig.Encoder));
@@ -179,10 +227,23 @@ internal sealed class SherpaOnnxNative : ISherpaOnnxNative
 
         public static int TokensOffset { get; } = ModelConfig + Offset<OnlineModelConfig>(nameof(OnlineModelConfig.Tokens));
 
+        public static int ModelingUnitOffset { get; } = ModelConfig + Offset<OnlineModelConfig>(nameof(OnlineModelConfig.ModelingUnit));
+
+        public static int BpeVocabOffset { get; } = ModelConfig + Offset<OnlineModelConfig>(nameof(OnlineModelConfig.BpeVocab));
+
+        public static int DecodingMethodOffset { get; } = Offset<OnlineRecognizerConfig>(nameof(OnlineRecognizerConfig.DecodingMethod));
+
+        public static int HotwordsBufOffset { get; } = Offset<OnlineRecognizerConfig>(nameof(OnlineRecognizerConfig.HotwordsBuf));
+
+        public static int HotwordsBufSizeOffset { get; } = Offset<OnlineRecognizerConfig>(nameof(OnlineRecognizerConfig.HotwordsBufSize));
+
         public IntPtr Pointer { get; }
 
         /// <summary>The UTF-8 string at <paramref name="offset"/> (for tests).</summary>
         public string? ReadUtf8(int offset) => Marshal.PtrToStringUTF8(Marshal.ReadIntPtr(Pointer, offset));
+
+        /// <summary>The 32-bit integer at <paramref name="offset"/> (for tests).</summary>
+        public int ReadInt32(int offset) => Marshal.ReadInt32(Pointer, offset);
 
         public void Dispose()
         {

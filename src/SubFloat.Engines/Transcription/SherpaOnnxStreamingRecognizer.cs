@@ -1,3 +1,4 @@
+using SubFloat.Core.Asr;
 using SubFloat.Core.Audio;
 using SubFloat.Core.Pipeline;
 using SubFloat.Core.Transcription;
@@ -49,6 +50,8 @@ public sealed class SherpaOnnxStreamingRecognizer : IStreamingRecognizer, ITrans
     private int openSessions;
     private bool releasePending;
     private bool disposed;
+    private bool usedVocabFallback;
+    private SherpaOnnxDecodingConfig activeDecoding = SherpaOnnxDecodingConfig.Greedy;
 
     public SherpaOnnxStreamingRecognizer(SherpaOnnxStreamingOptions options)
         : this(options, SherpaOnnxNative.Instance)
@@ -91,8 +94,35 @@ public sealed class SherpaOnnxStreamingRecognizer : IStreamingRecognizer, ITrans
         }
     }
 
-    /// <summary>A short description for the startup log, for example <c>sherpa-onnx cpu threads=1</c>.</summary>
-    public string Describe() => $"sherpa-onnx cpu threads={options.Threads}";
+    /// <summary>True when beam/hotwords were requested but degraded gracefully to greedy search because <c>bpe.vocab</c> was missing or corrupt.</summary>
+    public bool UsedVocabFallback
+    {
+        get
+        {
+            lock (gate)
+            {
+                return usedVocabFallback;
+            }
+        }
+    }
+
+    /// <summary>A short description for the startup log, for example <c>sherpa-onnx cpu threads=1 decoding=beam(4) hotwords=45</c>.</summary>
+    public string Describe()
+    {
+        SherpaOnnxDecodingConfig decoding;
+        lock (gate)
+        {
+            decoding = activeDecoding;
+        }
+
+        if (!decoding.UseBeamSearch)
+        {
+            return $"sherpa-onnx cpu threads={options.Threads} decoding=greedy";
+        }
+
+        int hotwordCount = string.IsNullOrEmpty(decoding.HotwordsBuffer) ? 0 : (options.Hotwords?.Count ?? 0);
+        return $"sherpa-onnx cpu threads={options.Threads} decoding=beam({decoding.MaxActivePaths}) hotwords={hotwordCount}";
+    }
 
     /// <summary>
     /// Loads the model (idempotent). The native load itself cannot be interrupted: a cancellation that arrives during
@@ -116,8 +146,9 @@ public sealed class SherpaOnnxStreamingRecognizer : IStreamingRecognizer, ITrans
             }
 
             SherpaOnnxModelFiles files = ResolveFiles(options.ModelDirectory);
+            (SherpaOnnxDecodingConfig decoding, bool vocabFallback) = ResolveDecoding(options);
             NativeHeap.ConfigureForModels();
-            IntPtr handle = await Task.Run(() => Create(files), CancellationToken.None).ConfigureAwait(false);
+            IntPtr handle = await Task.Run(() => Create(files, decoding), CancellationToken.None).ConfigureAwait(false);
             bool closed;
             bool keep;
             lock (gate)
@@ -127,6 +158,8 @@ public sealed class SherpaOnnxStreamingRecognizer : IStreamingRecognizer, ITrans
                 if (keep)
                 {
                     recognizer = handle;
+                    activeDecoding = decoding;
+                    usedVocabFallback = vocabFallback;
                     releasePending = false;
                 }
             }
@@ -241,12 +274,12 @@ public sealed class SherpaOnnxStreamingRecognizer : IStreamingRecognizer, ITrans
         return new TranscriptionResult(text, Language, duration);
     }
 
-    private IntPtr Create(SherpaOnnxModelFiles files)
+    private IntPtr Create(SherpaOnnxModelFiles files, SherpaOnnxDecodingConfig decoding)
     {
         IntPtr handle;
         try
         {
-            handle = native.CreateRecognizer(files, options.Threads);
+            handle = native.CreateRecognizer(files, options.Threads, decoding);
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException
             or FileNotFoundException or TypeLoadException)
@@ -258,6 +291,61 @@ public sealed class SherpaOnnxStreamingRecognizer : IStreamingRecognizer, ITrans
         return handle != IntPtr.Zero
             ? handle
             : throw new StreamingRecognizerException(StreamingRecognizerErrorKind.ModelLoadFailed, "The streaming speech model could not be loaded.");
+    }
+
+    internal static (SherpaOnnxDecodingConfig Decoding, bool UsedVocabFallback) ResolveDecoding(SherpaOnnxStreamingOptions options)
+    {
+        if (options.DecodingMethod != SherpaDecodingMethod.Beam)
+        {
+            return (SherpaOnnxDecodingConfig.Greedy, false);
+        }
+
+        string? vocabPath = TryResolveVocabPath(options);
+        if (string.IsNullOrEmpty(vocabPath))
+        {
+            // Missing or corrupt bpe.model / bpe.vocab degrades cleanly to greedy search without hotwords.
+            return (SherpaOnnxDecodingConfig.Greedy, true);
+        }
+
+        string hotwordsBuffer = HotwordList.FormatBuffer(options.Hotwords);
+        var config = new SherpaOnnxDecodingConfig(
+            UseBeamSearch: true,
+            MaxActivePaths: options.MaxActivePaths,
+            HotwordsScore: options.HotwordsScore,
+            BpeVocabPath: vocabPath,
+            HotwordsBuffer: hotwordsBuffer.Length > 0 ? hotwordsBuffer : null);
+        return (config, false);
+    }
+
+    private static string? TryResolveVocabPath(SherpaOnnxStreamingOptions options)
+    {
+        if (!string.IsNullOrWhiteSpace(options.BpeVocabPath))
+        {
+            return File.Exists(options.BpeVocabPath) && new FileInfo(options.BpeVocabPath).Length > 0
+                ? Path.GetFullPath(options.BpeVocabPath)
+                : null;
+        }
+
+        string vocabBesideModel = Path.Combine(options.ModelDirectory, "bpe.vocab");
+        if (File.Exists(vocabBesideModel) && new FileInfo(vocabBesideModel).Length > 0)
+        {
+            return Path.GetFullPath(vocabBesideModel);
+        }
+
+        string bpeModelPath = Path.Combine(options.ModelDirectory, "bpe.model");
+        if (!File.Exists(bpeModelPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            return SentencePieceVocab.EnsureVocabFile(bpeModelPath);
+        }
+        catch (Exception ex) when (ex is SentencePieceVocabException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     private void Release()

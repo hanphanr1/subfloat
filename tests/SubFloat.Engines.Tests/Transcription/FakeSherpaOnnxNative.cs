@@ -38,6 +38,8 @@ internal sealed class FakeSherpaOnnxNative : ISherpaOnnxNative
 
     public int LastThreads { get; private set; }
 
+    public SherpaOnnxDecodingConfig? LastDecoding { get; private set; }
+
     public long LastAccepted { get; private set; }
 
     public int CreatedRecognizers => Volatile.Read(ref createdRecognizers);
@@ -71,7 +73,7 @@ internal sealed class FakeSherpaOnnxNative : ISherpaOnnxNative
         }
     }
 
-    public IntPtr CreateRecognizer(SherpaOnnxModelFiles files, int threads)
+    public IntPtr CreateRecognizer(SherpaOnnxModelFiles files, int threads, SherpaOnnxDecodingConfig decoding)
     {
         CreateEntered.Release();
         CreateGate?.Wait(TimeSpan.FromSeconds(30));
@@ -82,6 +84,7 @@ internal sealed class FakeSherpaOnnxNative : ISherpaOnnxNative
 
         LastFiles = files;
         LastThreads = threads;
+        LastDecoding = decoding;
         if (RejectModel)
         {
             return IntPtr.Zero;

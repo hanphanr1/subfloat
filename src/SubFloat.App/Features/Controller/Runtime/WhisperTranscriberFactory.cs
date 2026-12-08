@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using SubFloat.Core.Asr;
 using SubFloat.Core.Catalog;
 using SubFloat.Core.Settings;
 using SubFloat.Engines.Compute;
@@ -33,6 +34,13 @@ public sealed class WhisperTranscriberFactory : ITranscriberFactory
     internal bool IsComputeSelectorCreated => Volatile.Read(ref compute) is not null;
 
     public Task<LoadedTranscriber> LoadAsync(string modelId, ComputeSettings computeSettings, CancellationToken cancellationToken)
+        => LoadAsync(modelId, computeSettings, hotwords: null, cancellationToken);
+
+    public Task<LoadedTranscriber> LoadAsync(
+        string modelId,
+        ComputeSettings computeSettings,
+        IReadOnlyList<string>? hotwords,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(computeSettings);
         ModelCatalogEntry entry = catalog.FindById(modelId) is { Role: ModelRole.Asr } found
@@ -40,7 +48,7 @@ public sealed class WhisperTranscriberFactory : ITranscriberFactory
             : throw new ControllerIssueException(AppIssueCode.ModelMissing, "The speech model is not in the catalog.");
 
         return AsrModelAdvisor.IsStreaming(entry.Id)
-            ? StreamingRuntimeLoader.LoadAsync(store.GetModelPath(entry), cancellationToken)
+            ? StreamingRuntimeLoader.LoadAsync(store.GetModelPath(entry), hotwords ?? HotwordList.BuiltInTerms, cancellationToken)
             : WhisperRuntimeLoader.LoadAsync(this, entry, computeSettings, cancellationToken);
     }
 
@@ -65,9 +73,19 @@ public sealed class WhisperTranscriberFactory : ITranscriberFactory
     private static class StreamingRuntimeLoader
     {
         [MethodImpl(MethodImplOptions.NoInlining)]
-        public static async Task<LoadedTranscriber> LoadAsync(string modelDirectory, CancellationToken cancellationToken)
+        public static async Task<LoadedTranscriber> LoadAsync(
+            string modelDirectory,
+            IReadOnlyList<string> hotwords,
+            CancellationToken cancellationToken)
         {
-            var recognizer = new SherpaOnnxStreamingRecognizer(new SherpaOnnxStreamingOptions { ModelDirectory = modelDirectory });
+            var recognizer = new SherpaOnnxStreamingRecognizer(new SherpaOnnxStreamingOptions
+            {
+                ModelDirectory = modelDirectory,
+                DecodingMethod = SherpaDecodingMethod.Beam,
+                MaxActivePaths = SherpaOnnxStreamingOptions.DefaultMaxActivePaths,
+                Hotwords = hotwords,
+                HotwordsScore = SherpaOnnxStreamingOptions.DefaultHotwordsScore,
+            });
             try
             {
                 await recognizer.LoadAsync(cancellationToken).ConfigureAwait(false);
