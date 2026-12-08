@@ -305,7 +305,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
 
             if (TryClaimSnapshot(snapshot.Version))
             {
-                ApplySnapshot(snapshot.Settings);
+                ApplySnapshot(snapshot.Settings, keySlotRead: true);
             }
 
             ApplyKeySaved(keyVersion, keySaved);
@@ -747,6 +747,22 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         {
             IsKeySaved = saved;
         }
+    }
+
+    private async Task RefreshKeySavedAsync(string keyName)
+    {
+        long version = Interlocked.Increment(ref _keyStateVersion);
+        bool saved = await Task.Run(() => ReadKeySaved(keyName)).ConfigureAwait(false);
+        RunOnUi(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            ApplyKeySaved(version, saved);
+            RefreshKeyText();
+        });
     }
 
     private bool ReadKeySaved(string? keyName = null)
@@ -1277,7 +1293,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         }
     }
 
-    private void ApplySnapshot(AppSettings settings)
+    private void ApplySnapshot(AppSettings settings, bool keySlotRead = false)
     {
         bool formWasClean = !HasUnsavedEndpointChanges;
         TranslationSettings previous = _persisted;
@@ -1329,10 +1345,13 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             DropConnectionTest();
         }
 
-        if (SecretNames.ForTranslationEndpoint(previous.Endpoint) != SecretNames.ForTranslationEndpoint(_persisted.Endpoint))
+        if (!keySlotRead &&
+            SecretNames.ForTranslationEndpoint(previous.Endpoint) != SecretNames.ForTranslationEndpoint(_persisted.Endpoint))
         {
-            IsKeySaved = ReadKeySaved();
+            // The previous slot's state says nothing about the new one until the store has been read.
+            IsKeySaved = false;
             RefreshKeyText();
+            _ = RefreshKeySavedAsync(SecretNames.ForTranslationEndpoint(_persisted.Endpoint));
         }
 
         RefreshSameLanguage();

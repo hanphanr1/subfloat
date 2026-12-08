@@ -194,6 +194,34 @@ public sealed class TranslationSettingsViewModelTests
     }
 
     [Fact]
+    public async Task Switching_the_key_slot_reads_the_new_slot_off_the_calling_thread()
+    {
+        var secrets = new InMemorySecretStore();
+        secrets.Set(SecretNames.MiniMaxApiKey, new Secret(SampleKey));
+        var store = new GatedSecretStore(secrets);
+        using Harness h = await new Harness(secrets: store).LoadedAsync();
+        Assert.False(h.ViewModel.IsKeySaved);
+
+        AppSettings settings = h.Controller.CurrentSettings;
+        settings.Translation.Provider = TranslationProvider.OpenAiCompatible;
+        settings.Translation.ConsentGiven = true;
+        settings.Translation.Endpoint.Preset = RemoteTranslationPreset.MiniMax;
+        settings.Translation.Endpoint.BaseUrl = RemoteTranslationPresets.MiniMaxDefaultBaseUrl;
+        settings.Translation.Endpoint.Model = RemoteTranslationPresets.MiniMaxDefaultModel;
+        settings.Translation.Endpoint.UseDedicatedMiniMaxAccount = true;
+        store.HoldFirstContains = true;
+
+        // Returns while the store read is still held: the read never runs on the settings callback.
+        h.Controller.PublishSettingsSnapshot(h.Controller.SettingsVersion + 100, settings);
+        await store.FirstContainsEntered.WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.False(h.ViewModel.IsKeySaved);
+
+        store.ReleaseFirstContains();
+        Assert.True(SpinWait.SpinUntil(() => h.ViewModel.IsKeySaved, Bound));
+        Assert.Equal(h.Localizer["Translation", "Key_StatusSaved"], h.ViewModel.KeyStatusText);
+    }
+
+    [Fact]
     public async Task Load_after_the_controller_is_disposed_completes_quietly()
     {
         using var vm = new TranslationSettingsViewModel(
