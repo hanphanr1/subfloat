@@ -876,10 +876,12 @@ jobs:
           exit $gateExit
 
       - name: Build SubFloat.Engines.Tests (Release)
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: dotnet build tests/SubFloat.Engines.Tests -c Release
 
       - name: Run 30-segment tech-speech translation quality gate (real Opus-MT + streaming mock)
+        if: ${{ !cancelled() }}
         shell: pwsh
         timeout-minutes: 10
         env:
