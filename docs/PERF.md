@@ -499,16 +499,18 @@ Measured on the Linux VPS CPU (`.NET 10.0.15`, `Release`, `sherpa-zipformer-en-g
 | Combined FLEURS + Narrated Tech | 7 / 85.04 s / 184 | **7.61%** | **7.07%** | `<= 12%` / `<= 18%` | PASS |
 | AMI Conversational Stress (`ami-conversational`, filler-stripped) | 4 / 34.91 s / 91 | **9.89%** | **18.68%** | `<= 20%` / `<= 24%` | PASS |
 
-#### Pipelined streaming remote SSE mock (`OpenAiCompatibleTranslator`, 3-slot pipelining, 80 ms TTFT / 400 ms live chunk / 1100 ms refinement)
+#### Pipelined streaming remote SSE mock (`OpenAiCompatibleTranslator`, live + refinement overlap, 60 ms TTFT / 300 ms live chunk / 1100 ms refinement)
 
 | Metric | Measured (Linux VPS, 5 distinct real human clips over `-16 dB` music bed) | Gate | Status |
 |---|---:|---:|:---:|
-| First overlay text after speech onset | `663 ms` | `0..1000 ms` | PASS |
-| Chunk-dispatch-to-overlay Vi lag (`n=33`, unrendered `0`; `min / p50 / p95 / max`) | `82 / 403 / 405 / 405 ms` | `n >= 8`, `unrendered = 0`, `p95 <= 1500 ms` | PASS |
-| First-commit-to-overlay Vi lag (`n=7`, untr `0`; `p50 / p95`, zero dwell/fallback adjustment) | `1195 / 1377 ms` | `untr = 0`, `p95 <= 1500 ms` | PASS |
+| First overlay text after speech onset | `702 ms` | `0..1000 ms` | PASS |
+| Max overlay update gap during active speech (excl. silent inter-clip pauses) | `1063 ms` (`0` holes > 3 s) | `<= 1500 ms`, `0` holes | PASS |
+| Matching-commit-to-overlay Vi lag (end-to-end incl. scheduler queue; `n=33`, overlayMatched `33/33`, unrendered `0`, failed `0`; `p50 / p95 / max`) | `304 / 1298 / 1304 ms` | `n >= 8`, `unrendered = 0`, `failed = 0`, `p95 <= 1500 ms` | PASS |
+| Chunk-dispatch-to-overlay Vi lag *(provider + render latency, excludes scheduler queue; `n=33`; `min / p50 / p95 / max`)* | `62 / 303 / 306 / 306 ms` | `n >= 8`, `unrendered = 0`, `p95 <= 1500 ms` | PASS |
+| First-commit-to-overlay Vi lag (`n=7`, untr `0`; `p50 / p95`, zero dwell/fallback adjustment) | `1185 / 1365 ms` | `untr = 0`, `p95 <= 1500 ms` | PASS |
 | Max committed chunks behind Vietnamese (segment & chunk-dispatch frontier) | `1` (`seg=1, chunk=1`) | `<= 1` | PASS |
-| Peak concurrent in-flight HTTP requests across 3 slots | `2` | `>= 2` | PASS |
-| Sentence-end refinements (completed / applied in place / line jumps) | `4 / 2 / 0` | `>= 1` applied, `0` jumps | PASS |
+| Peak concurrent in-flight HTTP requests (live + refinement overlap across 3 slots) | `2` | `>= 2` | PASS |
+| Sentence-end refinements (completed / applied in place / line jumps) | `4 / 3 / 0` | `>= 1` applied, `0` jumps | PASS |
 
 #### 30-segment En -> Vi tech-speech translation quality gate (`TranslationEvalHarness`, `en-vi-tech-youtube-eval.json` v2)
 
@@ -526,21 +528,22 @@ Measured on the Linux VPS CPU (`.NET 10.0.15`, `Release`, `sherpa-zipformer-en-g
 
 ### 8.2 Windows CI Overlay Proof Gate (`windows-latest`, 4 vCPU, Release)
 
-Verified Windows CI WER, RAM, and continuous-streaming metrics below come from `CI Windows` run `48027921299` (2026-12-08, `Microsoft Windows NT 10.0.26100.0`, 4 logical CPUs). Rows instrumented with unbiased `ChunkDispatchToOverlayTr` (exact `TranslationScheduler` dispatch -> overlay render), unbiased `FirstCommitToOverlayTr`, chunk-level backlog, multi-slot concurrency (`peakConcurrent >= 2`), and the always-executed (`!cancelled()`) 30-segment real Opus-MT CI step await the next `CI Windows` run:
+Verified Windows CI WER, RAM, fresh-install, and 30-segment real Opus-MT translation quality numbers below come from `CI Windows` run `48041766506` (2026-12-08, `Microsoft Windows NT 10.0.26100.0`, 4 logical CPUs; `windows`, `asr-coverage`, `ui`, and the 30-segment real Opus-MT step passed). Rows updated in Fix Round 2 (`MatchingCommitToOverlayTr` end-to-end lag gate `p95 <= 1500 ms` on both Dual and Pipelined Remote, strict active-speech `<= 1500 ms` update gap, strict segment/word-prefix chunk tracking & render matching) await the Fix Round 2 `CI Windows` run:
 
-| Gate / Scenario | Verified Windows CI (`48027921299`) | Upgraded Windows CI Gate Ceiling | Status |
+| Gate / Scenario | Verified Windows CI (`48041766506`) | Upgraded Windows CI Gate Ceiling | Status |
 |---|---:|---:|:---:|
-| 4-min Dual + `-16 dB` music bed: first text / max update gap | `688 ms` / `721 ms` | `<= 1000 ms` / `<= 1500 ms` | Verified PASS |
-| 4-min Dual: `srcToTr` `p50 / p95 / max` (`untr`) | `1266 / 1986 / 1986 ms` (`0`) | `p95 <= 2500 ms`, `max <= 2500 ms`, `untr = 0` | Verified PASS |
-| 4-min Dual: `chunkDispatchToOverlayTr` (`n >= 20`, unbiased) & `firstCommitToOverlayTr` | *Awaiting CI Windows run (re-instrumented via translator dispatch wrapper)* | `chunkDispatch p95 <= 1500 ms`, `unrendered = 0` | Pending CI |
-| 4-min Dual: `finalToTr` (VAD-onset finals) `p95` | `1017 ms` (`n=1`) | `n > 0`, `p95 <= 1500 ms` | Verified PASS |
-| 4-min Dual: `maxCommittedChunksBehind` (segment + chunk frontier) | *Awaiting CI Windows run (upgraded to chunk-level tracking)* | `<= 1` | Pending CI |
-| 4-min Dual: coverage holes / recall / overlay WER / committed rewrites | `0` / `97.83%` / `4.91%` / `0` | `0` / `>= 90%` / `<= 25%` / `0` | Verified PASS |
-| 4-min Dual+Opus-MT peak RAM (WS / Private) -> post-unload Private (release) | `448.4 / 450.0 MB` -> `75.7 MB` (`374.4 MB`) | `<= 550 / <= 550 MB` -> `<= 140 MB` (`>= 150 MB`) | Verified PASS |
-| 30 s Translation-only mode: blank holes / max Vi gap | `0` / `1799 ms` | `0` / `<= 2500 ms` | Verified PASS |
-| Pipelined streaming remote SSE mock overlay pass (5 distinct clips, 3-slot, refinement) | *Awaiting CI Windows run (fixed distinct clips, endpoint-keyed refinement, `peakConcurrent >= 2`, unbiased lags)* | `firstText <= 1000 ms`, `chunkDispatch p95 <= 1500 ms`, `firstCommit p95 <= 1500 ms`, `<= 1` behind, `peakConcurrent >= 2`, `>= 1` refinement (`0` jumps), Private `<= 400 MB` | Pending CI |
-| FLEURS 3-clip clean / `-16 dB` music WER & Source RAM Private | `9.68%` / `7.53%`, `310.7 MB` | `<= 12%` / `<= 18%`, `<= 400 MB` | Verified PASS |
-| Narrated Tech 4-clip & Combined FLEURS+Tech WER (clean / music) | `5.49%` / `7.69%` (Combined `7.61%` / `7.61%`), `313.4 MB` | `<= 12%` / `<= 18%`, Source Private `<= 400 MB` | Verified PASS |
-| AMI Conversational Stress 4-clip WER (clean / music, filler-stripped) | `9.89%` / `18.68%`, `310.2 MB` | `<= 20%` / `<= 24%`, Source Private `<= 400 MB` | Verified PASS |
-| 30-segment real Opus-MT + streaming mock translation quality gate (`SUBFLOAT_REQUIRE_LOCAL_MT=1`) | *Awaiting CI Windows run (now runs under `!cancelled()`)* | `<= 5%` rejected, `0%` passthrough/degen/leaks, `>= 90%` proper nouns, JSON + MD artifacts | Pending CI |
-| Fresh-install Setup defaults & `source=auto` streaming lock | `lockLatency 8016 ms`, `postLockFirstText 790 ms`, `postLockMaxGap 669 ms` | `<= 15000 ms`, `<= 2000 ms`, `<= 1500 ms` | Verified PASS |
+| 4-min Dual + `-16 dB` music bed: first text / max update gap | `697 ms` / `793 ms` | `<= 1000 ms` / `<= 1500 ms` | Verified PASS |
+| 4-min Dual: `srcToTr` `p50 / p95 / max` (`untr`) | `1179 / 1839 / 1994 ms` (`0`) | `p95 <= 2500 ms`, `max <= 2500 ms`, `untr = 0` | Verified PASS |
+| 4-min Dual: `matchingCommitToOverlayTr` *(end-to-end incl. scheduler queue, matching committed EN -> VI render)* | *Awaiting Fix Round 2 CI Windows run* *(honest `firstCommitToTr` on `48041766506` was `1033 / 1716 ms`, incl. 6-word/1.5 s initial clause accumulation)* | `n >= 20`, `unrendered = 0`, `failedFinal = 0`, `p95 <= 1500 ms` | Pending CI |
+| 4-min Dual: `chunkDispatchToOverlayTr` *(provider + render latency, excludes scheduler queue)* | `395 / 856 ms` (`p50 / p95`, `n=159`) *(re-verifying `unrendered = 0` & `failedFinal = 0` in Fix Round 2)* | `n >= 20`, `unrendered = 0`, `p95 <= 1500 ms` | Pending CI |
+| 4-min Dual: `finalToTr` (VAD-onset finals) `p95` | `1150 ms` (`n=1`) | `n > 0`, `p95 <= 1500 ms` | Verified PASS |
+| 4-min Dual: `maxCommittedChunksBehind` (segment + chunk frontier) | *Awaiting Fix Round 2 CI Windows run (fixed render-match/superseded-partial & word-prefix collapse)* | `<= 1` | Pending CI |
+| 4-min Dual: coverage holes / recall / overlay WER / committed rewrites | `0` / `97.98%` / `4.77%` / `0` | `0` / `>= 90%` / `<= 25%` / `0` | Verified PASS |
+| 4-min Dual+Opus-MT peak RAM (WS / Private) -> post-unload Private (release) | `449.1 / 456.2 MB` -> `73.2 MB` (`383.0 MB`) | `<= 550 / <= 550 MB` -> `<= 140 MB` (`>= 150 MB`) | Verified PASS |
+| 30 s Translation-only mode: blank holes / max Vi gap | `0` / `1809 ms` | `0` / `<= 2500 ms` | Verified PASS |
+| Pipelined streaming remote SSE mock overlay pass (5 distinct clips, live + refinement overlap, in-place refinement) | `firstText 696 ms`, `firstCommit p50/p95 1112/1384 ms`, `peakConcurrent 2`, `refinements 4/3/0 jumps`, Private `281.8 MB` *(re-verifying active-speech gap `<= 1500 ms`, `matchingCommitToTr p95 <= 1500 ms`, `<= 1` behind in Fix Round 2)* | `firstText <= 1000 ms`, active-speech gap `<= 1500 ms`, `matchingCommit p95 <= 1500 ms`, `firstCommit p95 <= 1500 ms`, `<= 1` behind, `peakConcurrent >= 2`, `>= 1` refinement (`0` jumps), `failed = 0`, Private `<= 400 MB` | Pending CI |
+| FLEURS 3-clip clean / `-16 dB` music WER & Source RAM Private | `9.68%` / `7.53%`, `318.1 MB` | `<= 12%` / `<= 18%`, `<= 400 MB` | Verified PASS |
+| Narrated Tech 4-clip & Combined FLEURS+Tech WER (clean / music) | `6.59%` / `6.59%` (Combined `8.15%` / `7.07%`), `326.6 MB` | `<= 12%` / `<= 18%`, Source Private `<= 400 MB` | Verified PASS |
+| AMI Conversational Stress 4-clip WER (clean / music, filler-stripped) | `9.89%` / `19.78%`, `311.3 MB` | `<= 20%` / `<= 24%`, Source Private `<= 400 MB` | Verified PASS |
+| 30-segment real Opus-MT + streaming mock translation quality gate (`SUBFLOAT_REQUIRE_LOCAL_MT=1`) | **`29/30` success** (`1` `ValidationFailed` `3.3%`), passthrough/degen/leaks `0/0/0`, proper nouns **`39/39` (`100.0%`)**, diacritics `29/29`, latency **`p50/p95/max 379.9 / 557.3 / 685.5 ms`**, chunked `10/10` + refined `5/5`, heuristic rubric `3.70 / 4.83 / 4.83 / 4.38` | `<= 5%` rejected, `0%` passthrough/degen/leaks, `>= 90%` proper nouns, JSON + MD artifacts | Verified PASS |
+| Fresh-install Setup defaults & `source=auto` streaming lock | `lockLatency 7579 ms`, `postLockFirstText 782 ms`, `postLockMaxGap 695 ms` | `<= 15000 ms`, `<= 2000 ms`, `<= 1500 ms` | Verified PASS |
