@@ -127,6 +127,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private string recentPunctuationContext = string.Empty;
     private int lastTranslatedSegmentId;
     private int lastTranslatedWordCount;
+    private int lastPunctuatedWordCount;
     private long pendingSamples;
     private long pendingTicks;
 
@@ -470,12 +471,26 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         string tail = snapshot.Tail;
         string? prefix = null;
 
+        // P0-E punctuation-aware prefix commits: punctuate the unfrozen committed suffix whenever CommittedWordCount
+        // grew by >= 2 BEFORE prefix evaluation so SimultaneousPrefixPolicy sees real clause/sentence punctuation.
+        // Strictly bounded to at most one punctuator call per decoded chunk.
+        bool punctuatedThisChunk = false;
+        if (snapshot.CommittedWordCount > 0 && snapshot.CommittedWordCount >= lastPunctuatedWordCount + 2)
+        {
+            lastPunctuatedWordCount = snapshot.CommittedWordCount;
+            punctuatedThisChunk = true;
+            if (TryFormatUnfrozenCommitted(sentenceStart: !midSentence))
+            {
+                committed = stabilizer.CommittedText;
+            }
+        }
+
         // Key live translation emission by (segmentId, committedWordCount) so casing/punctuation-only updates never re-trigger translation.
         bool hasNewCommittedWords = snapshot.CommittedWordCount > 0
             && (publishId != lastTranslatedSegmentId || snapshot.CommittedWordCount > lastTranslatedWordCount);
         if (hasNewCommittedWords)
         {
-            // Evaluate prefix commit cadence on stabilized committed words only.
+            // Evaluate prefix commit cadence on stabilized, punctuated committed words only.
             string committedWithBoundary = string.Concat(committed, " ");
             prefix = prefixes.Evaluate(committedWithBoundary.AsSpan(), committed, language,
                 samplesSinceCommit >= PrefixCommitIntervalSamples);
@@ -485,11 +500,16 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
                 lastTranslatedSegmentId = publishId;
                 lastTranslatedWordCount = snapshot.CommittedWordCount;
 
-                // Run bounded online punctuation + tech/glossary casing on the unfrozen committed suffix only.
-                if (TryFormatUnfrozenCommitted(sentenceStart: !midSentence))
+                // If a dwell commit fired after only +1 committed word (so punctuation did not run above),
+                // format the unfrozen suffix once (still <= 1 punctuator call per decoded chunk).
+                if (!punctuatedThisChunk && TryFormatUnfrozenCommitted(sentenceStart: !midSentence))
                 {
+                    lastPunctuatedWordCount = snapshot.CommittedWordCount;
                     committed = stabilizer.CommittedText;
-                    prefix = committed;
+                    if (PunctuationGuard.CountWords(prefix) == snapshot.CommittedWordCount)
+                    {
+                        prefix = committed;
+                    }
                 }
             }
         }
@@ -633,6 +653,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         stabilizer.Reset();
         lastTranslatedSegmentId = 0;
         lastTranslatedWordCount = 0;
+        lastPunctuatedWordCount = 0;
         utteranceStart = audioEnd;
         if (keepId)
         {

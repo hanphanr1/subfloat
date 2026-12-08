@@ -176,9 +176,52 @@ public sealed class StreamingCaptionEngineTests
 
         FinalizedEvent final = Assert.Single(run.Finals);
         Assert.Equal("We use Docker and GitHub for build systems.", final.Text);
-        // Punctuator ran at prefix commit + endpoint, not on every single 320 ms chunk.
-        Assert.True(punctuator.Calls <= 3, $"Expected punctuation only on prefix/final cadence, got {punctuator.Calls} calls.");
+        // Punctuator ran on >= 2 committed-word cadence + endpoint (at most 1 call per decoded chunk, never on unchanged chunks).
+        Assert.True(punctuator.Calls <= 4, $"Expected bounded punctuation cadence, got {punctuator.Calls} calls.");
         Assert.True(punctuator.Calls >= 2);
+    }
+
+    [Fact]
+    public void Punctuation_aware_prefix_commits_end_at_comma_or_period_before_word_cap_and_cap_calls_to_one_per_chunk()
+    {
+        // Realistic speech cadence (~2 words/320 ms chunk) so punctuation boundaries arrive before the 1.5 s dwell
+        // and 6-word cap. Punctuator inserts ',' after "full" (word 5) and '.' after "down" (word 9).
+        var recognizer = new ScriptedRawRecognizer(
+            "WHEN THE",
+            "WHEN THE GPU IS",
+            "WHEN THE GPU IS FULL THE JOB",
+            "WHEN THE GPU IS FULL THE JOB SLOWS DOWN RIGHT NOW",
+            "WHEN THE GPU IS FULL THE JOB SLOWS DOWN RIGHT NOW TODAY PLEASE",
+            "WHEN THE GPU IS FULL THE JOB SLOWS DOWN RIGHT NOW TODAY PLEASE",
+            "WHEN THE GPU IS FULL THE JOB SLOWS DOWN RIGHT NOW TODAY PLEASE",
+            "WHEN THE GPU IS FULL THE JOB SLOWS DOWN RIGHT NOW TODAY PLEASE");
+        var punctuator = new ClausePunctuator();
+        using var run = new EngineRun(recognizer, punctuator: punctuator);
+
+        int previousCalls = 0;
+        for (int i = 0; i < 8; i++)
+        {
+            run.Play(milliseconds: 320);
+            int delta = punctuator.Calls - previousCalls;
+            Assert.True(delta <= 1, $"Expected at most 1 punctuator call per decoded chunk, saw {delta} on chunk {i}.");
+            previousCalls = punctuator.Calls;
+        }
+
+        List<string> committedPrefixes = run.Partials
+            .Where(static p => p.CommittedPrefix is not null)
+            .Select(static p => p.CommittedPrefix!)
+            .ToList();
+
+        Assert.NotEmpty(committedPrefixes);
+        Assert.Contains(committedPrefixes, static p => p.EndsWith(",", StringComparison.Ordinal));
+        Assert.Contains(committedPrefixes, static p => p.EndsWith(".", StringComparison.Ordinal));
+
+        // Without any punctuation, forced cut still happens at the 6-word cap.
+        var plainRecognizer = new FakeStreamingRecognizer(
+            "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN");
+        using var plainRun = new EngineRun(plainRecognizer);
+        plainRun.Play(milliseconds: 320 * 10);
+        Assert.Contains(plainRun.Partials, static p => p.CommittedPrefix is not null);
     }
 
     [Fact]
@@ -742,6 +785,48 @@ public sealed class StreamingCaptionEngineTests
             return formatted.Length > 0 && !char.IsPunctuation(formatted[^1])
                 ? string.Concat(formatted, ".")
                 : formatted;
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class ClausePunctuator : IOnlinePunctuator
+    {
+        public int Calls { get; private set; }
+
+        public bool IsAvailable => true;
+
+        public bool HasFailed => false;
+
+        public string Restore(string committedText, string? leftContext = null, bool sentenceStart = true, Glossary? glossary = null)
+        {
+            Calls++;
+            string[] words = committedText.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < words.Length; i++)
+            {
+                string core = words[i].TrimEnd(',', '.', '?', '!');
+                if (i == 0 && sentenceStart && core.Length > 0)
+                {
+                    core = char.ToUpperInvariant(core[0]) + core[1..];
+                }
+
+                if (string.Equals(core, "full", StringComparison.OrdinalIgnoreCase))
+                {
+                    words[i] = core + ",";
+                }
+                else if (string.Equals(core, "down", StringComparison.OrdinalIgnoreCase))
+                {
+                    words[i] = core + ".";
+                }
+                else
+                {
+                    words[i] = core;
+                }
+            }
+
+            return string.Join(' ', words);
         }
 
         public void Dispose()
