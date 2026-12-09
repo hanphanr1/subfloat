@@ -294,6 +294,7 @@ public sealed class SherpaOnnxStreamingRecognizer : IStreamingRecognizer, ITrans
                 StreamingRecognizerErrorKind.NativeLibraryUnavailable, "The streaming speech runtime could not be loaded.", ex);
         }
 
+        NativeHeap.Trim();
         return handle != IntPtr.Zero
             ? handle
             : throw new StreamingRecognizerException(StreamingRecognizerErrorKind.ModelLoadFailed, "The streaming speech model could not be loaded.");

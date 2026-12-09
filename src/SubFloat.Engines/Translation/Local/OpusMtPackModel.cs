@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
+using SubFloat.Engines.Memory;
 
 namespace SubFloat.Engines.Translation.Local;
 
@@ -77,7 +78,9 @@ internal sealed class OpusMtPackModel : IDisposable
             InterThreads = OpusMtTranslatorOptions.InterThreads,
         };
         byte[] error = new byte[ErrorCapacity];
+        NativeHeap.ConfigureForModels();
         int status = native.Load(path, ref options, out IntPtr model, error, error.Length);
+        NativeHeap.Trim();
         if (status != OpusMtNativeStatus.Ok || model == IntPtr.Zero)
         {
             if (model != IntPtr.Zero)
