@@ -35,6 +35,13 @@ internal static class OpusMtEnhancedTerms
     private static readonly Glossary Anchors = Glossary.Create(DefaultTechGlossary.Terms.Entries
         .Where(static t => !AmbiguousAnchors.Contains(t.Source, StringComparer.OrdinalIgnoreCase)));
 
+    // Default tech names the model keeps by itself; masking them perturbs its syntax.
+    private static readonly HashSet<string> DefaultIdentities = new(
+        DefaultTechGlossary.Terms.Entries
+            .Where(static t => string.Equals(t.Source, t.Target, StringComparison.OrdinalIgnoreCase))
+            .Select(static t => t.Source),
+        StringComparer.OrdinalIgnoreCase);
+
     private static readonly ConditionalWeakTable<Glossary, Glossary> WithUserAlways = new();
     private static readonly ConditionalWeakTable<Glossary, Glossary> WithUserDeveloper = new();
 
@@ -48,7 +55,8 @@ internal static class OpusMtEnhancedTerms
             return basis;
         }
 
-        // Identity entries ("TypeScript" → "TypeScript") are left to the model; real substitutions are always enforced.
+        // Default tech identity entries ("TypeScript" → "TypeScript") are left to the model; a user's own keep-in-English
+        // terms and real substitutions are always enforced.
         return technical
             ? WithUserDeveloper.GetValue(user, static u => Merge(u, Developer))
             : WithUserAlways.GetValue(user, static u => Merge(u, Always));
@@ -127,8 +135,9 @@ internal static class OpusMtEnhancedTerms
     private static Glossary Create(IEnumerable<string> terms) =>
         Glossary.Create(terms.Select(static term => new GlossaryTerm(term, term)));
 
+    // Runs once per user glossary (cached by Select), never per sentence.
     private static Glossary Merge(Glossary user, Glossary basis) =>
         Glossary.Create(user.Entries
-            .Where(static t => !string.Equals(t.Source, t.Target, StringComparison.OrdinalIgnoreCase))
+            .Where(static t => !(string.Equals(t.Source, t.Target, StringComparison.OrdinalIgnoreCase) && DefaultIdentities.Contains(t.Source)))
             .Concat(basis.Entries));
 }

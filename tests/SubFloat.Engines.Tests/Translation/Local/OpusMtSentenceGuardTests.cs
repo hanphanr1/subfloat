@@ -97,6 +97,28 @@ public sealed class OpusMtSentenceGuardTests
     }
 
     [Fact]
+    public void Enhanced_masking_honours_custom_user_keep_terms_but_leaves_default_tech_names_to_the_model()
+    {
+        // LC-P0E-1a m6: only identity entries that the default tech glossary already holds are left to the model.
+        Glossary user = Glossary.Create(
+        [
+            new GlossaryTerm("TypeScript", "TypeScript"),
+            new GlossaryTerm("Burn Scar Mapper", "Burn Scar Mapper"),
+            new GlossaryTerm("orbiter", "orbiter"),
+        ]);
+        const string sentence = "The Burn Scar Mapper team ported the orbiter tools to TypeScript.";
+
+        OpusMtPlaceholderMasker mask = OpusMtPlaceholderMasker.Mask(sentence, OpusMtEnhancedTerms.Select(sentence, user));
+
+        Assert.Contains("TypeScript", mask.Input, StringComparison.Ordinal);
+        Assert.DoesNotContain("Burn Scar Mapper", mask.Input, StringComparison.Ordinal);
+        Assert.DoesNotContain("orbiter", mask.Input, StringComparison.Ordinal);
+        Assert.Equal(
+            "Nhóm Burn Scar Mapper đã chuyển các công cụ orbiter sang TypeScript.",
+            mask.Restore("Nhóm K1 đã chuyển các công cụ K2 sang TypeScript."));
+    }
+
+    [Fact]
     public void Enhanced_masking_leaves_everyday_sentences_alone()
     {
         const string sentence = "Polling shows the vote is close.";
