@@ -19,6 +19,7 @@ namespace SubFloat.Engines.Tests.Translation.Eval;
 public sealed class OfflinePackComparisonEvalTests
 {
     public const string ReportOutEnvVar = "SUBFLOAT_EVAL_PACKS_REPORT_OUT";
+    public const string SpeculativeReportOutEnvVar = "SUBFLOAT_EVAL_SPECULATIVE_REPORT_OUT";
 
     private sealed record PackRun(
         string Name,
@@ -71,6 +72,146 @@ public sealed class OfflinePackComparisonEvalTests
                 $"{run.Name}: proper nouns {run.Result.Summary.ProperNounPreservationAllSegmentsRate:P1}.");
             Assert.InRange(run.PrivateActiveMb - run.PrivateAfterUnloadMb, 150, double.MaxValue);
         }
+    }
+
+    [Fact]
+    public async Task Speculative_partial_clause_streaming_accelerates_final_commit_without_quality_loss()
+    {
+        string root = PackRootOrSkip();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        EvalDataset dataset = TranslationEvalHarness.LoadDataset();
+
+        await using var translator = new OpusMtTranslator(new OpusMtTranslatorOptions(
+            root, intraThreads: 2, preferEnhancedPacks: true));
+        await translator.LoadAsync("en", "vi", ct);
+        await translator.TranslateAsync(new TranslationRequest("Warm up the decoder before measuring.", "en", "vi"), ct);
+
+        var latencies = new List<double>(dataset.Segments.Count);
+        var splitLatencies = new List<double>(dataset.Segments.Count);
+        int published = 0;
+        int splitCount = 0;
+        int factErrors = 0;
+        int properExpected = 0;
+        int properPreserved = 0;
+        var sb = new StringBuilder();
+        sb.AppendLine("## Speculative Partial-Clause Streaming Eval (`opus-mt-tc-big-en-vi`, 2T)");
+        sb.AppendLine();
+        sb.AppendLine("| # | Clauses | Final commit->tr ms | EN source | VI output |");
+        sb.AppendLine("|---:|---:|---:|---|---|");
+
+        foreach (EvalSegment segment in dataset.Segments)
+        {
+            string cleaned = OpusMtText.CleanEnglishForTranslation(OpusMtText.Normalize(segment.Source));
+            string[]? clauses = OpusMtText.TrySplitSpeculativeClauses(cleaned);
+            if (clauses is { Length: > 1 })
+            {
+                splitCount++;
+                // Simulate realistic streaming partials: commit at clause punctuation or once >=6 trailing words accrue.
+                string prefix = OpusMtText.EndsWithCompletedClause(clauses[0])
+                    ? clauses[0]
+                    : $"{clauses[0]} {TakeLeadingWords(clauses[1], 6)}";
+                await translator.TranslateAsync(new TranslationRequest(prefix, "en", "vi", isPartial: true), ct);
+                string built = clauses[0];
+                for (int i = 1; i < clauses.Length - 1; i++)
+                {
+                    built = $"{built} {clauses[i]}";
+                    string nextPrefix = OpusMtText.EndsWithCompletedClause(clauses[i])
+                        ? built
+                        : $"{built} {TakeLeadingWords(clauses[i + 1], 6)}";
+                    await translator.TranslateAsync(new TranslationRequest(nextPrefix, "en", "vi", isPartial: true), ct);
+                }
+            }
+
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
+            TranslationResult result = await translator.TranslateAsync(
+                new TranslationRequest(segment.Source, "en", "vi", isPartial: false), ct);
+            double ms = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            latencies.Add(ms);
+            if (clauses is { Length: > 1 })
+            {
+                splitLatencies.Add(ms);
+            }
+
+            if (result.IsSuccess)
+            {
+                published++;
+                if (OpusMtFactGuard.Check(segment.Source, result.Text) != OpusMtDegenerationReason.None)
+                {
+                    factErrors++;
+                }
+
+                foreach (string noun in segment.ProperNouns)
+                {
+                    properExpected++;
+                    if (result.Text.Contains(noun, StringComparison.OrdinalIgnoreCase))
+                    {
+                        properPreserved++;
+                    }
+                }
+            }
+
+            sb.AppendLine(CultureInfo.InvariantCulture,
+                $"| {segment.Id} | {(clauses?.Length ?? 1)} | {ms:F0} | {Cell(segment.Source)} | {Cell(result.IsSuccess ? result.Text : $"*(rejected: {result.Status})*")} |");
+        }
+
+        double p50 = Percentile(latencies, 0.50);
+        double p95 = Percentile(latencies, 0.95);
+        double max = latencies.Max();
+        double splitP50 = splitLatencies.Count > 0 ? Percentile(splitLatencies, 0.50) : 0;
+        double splitP95 = splitLatencies.Count > 0 ? Percentile(splitLatencies, 0.95) : 0;
+
+        sb.AppendLine();
+        sb.AppendLine(CultureInfo.InvariantCulture,
+            $"Summary: published={published}/30, splitSegments={splitCount}/30, all final commit->tr p50={p50:F0} ms / p95={p95:F0} ms / max={max:F0} ms, split-clause final p50={splitP50:F0} ms / p95={splitP95:F0} ms, properNouns={properPreserved}/{properExpected}, factErrors={factErrors}");
+
+        string report = sb.ToString();
+        string? outPath = Environment.GetEnvironmentVariable(SpeculativeReportOutEnvVar);
+        if (!string.IsNullOrWhiteSpace(outPath))
+        {
+            File.WriteAllText(outPath, report, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        }
+
+        TestContext.Current.TestOutputHelper?.WriteLine(report);
+        Assert.Equal(0, factErrors);
+        Assert.True(published >= 29, $"Published {published}/30.");
+        Assert.True(splitCount >= 10, $"Expected >=10 multi-clause segments, got {splitCount}.");
+        Assert.True(properExpected == 0 || (double)properPreserved / properExpected >= 0.95,
+            $"Proper nouns {properPreserved}/{properExpected}.");
+    }
+
+    private static string TakeLeadingWords(string text, int maxWords)
+    {
+        int words = 0;
+        bool inWord = false;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (char.IsWhiteSpace(text[i]))
+            {
+                if (inWord)
+                {
+                    words++;
+                    inWord = false;
+                    if (words >= maxWords)
+                    {
+                        return text[..i];
+                    }
+                }
+            }
+            else
+            {
+                inWord = true;
+            }
+        }
+
+        return text;
+    }
+
+    private static double Percentile(List<double> values, double p)
+    {
+        double[] sorted = [.. values];
+        Array.Sort(sorted);
+        int idx = Math.Clamp((int)Math.Ceiling(sorted.Length * p) - 1, 0, sorted.Length - 1);
+        return sorted[idx];
     }
 
     private static async Task<PackRun> RunAsync(string root, EvalDataset dataset, bool enhanced, int threads, CancellationToken ct)

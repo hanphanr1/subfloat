@@ -275,6 +275,22 @@ internal static class OpusMtText
         ("neural network", "mạng thần kinh", "mạng nơ-ron"),
         ("deep dive", "lặn sâu", "phân tích sâu"),
         ("educate me", "dạy con", "giải thích cho tôi"),
+        ("locally", "tại địa phương", "cục bộ"),
+        ("local environment", "môi trường địa phương", "môi trường cục bộ"),
+        ("fall back gracefully", "quay lại một cách duyên dáng", "chuyển dự phòng mượt mà"),
+        ("unload the weights", "dỡ trọng lượng", "giải phóng trọng số"),
+        ("tray app", "ứng dụng khay", "ứng dụng khay hệ thống"),
+        ("captions", "chú thích", "phụ đề"),
+        ("profiler", "hồ sơ", "profiler"),
+        ("hot loop", "vòng nóng", "vòng lặp nóng"),
+        ("tight loop", "vòng lặp chặt chẽ", "vòng lặp kín"),
+        ("hammering it", "búa nó", "gửi yêu cầu dồn dập"),
+        ("container image", "hình ảnh container", "container image"),
+        ("opacity", "độ mờ đục", "độ mờ"),
+        ("saves you from", "giúp bạn tiết kiệm từ", "giúp bạn tránh khỏi"),
+        ("drop a comment", "thả một bình luận", "để lại bình luận"),
+        ("polling on a timer", "bỏ phiếu trên một bộ đếm thời gian", "polling trên bộ đếm thời gian"),
+        ("polling on a timer", "bỏ phiếu trên bộ đếm thời gian", "polling trên bộ đếm thời gian"),
     ];
 
     /// <summary>
@@ -446,6 +462,49 @@ internal static class OpusMtText
         });
     }
 
+    /// <summary>
+    /// When a leading clause ended with clause punctuation (<c>,</c> <c>;</c> <c>:</c>) and the standalone decode
+    /// replaced it with a terminal period (<c>.</c>), restores the clause separator so joining the next clause keeps
+    /// one smooth sentence. Allocates only when it changes.
+    /// </summary>
+    internal static string PreserveLeadingClausePunctuation(string output, string sourceClause)
+    {
+        if (string.IsNullOrEmpty(output) || string.IsNullOrEmpty(sourceClause))
+        {
+            return output;
+        }
+
+        ReadOnlySpan<char> src = sourceClause.AsSpan().TrimEnd();
+        if (src.IsEmpty)
+        {
+            return output;
+        }
+
+        char clausePunct = src[^1];
+        if (clausePunct is not (',' or ';' or ':'))
+        {
+            return output;
+        }
+
+        ReadOnlySpan<char> outSpan = output.AsSpan().TrimEnd();
+        if (outSpan.IsEmpty || outSpan[^1] != '.')
+        {
+            return output;
+        }
+
+        // Preserve ellipses ("...").
+        if (outSpan.Length >= 2 && outSpan[^2] == '.')
+        {
+            return output;
+        }
+
+        return string.Create(outSpan.Length, (output, outSpan.Length, clausePunct), static (span, state) =>
+        {
+            state.output.AsSpan(0, state.Length - 1).CopyTo(span);
+            span[state.Length - 1] = state.clausePunct;
+        });
+    }
+
     /// <summary>Single-clause inputs longer than this are pre-split at clause/word boundaries before local MT decoding.</summary>
     internal const int LongClauseSplitThresholdChars = 140;
 
@@ -453,6 +512,232 @@ internal static class OpusMtText
     internal const int LongClauseMaxChars = 120;
 
     private const int MinClauseTailChars = 25;
+    private const int SpeculativePunctMinWords = 5;
+    private const int SpeculativePunctMinChars = 24;
+    private const int SpeculativeTailMinWords = 4;
+    private const int SpeculativeTailMinChars = 18;
+    private const int SpeculativeConjunctionMinWords = 8;
+    private const int SpeculativeConjunctionMinChars = 45;
+    private const int SpeculativeConjunctionTailMinWords = 5;
+    private const int SpeculativeConjunctionTailMinChars = 24;
+
+    private static readonly string[] SafeClauseConjunctions =
+    [
+        "and", "but", "because", "although", "while", "whereas", "however",
+        "unless", "which", "instead", "otherwise", "before", "after", "whenever",
+    ];
+
+    /// <summary>
+    /// True when <paramref name="text"/> is a substantial completed leading clause ending at natural clause or
+    /// sentence punctuation (<c>,</c> <c>;</c> <c>:</c> <c>—</c> <c>.</c> <c>?</c> <c>!</c>), eligible for speculative
+    /// caching while the speaker continues the utterance.
+    /// </summary>
+    internal static bool EndsWithCompletedClause(string text)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length > OpusMtClauseCache.MaxSourceChars)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> trimmed = text.AsSpan().Trim();
+        if (trimmed.Length < SpeculativePunctMinChars)
+        {
+            return false;
+        }
+
+        char last = trimmed[^1];
+        if (last is not (',' or ';' or ':' or '—' or '–' or '.' or '?' or '!'))
+        {
+            return false;
+        }
+
+        return CountWords(trimmed) >= SpeculativePunctMinWords;
+    }
+
+    /// <summary>
+    /// Splits a single-sentence Latin-script utterance at natural clause boundaries (<c>,</c> <c>;</c> <c>:</c>
+    /// <c>—</c> followed by a space, or safe English clause conjunctions once a clause is long) so leading clauses can
+    /// be speculatively translated, cached, and reused as the utterance grows. Never splits short openers (e.g.
+    /// <c>"First,"</c>), numeric commas (<c>"1,000"</c>), or short conjunctions (<c>"read and write"</c>).
+    /// Returns <see langword="null"/> when the text is a single clause.
+    /// </summary>
+    internal static string[]? TrySplitSpeculativeClauses(string text)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length < SpeculativePunctMinChars + SpeculativeTailMinChars + 1)
+        {
+            return null;
+        }
+
+        List<string>? clauses = null;
+        int start = 0;
+        while (start < text.Length)
+        {
+            while (start < text.Length && text[start] == ' ')
+            {
+                start++;
+            }
+
+            if (start >= text.Length)
+            {
+                break;
+            }
+
+            int split = FindNextSpeculativeClauseBreak(text, start);
+            if (split <= start)
+            {
+                if (clauses is null)
+                {
+                    return null;
+                }
+
+                AppendSpeculativeClause(clauses, text[start..].TrimEnd());
+                break;
+            }
+
+            clauses ??= new List<string>(4);
+            AppendSpeculativeClause(clauses, text[start..split].Trim());
+            start = split;
+        }
+
+        return clauses is { Count: > 1 } ? clauses.ToArray() : null;
+    }
+
+    private static void AppendSpeculativeClause(List<string> clauses, string clause)
+    {
+        if (clause.Length == 0)
+        {
+            return;
+        }
+
+        if (clause.Length > LongClauseSplitThresholdChars && TrySplitLongClauses(clause) is { } subClauses)
+        {
+            clauses.AddRange(subClauses);
+            return;
+        }
+
+        clauses.Add(clause);
+    }
+
+    private static int FindNextSpeculativeClauseBreak(string text, int start)
+    {
+        // 1. Prefer the earliest natural clause punctuation followed by a space once the leading clause is substantial.
+        int words = 0;
+        bool inWord = false;
+        for (int i = start; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (char.IsLetterOrDigit(c))
+            {
+                if (!inWord)
+                {
+                    words++;
+                    inWord = true;
+                }
+            }
+            else if (c is not ('\'' or '’' or '-'))
+            {
+                inWord = false;
+            }
+
+            if (c == ' ' && i > start && text[i - 1] is ',' or ';' or ':' or '—' or '–')
+            {
+                int leadLen = i - start;
+                if (words >= SpeculativePunctMinWords && leadLen >= SpeculativePunctMinChars)
+                {
+                    ReadOnlySpan<char> tail = text.AsSpan(i + 1).Trim();
+                    if (tail.Length >= SpeculativeTailMinChars && CountWords(tail) >= SpeculativeTailMinWords)
+                    {
+                        return i;
+                    }
+                }
+            }
+        }
+
+        // 2. For long unpunctuated clauses, split before a safe clause conjunction once the lead is >= 8 words / 45 chars.
+        words = 0;
+        inWord = false;
+        for (int i = start; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == ' ')
+            {
+                inWord = false;
+                int leadLen = i - start;
+                if (words >= SpeculativeConjunctionMinWords && leadLen >= SpeculativeConjunctionMinChars
+                    && StartsWithSafeConjunction(text, i + 1))
+                {
+                    ReadOnlySpan<char> tail = text.AsSpan(i + 1).Trim();
+                    if (tail.Length >= SpeculativeConjunctionTailMinChars && CountWords(tail) >= SpeculativeConjunctionTailMinWords)
+                    {
+                        return i;
+                    }
+                }
+
+                continue;
+            }
+
+            if (char.IsLetterOrDigit(c))
+            {
+                if (!inWord)
+                {
+                    words++;
+                    inWord = true;
+                }
+            }
+            else if (c is not ('\'' or '’' or '-'))
+            {
+                inWord = false;
+            }
+        }
+
+        return -1;
+    }
+
+    private static bool StartsWithSafeConjunction(string text, int index)
+    {
+        if (index >= text.Length)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> rest = text.AsSpan(index);
+        for (int i = 0; i < SafeClauseConjunctions.Length; i++)
+        {
+            string conj = SafeClauseConjunctions[i];
+            if (rest.Length > conj.Length
+                && rest[..conj.Length].Equals(conj, StringComparison.OrdinalIgnoreCase)
+                && rest[conj.Length] == ' ')
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static int CountWords(ReadOnlySpan<char> span)
+    {
+        int words = 0;
+        bool inWord = false;
+        for (int i = 0; i < span.Length; i++)
+        {
+            char c = span[i];
+            if (char.IsLetterOrDigit(c))
+            {
+                if (!inWord)
+                {
+                    words++;
+                    inWord = true;
+                }
+            }
+            else if (c is not ('\'' or '’' or '-'))
+            {
+                inWord = false;
+            }
+        }
+
+        return words;
+    }
 
     /// <summary>
     /// Splits a long single-sentence/run-on Latin-script segment (<c>&gt; thresholdChars</c>) into bounded sub-clauses

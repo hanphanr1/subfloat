@@ -93,9 +93,9 @@ internal static class OpusMtEnhancedTerms
     private static readonly ConditionalWeakTable<Glossary, Glossary> WithUserDeveloper = new();
 
     /// <summary>The glossary to mask in <paramref name="sentence"/>. Cached per user glossary; no per-call allocation.</summary>
-    public static Glossary Select(ReadOnlySpan<char> sentence, Glossary? user)
+    public static Glossary Select(ReadOnlySpan<char> sentence, Glossary? user, bool forceTechnical = false)
     {
-        bool technical = IsTechnical(sentence, user);
+        bool technical = forceTechnical || IsTechnical(sentence, user);
         Glossary basis = technical ? Developer : Always;
         if (user is null || user.IsEmpty)
         {
