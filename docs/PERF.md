@@ -642,3 +642,29 @@ In addition to the synthetic/stitched overlay gate above, `CI Windows` runs a pa
 | `firstPartialAfterFinalMs` `p50` | `<= 1,000 ms` | Reported | *Pending fixed 6/6 green `CI Windows` run* |
 | Peak RAM Private (Dual + Standard / Light) | `<= 650 MB` (`>= 8 GB`) / `<= 550 MB` (`< 8 GB`); post-stop release `>= 150 MB` | *Linux RSS not comparable to Windows Private Bytes* | *Pending fixed 6/6 green `CI Windows` run* |
 | Continuous EN WER (filler-stripped, 598 ref words) | Reported (target `<= 6.5%`, sanity `<= 12.0%`) | **`6.35%`** (`38/598` edits, `22` finals) | *Pending fixed 6/6 green `CI Windows` run* |
+
+---
+
+### 8.4 P0-F Premium Overlay Animation CPU & Idle Motion Budget (`LC-P0F-2`)
+
+To upgrade caption presentation without regressing SubFloat's light-CPU / zero-idle-churn invariants (`RULES-LIGHT.md`), the P0-F overlay renderer (`SubFloat.App/Features/Overlay/`) uses purely event-driven, bounded-cache vector rendering:
+
+- **Zero per-frame loops & zero bitmap shader passes:**
+  - Crisp text outline + subtle downward drop shadow are drawn directly from frozen glyph geometries cached in `CaptionGeometryCache` (bounded LRU capacity `48` entries) via frozen `Pen` / `Brush` / `TranslateTransform` primitives — no WPF `DropShadowEffect` pixel-shader pass, no `DispatcherTimer` polling, and zero `CompositionTarget.Rendering` subscriptions (enforced by `CaptionSourceContractTests`).
+  - `TextOptions.TextRenderingMode="Grayscale"` and `TextOptions.TextFormattingMode="Ideal"` prevent ClearType RGB halo artifacts on transparent layered surfaces.
+- **Bounded, interruptible caption transitions (0 ms under Reduced Motion):**
+  - Append-only word entrance (`140 ms` cubic ease-out, `Opacity 0 -> 1` + `+4 px -> 0` vertical glide on the newly appended suffix only; already-rendered prefix geometry stays completely stationary).
+  - Committed line promotion (`200 ms` cubic ease-out vertical shift) and in-place provisional -> final VI crossfade (`160 ms` cross-opacity).
+  - Both the per-caption `"Giảm hiệu ứng"` / `"Reduce motion"` setting and Windows OS `!SystemParameters.ClientAreaAnimation` snap every transition in `0 ms` with zero running animation clocks.
+- **Event-driven silence auto-hide (`OverlaySilenceAutoHide`):**
+  - Uses a single one-shot `TimeProvider.CreateTimer` (default `6 s`, configurable `Off` / `2–30 s`). While captions are hidden or auto-hide is `0`, **0 timers** are armed (`OverlaySilenceAutoHideTests`).
+- **Windows CI CPU & visual proof gates:**
+  - `OverlayAnimationBudgetWindowsTests` (`windows` job): runs 12 interleaved `120 ms` windows of realistic 2+2 streaming updates (word appends, line promote, VI crossfade) comparing animations ON vs `ReducedMotion = true` baseline, asserting **`p95 CPU delta <= +2.0%`**, `0` idle layout updates and `0` geometry builds over `1.2 s` idle, and cache size `<= 48`.
+  - `UiScreenshotAndProbeTests.Premium_overlay_modes_screenshots_and_animated_gif_are_distinct_and_valid` (`ui` job): generates and verifies `overlay-mode-none.png`, `overlay-mode-frosted.png`, `overlay-mode-translucent-dark.png`, `overlay-hover-controls.png`, and `overlay-modes-demo.gif` (`12` frames, GIF89a `NETSCAPE2.0` via pure WPF `GifBitmapEncoder`), enforcing pairwise pixel-diff `>= 1%` across all 3 background modes and WCAG AA (`>= 4.5:1`) outline contrast in `None` mode.
+
+| Overlay Budget Metric | Gate Threshold | Local Linux Verification | Windows CI (`windows` + `ui` jobs) |
+|---|---|---|---|
+| Animation p95 CPU delta (ON vs ReducedMotion baseline) | `<= +2.0%` | *WPF runtime requires Windows; cross-compiled via `make build-win`* | *Pending `CI Windows` run on `feat/lc-p0f-2-premium-overlay`* |
+| Idle motion after transitions settle (`1.2–2.0 s`) | `0` `CompositionTarget.Rendering` subscribers, `0` layout updates, `0` geometry builds | Enforced statically by `CaptionSourceContractTests` + zero-timer `OverlaySilenceAutoHideTests` | *Pending `CI Windows` run on `feat/lc-p0f-2-premium-overlay`* |
+| Geometry cache upper bound | `<= 48` LRU entries | `CaptionGeometryCache.DefaultCapacity = 48` | *Pending `CI Windows` run on `feat/lc-p0f-2-premium-overlay`* |
+| Visual artifacts (`artifacts/ui-smoke/`) | 4 mode/hover PNGs + `overlay-modes-demo.gif` (`>= 6` frames, pairwise mode diff `>= 1%`) | Cross-compiled via `make build-win` | *Pending `CI Windows` run on `feat/lc-p0f-2-premium-overlay`* |
