@@ -52,25 +52,50 @@ public sealed class UiSettings
 
 public sealed class CaptionSettings
 {
+    /// <summary>Modern default caption font (falls back to Segoe UI on Windows 10 and bundled Be Vietnam Pro).</summary>
+    public const string DefaultFontFamily = "Segoe UI Variable";
+
+    /// <summary>Bundled OpenType caption font included in the app package.</summary>
+    public const string BundledFontFamily = "Be Vietnam Pro";
+
     public CaptionMode Mode { get; set; } = CaptionMode.Dual;
 
-    /// <summary>Caption font; the bundled default falls back to the system fonts of SPEC §5.1.</summary>
-    public string FontFamily { get; set; } = "Be Vietnam Pro";
+    /// <summary>Caption font; defaults to <see cref="DefaultFontFamily"/> with automatic Windows 10 Segoe UI fallback.</summary>
+    public string FontFamily { get; set; } = DefaultFontFamily;
 
     /// <summary>Translation line size in DIPs at 1080p (source line is 0.8×). Range 16–64.</summary>
     public double FontSize { get; set; } = 28;
 
-    /// <summary>Caption plate opacity, 0–1.</summary>
+    /// <summary>Overlay caption plate background style.</summary>
+    public OverlayBackgroundMode BackgroundMode { get; set; } = OverlayBackgroundMode.TranslucentDark;
+
+    /// <summary>Caption plate opacity for <see cref="OverlayBackgroundMode.TranslucentDark"/>, 0.00–0.80.</summary>
     public double PlateOpacity { get; set; } = 0.72;
 
     public bool Outline { get; set; } = true;
 
+    /// <summary>Subtle downward drop shadow alongside text outline for legibility over bright or fast-moving video.</summary>
+    public bool SubtleDropShadow { get; set; } = true;
+
+    /// <summary>Disable overlay transitions and animations (completes updates immediately at 0 ms).</summary>
+    public bool ReducedMotion { get; set; }
+
+    /// <summary>Seconds of silence before smoothly hiding background and captions (0 = off, 2–30 s; default 6 s).</summary>
+    public int AutoHideSilenceSeconds { get; set; } = SettingsLimits.DefaultAutoHideSilenceSeconds;
+
     /// <summary>Lines per language, 1–2.</summary>
     public int MaxLines { get; set; } = 2;
 
-    /// <summary>The outline actually drawn: forced on whenever the plate is too transparent to guarantee contrast.</summary>
+    /// <summary>The outline actually drawn: forced on in <see cref="OverlayBackgroundMode.None"/> or when the dark plate is too transparent.</summary>
     [JsonIgnore]
-    public bool EffectiveOutline => Outline || PlateOpacity < SettingsLimits.ForcedOutlineBelowPlateOpacity;
+    public bool EffectiveOutline =>
+        Outline
+        || BackgroundMode == OverlayBackgroundMode.None
+        || (BackgroundMode == OverlayBackgroundMode.TranslucentDark && PlateOpacity < SettingsLimits.ForcedOutlineBelowPlateOpacity);
+
+    /// <summary>The drop shadow actually drawn: forced on in <see cref="OverlayBackgroundMode.None"/> so text reads crisply without a box.</summary>
+    [JsonIgnore]
+    public bool EffectiveDropShadow => SubtleDropShadow || BackgroundMode == OverlayBackgroundMode.None;
 }
 
 public sealed class OverlaySettings

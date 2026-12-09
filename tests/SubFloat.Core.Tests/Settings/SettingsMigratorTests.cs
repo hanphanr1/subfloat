@@ -50,7 +50,7 @@ public sealed class SettingsMigratorTests
         // The step leaves members it does not know in the raw document; binding (an allowlist) then ignores them.
         Assert.Equal("kept", (string)root["prototypeFlag"]!);
         Assert.Null(root["fontSize"]);
-        Assert.Equal("Be Vietnam Pro", settings.Captions.FontFamily);
+        Assert.Equal(CaptionSettings.DefaultFontFamily, settings.Captions.FontFamily);
     }
 
     [Fact]

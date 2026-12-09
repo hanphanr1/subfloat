@@ -18,10 +18,15 @@ public sealed class SettingsDefaultsTests
         Assert.Equal(ReducedMotionPreference.System, settings.Ui.ReducedMotion);
 
         Assert.Equal(CaptionMode.Dual, settings.Captions.Mode);
-        Assert.Equal("Be Vietnam Pro", settings.Captions.FontFamily);
+        Assert.Equal(CaptionSettings.DefaultFontFamily, settings.Captions.FontFamily);
+        Assert.Equal("Segoe UI Variable", settings.Captions.FontFamily);
         Assert.Equal(28, settings.Captions.FontSize);
+        Assert.Equal(OverlayBackgroundMode.TranslucentDark, settings.Captions.BackgroundMode);
         Assert.Equal(0.72, settings.Captions.PlateOpacity);
         Assert.True(settings.Captions.Outline);
+        Assert.True(settings.Captions.SubtleDropShadow);
+        Assert.False(settings.Captions.ReducedMotion);
+        Assert.Equal(6, settings.Captions.AutoHideSilenceSeconds);
         Assert.Equal(2, settings.Captions.MaxLines);
 
         Assert.True(settings.Overlay.Locked);
@@ -83,6 +88,29 @@ public sealed class SettingsDefaultsTests
         var captions = new CaptionSettings { PlateOpacity = opacity, Outline = outline };
 
         Assert.Equal(expected, captions.EffectiveOutline);
+    }
+
+    [Fact]
+    public void Background_mode_none_forces_outline_and_subtle_drop_shadow_on()
+    {
+        var captions = new CaptionSettings
+        {
+            BackgroundMode = OverlayBackgroundMode.None,
+            PlateOpacity = 0.80,
+            Outline = false,
+            SubtleDropShadow = false,
+        };
+
+        Assert.True(captions.EffectiveOutline);
+        Assert.True(captions.EffectiveDropShadow);
+    }
+
+    [Fact]
+    public void Background_mode_cycle_order_is_none_frosted_translucent_dark()
+    {
+        Assert.Equal(
+            [OverlayBackgroundMode.None, OverlayBackgroundMode.FrostedGlass, OverlayBackgroundMode.TranslucentDark],
+            Enum.GetValues<OverlayBackgroundMode>());
     }
 
     [Fact]

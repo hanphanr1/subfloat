@@ -243,7 +243,7 @@ public sealed class SettingsStoreTests : IDisposable
 
         Assert.Equal(SettingsLoadStatus.Loaded, result.Status);
         Assert.Equal(16, result.Settings.Captions.FontSize);
-        Assert.Equal(1, result.Settings.Captions.PlateOpacity);
+        Assert.Equal(0.80, result.Settings.Captions.PlateOpacity);
         Assert.Equal(["captions.fontSize", "captions.plateOpacity"], result.Corrections);
     }
 

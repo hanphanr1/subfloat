@@ -29,6 +29,15 @@ public enum CaptionMode
     Dual,
 }
 
+/// <summary>Overlay caption plate background style. Declaration order is the quick-cycle order.</summary>
+[JsonConverter(typeof(TolerantEnumConverter<OverlayBackgroundMode>))]
+public enum OverlayBackgroundMode
+{
+    None,
+    FrostedGlass,
+    TranslucentDark,
+}
+
 /// <summary>Overlay position preset; <see cref="Custom"/> means the stored per-monitor placement is used.</summary>
 [JsonConverter(typeof(TolerantEnumConverter<OverlayPreset>))]
 public enum OverlayPreset

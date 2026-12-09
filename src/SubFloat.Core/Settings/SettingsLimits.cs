@@ -7,13 +7,19 @@ public static class SettingsLimits
     public const double MaxFontSize = 64;
 
     public const double MinPlateOpacity = 0;
-    public const double MaxPlateOpacity = 1;
+    public const double MaxPlateOpacity = 0.80;
 
     /// <summary>Below this plate opacity the caption outline is drawn regardless of the setting.</summary>
     public const double ForcedOutlineBelowPlateOpacity = 0.70;
 
     public const int MinMaxLines = 1;
     public const int MaxMaxLines = 2;
+
+    /// <summary>Auto-hide silence threshold: 0 = off, or 2–30 seconds (default 6 s).</summary>
+    public const int AutoHideSilenceOff = 0;
+    public const int MinAutoHideSilenceSeconds = 2;
+    public const int MaxAutoHideSilenceSeconds = 30;
+    public const int DefaultAutoHideSilenceSeconds = 6;
 
     public const int MinVadEndMs = 300;
     public const int MaxVadEndMs = 800;

@@ -131,8 +131,10 @@ public static class SettingsJson
         ArgumentNullException.ThrowIfNull(root);
         try
         {
-            return root.Deserialize(Context.AppSettings)
+            AppSettings bound = root.Deserialize(Context.AppSettings)
                 ?? throw new SettingsFormatException("Settings file is empty.");
+            ApplyLegacyCaptionBackgroundDefault(root, bound);
+            return bound;
         }
         catch (Exception exception) when (IsContentError(exception) && exception is not SettingsFormatException)
         {
@@ -149,11 +151,33 @@ public static class SettingsJson
         ArgumentNullException.ThrowIfNull(root);
         try
         {
-            return TryRead(root, Context.AppSettings, out object? value) && value is AppSettings settings ? settings : new AppSettings();
+            if (TryRead(root, Context.AppSettings, out object? value) && value is AppSettings settings)
+            {
+                ApplyLegacyCaptionBackgroundDefault(root, settings);
+                return settings;
+            }
+
+            return new AppSettings();
         }
         catch (Exception exception) when (IsContentError(exception))
         {
             return new AppSettings();
+        }
+    }
+
+    private static void ApplyLegacyCaptionBackgroundDefault(JsonObject root, AppSettings settings)
+    {
+        if (settings.Captions is null
+            || !TryGetMember(root, "captions", out JsonNode? captionsNode)
+            || captionsNode is not JsonObject captionsObj
+            || TryGetMember(captionsObj, "backgroundMode", out _))
+        {
+            return;
+        }
+
+        if (TryGetMember(captionsObj, "plateOpacity", out _) && settings.Captions.PlateOpacity == 0.0)
+        {
+            settings.Captions.BackgroundMode = OverlayBackgroundMode.None;
         }
     }
 

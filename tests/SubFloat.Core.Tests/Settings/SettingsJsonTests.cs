@@ -138,9 +138,26 @@ public sealed class SettingsJsonTests
         AppSettings settings = SettingsJson.Deserialize("""{ "schemaVersion": 1, "captions": { "fontSize": 40 } }""");
 
         Assert.Equal(40, settings.Captions.FontSize);
+        Assert.Equal(OverlayBackgroundMode.TranslucentDark, settings.Captions.BackgroundMode);
         Assert.Equal(0.72, settings.Captions.PlateOpacity);
+        Assert.True(settings.Captions.SubtleDropShadow);
+        Assert.False(settings.Captions.ReducedMotion);
+        Assert.Equal(6, settings.Captions.AutoHideSilenceSeconds);
         Assert.Equal("vi", settings.Languages.Target);
         Assert.Equal("Ctrl+Alt+P", settings.Hotkeys.PauseResume);
+    }
+
+    [Fact]
+    public void Legacy_settings_without_background_mode_infer_none_when_plate_opacity_is_zero()
+    {
+        AppSettings zeroPlate = SettingsJson.Deserialize("""{ "schemaVersion": 1, "captions": { "plateOpacity": 0 } }""");
+        AppSettings positivePlate = SettingsJson.Deserialize("""{ "schemaVersion": 1, "captions": { "plateOpacity": 0.45 } }""");
+        AppSettings explicitDarkZero = SettingsJson.Deserialize(
+            """{ "schemaVersion": 1, "captions": { "backgroundMode": "TranslucentDark", "plateOpacity": 0 } }""");
+
+        Assert.Equal(OverlayBackgroundMode.None, zeroPlate.Captions.BackgroundMode);
+        Assert.Equal(OverlayBackgroundMode.TranslucentDark, positivePlate.Captions.BackgroundMode);
+        Assert.Equal(OverlayBackgroundMode.TranslucentDark, explicitDarkZero.Captions.BackgroundMode);
     }
 
     [Fact]

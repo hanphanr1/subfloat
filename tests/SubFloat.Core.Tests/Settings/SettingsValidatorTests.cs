@@ -33,7 +33,9 @@ public sealed class SettingsValidatorTests
     }
 
     [Theory]
-    [InlineData(2, 1)]
+    [InlineData(2, 0.80)]
+    [InlineData(1.0, 0.80)]
+    [InlineData(0.85, 0.80)]
     [InlineData(-0.5, 0)]
     [InlineData(double.NaN, 0.72)]
     public void Plate_opacity_is_clamped(double value, double expected)
@@ -43,6 +45,32 @@ public sealed class SettingsValidatorTests
 
         Assert.Equal(["captions.plateOpacity"], SettingsValidator.Validate(settings));
         Assert.Equal(expected, settings.Captions.PlateOpacity);
+    }
+
+    [Theory]
+    [InlineData(-5, 0, true)]
+    [InlineData(0, 0, false)]
+    [InlineData(1, 2, true)]
+    [InlineData(2, 2, false)]
+    [InlineData(6, 6, false)]
+    [InlineData(30, 30, false)]
+    [InlineData(45, 30, true)]
+    public void Auto_hide_silence_seconds_is_clamped_with_zero_as_off(int value, int expected, bool corrected)
+    {
+        var settings = new AppSettings();
+        settings.Captions.AutoHideSilenceSeconds = value;
+
+        IReadOnlyList<string> corrections = SettingsValidator.Validate(settings);
+
+        Assert.Equal(expected, settings.Captions.AutoHideSilenceSeconds);
+        if (corrected)
+        {
+            Assert.Contains("captions.autoHideSilenceSeconds", corrections);
+        }
+        else
+        {
+            Assert.DoesNotContain("captions.autoHideSilenceSeconds", corrections);
+        }
     }
 
     [Fact]
@@ -70,7 +98,7 @@ public sealed class SettingsValidatorTests
         AppSettings settings = SettingsJson.Deserialize("""
             {
               "ui": { "theme": "Neon", "reducedMotion": 7 },
-              "captions": { "mode": "Karaoke" },
+              "captions": { "mode": "Karaoke", "backgroundMode": "SolidNeon" },
               "overlay": { "preset": "Floating" },
               "audio": { "source": "File" },
               "translation": { "provider": "Remote" },
@@ -83,12 +111,13 @@ public sealed class SettingsValidatorTests
         Assert.Equal(ThemePreference.Dark, settings.Ui.Theme);
         Assert.Equal(ReducedMotionPreference.System, settings.Ui.ReducedMotion);
         Assert.Equal(CaptionMode.Dual, settings.Captions.Mode);
+        Assert.Equal(OverlayBackgroundMode.TranslucentDark, settings.Captions.BackgroundMode);
         Assert.Equal(OverlayPreset.BottomCenter, settings.Overlay.Preset);
         Assert.Equal(AudioSourceKind.System, settings.Audio.Source);
         Assert.Equal(TranslationProvider.Local, settings.Translation.Provider);
         Assert.Equal(ComputeMode.Auto, settings.Compute.Mode);
         Assert.Equal(GpuProbeResult.Unknown, settings.Compute.GpuProbe.Result);
-        Assert.Equal(8, corrections.Count);
+        Assert.Equal(9, corrections.Count);
     }
 
     [Fact]
@@ -111,7 +140,7 @@ public sealed class SettingsValidatorTests
         SettingsValidator.Validate(settings);
 
         Assert.Equal("vi", settings.Ui.Language);
-        Assert.Equal("Be Vietnam Pro", settings.Captions.FontFamily);
+        Assert.Equal(CaptionSettings.DefaultFontFamily, settings.Captions.FontFamily);
         Assert.Empty(settings.Overlay.Placements);
         Assert.Equal("", settings.Translation.Endpoint.BaseUrl);
         Assert.Empty(settings.Translation.Glossary);

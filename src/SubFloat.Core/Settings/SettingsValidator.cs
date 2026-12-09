@@ -61,9 +61,28 @@ public static partial class SettingsValidator
         captions.FontFamily = Required(captions.FontFamily, defaults.FontFamily, "captions.fontFamily", corrections);
         captions.FontSize = Clamp(
             captions.FontSize, SettingsLimits.MinFontSize, SettingsLimits.MaxFontSize, defaults.FontSize, "captions.fontSize", corrections);
+        captions.BackgroundMode = Defined(captions.BackgroundMode, defaults.BackgroundMode, "captions.backgroundMode", corrections);
         captions.PlateOpacity = Clamp(
             captions.PlateOpacity, SettingsLimits.MinPlateOpacity, SettingsLimits.MaxPlateOpacity, defaults.PlateOpacity, "captions.plateOpacity", corrections);
+        captions.AutoHideSilenceSeconds = ClampAutoHideSilence(captions.AutoHideSilenceSeconds, corrections);
         captions.MaxLines = Clamp(captions.MaxLines, SettingsLimits.MinMaxLines, SettingsLimits.MaxMaxLines, "captions.maxLines", corrections);
+    }
+
+    private static int ClampAutoHideSilence(int value, SettingsCorrections corrections)
+    {
+        int result = value switch
+        {
+            <= SettingsLimits.AutoHideSilenceOff => SettingsLimits.AutoHideSilenceOff,
+            < SettingsLimits.MinAutoHideSilenceSeconds => SettingsLimits.MinAutoHideSilenceSeconds,
+            > SettingsLimits.MaxAutoHideSilenceSeconds => SettingsLimits.MaxAutoHideSilenceSeconds,
+            _ => value,
+        };
+        if (result != value)
+        {
+            corrections.Add("captions.autoHideSilenceSeconds");
+        }
+
+        return result;
     }
 
     private static void ValidateOverlay(OverlaySettings overlay, OverlaySettings defaults, SettingsCorrections corrections)

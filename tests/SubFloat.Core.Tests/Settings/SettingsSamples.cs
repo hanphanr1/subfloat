@@ -14,8 +14,12 @@ internal static class SettingsSamples
         settings.Captions.Mode = CaptionMode.Source;
         settings.Captions.FontFamily = "Segoe UI";
         settings.Captions.FontSize = 36.5;
+        settings.Captions.BackgroundMode = OverlayBackgroundMode.FrostedGlass;
         settings.Captions.PlateOpacity = 0.55;
         settings.Captions.Outline = false;
+        settings.Captions.SubtleDropShadow = false;
+        settings.Captions.ReducedMotion = true;
+        settings.Captions.AutoHideSilenceSeconds = 12;
         settings.Captions.MaxLines = 1;
         settings.Overlay.Locked = false;
         settings.Overlay.Preset = OverlayPreset.Custom;
