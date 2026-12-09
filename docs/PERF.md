@@ -668,3 +668,48 @@ To upgrade caption presentation without regressing SubFloat's light-CPU / zero-i
 | Idle motion after transitions settle (`1.2–2.0 s`) | `0` `CompositionTarget.Rendering` subscribers, `0` layout updates, `0` geometry builds | Enforced statically by `CaptionSourceContractTests` + zero-timer `OverlaySilenceAutoHideTests` | *Pending `CI Windows` run on `feat/lc-p0f-2-premium-overlay`* |
 | Geometry cache upper bound | `<= 48` LRU entries | `CaptionGeometryCache.DefaultCapacity = 48` | *Pending `CI Windows` run on `feat/lc-p0f-2-premium-overlay`* |
 | Visual artifacts (`artifacts/ui-smoke/`) | 4 mode/hover PNGs + `overlay-modes-demo.gif` (`>= 6` frames, pairwise mode diff `>= 1%`) | Cross-compiled via `make build-win` | *Pending `CI Windows` run on `feat/lc-p0f-2-premium-overlay`* |
+
+---
+
+### 8.5 P0-G EN ASR Incremental Tuning (`LC-P0G-3`)
+
+Measured on the Linux VPS CPU (Intel Xeon Skylake, 2 physical / 4 logical cores, Ubuntu 26.04.1 LTS x64, `.NET 10.0.15`, `Release`, `sherpa-zipformer-en-giga-int8`, `2T spin=off` in isolated fresh processes unless noted) comparing the `a0859b5` baseline (`beam(4)`, `45` built-in hotwords at `score = 2.5`, `TailPadding = 660 ms`, `BlankPenalty = 0.0`) against candidate beam widths, flush/blank-penalty settings, and audited hotword sets + contextual biasing score calibration.
+
+#### Beam size & hotword/score matrix (`2T spin=off`, isolated fresh processes)
+
+| Configuration | FLEURS WER (clean / music) | Narrated Tech WER (clean / music) | AMI Stress WER (clean / music) | `nasa424_music_48k` WER (598 w) | NASA RTF avg / p50 / p95 | NASA Chunk p50 / p95 (ms) | NASA 1st Text / 1st Commit (ms) | NASA Flush avg (ms) | Δ Loaded RSS / Peak `VmHWM` / Post-Unload (MB) | Decision |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **`beam(4)`, `hw=45 @ 2.5` (Baseline `a0859b5`)** | `2.15% / 3.23%` | `6.59% / 4.40%` | `12.09% / 15.38%` | `3.85%` (`23/598`) | `0.168 / 0.166 / 0.202` | `53.5 / 64.5` | `1868 / 2441` | `98.4` | `+233.7 / 354.1 / 94.2` | Baseline |
+| `beam(3)`, `hw=45 @ 2.5` | `2.15% / 4.30%` | `7.69% / 4.40%` | `10.99% / 14.29%` | `3.34%` (`20/598`) | `0.165 / 0.164 / 0.198` | `52.5 / 63.0` | `1861 / 2473` | `97.5` | `+234.0 / 355.9 / 88.3` | Rejected (FLEURS music & Tech clean regress; negligible RTF delta) |
+| `beam(2)`, `hw=45 @ 2.5` | `2.15% / 5.38%` | `8.79% / 4.40%` | `12.09% / 15.38%` | `4.18%` (`25/598`) | `0.166 / 0.166 / 0.198` | `53.0 / 63.5` | `1866 / 2410` | `92.9` | `+233.3 / 358.1 / 93.8` | Rejected (FLEURS/Tech/NASA all regress; NASA `> 3.85%`) |
+| `greedy` (`hw=0`, in-proc ref) | `2.15% / 4.30%` | `7.69% / 4.40%` | `10.99% / 15.38%` | `4.35%` (`26/598`) | `0.157 / 0.156 / 0.188` | `50.0 / 60.0` | - | `86.3` | `+209.2` *(in-proc)* | Reference only (no hotwords; NASA `> 3.85%`) |
+| `beam(4)`, `hw=0` (ablation) | `2.15% / 3.23%` | `6.59% / 4.40%` | `12.09% / 15.38%` | `3.01%` (`18/598`) | `0.170 / 0.168 / 0.202` | `54.0 / 65.0` | `1896 / 2486` | `102.0` | `+233.9 / 354.2 / 89.2` | Ablation (revealed `score=2.5` over-biasing on NASA) |
+| `beam(4)`, `hw=45 @ 1.5` | `2.15% / 3.23%` | `6.59% / 4.40%` | `12.09% / 15.38%` | `2.68%` (`16/598`) | `0.182 / 0.170 / 0.274`* | `54.0 / 87.5`* | `1859 / 2430` | `131.2`* | `+233.9 / 353.2 / 94.1` | Confirmed `score=1.5` cuts NASA errors `23 -> 16` |
+| **`beam(4)`, `hw=55 [+10] @ 1.5` (Selected)** | **`2.15% / 3.23%`** | **`6.59% / 4.40%`** | **`12.09% / 15.38%`** | **`2.68%` (`16/598`)** | **`0.165 / 0.164 / 0.196`** | **`52.0 / 63.0`** | **`1862 / 2425`** | **`95.5`** | **`+234.5 / 362.7 / 101.7`** | **SELECTED** (`0` regressions, `-1.17 pp` NASA WER, `0` rewrites) |
+| `beam(4)`, `hw=60 [+15] @ 1.5` | `2.15% / 3.23%` | `7.69% / 4.40%` | `12.09% / 15.38%` | `2.68%` (`16/598`) | `0.168 / 0.164 / 0.202` | `52.5 / 64.0` | `1840 / 2412` | `99.3` | `+234.1 / 351.2 / 90.1` | Rejected (+1 error on Narrated Tech clean) |
+| `beam(4)`, `hw=60 [+15] @ 2.0` | `2.15% / 3.23%` | `7.69% / 4.40%` | `12.09% / 15.38%` | `3.51%` (`21/598`) | `0.170 / 0.168 / 0.202` | `53.5 / 64.5` | `1881 / 2455` | `99.1` | `+234.1 / 355.2 / 88.6` | Rejected (+1 Tech clean; weaker NASA gain than `1.5`) |
+
+*\*Single-run host-load spike on the shared VPS during the `hw=45 @ 1.5` NASA pass; repeated `4.0x` ablation of `hw=45 @ 1.5` measured `RTF avg 0.166 / p95 0.198`, matching `hw=55 @ 1.5` (`0.165 / 0.196`). All runs had `0` committed rewrites, `0` dropped frames, and `0` pre-onset false positives.*
+
+#### Endpointing, tail padding & `BlankPenalty` sweep (`beam(4)`, `hw=45 @ 2.5`, `2T spin=off`)
+
+Native sherpa-onnx endpointing (`EnableEndpoint = 0`, `Rule1/Rule2/Rule3`) is intentionally disabled in `SherpaOnnxNative` because `StreamingCaptionEngine` owns deterministic sample-count utterance endpointing and warm soft splits. Within `SherpaOnnxStreamingRecognizer`, we evaluated flush look-ahead padding (`TailPaddingSamples`) and transducer `BlankPenalty`:
+
+| Variant (`beam(4)`, `hw=45 @ 2.5`) | FLEURS WER (clean / music) | Narrated Tech WER (clean / music) | AMI Stress WER (clean / music) | `nasa424_music_48k` WER (598 w) | NASA Flush avg (ms) | Synth EN-4 Avg 1st Partial (ms) | Decision |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **`tp=660 ms`, `bp=0.0` (Baseline / Kept)** | `2.15% / 3.23%` | `6.59% / 4.40%` | `12.09% / 15.38%` | **`3.85%` (`23/598`)** | `97.1` | `800` | **Kept** (2-chunk Zipformer look-ahead required on flush) |
+| `tp=480 ms`, `bp=0.0` | `2.15% / 3.23%` | `4.40% / 8.79%` | `10.99% / 15.38%` | `4.52%` (`27/598`) | `48.8` | `807` | Rejected (Tech music +4 err, NASA `> 3.85%`) |
+| `tp=340 ms`, `bp=0.0` | `2.15% / 4.30%` | `8.79% / 3.30%` | `10.99% / 16.48%` | `4.01%` (`24/598`) | `48.1` | `819` | Rejected (FLEURS music/Tech clean/AMI music/NASA regress) |
+| `tp=660 ms`, `bp=0.5` | `2.15% / 2.15%` | `8.79% / 4.40%` | `12.09% / 15.38%` | `3.85%` (`23/598`) | `93.9` | `808` | Rejected (+2 insertions on Tech clean) |
+| `tp=660 ms`, `bp=1.0` | `2.15% / 4.30%` | `8.79% / 5.49%` | `13.19% / 16.48%` | `3.85%` (`23/598`) | `90.3` | `822` | Rejected (broad insertion regression) |
+| `tp=660 ms`, `bp=1.5` | `2.15% / 5.38%` | `6.59% / 5.49%` | `14.29% / 17.58%` | `3.51%` (`21/598`) | `104.5` | `736` | Rejected (FLEURS/Tech/AMI insertion regressions) |
+
+#### Selected configuration, rationale & end-to-end verification
+
+- **Keep `MaxActivePaths = 4` (`beam(4)`):** In `sherpa-zipformer-en-giga-int8`, >95% of per-chunk CPU time is inside the `187.8 MB` Zipformer encoder rather than the `0.54 MB` decoder / `0.26 MB` joiner beam search; reducing beam width to `3` or `2` changed RTF by `< 1%` while regressing FLEURS music (`3.23% -> 4.30% / 5.38%`), Narrated Tech clean (`6.59% -> 7.69% / 8.79%`), and `beam(2)` NASA+music (`3.85% -> 4.18%`).
+- **Keep `TailPaddingSamples = 0.66 s` (`10,560` samples) and `BlankPenalty = 0.0`:** Cutting tail padding below two `320 ms` look-ahead chunks broke `<= 3.85%` WER on NASA+music (`4.01–4.52%`), and positive `BlankPenalty` introduced insertions across FLEURS/Tech/AMI.
+- **Hotwords audit (`45 -> 55` built-in terms) + calibrated biasing score (`2.5 -> 1.5`, large-list `> 60`: `2.0 -> 1.25`):**
+  - Added 10 modern AI/engineering/cloud terms (`PYTORCH`, `TENSORFLOW`, `OLLAMA`, `VLLM`, `LLMS`, `FASTAPI`, `SQLITE`, `GRPC`, `GOLANG`, `KAFKA`) — every addition strictly passes `HotwordList.PassesPrefixCollisionGuard`, keeping the built-in count at `55 <= HighScoreMaxHotwords (60)` with headroom for user glossary entries and zero extra RAM or chunk-latency overhead.
+  - Calibrating `DefaultHotwordsScore` from `2.5` to `1.5` (matching sherpa-onnx's recommended per-BPE-token biasing scale) eliminated partial-prefix beam crowding on `nasa424_music_48k`, cutting continuous EN WER from **`3.85%` (`23/598`)** down to **`2.68%` (`16/598`)** (`-1.17 pp` / `-30.4%` relative, beating even `hw=0` at `3.01%`) with **`0` regressions** across FLEURS (`2.15% / 3.23%`), Narrated Tech (`6.59% / 4.40%`), Combined (`4.35% / 3.80%`), and AMI (`12.09% / 15.38%`).
+- **Real 1.0× `RealAudioReplayVerificationTests` verification (`punct=off`, `1T spin=off`, auto-threads on 2-physical-core VPS, final 55-term list):** `wall = 224.5 s`, `droppedFrames = 0`, `finals = 22` (`forced = 15`, down from `17`), `WER = 2.68%` (`16/598`, `hyp = 597`), `asrRtf p50/p95 = 0.184 / 0.250` (`0.178 / 0.212` on calm host), `chunkMs p50/p95 = 59.0 / 79.0 ms`, `flushes = 11`, `committedRewrites = 0`.
+- **Real `RealAudioStreamingVerificationTests` + `SherpaOnnxStreamingIntegrationTests` verification:** FLEURS `2.15% / 3.23%`, Narrated Tech `6.59% / 4.40%`, Combined `4.35% / 3.80%`, AMI `12.09% / 15.38%`, synthetic EN-4 corpus `2.11%` (`2/95`, `firstPartial = 480–820 ms`, `RTF = 0.153–0.161`), `2T/1T spin=off` CPU ratio `1.43x` with byte-identical transcripts.
