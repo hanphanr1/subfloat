@@ -1618,13 +1618,29 @@ public sealed class AppController : IAsyncDisposable
     /// <summary>Hands freed model memory back to the system after engines are released (once per release, never per frame).</summary>
     private void ReleaseMemory()
     {
+        bool idle = Volatile.Read(ref session) is null;
         try
         {
-            releaseMemory?.Invoke(Volatile.Read(ref session) is null);
+            releaseMemory?.Invoke(idle);
         }
         catch (Exception ex)
         {
             logger.LogWarning("Releasing memory failed ({Error}).", ex.GetType().Name);
+        }
+
+        if (idle)
+        {
+            try
+            {
+                using Process current = Process.GetCurrentProcess();
+                double wsMb = current.WorkingSet64 / (1024.0 * 1024.0);
+                double privateMb = current.PrivateMemorySize64 / (1024.0 * 1024.0);
+                logger.LogInformation("Process memory after release: ws={WorkingSetMb:0.1} MB, private={PrivateMb:0.1} MB.", wsMb, privateMb);
+            }
+            catch (Exception)
+            {
+                // Memory diagnostics never break shutdown.
+            }
         }
     }
 
