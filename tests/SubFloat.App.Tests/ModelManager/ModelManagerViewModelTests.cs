@@ -582,6 +582,36 @@ public sealed class ModelManagerViewModelTests
         Assert.Equal(ModelRowState.NotInstalled, pack.State);
     }
 
+    [Theory]
+    [InlineData(false, OfflineTranslationModelAdvisor.LightPack)]
+    [InlineData(true, OfflineTranslationModelAdvisor.StandardPack)]
+    public void On_8gb_or_more_the_light_pack_stays_in_use_until_the_standard_pack_is_installed(bool standardInstalled, string inUse)
+    {
+        ModelCatalog catalog = ModelCatalog.LoadDefault();
+        var transfer = new FakeModelTransferService();
+        transfer.SetState(OfflineTranslationModelAdvisor.LightPack, ModelInstallState.Verified);
+        if (standardInstalled)
+        {
+            transfer.SetState(OfflineTranslationModelAdvisor.StandardPack, ModelInstallState.Verified);
+        }
+
+        using var vm = new ModelManagerViewModel(
+            catalog,
+            transfer,
+            new FakeShellController(initialStatus: AppStatus.Listening),
+            new Localizer(),
+            new FakeModelLinkOpener(),
+            new InlineUiDispatcher(),
+            new ManualTimeProvider(),
+            hardware: new HardwareProfile(16L * 1024 * 1024 * 1024, GpuProbeResult.Unknown));
+
+        Assert.True(vm.FindModel(inUse)!.IsRequiredForCurrentLanguages);
+        string other = inUse == OfflineTranslationModelAdvisor.LightPack
+            ? OfflineTranslationModelAdvisor.StandardPack
+            : OfflineTranslationModelAdvisor.LightPack;
+        Assert.False(vm.FindModel(other)!.IsRequiredForCurrentLanguages);
+    }
+
     [Fact]
     public async Task Immediate_retry_inside_failed_state_notification_is_never_inert()
     {

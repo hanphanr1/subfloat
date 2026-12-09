@@ -18,6 +18,8 @@ internal sealed class ControllerRig : IAsyncDisposable
 {
     public static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
 
+    public const long DefaultMemoryBytes = 16L * 1024 * 1024 * 1024;
+
     public ControllerRig(
         AppSettings? settings = null,
         bool modelsReady = true,
@@ -25,9 +27,16 @@ internal sealed class ControllerRig : IAsyncDisposable
         Action<bool>? releaseMemory = null,
         TimeProvider? time = null,
         bool sourceChosen = true,
-        IProcessPowerThrottling? powerThrottling = null)
+        IProcessPowerThrottling? powerThrottling = null,
+        HardwareProfile? hardware = null,
+        OfflineTranslationTier offlineTier = OfflineTranslationTier.Light,
+        ISecretStore? secrets = null)
     {
         settings ??= new AppSettings();
+
+        // Never depend on the host's RAM: a 16 GiB machine, and the Light offline tier unless a test picks another.
+        hardware ??= new HardwareProfile(DefaultMemoryBytes, GpuProbeResult.Unknown);
+        settings.Translation.OfflineTier = offlineTier;
 
         // The source counts as chosen, so the one-time move of an unchosen auto-detect to English stays out of the way.
         settings.Languages.SourceExplicit |= sourceChosen;
@@ -46,7 +55,8 @@ internal sealed class ControllerRig : IAsyncDisposable
             }
         }
 
-        Controller = new AppController(Settings, Models, Catalog, Transcribers, Translators, Sources, Pipelines, logger, time, releaseMemory, powerThrottling: powerThrottling);
+        Controller = new AppController(Settings, Models, Catalog, Transcribers, Translators, Sources, Pipelines, logger, time, releaseMemory,
+            hardware, powerThrottling, secrets);
         Controller.StateChanged += s =>
         {
             lock (History)

@@ -40,6 +40,7 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
     private readonly IUiDispatcher _dispatcher;
     private readonly TimeProvider _timeProvider;
     private readonly Action? _openSetup;
+    private HardwareProfile? _hardware;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, ModelItemViewModel> _itemsById = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, CancellationTokenSource> _activeOperations = new(StringComparer.OrdinalIgnoreCase);
@@ -59,7 +60,8 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
         IModelLinkOpener linkOpener,
         IUiDispatcher dispatcher,
         TimeProvider? timeProvider = null,
-        Action? openSetup = null)
+        Action? openSetup = null,
+        HardwareProfile? hardware = null)
     {
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         _transferService = transferService ?? throw new ArgumentNullException(nameof(transferService));
@@ -69,6 +71,7 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
         _timeProvider = timeProvider ?? TimeProvider.System;
         _openSetup = openSetup;
+        _hardware = hardware;
 
         _currentSettings = _controller.CurrentSettings;
         _appliedSettingsVersion = _controller.SettingsVersion;
@@ -871,7 +874,9 @@ public sealed partial class ModelManagerViewModel : ObservableObject, IDisposabl
             _currentSettings.Languages.Target,
             _catalog,
             OfflineTranslationModelAdvisor.SelectEnglishToVietnamese(
-                _currentSettings.Translation.OfflineTier, HardwareProfile.Detect(_currentSettings.Compute).TotalMemoryBytes));
+                _currentSettings.Translation.OfflineTier,
+                (_hardware ??= HardwareProfile.Detect(_currentSettings.Compute)).TotalMemoryBytes,
+                FindModel(OfflineTranslationModelAdvisor.StandardPack)?.IsInstalledOnDisk == true));
         var requiredSet = new HashSet<string>(requiredPacks, StringComparer.OrdinalIgnoreCase);
 
         foreach (ModelItemViewModel item in _itemsById.Values)

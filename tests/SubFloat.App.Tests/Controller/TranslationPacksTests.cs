@@ -1,3 +1,5 @@
+using System.IO;
+using System.Text.Json.Nodes;
 using SubFloat.App.Features.Controller;
 using SubFloat.Core.Catalog;
 using Xunit;
@@ -38,5 +40,36 @@ public sealed class TranslationPacksTests
     public void A_pack_id_in_the_setting_still_follows_the_pair()
     {
         Assert.Equal(["opus-mt-ja-en", "opus-mt-en-vi"], TranslationPacks.Required("opus-mt-en-vi", "ja", "vi", Catalog));
+    }
+
+    [Theory]
+    [InlineData("en", new[] { "opus-mt-tc-big-en-vi" })]
+    [InlineData("auto", new[] { "opus-mt-tc-big-en-vi" })]
+    [InlineData("ja", new[] { "opus-mt-ja-en", "opus-mt-tc-big-en-vi" })]
+    public void The_standard_tier_replaces_the_english_to_vietnamese_leg(string source, string[] expected)
+    {
+        Assert.Equal(expected, TranslationPacks.Required(
+            TranslationPacks.FamilyId, source, "vi", Catalog, OfflineTranslationModelAdvisor.StandardPack));
+    }
+
+    [Theory]
+    [InlineData("en", new[] { "opus-mt-en-vi" })]
+    [InlineData("ja", new[] { "opus-mt-ja-en", "opus-mt-en-vi" })]
+    public void A_catalog_without_the_standard_pack_keeps_the_light_leg(string source, string[] expected)
+    {
+        ModelCatalog withoutStandard = CatalogWithout(OfflineTranslationModelAdvisor.StandardPack);
+        Assert.Null(withoutStandard.FindById(OfflineTranslationModelAdvisor.StandardPack));
+
+        Assert.Equal(expected, TranslationPacks.Required(
+            TranslationPacks.FamilyId, source, "vi", withoutStandard, OfflineTranslationModelAdvisor.StandardPack));
+    }
+
+    private static ModelCatalog CatalogWithout(string id)
+    {
+        using Stream stream = typeof(ModelCatalog).Assembly.GetManifestResourceStream(ModelCatalog.EmbeddedResourceName)!;
+        JsonNode root = JsonNode.Parse(stream)!;
+        JsonArray entries = root["entries"]!.AsArray();
+        entries.Remove(entries.Single(entry => (string?)entry!["id"] == id));
+        return ModelCatalog.LoadFromJson(root.ToJsonString());
     }
 }

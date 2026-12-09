@@ -43,8 +43,10 @@ public static class TranslationPacks
             return [];
         }
 
+        // A catalog that does not publish the Standard pack keeps the Light leg, so translation is never dropped.
         if (englishToVietnamesePack != OfflineTranslationModelAdvisor.StandardPack
-            || route.PackIds[^1] != OfflineTranslationModelAdvisor.LightPack)
+            || route.PackIds[^1] != OfflineTranslationModelAdvisor.LightPack
+            || catalog.FindById(englishToVietnamesePack) is not { IsPublished: true })
         {
             return route.PackIds;
         }

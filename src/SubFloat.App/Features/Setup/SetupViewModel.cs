@@ -188,7 +188,8 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
 
     private string PreferredOfflinePack => OfflineTranslationModelAdvisor.SelectEnglishToVietnamese(
         _controller.CurrentSettings.Translation.OfflineTier,
-        (_hardware ?? HardwareProfile.Detect(_controller.CurrentSettings.Compute)).TotalMemoryBytes);
+        (_hardware ?? HardwareProfile.Detect(_controller.CurrentSettings.Compute)).TotalMemoryBytes,
+        _catalog.FindById(OfflineTranslationModelAdvisor.StandardPack) is { IsPublished: true });
 
     public ObservableCollection<SetupLicenceItemViewModel> LicenceEntries { get; }
 

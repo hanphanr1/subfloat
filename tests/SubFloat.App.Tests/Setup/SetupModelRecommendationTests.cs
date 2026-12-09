@@ -114,12 +114,27 @@ public sealed class SetupModelRecommendationTests
         Assert.Equal(AsrModelAdvisor.StreamingEnglish, vm.SelectedSpeechModelId);
         Assert.Equal(AsrModelAdvisor.StreamingEnglish, Assert.Single(vm.SpeechOptions, option => option.IsRecommended).Id);
 
-        // The translation pack and online punctuation pack the default path needs are part of the same plan.
+        // The translation pack and online punctuation pack the default path needs are part of the same plan. From 8 GB
+        // (an 8 GB laptop reports a little less) the offline pack is the Standard one.
         vm.ContinueFromLanguage();
-        Assert.Contains(vm.RequiredTranslationPacks, pack => pack.Id == "opus-mt-en-vi");
+        Assert.Equal(OfflineTranslationModelAdvisor.StandardPack, Assert.Single(vm.RequiredTranslationPacks).Id);
         Assert.Contains(vm.LicenceEntries, entry => entry.ModelId == AsrModelAdvisor.StreamingEnglish);
         Assert.Contains(vm.LicenceEntries, entry => entry.ModelId == AsrModelAdvisor.OnlinePunctuationEnglish);
-        Assert.Contains(vm.LicenceEntries, entry => entry.ModelId == "opus-mt-en-vi");
+        Assert.Contains(vm.LicenceEntries, entry => entry.ModelId == OfflineTranslationModelAdvisor.StandardPack);
+        Assert.DoesNotContain(vm.LicenceEntries, entry => entry.ModelId == OfflineTranslationModelAdvisor.LightPack);
+    }
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(6)]
+    public void Under_8gb_the_plan_uses_the_light_offline_pack(long memoryGiB)
+    {
+        using var vm = Create(new HardwareProfile(memoryGiB * GiB, GpuProbeResult.Unknown));
+
+        vm.ContinueFromLanguage();
+        Assert.Equal(OfflineTranslationModelAdvisor.LightPack, Assert.Single(vm.RequiredTranslationPacks).Id);
+        Assert.Contains(vm.LicenceEntries, entry => entry.ModelId == OfflineTranslationModelAdvisor.LightPack);
+        Assert.DoesNotContain(vm.LicenceEntries, entry => entry.ModelId == OfflineTranslationModelAdvisor.StandardPack);
     }
 
     [Fact]
