@@ -102,16 +102,36 @@ public sealed class OpenAiCompatibleTranslatorOptions
         string trimmedBaseUrl = baseUrl.Trim();
         bool isOfficialMiniMax = preset == RemoteTranslationPreset.MiniMax
             && RemoteTranslationPresets.IsMiniMaxHost(trimmedBaseUrl);
+        bool preserveSingleHostOrigin = isOfficialMiniMax
+            && !allowCrossRegionFallback
+            && region == MiniMaxRegion.Auto;
 
-        if (isOfficialMiniMax)
+        if (isOfficialMiniMax && !preserveSingleHostOrigin)
         {
+            MiniMaxRegion? savedUrlRegion = RemoteTranslationPresets.TryGetMiniMaxRegion(trimmedBaseUrl);
             InternationalEndpointUri = EndpointAddressPolicy.BuildChatCompletionsUri(RemoteTranslationPresets.MiniMaxDefaultBaseUrl);
-            ChinaEndpointUri = EndpointAddressPolicy.BuildChatCompletionsUri(RemoteTranslationPresets.MiniMaxChinaBaseUrl);
+            ChinaEndpointUri = region == MiniMaxRegion.China && savedUrlRegion == MiniMaxRegion.China
+                ? parsedEndpoint
+                : EndpointAddressPolicy.BuildChatCompletionsUri(RemoteTranslationPresets.MiniMaxChinaBaseUrl);
             InitialRegion = RemoteTranslationPresets.GetInitialMiniMaxRegion(region, resolvedRegion, trimmedBaseUrl);
             EndpointUri = InitialRegion == MiniMaxRegion.China ? ChinaEndpointUri : InternationalEndpointUri;
-            BaseUrl = RemoteTranslationPresets.GetMiniMaxBaseUrl(InitialRegion);
+            BaseUrl = InitialRegion == MiniMaxRegion.China && region == MiniMaxRegion.China && savedUrlRegion == MiniMaxRegion.China
+                ? trimmedBaseUrl
+                : RemoteTranslationPresets.GetMiniMaxBaseUrl(InitialRegion);
             SupportsRegionFallback = region == MiniMaxRegion.Auto && allowCrossRegionFallback;
             HasConcreteMiniMaxRegion = true;
+        }
+        else if (preserveSingleHostOrigin)
+        {
+            // Single-host grant (DualRegionConsentGiven == false): keep the exact saved origin verbatim
+            // (for example https://api.minimax.cn/v1) so the first request never switches to an unconsented host.
+            EndpointUri = parsedEndpoint;
+            BaseUrl = trimmedBaseUrl;
+            InternationalEndpointUri = parsedEndpoint;
+            ChinaEndpointUri = parsedEndpoint;
+            InitialRegion = RemoteTranslationPresets.TryGetMiniMaxRegion(trimmedBaseUrl) ?? MiniMaxRegion.Auto;
+            SupportsRegionFallback = false;
+            HasConcreteMiniMaxRegion = false;
         }
         else
         {

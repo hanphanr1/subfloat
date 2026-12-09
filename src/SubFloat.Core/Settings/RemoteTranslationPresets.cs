@@ -133,7 +133,8 @@ public static class RemoteTranslationPresets
 
     /// <summary>
     /// Resolves the initial base URL for <paramref name="endpoint"/>. Official or empty MiniMax URLs follow
-    /// <see cref="GetInitialMiniMaxRegion"/>; custom/loopback URLs are preserved verbatim.
+    /// <see cref="GetInitialMiniMaxRegion"/> once dual-region Auto consent is active or an explicit region is chosen;
+    /// single-host grants (for example a saved <c>api.minimax.cn</c> alias) and custom/loopback URLs are preserved verbatim.
     /// </summary>
     public static string ResolveMiniMaxBaseUrl(TranslationEndpoint endpoint)
     {
@@ -143,7 +144,9 @@ public static class RemoteTranslationPresets
             return endpoint.BaseUrl;
         }
 
-        if (!string.IsNullOrWhiteSpace(endpoint.BaseUrl) && !IsMiniMaxHost(endpoint.BaseUrl))
+        if (!string.IsNullOrWhiteSpace(endpoint.BaseUrl)
+            && (!IsMiniMaxHost(endpoint.BaseUrl)
+                || (endpoint.Region == MiniMaxRegion.Auto && !endpoint.DualRegionConsentGiven)))
         {
             return endpoint.BaseUrl;
         }

@@ -102,6 +102,7 @@ public sealed class RemoteTranslationPresetsTests
     [Theory]
     [InlineData("https://api.minimax.io/v1", MiniMaxRegion.International, "https://api.minimax.io/v1")]
     [InlineData("https://api.minimaxi.com/v1", MiniMaxRegion.China, "https://api.minimaxi.com/v1")]
+    [InlineData("https://api.minimax.cn/v1", MiniMaxRegion.China, "https://api.minimax.cn/v1")]
     public void Legacy_settings_without_region_fields_preserve_saved_MiniMax_host(
         string savedBaseUrl,
         MiniMaxRegion expectedInitialRegion,

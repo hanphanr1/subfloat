@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using SubFloat.Core.Settings;
 using SubFloat.Core.Translation.Primitives;
@@ -559,16 +561,13 @@ public sealed class MiniMaxRegionResolutionTests
         await using var intl = new LoopbackTestServer((_, _) =>
             Task.FromResult(new TestHttpResponse(401, "Unauthorized", """{"base_resp":{"status_code":2049,"status_msg":"invalid api key"}}""")));
 
-        // Bind then immediately dispose a loopback server so its port refuses connections deterministically.
-        string closedChinaUrl;
-        await using (var transient = new LoopbackTestServer((_, _) => Task.FromResult(new TestHttpResponse(200, "OK", OkJson("OK")))))
-        {
-            closedChinaUrl = transient.BaseUrl;
-        }
+        // Deterministically close the China connection with zero bytes written so both Linux and Windows
+        // immediately observe a transport NetworkError without OS-dependent TCP SYN retry timeouts.
+        await using var china = new LoopbackTestServer((_, _, _) => Task.FromResult<TestHttpResponse?>(null));
 
         OpenAiCompatibleTranslatorOptions options = OpenAiCompatibleTranslatorOptions
-            .CreateMiniMax(region: MiniMaxRegion.Auto, requestTimeout: TimeSpan.FromSeconds(2))
-            .WithMiniMaxRegionEndpointsForTesting(intl.BaseUrl, closedChinaUrl);
+            .CreateMiniMax(region: MiniMaxRegion.Auto, requestTimeout: TimeSpan.FromSeconds(5))
+            .WithMiniMaxRegionEndpointsForTesting(intl.BaseUrl, china.BaseUrl);
 
         using var translator = new OpenAiCompatibleTranslator(options, StoreWithCanary());
         RemoteConnectionTestResult result = await translator.TestConnectionAsync(ct).WaitAsync(Bound, ct);
@@ -643,5 +642,81 @@ public sealed class MiniMaxRegionResolutionTests
         Assert.Equal(RemoteTranslationErrorKind.RateLimited, probe.ErrorKind);
         Assert.Equal(RemoteTranslationErrorKind.KeyRejected, probe.InternationalErrorKind);
         Assert.Equal(RemoteTranslationErrorKind.RateLimited, probe.ChinaErrorKind);
+    }
+
+    [Fact]
+    public async Task Single_host_China_alias_preserves_api_minimax_cn_origin_on_first_request()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var aliasEndpoint = new TranslationEndpoint
+        {
+            Preset = RemoteTranslationPreset.MiniMax,
+            Region = MiniMaxRegion.Auto,
+            DualRegionConsentGiven = false,
+            BaseUrl = "https://api.minimax.cn/v1",
+            Model = RemoteTranslationPresets.MiniMaxDefaultModel,
+        };
+
+        OpenAiCompatibleTranslatorOptions fromEndpoint = OpenAiCompatibleTranslatorOptions.FromEndpoint(aliasEndpoint);
+        Assert.Equal("api.minimax.cn", fromEndpoint.EndpointUri.Host);
+        Assert.Equal("https://api.minimax.cn/v1", fromEndpoint.BaseUrl);
+        Assert.False(fromEndpoint.SupportsRegionFallback);
+
+        // Verify the actual initial socket resolution targets ONLY api.minimax.cn (never api.minimaxi.com or api.minimax.io).
+        var resolvedHosts = new ConcurrentQueue<string>();
+        var spyResolver = new RecordingFailingResolver(resolvedHosts);
+        var spyOptions = new OpenAiCompatibleTranslatorOptions(
+            baseUrl: aliasEndpoint.BaseUrl,
+            model: aliasEndpoint.Model,
+            secretName: SecretNames.TranslationApiKey,
+            maxRetries: 0,
+            addressResolver: spyResolver,
+            preset: aliasEndpoint.Preset,
+            region: aliasEndpoint.Region,
+            resolvedRegion: aliasEndpoint.ResolvedRegion,
+            allowCrossRegionFallback: aliasEndpoint.Region == MiniMaxRegion.Auto && aliasEndpoint.DualRegionConsentGiven);
+
+        Assert.Equal("api.minimax.cn", spyOptions.EndpointUri.Host);
+        Assert.False(spyOptions.SupportsRegionFallback);
+
+        using var translator = new OpenAiCompatibleTranslator(spyOptions, StoreWithCanary());
+        RemoteTranslationException ex = await Assert.ThrowsAsync<RemoteTranslationException>(async () =>
+            await translator.TranslateAsync(new TranslationRequest("Hello.", "en", "vi"), ct).AsTask().WaitAsync(Bound, ct));
+
+        Assert.Equal(RemoteTranslationErrorKind.NetworkError, ex.ErrorKind);
+        Assert.Equal(["api.minimax.cn"], resolvedHosts.ToArray());
+    }
+
+    [Fact]
+    public async Task Custom_endpoint_insufficient_quota_uses_provider_neutral_message()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await using var customServer = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(
+                402,
+                "Payment Required",
+                """{"error":{"code":"insufficient_quota","type":"insufficient_quota","message":"You exceeded your current quota."}}""")));
+
+        var options = new OpenAiCompatibleTranslatorOptions(
+            customServer.BaseUrl,
+            "custom-model",
+            maxRetries: 0,
+            preset: RemoteTranslationPreset.Custom);
+
+        using var translator = new OpenAiCompatibleTranslator(options, StoreWithCanary());
+        RemoteTranslationException ex = await Assert.ThrowsAsync<RemoteTranslationException>(async () =>
+            await translator.TranslateAsync(new TranslationRequest("Hello.", "en", "vi"), ct).AsTask().WaitAsync(Bound, ct));
+
+        Assert.Equal(RemoteTranslationErrorKind.InsufficientBalance, ex.ErrorKind);
+        Assert.DoesNotContain("MiniMax", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private sealed class RecordingFailingResolver(ConcurrentQueue<string> hosts) : IEndpointAddressResolver
+    {
+        public ValueTask<IPAddress[]> ResolveAsync(string host, CancellationToken cancellationToken = default)
+        {
+            hosts.Enqueue(host);
+            throw new SocketException((int)SocketError.ConnectionRefused);
+        }
     }
 }

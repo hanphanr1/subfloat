@@ -1152,7 +1152,7 @@ internal static class OpenAiChatCompletionsCodec
         {
             return new RemoteTranslationException(
                 RemoteTranslationErrorKind.InsufficientBalance,
-                "The MiniMax account has insufficient balance.",
+                "The translation endpoint account has insufficient balance or quota.",
                 httpStatus);
         }
 
