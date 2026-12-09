@@ -163,7 +163,8 @@ internal static class OpusMtText
                         sb.Length--;
                     }
 
-                    sb.Append(", ");
+                    // "word, ... next" keeps its own separator instead of doubling it ("word,, next").
+                    sb.Append(sb.Length > 0 && sb[^1] is ',' or ';' or ':' ? " " : ", ");
                     copied = next;
                 }
 

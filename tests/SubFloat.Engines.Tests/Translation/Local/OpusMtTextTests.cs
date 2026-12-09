@@ -146,6 +146,13 @@ public sealed class OpusMtTextTests
     }
 
     [Fact]
+    public void SanitizePunctuation_does_not_double_comma_before_mid_sentence_ellipsis()
+    {
+        Assert.Equal("word, next", OpusMtText.SanitizePunctuation("word, ... next"));
+        Assert.Equal("word; next", OpusMtText.SanitizePunctuation("word; ... next"));
+    }
+
+    [Fact]
     public void TrySplitLongClauses_leaves_short_text_intact_and_splits_long_run_on_at_clause_or_word_boundaries()
     {
         // Under threshold (<= 140 chars): returns null so clean single sentences are untouched.
