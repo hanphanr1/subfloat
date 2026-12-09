@@ -4,16 +4,20 @@ using System.Windows.Automation;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using SubFloat.App.Design;
+using SubFloat.App.Infrastructure.Motion;
 using SubFloat.Core.Settings;
 
 namespace SubFloat.App.Features.Overlay.Windowing;
 
 /// <summary>
-/// The caption overlay window (SPEC §5.2): layered, tool window, never activated, topmost, click-through when locked.
-/// Unlocked it shows a dashed frame, corner grips and a small bar with a lock button; it drags from anywhere and snaps
-/// to the work-area edges and centre. Presets (<see cref="ApplyPreset"/>) are the non-drag way to place it.
+/// The caption overlay window (SPEC §5.2 / P0-F): layered, tool window, never activated, topmost, click-through when locked.
+/// Unlocked at rest, zero chrome is shown; pointer hover smoothly reveals a slim drag handle + compact mini controls
+/// (background mode, pause/resume, settings, lock), dashed frame, and corner grips. Drags from anywhere and snaps to
+/// the work-area edges and centre. Presets (<see cref="ApplyPreset"/>) are the non-drag way to place it.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -50,8 +54,15 @@ public partial class OverlayWindow
     private static readonly int WindowPosFlagsOffset = (IntPtr.Size * 2) + 16;
     private const int StyleStructNewOffset = 4;
 
+    private static readonly DoubleAnimationUsingKeyFrames HoverEnterTimeline =
+        MotionAnimations.CreateTo(1.0, MotionPolicy.OverlayHoverEnter, MotionKind.Opacity, MotionAnimations.EnterSpline);
+
+    private static readonly DoubleAnimationUsingKeyFrames HoverExitTimeline =
+        MotionAnimations.CreateTo(0.0, MotionPolicy.OverlayHoverExit, MotionKind.Opacity, MotionAnimations.EnterSpline);
+
     private readonly OverlayLockState _lock;
     private readonly OverlayPlacementStore _store;
+    private readonly IOverlayBackdropApplier _backdropApplier;
     private readonly HwndSourceHook _hook;
     private readonly Action _queuedReposition;
     private IReadOnlyList<OverlayMonitor> _monitors = [];
@@ -61,18 +72,27 @@ public partial class OverlayWindow
     private bool _repositionQueued;
     private bool _repositionDeferred;
     private double _captionWidthDips = DefaultCaptionWidthDips;
+    private OverlayBackgroundMode _backgroundMode = OverlayBackgroundMode.TranslucentDark;
+    private bool _isPointerInside;
+    private bool _forceHoverPreview;
+    private bool _isHoverChromeVisible;
+    private bool _reducedMotion;
+    private bool _isCaptionsPaused;
+    private string _pauseLabel = string.Empty;
+    private string _resumeLabel = string.Empty;
 
     private DragMode _drag;
     private OverlayNative.Point _dragCursor;
     private PixelRect _dragStart;
     private uint _dragStartDpi;
 
-    public OverlayWindow(OverlaySettings settings)
+    public OverlayWindow(OverlaySettings settings, IOverlayBackdropApplier? backdropApplier = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         Settings = settings;
         _lock = new OverlayLockState(settings);
         _store = new OverlayPlacementStore(settings);
+        _backdropApplier = backdropApplier ?? new OverlayBackdropApplier(Win32OverlayBackdropNative.Instance);
         _hook = WndProc;
         _queuedReposition = RunQueuedReposition;
 
@@ -86,6 +106,8 @@ public partial class OverlayWindow
         SizeChanged += OnSizeChanged;
         DpiChanged += OnDpiChanged;
         Closed += OnClosed;
+        MouseEnter += OnWindowMouseEnter;
+        MouseLeave += OnWindowMouseLeave;
         Root.MouseLeftButtonDown += OnRootMouseLeftButtonDown;
         GripTopLeft.MouseLeftButtonDown += OnLeftGripMouseLeftButtonDown;
         GripBottomLeft.MouseLeftButtonDown += OnLeftGripMouseLeftButtonDown;
@@ -107,12 +129,27 @@ public partial class OverlayWindow
     /// <summary>Raised after a drag or resize ended at a new position; <see cref="Settings"/> holds it, ready to save.</summary>
     public event EventHandler? PlacementChanged;
 
+    /// <summary>Raised when the user clicks the hover mini-control to cycle background modes.</summary>
+    public event EventHandler? BackgroundModeCycleRequested;
+
+    /// <summary>Raised when the user clicks the hover mini-control to pause or resume captions.</summary>
+    public event EventHandler? PauseResumeRequested;
+
+    /// <summary>Raised when the user clicks the hover mini-control to open Caption Settings.</summary>
+    public event EventHandler? OpenSettingsRequested;
+
     public OverlaySettings Settings { get; }
 
     /// <summary>The native window handle, or 0 before the window is first shown and after it is closed.</summary>
     public nint Handle => _hwnd;
 
     public bool IsLocked => _lock.Locked;
+
+    /// <summary>True while the hover-only slim drag handle and mini-control bar are revealed.</summary>
+    public bool IsHoverControlsVisible => _isHoverChromeVisible;
+
+    /// <summary>The last backdrop decision applied to this window, for diagnostics and tests.</summary>
+    public OverlayBackdropDecision LastBackdropDecision { get; private set; }
 
     /// <summary>The last placement applied, for diagnostics and tests.</summary>
     public OverlayPlacementResult? LastPlacement { get; private set; }
@@ -131,6 +168,13 @@ public partial class OverlayWindow
         set => DragHint.Text = value;
     }
 
+    /// <summary>Localised tooltip for the slim drag handle grip.</summary>
+    public string? DragGripTooltip
+    {
+        get => DragHandle.ToolTip as string;
+        set => DragHandle.ToolTip = value;
+    }
+
     /// <summary>Localised accessible name and tooltip of the lock button.</summary>
     public string? LockButtonLabel
     {
@@ -140,6 +184,59 @@ public partial class OverlayWindow
             AutomationProperties.SetName(LockButton, value ?? string.Empty);
             LockButton.ToolTip = value;
         }
+    }
+
+    /// <summary>Localised accessible name and tooltip of the background-mode mini button.</summary>
+    public string? BackgroundModeButtonLabel
+    {
+        get => AutomationProperties.GetName(BackgroundModeButton);
+        set
+        {
+            AutomationProperties.SetName(BackgroundModeButton, value ?? string.Empty);
+            BackgroundModeButton.ToolTip = value;
+        }
+    }
+
+    /// <summary>Localised accessible name and tooltip of the settings mini button.</summary>
+    public string? SettingsButtonLabel
+    {
+        get => AutomationProperties.GetName(SettingsButton);
+        set
+        {
+            AutomationProperties.SetName(SettingsButton, value ?? string.Empty);
+            SettingsButton.ToolTip = value;
+        }
+    }
+
+    /// <summary>Updates the localised labels used for the pause/resume mini button.</summary>
+    public void SetPauseResumeLabels(string pauseLabel, string resumeLabel)
+    {
+        _pauseLabel = pauseLabel ?? string.Empty;
+        _resumeLabel = resumeLabel ?? string.Empty;
+        UpdatePauseResumeButton();
+    }
+
+    /// <summary>Reflects whether captions are currently paused in the hover mini-control icon and tooltip.</summary>
+    public bool IsCaptionsPaused
+    {
+        get => _isCaptionsPaused;
+        set
+        {
+            if (_isCaptionsPaused == value)
+            {
+                return;
+            }
+
+            _isCaptionsPaused = value;
+            UpdatePauseResumeButton();
+        }
+    }
+
+    /// <summary>Disables hover-bar fade animations when reduced motion is active.</summary>
+    public bool ReducedMotion
+    {
+        get => _reducedMotion;
+        set => _reducedMotion = value;
     }
 
     /// <summary>Width of the caption block in device-independent units; the corner grips change it.</summary>
@@ -164,6 +261,20 @@ public partial class OverlayWindow
     /// <returns>The new lock state.</returns>
     public bool ToggleLock() => _lock.Toggle();
 
+    /// <summary>Applies the background mode's native backdrop decision (safe fallback on layered/Win10/HC/WARP).</summary>
+    public void ApplyBackgroundMode(OverlayBackgroundMode mode)
+    {
+        _backgroundMode = mode;
+        ApplyBackdropSurface();
+    }
+
+    /// <summary>Explicitly reveals or hides the hover-only controls while unlocked (used by screenshots and tests).</summary>
+    public void SetHoverControlsPreview(bool visible)
+    {
+        _forceHoverPreview = visible;
+        UpdateHoverChrome(immediate: true);
+    }
+
     /// <summary>Moves the overlay to a preset position (the non-drag path) on its current monitor.</summary>
     public void ApplyPreset(OverlayPreset preset)
     {
@@ -187,6 +298,8 @@ public partial class OverlayWindow
     public void HideOverlay()
     {
         EndDrag(save: true);
+        _isPointerInside = false;
+        UpdateHoverChrome(immediate: true);
         _topmost?.Uninstall();
         Hide();
     }
@@ -277,19 +390,24 @@ public partial class OverlayWindow
         _source = HwndSource.FromHwnd(_hwnd);
         _source?.AddHook(_hook);
         ApplyExtendedStyle();
+        ApplyBackdropSurface();
         _topmost = new TopmostKeeper(_hwnd);
         Reposition(); // before the first paint, so the overlay never flashes at a default position
     }
 
     private void OnLoaded(object? sender, RoutedEventArgs e)
     {
-        if (TryFindResource(DesignTokenKeys.Radii.Card) is CornerRadius radius)
+        object? radiusResource = TryFindResource(DesignTokenKeys.Radii.OverlayPlate)
+            ?? TryFindResource(DesignTokenKeys.Radii.Card);
+        if (radiusResource is CornerRadius radius)
         {
             UnlockedFrame.RadiusX = radius.TopLeft;
             UnlockedFrame.RadiusY = radius.TopLeft;
             UnlockedHitBacking.RadiusX = radius.TopLeft;
             UnlockedHitBacking.RadiusY = radius.TopLeft;
         }
+
+        UpdatePauseResumeButton();
     }
 
     private void OnSizeChanged(object? sender, SizeChangedEventArgs e) => QueueReposition();
@@ -312,6 +430,7 @@ public partial class OverlayWindow
         if (locked)
         {
             EndDrag(save: true);
+            _isPointerInside = false;
         }
 
         ApplyChrome(locked);
@@ -319,7 +438,33 @@ public partial class OverlayWindow
         LockChanged?.Invoke(this, locked);
     }
 
+    private void OnWindowMouseEnter(object sender, MouseEventArgs e)
+    {
+        if (_lock.Locked)
+        {
+            return;
+        }
+
+        _isPointerInside = true;
+        UpdateHoverChrome(immediate: false);
+    }
+
+    private void OnWindowMouseLeave(object sender, MouseEventArgs e)
+    {
+        _isPointerInside = false;
+        UpdateHoverChrome(immediate: false);
+    }
+
     private void OnLockButtonClick(object sender, RoutedEventArgs e) => _lock.Set(true);
+
+    private void OnBackgroundModeButtonClick(object sender, RoutedEventArgs e) =>
+        BackgroundModeCycleRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnPauseResumeButtonClick(object sender, RoutedEventArgs e) =>
+        PauseResumeRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnSettingsButtonClick(object sender, RoutedEventArgs e) =>
+        OpenSettingsRequested?.Invoke(this, EventArgs.Empty);
 
     private void OnRootMouseLeftButtonDown(object sender, MouseButtonEventArgs e) => BeginDrag(DragMode.Move, e);
 
@@ -344,6 +489,7 @@ public partial class OverlayWindow
         _dragStart = rect.ToPixelRect();
         _dragStartDpi = (uint)Math.Round(VisualTreeHelper.GetDpi(this).PixelsPerInchX);
         _drag = mode;
+        UpdateHoverChrome(immediate: true);
         e.Handled = true;
         _ = CaptureMouse();
     }
@@ -373,6 +519,7 @@ public partial class OverlayWindow
             }
         }
 
+        UpdateHoverChrome(immediate: false);
         if (_repositionDeferred)
         {
             QueueReposition(); // a display or DPI change arrived during the drag
@@ -399,6 +546,64 @@ public partial class OverlayWindow
         GripTopRight.Visibility = chrome;
         GripBottomLeft.Visibility = chrome;
         GripBottomRight.Visibility = chrome;
+        UpdateHoverChrome(immediate: true);
+    }
+
+    private void UpdateHoverChrome(bool immediate)
+    {
+        bool show = !_lock.Locked && (_isPointerInside || _drag != DragMode.None || _forceHoverPreview);
+        _isHoverChromeVisible = show;
+
+        bool instant = immediate || _reducedMotion || !SystemParameters.ClientAreaAnimation;
+        double target = show ? 1.0 : 0.0;
+        ApplyChromeOpacity(UnlockedBar, target, instant);
+        ApplyChromeOpacity(UnlockedFrame, target, instant);
+        ApplyChromeOpacity(GripTopLeft, target, instant);
+        ApplyChromeOpacity(GripTopRight, target, instant);
+        ApplyChromeOpacity(GripBottomLeft, target, instant);
+        ApplyChromeOpacity(GripBottomRight, target, instant);
+    }
+
+    private static void ApplyChromeOpacity(UIElement element, double target, bool instant)
+    {
+        if (instant)
+        {
+            if (element.HasAnimatedProperties)
+            {
+                element.BeginAnimation(OpacityProperty, null);
+            }
+
+            if (element.Opacity != target)
+            {
+                element.Opacity = target;
+            }
+
+            return;
+        }
+
+        element.BeginAnimation(
+            OpacityProperty,
+            target > 0.5 ? HoverEnterTimeline : HoverExitTimeline,
+            HandoffBehavior.SnapshotAndReplace);
+    }
+
+    private void UpdatePauseResumeButton()
+    {
+        string label = _isCaptionsPaused ? _resumeLabel : _pauseLabel;
+        AutomationProperties.SetName(PauseResumeButton, label);
+        PauseResumeButton.ToolTip = label;
+        string iconKey = _isCaptionsPaused ? "Geometry.Action.Play" : "Geometry.State.Paused";
+        PauseResumeIcon.SetResourceReference(Path.DataProperty, iconKey);
+    }
+
+    private void ApplyBackdropSurface()
+    {
+        var caps = new OverlayBackdropCapabilities(
+            WindowsBuild: Environment.OSVersion.Version.Build,
+            IsHighContrast: SystemParameters.HighContrast,
+            IsHardwareAccelerated: (RenderCapability.Tier >> 16) > 0,
+            UsesPerPixelTransparency: AllowsTransparency);
+        LastBackdropDecision = _backdropApplier.Apply(_hwnd, _backgroundMode, caps);
     }
 
     private void ApplyExtendedStyle()

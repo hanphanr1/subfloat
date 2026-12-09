@@ -66,6 +66,50 @@ public sealed class OverlayWindowWindowsTests
     }
 
     [Fact]
+    public void Hover_controls_stay_hidden_at_rest_reveal_on_hover_and_raise_mini_control_events()
+    {
+        RunOnSta(() =>
+        {
+            var settings = new OverlaySettings { Locked = false };
+            OverlayWindow window = ShowOverlay(settings);
+            window.ReducedMotion = true;
+
+            Border bar = Find<Border>(window, "UnlockedBar");
+            Assert.Equal(Visibility.Visible, bar.Visibility);
+            Assert.Equal(0.0, bar.Opacity);
+            Assert.False(window.IsHoverControlsVisible);
+
+            window.SetHoverControlsPreview(true);
+            Assert.True(window.IsHoverControlsVisible);
+            Assert.Equal(1.0, bar.Opacity);
+
+            int bgCycles = 0;
+            int pauseToggles = 0;
+            int settingsOpens = 0;
+            window.BackgroundModeCycleRequested += (_, _) => bgCycles++;
+            window.PauseResumeRequested += (_, _) => pauseToggles++;
+            window.OpenSettingsRequested += (_, _) => settingsOpens++;
+
+            Find<Button>(window, "BackgroundModeButton").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Find<Button>(window, "PauseResumeButton").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Find<Button>(window, "SettingsButton").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Pump();
+
+            Assert.Equal(1, bgCycles);
+            Assert.Equal(1, pauseToggles);
+            Assert.Equal(1, settingsOpens);
+
+            // Locking hides hover controls completely and restores click-through.
+            window.SetLocked(true);
+            Pump();
+            Assert.Equal(Visibility.Hidden, bar.Visibility);
+            Assert.Equal(0.0, bar.Opacity);
+            Assert.False(window.IsHoverControlsVisible);
+            Assert.True(OverlayExtendedStyles.IsExact(Native.GetExtendedStyle(window.Handle), locked: true));
+        });
+    }
+
+    [Fact]
     public void Unlocked_hit_backing_and_corner_grips_show_only_while_unlocked()
     {
         RunOnSta(() =>

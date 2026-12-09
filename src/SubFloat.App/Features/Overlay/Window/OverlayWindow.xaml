@@ -14,9 +14,10 @@
         SnapsToDevicePixels="True"
         Background="{DynamicResource Brush.Transparent}">
   <!--
-    SPEC §5.2: the window is the caption block, not the screen. Row 0 holds the unlocked bar; it keeps its height
-    while locked (hidden, and click-through like the rest of the window), so locking never moves the captions.
-    Everything references design tokens dynamically, so the window also builds before the app dictionaries load.
+    SPEC §5.2 / P0-F: the window is the caption block, not the screen. Row 0 holds the hover-only slim drag handle
+    and mini controls; it keeps its height while locked (hidden, and click-through like the rest of the window), so
+    locking or hovering never moves the captions. Unlocked at rest, chrome stays invisible (Opacity=0) until pointer
+    hover reveals it smoothly (140 ms ease-out, instant under ReducedMotion).
   -->
   <Grid x:Name="Root" Background="{DynamicResource Brush.Transparent}">
     <Grid.RowDefinitions>
@@ -28,13 +29,87 @@
             Grid.Row="0"
             HorizontalAlignment="Center"
             Visibility="Hidden"
-            Style="{DynamicResource SubFloat.Border.Chip}"
+            Opacity="0"
+            Style="{DynamicResource SubFloat.Border.HoverBar}"
             Margin="{DynamicResource Margin.Bottom.4}">
-      <StackPanel Orientation="Horizontal">
-        <TextBlock x:Name="DragHint"
-                   VerticalAlignment="Center"
-                   Style="{DynamicResource Text.Caption}"
-                   Margin="{DynamicResource Margin.Right.8}" />
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <!-- Slim drag grip handle -->
+        <StackPanel x:Name="DragHandle"
+                    Orientation="Horizontal"
+                    VerticalAlignment="Center"
+                    Cursor="SizeAll"
+                    Margin="{DynamicResource Margin.Right.8}">
+          <Viewbox Width="{DynamicResource Layout.IconSize.Sm}"
+                   Height="{DynamicResource Layout.IconSize.Sm}"
+                   Margin="{DynamicResource Margin.Right.4}"
+                   VerticalAlignment="Center">
+            <Path Data="{DynamicResource Geometry.Action.DragGrip}"
+                  Fill="{DynamicResource Brush.MutedForeground}" />
+          </Viewbox>
+          <TextBlock x:Name="DragHint"
+                     VerticalAlignment="Center"
+                     Style="{DynamicResource Text.CaptionMuted}" />
+        </StackPanel>
+
+        <!-- Cycle background mode (None / FrostedGlass / TranslucentDark) -->
+        <Button x:Name="BackgroundModeButton"
+                Style="{DynamicResource SubFloat.Button.Ghost}"
+                Padding="{DynamicResource Padding.4}"
+                MinWidth="{DynamicResource Layout.MinHitTarget}"
+                MinHeight="{DynamicResource Layout.MinHitTarget}"
+                Margin="{DynamicResource Margin.Right.4}"
+                Focusable="False"
+                Click="OnBackgroundModeButtonClick">
+          <Viewbox Width="{DynamicResource Layout.IconSize.Sm}" Height="{DynamicResource Layout.IconSize.Sm}">
+            <Path Data="{DynamicResource Geometry.Action.BackgroundMode}"
+                  Stroke="{DynamicResource Brush.Foreground}"
+                  StrokeThickness="{DynamicResource Layout.FocusRingThickness}"
+                  StrokeStartLineCap="Round"
+                  StrokeEndLineCap="Round"
+                  StrokeLineJoin="Round" />
+          </Viewbox>
+        </Button>
+
+        <!-- Pause / Resume captions -->
+        <Button x:Name="PauseResumeButton"
+                Style="{DynamicResource SubFloat.Button.Ghost}"
+                Padding="{DynamicResource Padding.4}"
+                MinWidth="{DynamicResource Layout.MinHitTarget}"
+                MinHeight="{DynamicResource Layout.MinHitTarget}"
+                Margin="{DynamicResource Margin.Right.4}"
+                Focusable="False"
+                Click="OnPauseResumeButtonClick">
+          <Viewbox Width="{DynamicResource Layout.IconSize.Sm}" Height="{DynamicResource Layout.IconSize.Sm}">
+            <Path x:Name="PauseResumeIcon"
+                  Data="{DynamicResource Geometry.State.Paused}"
+                  Stroke="{DynamicResource Brush.Foreground}"
+                  StrokeThickness="{DynamicResource Layout.FocusRingThickness}"
+                  StrokeStartLineCap="Round"
+                  StrokeEndLineCap="Round"
+                  StrokeLineJoin="Round" />
+          </Viewbox>
+        </Button>
+
+        <!-- Open Caption Settings -->
+        <Button x:Name="SettingsButton"
+                Style="{DynamicResource SubFloat.Button.Ghost}"
+                Padding="{DynamicResource Padding.4}"
+                MinWidth="{DynamicResource Layout.MinHitTarget}"
+                MinHeight="{DynamicResource Layout.MinHitTarget}"
+                Margin="{DynamicResource Margin.Right.4}"
+                Focusable="False"
+                Click="OnSettingsButtonClick">
+          <Viewbox Width="{DynamicResource Layout.IconSize.Sm}" Height="{DynamicResource Layout.IconSize.Sm}">
+            <Path Data="{DynamicResource Geometry.Action.Settings}"
+                  Stroke="{DynamicResource Brush.Foreground}"
+                  StrokeThickness="{DynamicResource Layout.FocusRingThickness}"
+                  StrokeStartLineCap="Round"
+                  StrokeEndLineCap="Round"
+                  StrokeLineJoin="Round" />
+          </Viewbox>
+        </Button>
+
+        <!-- Lock click-through -->
         <Button x:Name="LockButton"
                 Style="{DynamicResource SubFloat.Button.Ghost}"
                 Padding="{DynamicResource Padding.4}"
@@ -57,8 +132,8 @@
     <Grid x:Name="CaptionArea" Grid.Row="1">
       <!--
         A layered window lets clicks through every pixel whose alpha is 0. While unlocked this all but invisible
-        backing gives each pixel inside the frame a non-zero alpha, so the overlay drags from anywhere even when the
-        caption is empty (Silence) or the plate opacity is 0. Locked it is collapsed and the window is click-through.
+        backing gives each pixel inside the frame a non-zero alpha, so hover and drag work even when the caption is
+        empty or BackgroundMode is None. Locked it is collapsed and the window is click-through.
       -->
       <Rectangle x:Name="UnlockedHitBacking"
                  Visibility="Collapsed"
@@ -67,9 +142,10 @@
 
       <ContentPresenter x:Name="CaptionHost" />
 
-      <!-- 1 px dashed amber frame (the Rectangle default stroke), radius set from Radius.Card in code. -->
+      <!-- 1 px dashed amber frame revealed on hover while unlocked, radius set from Radius.OverlayPlate in code. -->
       <Rectangle x:Name="UnlockedFrame"
                  Visibility="Hidden"
+                 Opacity="0"
                  IsHitTestVisible="False"
                  Stroke="{DynamicResource Brush.Accent}"
                  StrokeDashArray="4 3" />

@@ -6,6 +6,8 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using SubFloat.App.Features.Controller;
 using SubFloat.App.Features.Overlay.Windowing;
+using SubFloat.App.Features.Shell;
+using SubFloat.App.Features.Tray;
 using SubFloat.App.Hosting;
 using SubFloat.App.Infrastructure.Motion;
 using SubFloat.Core.Captions.Presentation;
@@ -42,8 +44,11 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
     private readonly ReducedMotionService? _reducedMotion;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
+    private readonly IShellController? _shellController;
+    private readonly ITrayNavigationService? _navigation;
     private readonly CaptionOverlayViewModel _viewModel;
     private readonly OfflineHintSchedule _offlineHint;
+    private readonly OverlaySilenceAutoHide _silenceAutoHide;
 
     private readonly Lock _gate = new();
     private readonly Queue<QueuedSnapshot> _snapshots = new(MaxQueuedSnapshots);
@@ -61,8 +66,11 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
     private bool _pendingAppText;
     private bool _pendingReducedMotion;
     private bool _pendingOfflineHint;
+    private bool _pendingSilenceAutoHide;
     private AppSettings? _pendingSettings;
     private CaptionSettings? _pendingCaptionSettings;
+    private OverlayPreset? _pendingOverlayPreset;
+    private long _lastSettingsSnapshotVersion;
     private bool _flushQueued;
     private bool _started;
     private bool _stopped;
@@ -93,7 +101,9 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         OverlayWindowService windows,
         ReducedMotionService? reducedMotion = null,
         ILogger<CaptionOverlayHost>? logger = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        IShellController? shellController = null,
+        ITrayNavigationService? navigation = null)
     {
         _controller = controller ?? throw new ArgumentNullException(nameof(controller));
         _appText = appText ?? throw new ArgumentNullException(nameof(appText));
@@ -102,8 +112,11 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         _reducedMotion = reducedMotion;
         _logger = (ILogger?)logger ?? NullLogger.Instance;
         _time = time ?? TimeProvider.System;
+        _shellController = shellController;
+        _navigation = navigation;
         _viewModel = new CaptionOverlayViewModel(localizer);
         _offlineHint = new OfflineHintSchedule(_time, OnOfflineHintExpired);
+        _silenceAutoHide = new OverlaySilenceAutoHide(_time, OnSilenceAutoHideStageChanged);
         _onSnapshot = OnSnapshot;
         _flush = Flush;
         _detachUi = DetachUi;
@@ -135,6 +148,11 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         if (_reducedMotion is not null)
         {
             _reducedMotion.Changed += OnReducedMotionChanged;
+        }
+
+        if (_shellController is not null)
+        {
+            _shellController.SettingsChanged += OnShellSettingsChanged;
         }
 
         OnPresenterChanged(_controller.Presenter);
@@ -181,8 +199,12 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
             Mode = settings.Mode,
             FontFamily = settings.FontFamily,
             FontSize = settings.FontSize,
+            BackgroundMode = settings.BackgroundMode,
             PlateOpacity = settings.PlateOpacity,
             Outline = settings.Outline,
+            SubtleDropShadow = settings.SubtleDropShadow,
+            ReducedMotion = settings.ReducedMotion,
+            AutoHideSilenceSeconds = settings.AutoHideSilenceSeconds,
             MaxLines = settings.MaxLines,
         };
         lock (_gate)
@@ -212,6 +234,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         }
 
         _offlineHint.Dispose();
+        _silenceAutoHide.Dispose();
         _controller.StateChanged -= OnStateChanged;
         _controller.PresenterChanged -= OnPresenterChanged;
         _appText.Changed -= OnAppTextChanged;
@@ -219,6 +242,11 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         if (_reducedMotion is not null)
         {
             _reducedMotion.Changed -= OnReducedMotionChanged;
+        }
+
+        if (_shellController is not null)
+        {
+            _shellController.SettingsChanged -= OnShellSettingsChanged;
         }
 
         if (presenter is not null)
@@ -249,6 +277,9 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         {
             _window.LockChanged -= OnWindowLockChanged;
             _window.PlacementChanged -= OnWindowPlacementChanged;
+            _window.BackgroundModeCycleRequested -= OnWindowBackgroundModeCycleRequested;
+            _window.PauseResumeRequested -= OnWindowPauseResumeRequested;
+            _window.OpenSettingsRequested -= OnWindowOpenSettingsRequested;
             if (ReferenceEquals(_window.CaptionContent, _view))
             {
                 _window.CaptionContent = null;
@@ -383,6 +414,32 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         Schedule();
     }
 
+    private void OnSilenceAutoHideStageChanged()
+    {
+        lock (_gate)
+        {
+            _pendingSilenceAutoHide = true;
+        }
+
+        Schedule();
+    }
+
+    private void OnShellSettingsChanged(SettingsSnapshot snapshot)
+    {
+        lock (_gate)
+        {
+            if (_stopped || snapshot.Version <= _lastSettingsSnapshotVersion)
+            {
+                return;
+            }
+
+            _lastSettingsSnapshotVersion = snapshot.Version;
+            _pendingOverlayPreset = snapshot.Settings.Overlay.Preset;
+        }
+
+        ApplyCaptionSettings(snapshot.Settings.Captions);
+    }
+
     private void OnReducedMotionChanged(object? sender, bool reduced)
     {
         lock (_gate)
@@ -452,6 +509,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
     {
         AppSettings? settings;
         CaptionSettings? captionSettings;
+        OverlayPreset? overlayPreset;
         CultureChangedEventArgs? culture;
         AppState? state;
         CaptionPresenter? presenter;
@@ -459,6 +517,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         bool appText;
         bool reducedMotion;
         bool offlineHint;
+        bool silenceAutoHide;
         int count;
         lock (_gate)
         {
@@ -470,6 +529,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
 
             settings = _pendingSettings;
             captionSettings = _pendingCaptionSettings;
+            overlayPreset = _pendingOverlayPreset;
             culture = _pendingCulture;
             state = _pendingState;
             presenter = _presenter;
@@ -477,9 +537,12 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
             appText = _pendingAppText;
             reducedMotion = _pendingReducedMotion;
             offlineHint = _pendingOfflineHint;
+            silenceAutoHide = _pendingSilenceAutoHide;
             _pendingOfflineHint = false;
+            _pendingSilenceAutoHide = false;
             _pendingSettings = null;
             _pendingCaptionSettings = null;
+            _pendingOverlayPreset = null;
             _pendingCulture = null;
             _pendingState = null;
             _presenterChanged = false;
@@ -495,17 +558,31 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         if (reducedMotion)
         {
             _view?.OnReducedMotionChanged();
+            ApplyWindowChromeOptions();
         }
 
         if (settings is not null)
         {
             _overlaySettings ??= settings.Overlay;
             Render(_viewModel.ApplyStartupSettings(settings.Captions));
+            _ = _silenceAutoHide.Configure(_viewModel.AutoHideSilenceSeconds);
+            ApplyWindowChromeOptions();
         }
 
         if (captionSettings is not null)
         {
             Render(_viewModel.ApplySettings(captionSettings));
+            if (_silenceAutoHide.Configure(_viewModel.AutoHideSilenceSeconds))
+            {
+                Render(_viewModel.ApplySilenceAutoHide(_silenceAutoHide.Stage));
+            }
+
+            ApplyWindowChromeOptions();
+        }
+
+        if (overlayPreset is { } preset && _window is not null && preset != OverlayPreset.Custom && _overlaySettings?.Preset != preset)
+        {
+            _window.ApplyPreset(preset);
         }
 
         if (culture is not null)
@@ -517,12 +594,14 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         if (presenterChanged && !ReferenceEquals(presenter, _uiPresenter))
         {
             _uiPresenter = presenter;
+            _ = _silenceAutoHide.Reset();
             Render(_viewModel.DetachPresenter(_state?.Mode ?? _viewModel.Mode));
             if (presenter is not null)
             {
                 _viewModel.AttachPresenter();
                 ApplyWidthMeasurer(presenter);
                 Render(_viewModel.ApplySnapshot(presenter.CurrentSnapshot));
+                _ = _silenceAutoHide.NotifyActivity(_viewModel.HasAnyCaptionLines);
             }
         }
 
@@ -532,8 +611,18 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
             _drained[i] = default;
             if (ReferenceEquals(queued.Presenter, _uiPresenter))
             {
-                Render(_viewModel.ApplySnapshot(queued.Snapshot));
+                CaptionChanges snapChanges = _viewModel.ApplySnapshot(queued.Snapshot);
+                Render(snapChanges);
+                if (snapChanges != CaptionChanges.None)
+                {
+                    _ = _silenceAutoHide.NotifyActivity(_viewModel.HasAnyCaptionLines);
+                }
             }
+        }
+
+        if (silenceAutoHide)
+        {
+            Render(_viewModel.ApplySilenceAutoHide(_silenceAutoHide.Stage));
         }
 
         if (state is not null || appText || settings is not null)
@@ -562,6 +651,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
 
         if (!state.OverlayShown)
         {
+            _ = _silenceAutoHide.Reset();
             _windows.Hide();
             LogShown(false);
             return;
@@ -574,6 +664,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
 
         OverlayWindow window = _windows.Show(_overlaySettings);
         AttachWindow(window);
+        window.IsCaptionsPaused = state.Status == AppStatus.Paused;
         if (window.IsLocked != state.OverlayLocked)
         {
             window.SetLocked(state.OverlayLocked);
@@ -647,6 +738,9 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         {
             _window.LockChanged -= OnWindowLockChanged;
             _window.PlacementChanged -= OnWindowPlacementChanged;
+            _window.BackgroundModeCycleRequested -= OnWindowBackgroundModeCycleRequested;
+            _window.PauseResumeRequested -= OnWindowPauseResumeRequested;
+            _window.OpenSettingsRequested -= OnWindowOpenSettingsRequested;
             _window.CaptionContent = null;
         }
 
@@ -661,7 +755,11 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         window.CaptionContent = _view;
         window.LockChanged += OnWindowLockChanged;
         window.PlacementChanged += OnWindowPlacementChanged;
+        window.BackgroundModeCycleRequested += OnWindowBackgroundModeCycleRequested;
+        window.PauseResumeRequested += OnWindowPauseResumeRequested;
+        window.OpenSettingsRequested += OnWindowOpenSettingsRequested;
         ApplyWindowTexts();
+        ApplyWindowChromeOptions();
     }
 
     private void ApplyWindowTexts()
@@ -669,7 +767,20 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         if (_window is not null)
         {
             _window.DragHintText = _viewModel.DragHintText;
+            _window.DragGripTooltip = _viewModel.MiniControlDragGripText;
             _window.LockButtonLabel = _viewModel.LockButtonText;
+            _window.BackgroundModeButtonLabel = _viewModel.MiniControlBackgroundModeText;
+            _window.SetPauseResumeLabels(_viewModel.MiniControlPauseText, _viewModel.MiniControlResumeText);
+            _window.SettingsButtonLabel = _viewModel.MiniControlSettingsText;
+        }
+    }
+
+    private void ApplyWindowChromeOptions()
+    {
+        if (_window is not null)
+        {
+            _window.ReducedMotion = _viewModel.ReducedMotion || (_reducedMotion?.IsReduced ?? false);
+            _window.ApplyBackgroundMode(_viewModel.BackgroundMode);
         }
     }
 
@@ -764,6 +875,36 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         }
     }
 
+    private void OnWindowBackgroundModeCycleRequested(object? sender, EventArgs e)
+    {
+        OverlayBackgroundMode next = CaptionOverlayViewModel.NextBackgroundMode(_viewModel.BackgroundMode);
+        var updated = new CaptionSettings
+        {
+            Mode = _viewModel.Mode,
+            FontFamily = _viewModel.FontFamily,
+            FontSize = _viewModel.FontSize,
+            BackgroundMode = next,
+            PlateOpacity = _viewModel.PlateOpacity,
+            Outline = _viewModel.OutlineRequested,
+            SubtleDropShadow = _viewModel.SubtleDropShadowRequested,
+            ReducedMotion = _viewModel.ReducedMotion,
+            AutoHideSilenceSeconds = _viewModel.AutoHideSilenceSeconds,
+        };
+        Render(_viewModel.ApplySettings(updated));
+        ApplyWindowChromeOptions();
+
+        Task persist = _shellController is not null
+            ? _shellController.UpdateSettingsAsync(s => s.Captions.BackgroundMode = next)
+            : _controller.UpdateSettingsAsync(s => s.Captions.BackgroundMode = next);
+        Observe(persist, "overlay background mode");
+    }
+
+    private void OnWindowPauseResumeRequested(object? sender, EventArgs e) =>
+        Observe(_controller.TogglePauseAsync(), "overlay pause/resume");
+
+    private void OnWindowOpenSettingsRequested(object? sender, EventArgs e) =>
+        _ = _navigation?.RequestNavigation(TrayNavigationTarget.Settings);
+
     private void OnWindowPlacementChanged(object? sender, EventArgs e)
     {
         LogPlacement(_window?.LastPlacement);
@@ -820,7 +961,9 @@ public sealed class CaptionOverlayModule : IFeatureModule
             sp.GetRequiredService<OverlayWindowService>(),
             sp.GetService<ReducedMotionService>(),
             sp.GetService<ILogger<CaptionOverlayHost>>(),
-            sp.GetService<TimeProvider>()));
+            sp.GetService<TimeProvider>(),
+            sp.GetService<IShellController>(),
+            sp.GetService<ITrayNavigationService>()));
         services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<CaptionOverlayHost>());
     }
 }

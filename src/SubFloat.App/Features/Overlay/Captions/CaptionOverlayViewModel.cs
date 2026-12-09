@@ -99,6 +99,10 @@ public sealed class CaptionOverlayViewModel
     /// <summary>Effective opacity target for the active background mode (0 in None, 1 in FrostedGlass, 0–0.80 in TranslucentDark).</summary>
     public double EffectivePlateOpacity => CaptionMetrics.EffectivePlateOpacity(BackgroundMode, PlateOpacity);
 
+    public bool OutlineRequested { get; private set; } = true;
+
+    public bool SubtleDropShadowRequested { get; private set; } = true;
+
     public bool IsOutlineDrawn { get; private set; }
 
     public bool IsDropShadowDrawn { get; private set; }
@@ -348,6 +352,8 @@ public sealed class CaptionOverlayViewModel
 
         if (bgMode != BackgroundMode
             || plate != PlateOpacity
+            || settings.Outline != OutlineRequested
+            || settings.SubtleDropShadow != SubtleDropShadowRequested
             || outline != IsOutlineDrawn
             || dropShadow != IsDropShadowDrawn
             || reducedMotion != ReducedMotion
@@ -355,6 +361,8 @@ public sealed class CaptionOverlayViewModel
         {
             BackgroundMode = bgMode;
             PlateOpacity = plate;
+            OutlineRequested = settings.Outline;
+            SubtleDropShadowRequested = settings.SubtleDropShadow;
             IsOutlineDrawn = outline;
             IsDropShadowDrawn = dropShadow;
             ReducedMotion = reducedMotion;
