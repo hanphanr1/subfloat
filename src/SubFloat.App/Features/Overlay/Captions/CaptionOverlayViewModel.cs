@@ -48,8 +48,8 @@ public sealed class CaptionOverlayViewModel
     private readonly CaptionLine[] _translation = [CaptionLine.Empty, CaptionLine.Empty];
     private readonly CaptionMotionKind[] _sourceMotion = new CaptionMotionKind[CaptionMetrics.LinesPerTrack];
     private readonly CaptionMotionKind[] _translationMotion = new CaptionMotionKind[CaptionMetrics.LinesPerTrack];
-    private readonly int[] _sourceAppendFrom = new int[CaptionMetrics.LinesPerTrack];
-    private readonly int[] _translationAppendFrom = new int[CaptionMetrics.LinesPerTrack];
+    private readonly int[] _sourceAppendOffset = new int[CaptionMetrics.LinesPerTrack];
+    private readonly int[] _translationAppendOffset = new int[CaptionMetrics.LinesPerTrack];
 
     private bool _hasPresenter;
     private bool _overlayVisible;
@@ -167,9 +167,9 @@ public sealed class CaptionOverlayViewModel
 
     public CaptionMotionKind TranslationMotion(int slot) => _translationMotion[slot];
 
-    public int SourceAppendFrom(int slot) => _sourceAppendFrom[slot];
+    public int SourceAppendFrom(int slot) => _sourceAppendOffset[slot];
 
-    public int TranslationAppendFrom(int slot) => _translationAppendFrom[slot];
+    public int TranslationAppendFrom(int slot) => _translationAppendOffset[slot];
 
     /// <summary>Returns the next background mode in quick-cycle order: None -&gt; FrostedGlass -&gt; TranslucentDark -&gt; None.</summary>
     public static OverlayBackgroundMode NextBackgroundMode(OverlayBackgroundMode current) => current switch
@@ -218,8 +218,8 @@ public sealed class CaptionOverlayViewModel
         ResetMotions();
         bool visible = snapshot.IsOverlayVisible;
         CaptionChanges changes = SetMode(snapshot.Mode);
-        changes |= ApplyTrack(_source, _sourceMotion, _sourceAppendFrom, visible ? snapshot.SourceLines : default, snapshot.SourceTransition, isTranslation: false);
-        changes |= ApplyTrack(_translation, _translationMotion, _translationAppendFrom, visible ? snapshot.TranslationLines : default, snapshot.TranslationTransition, isTranslation: true);
+        changes |= ApplyTrack(_source, _sourceMotion, _sourceAppendOffset, visible ? snapshot.SourceLines : default, snapshot.SourceTransition, isTranslation: false);
+        changes |= ApplyTrack(_translation, _translationMotion, _translationAppendOffset, visible ? snapshot.TranslationLines : default, snapshot.TranslationTransition, isTranslation: true);
 
         CaptionPillState pill = visible ? snapshot.Pill : CaptionPillState.Hidden;
         bool badge = pill.IsVisible && pill.Kind == CaptionPillKind.TranslationUnavailable;
@@ -569,8 +569,8 @@ public sealed class CaptionOverlayViewModel
     {
         Array.Clear(_sourceMotion);
         Array.Clear(_translationMotion);
-        Array.Fill(_sourceAppendFrom, -1);
-        Array.Fill(_translationAppendFrom, -1);
+        Array.Fill(_sourceAppendOffset, -1);
+        Array.Fill(_translationAppendOffset, -1);
         PlateMotion = CaptionMotionKind.None;
         PillMotion = CaptionMotionKind.None;
         BadgeMotion = CaptionMotionKind.None;

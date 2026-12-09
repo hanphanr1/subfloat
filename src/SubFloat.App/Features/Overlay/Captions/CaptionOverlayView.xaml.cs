@@ -278,7 +278,7 @@ public partial class CaptionOverlayView
         {
             CaptionLine line = source ? ViewModel.SourceLine(slot) : ViewModel.TranslationLine(slot);
             CaptionMotionKind motion = source ? ViewModel.SourceMotion(slot) : ViewModel.TranslationMotion(slot);
-            int appendFrom = source ? ViewModel.SourceAppendFrom(slot) : ViewModel.TranslationAppendFrom(slot);
+            int appendOffset = source ? ViewModel.SourceAppendFrom(slot) : ViewModel.TranslationAppendFrom(slot);
             OutlinedCaptionLine element = elements[slot];
             switch (motion)
             {
@@ -303,7 +303,7 @@ public partial class CaptionOverlayView
                     }
                     else
                     {
-                        element.SetLine(line, appendFrom: appendFrom);
+                        element.SetLine(line, appendOffset: appendOffset);
                         _animator.RunLine(element, motion);
                     }
 

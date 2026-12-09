@@ -52,6 +52,7 @@ public sealed class OutlinedCaptionLine : FrameworkElement
     private readonly ScaleTransform _fit = new();
     private readonly TranslateTransform _tailShift = new();
     private readonly TranslateTransform _appendShift = new();
+    private readonly TranslateTransform _appendedTailShift = new();
 
     private CaptionTextStyle? _style;
     private string _text = string.Empty;
@@ -143,15 +144,15 @@ public sealed class OutlinedCaptionLine : FrameworkElement
     }
 
     /// <summary>
-    /// Shows <paramref name="line"/>. When <paramref name="appendFrom"/> is in <c>(0, text.Length)</c>,
-    /// characters before <paramref name="appendFrom"/> remain static while only the appended suffix is placed
+    /// Shows <paramref name="line"/>. When <paramref name="appendOffset"/> is in <c>(0, text.Length)</c>,
+    /// characters before <paramref name="appendOffset"/> remain static while only the appended suffix is placed
     /// in <see cref="AppendLayer"/>.
     /// </summary>
-    public void SetLine(in CaptionLine line, bool keepSplitForSettle = false, int appendFrom = -1)
+    public void SetLine(in CaptionLine line, bool keepSplitForSettle = false, int appendOffset = -1)
     {
         string text = line.Text ?? string.Empty;
         int tailStart = line.TailSpan.IsEmpty ? text.Length : Math.Clamp(line.TailSpan.Start, 0, text.Length);
-        int normalizedAppend = appendFrom > 0 && appendFrom < text.Length ? appendFrom : text.Length;
+        int normalizedAppend = appendOffset > 0 && appendOffset < text.Length ? appendOffset : text.Length;
         LineId = line.IsEmpty ? 0 : line.LineId;
         if (keepSplitForSettle && string.Equals(text, _text, StringComparison.Ordinal))
         {
@@ -161,7 +162,7 @@ public sealed class OutlinedCaptionLine : FrameworkElement
         if (!_isCrossfading
             && string.Equals(text, _text, StringComparison.Ordinal)
             && tailStart == _tailStart
-            && (appendFrom < 0 || normalizedAppend == _appendStart))
+            && (appendOffset < 0 || normalizedAppend == _appendStart))
         {
             return;
         }
@@ -338,7 +339,12 @@ public sealed class OutlinedCaptionLine : FrameworkElement
         {
             if (x > 0)
             {
-                context.PushTransform(new TranslateTransform(x, 0));
+                if (_appendedTailShift.X != x)
+                {
+                    _appendedTailShift.X = x;
+                }
+
+                context.PushTransform(_appendedTailShift);
             }
 
             context.PushOpacity(CaptionMotion.TailOpacity);
