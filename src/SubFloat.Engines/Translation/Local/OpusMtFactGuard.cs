@@ -274,7 +274,6 @@ internal static class OpusMtFactGuard
         bool previousWasOne = false;
         bool previousWasArticle = false;
         bool pendingAnd = false;
-        double previousDigits = double.NaN;
         int position = 0;
         while (TryNextToken(text, ref position, out ReadOnlySpan<char> token, out char leading, out char trailing))
         {
@@ -297,10 +296,14 @@ internal static class OpusMtFactGuard
                 numbers.AddRequired(value);
                 previousWasNumber = true;
                 previousWasOne = value == 1;
-                previousDigits = value;
                 if (!suffix.IsEmpty)
                 {
-                    if (!IsDecadeS(suffix, value))
+                    if (IsAttachedDecadeS(suffix, value))
+                    {
+                        // "80s" is a decade while "30s" may be seconds: accept seconds in Vietnamese without requiring it.
+                        units.Loose |= Units.Seconds;
+                    }
+                    else
                     {
                         units.Strict |= EnglishUnit(suffix, afterNumber: true, idiom: false, digitOne: previousWasOne, ref units);
                     }
@@ -369,7 +372,9 @@ internal static class OpusMtFactGuard
                 double flushed = hadNumber && number.TryGetValue(out double spelled) ? spelled : double.NaN;
                 bool spelledOne = flushed == 1;
                 bool digitOne = !hadNumber && previousWasOne;
-                bool decade = IsDecadeS(word, hadNumber ? flushed : previousWasNumber ? previousDigits : double.NaN);
+                // Only a spelled tens word followed by "s" ("the eighty s", "in ninety s") is an ASR decade;
+                // a digit followed by space + "s" ("Wait 30 s.") is seconds.
+                bool decade = hadNumber && IsSpelledDecadeS(word, flushed);
                 FlushEnglish(ref number, ref numbers, ref previousWasNumber);
                 if (hadNumber && number.TryAdd(word))
                 {
@@ -404,10 +409,13 @@ internal static class OpusMtFactGuard
         FlushEnglish(ref number, ref numbers, ref previousWasNumber);
     }
 
-    // ASR spells a decade as its tens word plus "s" ("the eighty s", "in ninety s"), and "80s" is the decade too: the
-    // "s" is not seconds there. The number itself is still required.
-    private static bool IsDecadeS(ReadOnlySpan<char> word, double value) =>
-        word.Equals("s", StringComparison.Ordinal) && value is >= 10 and <= 90 && value % 10 == 0;
+    // Attached "20s".."90s" may be either a decade ("the 80s") or seconds ("30s"); "10s" is treated strictly as seconds.
+    private static bool IsAttachedDecadeS(ReadOnlySpan<char> suffix, double value) =>
+        suffix.Equals("s", StringComparison.Ordinal) && value is >= 20 and <= 90 && value % 10 == 0;
+
+    // ASR spells a decade as its tens word plus "s" ("the eighty s", "in ninety s"): the "s" is not seconds there.
+    private static bool IsSpelledDecadeS(ReadOnlySpan<char> word, double value) =>
+        word.Equals("s", StringComparison.Ordinal) && value is >= 20 and <= 90 && value % 10 == 0;
 
     // "a second", "per minute", "every second": a duration without a number.
     private static bool IsQuantifier(ReadOnlySpan<char> word) =>
