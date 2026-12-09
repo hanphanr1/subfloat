@@ -126,7 +126,9 @@ public sealed class TranslationSchedulerRealtimeTests
         }
 
         Assert.Equal("[vi] " + lastTranslated, final.Text);
-        Assert.Equal(calls, probe.Translator.CallCount);
+
+        // The final is a cache hit. 900 ms local calls fit the refinement budget, so only a sentence refinement may follow.
+        Assert.All(probe.Translator.Calls.Skip(calls), static call => Assert.True(call.Request.IsRefinement));
         Assert.Equal(1, Volatile.Read(ref peak));
         Assert.DoesNotContain(probe.Translator.Calls, static call => call.WasCancelled);
 

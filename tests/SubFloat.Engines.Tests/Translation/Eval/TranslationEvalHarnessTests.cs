@@ -129,8 +129,38 @@ public sealed class TranslationEvalHarnessTests
         var referenceByMaskedSource = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (EvalSegment segment in dataset.Segments)
         {
-            string shaped = OpusMtText.ShapeSegment(OpusMtText.Normalize(segment.Source), "en").ShapedText;
-            referenceByMaskedSource[OpusMtPlaceholderMasker.Mask(shaped, maskingGlossary).Input.TrimEnd('.')] = segment.ReferenceVi;
+            string normalized = OpusMtText.Normalize(segment.Source);
+            AddReference(normalized, segment.ReferenceVi);
+
+            // A short multi-sentence segment is decoded one sentence per batch line.
+            string[] sources = Sentences(normalized);
+            string[] references = Sentences(segment.ReferenceVi);
+            if (sources.Length > 1 && sources.Length == references.Length)
+            {
+                for (int i = 0; i < sources.Length; i++)
+                {
+                    AddReference(sources[i], references[i]);
+                }
+            }
+        }
+
+        void AddReference(string source, string vietnamese)
+        {
+            string shaped = OpusMtText.ShapeSegment(source, "en").ShapedText;
+            referenceByMaskedSource[OpusMtPlaceholderMasker.Mask(shaped, maskingGlossary).Input.TrimEnd('.')] = vietnamese;
+        }
+
+        static string[] Sentences(string text)
+        {
+            var sentences = new List<string>();
+            for (int start = 0; start < text.Length;)
+            {
+                int end = OpusMtText.FindInnerSentenceEnd(text, start);
+                sentences.Add(text[start..end].Trim());
+                start = end;
+            }
+
+            return [.. sentences];
         }
 
         // 1. Local Opus-MT translator over deterministic fake native shim:

@@ -93,6 +93,21 @@ public sealed class OpusMtIntegrationTests
         Report("en->vi", timings);
     }
 
+    [Theory]
+    [InlineData("Okay.", "So today we test the new speech model on a slow laptop.")]
+    [InlineData("Good evening, everyone.", "Tomorrow morning brings clear skies across the northern valley.")]
+    public async Task A_short_opening_sentence_and_the_next_sentence_both_survive(string opener, string next)
+    {
+        await using OpusMtTranslator translator = CreateOrSkip();
+        TranslationResult first = await TranslateAsync(translator, opener, "en", "vi");
+        TranslationResult second = await TranslateAsync(translator, next, "en", "vi");
+        TranslationResult joined = await TranslateAsync(translator, $"{opener} {next}", "en", "vi");
+
+        Assert.True(first.IsSuccess && second.IsSuccess && joined.IsSuccess, $"{first} / {second} / {joined}");
+        Assert.StartsWith(first.Text, joined.Text, StringComparison.Ordinal);
+        Assert.EndsWith(second.Text, joined.Text, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Vietnamese_to_english_sanity()
     {
