@@ -51,6 +51,7 @@ internal sealed class UiScreenshotGenerator
     private readonly Dictionary<string, OverlayCaptureResult> _overlayCaptures = new(StringComparer.Ordinal);
     private bool _screenshotsGenerated;
     private bool _framesGenerated;
+    private bool _modesDemoGifGenerated;
 
     public UiScreenshotGenerator(UiSmokeWpfHost wpf)
     {
@@ -78,6 +79,7 @@ internal sealed class UiScreenshotGenerator
             {
                 _wpf.ApplyTheme(ResolvedTheme.Dark);
                 GenerateOverlayAndBackdropScreenshots();
+                GeneratePremiumOverlayModeScreenshots();
                 GenerateMainWindowScreenshots();
                 GenerateHistoryStateScreenshots();
                 GenerateTrayMenuScreenshot();
@@ -116,6 +118,30 @@ internal sealed class UiScreenshotGenerator
         });
 
         _framesGenerated = true;
+    }
+
+    public void EnsureOverlayModesDemoGifGenerated()
+    {
+        if (_modesDemoGifGenerated)
+        {
+            return;
+        }
+
+        UiSmokePaths.EnsureOutputDirectories();
+        _wpf.Invoke(() =>
+        {
+            try
+            {
+                _wpf.ApplyTheme(ResolvedTheme.Dark);
+                GenerateOverlayModesDemoGif();
+            }
+            finally
+            {
+                _wpf.CloseTrackedWindows();
+            }
+        });
+
+        _modesDemoGifGenerated = true;
     }
 
     /// <summary>Renders an overlay with plateOpacity=0.25 over pure white to verify forced-outline readability (SPEC §5.2).</summary>
@@ -253,9 +279,10 @@ internal sealed class UiScreenshotGenerator
             }
         }
 
-        // 2. Unlocked overlay showing amber dashed frame, drag hint bar, lock button, and 4 corner grips.
+        // 2. Unlocked overlay showing amber dashed frame, hover slim drag grip & mini controls, and 4 corner grips.
         backdrop.BackdropKind = DemoBackdropKind.Dark;
         overlay.SetLocked(false);
+        overlay.SetHoverControlsPreview(true);
         view.Render(vm.ApplySnapshot(CreateSampleSnapshot(
             seq++,
             CaptionMode.Dual,
@@ -265,6 +292,7 @@ internal sealed class UiScreenshotGenerator
         Thread.Sleep(110);
         _wpf.Pump();
         CaptureAndLog(backdrop, overlay, DemoBackdropKind.Dark, "overlay-unlocked-dark.png");
+        overlay.SetHoverControlsPreview(false);
         overlay.SetLocked(true);
 
         // 3. Every SPEC §5.3 overlay state.
@@ -893,6 +921,231 @@ internal sealed class UiScreenshotGenerator
         _wpf.CloseTrackedWindows();
     }
 
+    private void GeneratePremiumOverlayModeScreenshots()
+    {
+        var localizer = new Localizer();
+        localizer.SetCulture("vi");
+        using var reduced = new ReducedMotionService(new FixedAnimationSource(false), ReducedMotionPreference.On);
+        var vm = new CaptionOverlayViewModel(localizer);
+        vm.AttachPresenter();
+        var view = new CaptionOverlayView(vm, reduced);
+
+        var backdrop = new ProceduralBackdropWindow(DemoBackdropKind.Busy, BackdropWidth, BackdropHeight)
+        {
+            Left = 40,
+            Top = 40,
+        };
+        var overlay = new OverlayWindow(new OverlaySettings { Locked = true })
+        {
+            CaptionContent = view,
+            DragHintText = vm.DragHintText,
+            DragGripTooltip = vm.MiniControlDragGripText,
+            LockButtonLabel = vm.LockButtonText,
+            BackgroundModeButtonLabel = vm.MiniControlBackgroundModeText,
+            SettingsButtonLabel = vm.MiniControlSettingsText,
+        };
+        overlay.SetPauseResumeLabels(vm.MiniControlPauseText, vm.MiniControlResumeText);
+
+        _wpf.Track(backdrop);
+        _wpf.Track(overlay);
+        backdrop.Show();
+        overlay.ShowOverlay();
+        _wpf.Pump();
+
+        const string srcLine1 = "Tomorrow morning brings clear skies across the northern valley,";
+        const string srcLine2 = "followed by light afternoon rain near the coast and mild winds.";
+        const string trLine1 = "Sáng mai trời quang đãng khắp vùng thung lũng phía bắc,";
+        const string trLine2 = "sau đó có mưa nhẹ buổi chiều gần bờ biển và gió dịu mát.";
+
+        long seq = 1;
+        CaptionPresentationSnapshot snap = BuildSnapshot(
+            seq++,
+            CaptionMode.Dual,
+            [MakeLine(10, srcLine1), MakeLine(11, srcLine2)],
+            [MakeLine(20, trLine1), MakeLine(21, trLine2)],
+            CaptionPillState.Hidden);
+
+        (OverlayBackgroundMode Mode, double Opacity, string FileName, string Reason)[] modeCaptures =
+        [
+            (OverlayBackgroundMode.None, 0.72, "overlay-mode-none.png", "P0-F mode 1: None (text outline + subtle shadow)"),
+            (OverlayBackgroundMode.FrostedGlass, 0.72, "overlay-mode-frosted.png", "P0-F mode 2: Frosted glass (12 px rounded)"),
+            (OverlayBackgroundMode.TranslucentDark, 0.65, "overlay-mode-translucent-dark.png", "P0-F mode 3: Translucent dark 65% (12 px rounded)"),
+        ];
+
+        foreach ((OverlayBackgroundMode bgMode, double opacity, string fileName, string reason) in modeCaptures)
+        {
+            overlay.SetHoverControlsPreview(false);
+            overlay.SetLocked(true);
+            view.Render(vm.ApplySettings(new CaptionSettings
+            {
+                Mode = CaptionMode.Dual,
+                BackgroundMode = bgMode,
+                PlateOpacity = opacity,
+                Outline = true,
+                SubtleDropShadow = true,
+                FontSize = 28,
+            }));
+            view.Render(vm.ApplySnapshot(snap));
+            _wpf.Pump();
+            Thread.Sleep(80);
+            _wpf.Pump();
+
+            string path = Path.Combine(UiSmokePaths.ScreenshotsDir, fileName);
+            OverlayCaptureResult result = _wpf.CaptureOverlayOverBackdrop(
+                backdrop,
+                overlay,
+                DemoBackdropKind.Busy,
+                path,
+                preferComposedOnly: true,
+                composedReason: reason);
+            _overlayCaptures[fileName] = result;
+            _captureMethodLog.Add($"{fileName}: {result.CaptureMethodSummary}");
+        }
+
+        // Mode 4 capture: unlocked hover state revealing slim drag grip + mini controls.
+        overlay.SetLocked(false);
+        overlay.SetHoverControlsPreview(true);
+        view.Render(vm.ApplySettings(new CaptionSettings
+        {
+            Mode = CaptionMode.Dual,
+            BackgroundMode = OverlayBackgroundMode.FrostedGlass,
+            PlateOpacity = 0.72,
+            Outline = true,
+            SubtleDropShadow = true,
+            FontSize = 28,
+        }));
+        view.Render(vm.ApplySnapshot(snap));
+        _wpf.Pump();
+        Thread.Sleep(80);
+        _wpf.Pump();
+
+        const string hoverFile = "overlay-hover-controls.png";
+        string hoverPath = Path.Combine(UiSmokePaths.ScreenshotsDir, hoverFile);
+        OverlayCaptureResult hoverResult = _wpf.CaptureOverlayOverBackdrop(
+            backdrop,
+            overlay,
+            DemoBackdropKind.Busy,
+            hoverPath,
+            preferComposedOnly: true,
+            composedReason: "P0-F hover-only slim drag handle and mini controls");
+        _overlayCaptures[hoverFile] = hoverResult;
+        _captureMethodLog.Add($"{hoverFile}: {hoverResult.CaptureMethodSummary}");
+
+        overlay.SetHoverControlsPreview(false);
+        overlay.SetLocked(true);
+        _wpf.CloseTrackedWindows();
+    }
+
+    private void GenerateOverlayModesDemoGif()
+    {
+        const int frameW = 960;
+        const int frameH = 380;
+
+        var localizer = new Localizer();
+        localizer.SetCulture("vi");
+        using var reduced = new ReducedMotionService(new FixedAnimationSource(false), ReducedMotionPreference.On);
+        var vm = new CaptionOverlayViewModel(localizer);
+        vm.AttachPresenter();
+        var view = new CaptionOverlayView(vm, reduced);
+
+        var backdrop = new ProceduralBackdropWindow(DemoBackdropKind.Busy, frameW, frameH)
+        {
+            Left = 40,
+            Top = 40,
+        };
+        var overlay = new OverlayWindow(new OverlaySettings { Locked = true })
+        {
+            CaptionContent = view,
+            CaptionWidthDips = 820,
+            DragHintText = vm.DragHintText,
+            DragGripTooltip = vm.MiniControlDragGripText,
+            LockButtonLabel = vm.LockButtonText,
+            BackgroundModeButtonLabel = vm.MiniControlBackgroundModeText,
+            SettingsButtonLabel = vm.MiniControlSettingsText,
+        };
+        overlay.SetPauseResumeLabels(vm.MiniControlPauseText, vm.MiniControlResumeText);
+
+        _wpf.Track(backdrop);
+        _wpf.Track(overlay);
+        backdrop.Show();
+        overlay.ShowOverlay();
+        _wpf.Pump();
+
+        const string s1a = "Tomorrow morning brings";
+        const string s1b = "Tomorrow morning brings clear skies across";
+        const string s1c = "Tomorrow morning brings clear skies across the valley,";
+        const string s2a = "followed by light afternoon rain near the coast.";
+        const string s3a = "Before starting the soup, rinse the fresh carrots.";
+        const string t1Provisional = "Sáng mai trời sẽ quang đãng khắp thung lũng,";
+        const string t1Final = "Sáng mai trời quang đãng khắp vùng thung lũng,";
+        const string t2Final = "sau đó có mưa nhẹ buổi chiều gần bờ biển.";
+        const string t3Final = "Trước khi nấu súp, rửa sạch cà rốt tươi.";
+
+        long seq = 1;
+        List<(BitmapSource Frame, ushort DelayCentiseconds)> frames = [];
+
+        void CaptureFrame(
+            OverlayBackgroundMode bgMode,
+            double opacity,
+            bool hoverControls,
+            CaptionLine[] source,
+            CaptionLine[] translation,
+            ushort delayCs)
+        {
+            overlay.SetLocked(!hoverControls);
+            overlay.SetHoverControlsPreview(hoverControls);
+            view.Render(vm.ApplySettings(new CaptionSettings
+            {
+                Mode = CaptionMode.Dual,
+                BackgroundMode = bgMode,
+                PlateOpacity = opacity,
+                Outline = true,
+                SubtleDropShadow = true,
+                FontSize = 26,
+            }));
+            view.Render(vm.ApplySnapshot(BuildSnapshot(seq++, CaptionMode.Dual, source, translation, CaptionPillState.Hidden)));
+            _wpf.Pump();
+
+            RenderTargetBitmap frame = _wpf.ComposeOverlayOverBackdropBitmap(
+                backdrop,
+                overlay,
+                DemoBackdropKind.Busy,
+                dpi: 96.0,
+                out _,
+                out _);
+            frames.Add((frame, delayCs));
+        }
+
+        // 1. Word-by-word append entrance on TranslucentDark (65%).
+        CaptureFrame(OverlayBackgroundMode.TranslucentDark, 0.65, false, [MakeLineWithTail(1, s1a, 16), CaptionLine.Empty], [CaptionLine.Empty, CaptionLine.Empty], 35);
+        CaptureFrame(OverlayBackgroundMode.TranslucentDark, 0.65, false, [MakeLineWithTail(1, s1b, 30), CaptionLine.Empty], [MakeLine(101, "Sáng mai trời sẽ quang"), CaptionLine.Empty], 35);
+        CaptureFrame(OverlayBackgroundMode.TranslucentDark, 0.65, false, [MakeLine(1, s1c), CaptionLine.Empty], [MakeLine(101, t1Provisional), CaptionLine.Empty], 45);
+
+        // 2. Provisional -> final VI replacement in place.
+        CaptureFrame(OverlayBackgroundMode.TranslucentDark, 0.65, false, [MakeLine(1, s1c), MakeLineWithTail(2, "followed by light", 11)], [MakeLine(101, t1Final), CaptionLine.Empty], 45);
+        CaptureFrame(OverlayBackgroundMode.TranslucentDark, 0.65, false, [MakeLine(1, s1c), MakeLine(2, s2a)], [MakeLine(101, t1Final), MakeLine(102, t2Final)], 65);
+
+        // 3. Committed line 2 promotes smoothly up to line 1 as line 3 arrives.
+        CaptureFrame(OverlayBackgroundMode.TranslucentDark, 0.65, false, [MakeLine(2, s2a), MakeLineWithTail(3, "Before starting the soup,", 19)], [MakeLine(102, t2Final), MakeLine(103, "Trước khi nấu súp,")], 45);
+        CaptureFrame(OverlayBackgroundMode.TranslucentDark, 0.65, false, [MakeLine(2, s2a), MakeLine(3, s3a)], [MakeLine(102, t2Final), MakeLine(103, t3Final)], 75);
+
+        // 4. Mode showcase: Frosted Glass (Kính mờ, 12 px rounded).
+        CaptureFrame(OverlayBackgroundMode.FrostedGlass, 0.72, false, [MakeLine(1, s1c), MakeLine(2, s2a)], [MakeLine(101, t1Final), MakeLine(102, t2Final)], 95);
+        CaptureFrame(OverlayBackgroundMode.FrostedGlass, 0.72, false, [MakeLine(2, s2a), MakeLine(3, s3a)], [MakeLine(102, t2Final), MakeLine(103, t3Final)], 95);
+
+        // 5. Mode showcase: No background (Không nền - viền chữ + subtle drop shadow).
+        CaptureFrame(OverlayBackgroundMode.None, 0.72, false, [MakeLine(1, s1c), MakeLine(2, s2a)], [MakeLine(101, t1Final), MakeLine(102, t2Final)], 95);
+        CaptureFrame(OverlayBackgroundMode.None, 0.72, false, [MakeLine(2, s2a), MakeLine(3, s3a)], [MakeLine(102, t2Final), MakeLine(103, t3Final)], 95);
+
+        // 6. Unlocked hover state revealing slim drag handle + mini controls.
+        CaptureFrame(OverlayBackgroundMode.FrostedGlass, 0.72, true, [MakeLine(2, s2a), MakeLine(3, s3a)], [MakeLine(102, t2Final), MakeLine(103, t3Final)], 110);
+
+        GifAnimationWriter.WriteAnimatedGif(UiSmokePaths.OverlayModesDemoGifFile, frames);
+        overlay.SetHoverControlsPreview(false);
+        overlay.SetLocked(true);
+        _wpf.CloseTrackedWindows();
+    }
+
     private void GenerateReadmeAnimationFrames()
     {
         const int frameW = 1080;
@@ -1137,6 +1390,7 @@ internal sealed class UiScreenshotGenerator
         sb.AppendLine("- scale-overlay-vi-200.png: composed RenderTargetBitmap at 192 DPI (200% scaling cannot be changed live on hosted Windows runners).");
         sb.AppendLine("- Forced-outline contrast probe (plateOpacity=0.25 over #FFFFFF): composed RenderTargetBitmap for isolated pixel contrast verification.");
         sb.AppendLine("- README animation sequence (frames/frame_000.png..frame_059.png, 60 frames @ 10 fps): composed RenderTargetBitmap over ProceduralBackdropRenderer for deterministic frame pacing.");
+        sb.AppendLine("- P0-F premium overlay captures (overlay-mode-none.png, overlay-mode-frosted.png, overlay-mode-translucent-dark.png, overlay-hover-controls.png) and overlay-modes-demo.gif (12 frames, GIF89a): composed RenderTargetBitmap over ProceduralBackdropRenderer (Busy bright+dark split) for deterministic visual & pairwise pixel-diff verification.");
         sb.AppendLine();
         sb.AppendLine("## 3. Main Window, History, Setup, High-Contrast, and Tray menu captures");
         sb.AppendLine("- MainWindow pages (Dark/Light 100%, 150%/200% Vietnamese scaling, High-Contrast Dark/Light), Overview states, History states, and Setup steps 1-5: RenderTargetBitmap on real laid-out WPF Window visual trees.");

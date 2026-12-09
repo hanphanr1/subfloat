@@ -13,6 +13,16 @@ public static class UiSmokeManifest
 {
     public const int AnimationFrameCount = 60;
     public const int AnimationFps = 10;
+    public const int OverlayModesDemoGifMinFrames = 6;
+    public const string OverlayModesDemoGifFileName = "overlay-modes-demo.gif";
+
+    public static readonly IReadOnlyList<string> PremiumOverlayModeScreenshots =
+    [
+        "overlay-mode-none.png",
+        "overlay-mode-frosted.png",
+        "overlay-mode-translucent-dark.png",
+        "overlay-hover-controls.png",
+    ];
 
     public static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -44,6 +54,12 @@ public static class UiSmokeManifest
 
         // Unlocked overlay (1)
         "overlay-unlocked-dark.png",
+
+        // P0-F Premium Overlay modes & hover mini-controls (4)
+        "overlay-mode-none.png",
+        "overlay-mode-frosted.png",
+        "overlay-mode-translucent-dark.png",
+        "overlay-hover-controls.png",
 
         // SPEC §5.3 overlay states including full error coverage (11)
         "state-overlay-loading.png",
@@ -188,6 +204,38 @@ public static class UiSmokeManifest
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Returns the fraction (0.0–1.0) of pixels whose B, G, or R channel differs by more than
+    /// <paramref name="channelThreshold"/> between two equal-sized BGRA32 images.
+    /// </summary>
+    public static double ComputeDifferingPixelFraction(
+        ReadOnlySpan<byte> firstBgra,
+        ReadOnlySpan<byte> secondBgra,
+        int width,
+        int height,
+        int channelThreshold = 8)
+    {
+        int pixels = width * height;
+        if (pixels <= 0 || firstBgra.Length < pixels * 4 || secondBgra.Length < pixels * 4)
+        {
+            return 0.0;
+        }
+
+        int differing = 0;
+        for (int p = 0; p < pixels; p++)
+        {
+            int offset = p * 4;
+            if (Math.Abs(firstBgra[offset] - secondBgra[offset]) > channelThreshold
+                || Math.Abs(firstBgra[offset + 1] - secondBgra[offset + 1]) > channelThreshold
+                || Math.Abs(firstBgra[offset + 2] - secondBgra[offset + 2]) > channelThreshold)
+            {
+                differing++;
+            }
+        }
+
+        return (double)differing / pixels;
     }
 
     /// <summary>Screenshots that contain the History page (and therefore its CheckBox) for the single-accent hue probe.</summary>

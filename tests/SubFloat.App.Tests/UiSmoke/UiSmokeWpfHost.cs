@@ -302,24 +302,13 @@ public sealed class UiSmokeWpfHost : IDisposable
         }
 
         // Composed rendering: RenderTargetBitmap of OverlayWindow.Content composited over ProceduralBackdropRenderer.
-        RenderTargetBitmap backdropBmp = ProceduralBackdropRenderer.RenderToBitmap(width, height, backdropKind, dpi);
-        var overlayVisual = (FrameworkElement)overlayWindow.Content;
-        int ovPxW = Math.Max(1, (int)Math.Round(overlayVisual.ActualWidth * scale));
-        int ovPxH = Math.Max(1, (int)Math.Round(overlayVisual.ActualHeight * scale));
-        var overlayBmp = new RenderTargetBitmap(ovPxW, ovPxH, dpi, dpi, PixelFormats.Pbgra32);
-        overlayBmp.Render(overlayVisual);
-        overlayBmp.Freeze();
-
-        var composedVisual = new DrawingVisual();
-        using (DrawingContext dc = composedVisual.RenderOpen())
-        {
-            dc.DrawImage(backdropBmp, new Rect(0, 0, width / scale, height / scale));
-            dc.DrawImage(overlayBmp, new Rect(overlayX / scale, overlayY / scale, ovPxW / scale, ovPxH / scale));
-        }
-
-        var composed = new RenderTargetBitmap(width, height, dpi, dpi, PixelFormats.Pbgra32);
-        composed.Render(composedVisual);
-        composed.Freeze();
+        RenderTargetBitmap composed = ComposeOverlayOverBackdropBitmap(
+            backdropWindow,
+            overlayWindow,
+            backdropKind,
+            dpi,
+            out int ovPxW,
+            out int ovPxH);
 
         SavePng(composed, outputPath);
         byte[] composedPixels = CopyBgraPixels(composed);
@@ -334,6 +323,45 @@ public sealed class UiSmokeWpfHost : IDisposable
             lineRegions,
             UsedDesktopCapture: false,
             CaptureMethodSummary: $"{prefix} ({fallbackReason})");
+    }
+
+    /// <summary>Composes the overlay visual cleanly over a procedural backdrop into a frozen bitmap (used for PNG and GIF frames).</summary>
+    public RenderTargetBitmap ComposeOverlayOverBackdropBitmap(
+        ProceduralBackdropWindow backdropWindow,
+        OverlayWindow overlayWindow,
+        DemoBackdropKind backdropKind,
+        double dpi,
+        out int overlayPixelWidth,
+        out int overlayPixelHeight)
+    {
+        double scale = dpi / 96.0;
+        int width = Math.Max(1, (int)Math.Round(backdropWindow.ActualWidth * scale));
+        int height = Math.Max(1, (int)Math.Round(backdropWindow.ActualHeight * scale));
+
+        int overlayW = Math.Max(1, (int)Math.Round(overlayWindow.ActualWidth * scale));
+        int overlayH = Math.Max(1, (int)Math.Round(overlayWindow.ActualHeight * scale));
+        int overlayX = Math.Clamp((width - overlayW) / 2, 0, Math.Max(0, width - overlayW));
+        int overlayY = Math.Clamp(height - overlayH - (int)Math.Round(44 * scale), 0, Math.Max(0, height - overlayH));
+
+        RenderTargetBitmap backdropBmp = ProceduralBackdropRenderer.RenderToBitmap(width, height, backdropKind, dpi);
+        var overlayVisual = (FrameworkElement)overlayWindow.Content;
+        overlayPixelWidth = Math.Max(1, (int)Math.Round(overlayVisual.ActualWidth * scale));
+        overlayPixelHeight = Math.Max(1, (int)Math.Round(overlayVisual.ActualHeight * scale));
+        var overlayBmp = new RenderTargetBitmap(overlayPixelWidth, overlayPixelHeight, dpi, dpi, PixelFormats.Pbgra32);
+        overlayBmp.Render(overlayVisual);
+        overlayBmp.Freeze();
+
+        var composedVisual = new DrawingVisual();
+        using (DrawingContext dc = composedVisual.RenderOpen())
+        {
+            dc.DrawImage(backdropBmp, new Rect(0, 0, width / scale, height / scale));
+            dc.DrawImage(overlayBmp, new Rect(overlayX / scale, overlayY / scale, overlayPixelWidth / scale, overlayPixelHeight / scale));
+        }
+
+        var composed = new RenderTargetBitmap(width, height, dpi, dpi, PixelFormats.Pbgra32);
+        composed.Render(composedVisual);
+        composed.Freeze();
+        return composed;
     }
 
     private static PixelRegion ComputePlateBounds(

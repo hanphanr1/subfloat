@@ -30,6 +30,8 @@ internal static class UiSmokePaths
 
     public static string RamMetricsFile => Path.Combine(ArtifactsRoot, "ram-metrics.json");
 
+    public static string OverlayModesDemoGifFile => Path.Combine(ArtifactsRoot, UiSmokeManifest.OverlayModesDemoGifFileName);
+
     public static string AppExePath => Path.Combine(AppContext.BaseDirectory, "SubFloat.exe");
 
     public static string ResolveSpeechFixture(string fileName = "en_weather_forecast.wav")

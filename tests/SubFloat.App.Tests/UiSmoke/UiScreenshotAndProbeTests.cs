@@ -134,6 +134,7 @@ public sealed class UiScreenshotAndProbeTests(UiSmokeWpfHost wpf)
     {
         Generator.EnsureAllScreenshotsGenerated();
         Generator.EnsureAnimationFramesGenerated();
+        Generator.EnsureOverlayModesDemoGifGenerated();
 
         Assert.True(File.Exists(UiSmokePaths.CaptureMethodFile), "capture-method.txt was not written.");
         string captureMethodText = File.ReadAllText(UiSmokePaths.CaptureMethodFile);
@@ -213,5 +214,80 @@ public sealed class UiScreenshotAndProbeTests(UiSmokeWpfHost wpf)
 
         Assert.True(darkMean < 0.3, $"theme-highcontrast-dark.png should be predominantly dark (mean luminance {darkMean:F3}).");
         Assert.True(lightMean > 0.6, $"theme-highcontrast-light.png should be predominantly light (mean luminance {lightMean:F3}).");
+    }
+
+    [Fact]
+    public void Premium_overlay_modes_screenshots_and_animated_gif_are_distinct_and_valid()
+    {
+        Generator.EnsureAllScreenshotsGenerated();
+        Generator.EnsureOverlayModesDemoGifGenerated();
+
+        foreach (string fileName in UiSmokeManifest.PremiumOverlayModeScreenshots)
+        {
+            string fullPath = Path.Combine(UiSmokePaths.ScreenshotsDir, fileName);
+            Assert.True(File.Exists(fullPath), $"Missing P0-F overlay mode screenshot: {fileName}");
+            Assert.True(new FileInfo(fullPath).Length > 0, $"Empty P0-F overlay mode screenshot: {fileName}");
+            Assert.True(
+                UiSmokeManifest.TryReadPngHeader(fullPath, out int w, out int h),
+                $"Invalid PNG header in {fileName}");
+            Assert.True(w >= 640 && h >= 360, $"Unexpected dimensions {w}x{h} for {fileName}");
+
+            byte[] pixels = UiSmokeWpfHost.LoadPngAsBgra(fullPath, out int decodedW, out int decodedH);
+            Assert.True(
+                UiSmokeManifest.HasNonSolidPixels(pixels, decodedW, decodedH),
+                $"Screenshot {fileName} rendered as a solid single colour.");
+        }
+
+        // Pairwise pixel-diff assertions prove all 3 background modes visually render distinctly over the same scene.
+        byte[] noneBgra = UiSmokeWpfHost.LoadPngAsBgra(
+            Path.Combine(UiSmokePaths.ScreenshotsDir, "overlay-mode-none.png"), out int width, out int height);
+        byte[] frostedBgra = UiSmokeWpfHost.LoadPngAsBgra(
+            Path.Combine(UiSmokePaths.ScreenshotsDir, "overlay-mode-frosted.png"), out int fw, out int fh);
+        byte[] darkBgra = UiSmokeWpfHost.LoadPngAsBgra(
+            Path.Combine(UiSmokePaths.ScreenshotsDir, "overlay-mode-translucent-dark.png"), out int dw, out int dh);
+
+        Assert.Equal(width, fw);
+        Assert.Equal(height, fh);
+        Assert.Equal(width, dw);
+        Assert.Equal(height, dh);
+
+        double diffNoneVsFrosted = UiSmokeManifest.ComputeDifferingPixelFraction(noneBgra, frostedBgra, width, height);
+        double diffNoneVsDark = UiSmokeManifest.ComputeDifferingPixelFraction(noneBgra, darkBgra, width, height);
+        double diffFrostedVsDark = UiSmokeManifest.ComputeDifferingPixelFraction(frostedBgra, darkBgra, width, height);
+
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"Overlay mode pairwise pixel diff: none-vs-frosted={diffNoneVsFrosted:P2}, none-vs-dark={diffNoneVsDark:P2}, frosted-vs-dark={diffFrostedVsDark:P2}");
+
+        Assert.True(diffNoneVsFrosted >= 0.01, $"None vs FrostedGlass must be visually distinct (>= 1% pixels), measured {diffNoneVsFrosted:P2}.");
+        Assert.True(diffNoneVsDark >= 0.01, $"None vs TranslucentDark must be visually distinct (>= 1% pixels), measured {diffNoneVsDark:P2}.");
+        Assert.True(diffFrostedVsDark >= 0.01, $"FrostedGlass vs TranslucentDark must be visually distinct (>= 1% pixels), measured {diffFrostedVsDark:P2}.");
+
+        // Verify outlined+shadowed captions in None mode maintain WCAG AA outline-ring contrast over the bright+dark backdrop.
+        Assert.True(
+            Generator.OverlayCaptures.TryGetValue("overlay-mode-none.png", out OverlayCaptureResult? noneCapture) && noneCapture is not null);
+        double noneOutlineContrast = UiSmokeManifest.MeasureOutlineRingContrast(
+            noneCapture.BgraPixels,
+            noneCapture.Width,
+            noneCapture.Height,
+            noneCapture.PlateBounds);
+        TestContext.Current.TestOutputHelper?.WriteLine($"None mode outline-ring contrast over Busy backdrop: {noneOutlineContrast:F2}:1");
+        Assert.True(
+            noneOutlineContrast >= ColorContrast.MinimumTextContrast,
+            $"None mode outline contrast fell below WCAG AA (>= 4.5:1): {noneOutlineContrast:F2}:1.");
+
+        // Verify animated GIF artifact exists, is valid GIF89a with NETSCAPE2.0 loop, and has >= 6 frames.
+        string gifPath = UiSmokePaths.OverlayModesDemoGifFile;
+        Assert.True(File.Exists(gifPath), $"Missing animated GIF artifact: {gifPath}");
+        Assert.True(new FileInfo(gifPath).Length > 0, $"Empty animated GIF artifact: {gifPath}");
+        Assert.True(
+            GifAnimationWriter.TryValidateAnimatedGif(gifPath, out int gifFrames, out bool hasLoop),
+            $"Invalid animated GIF artifact at {gifPath}");
+        Assert.True(hasLoop, "Animated GIF is missing NETSCAPE2.0 infinite-loop application extension.");
+        Assert.True(
+            gifFrames >= UiSmokeManifest.OverlayModesDemoGifMinFrames,
+            $"Expected >= {UiSmokeManifest.OverlayModesDemoGifMinFrames} frames in {UiSmokeManifest.OverlayModesDemoGifFileName}, found {gifFrames}.");
+
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"Animated GIF verified: {UiSmokeManifest.OverlayModesDemoGifFileName} ({new FileInfo(gifPath).Length:N0} bytes, {gifFrames} frames, loop={hasLoop}).");
     }
 }
