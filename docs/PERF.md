@@ -596,6 +596,8 @@ The local refinement budget is a smoothed call time of `1.2 s`; the earlier `450
 
 RAM policy: Dual + Light must stay `<= 550 MB` private and Dual + Standard `<= 650 MB` private on PCs with 8 GB or more (a machine reporting up to 512 MiB under 8 GiB counts as 8 GB). The Windows CI overlay gate installs both packs, runs the 4-minute Dual pass on the pack the runner's RAM selects (Standard on the 16 GB runners) and enforces that pack's ceiling. Both tiers unload on stop.
 
+Windows CI run `48206898869` (16 GB runner, Standard pack loaded) measured the 4-minute Dual pass at `matchingCommitToTr p50 / p95 / max 246 / 907 / 1,371 ms`, `maxTrGap 2,160 ms`, `unrendered 0`, `failed 0`, RAM peak WS / Private `586.6 / 615.7 MB` (ceiling `650 MB`) and post-unload release `507.9 MB`; the 30-segment eval on the Standard pack scored `30/30`, `0` rejected, proper nouns `39/39`, rubric `4.76`. The same run measured one `2`-chunk backlog where a finished final's overlay update waited about `73 ms` behind its history write; the pipeline now updates the overlay before writing history.
+
 ### 8.2 Windows CI Overlay Proof Gate (`windows-latest`, 4 vCPU, Release)
 
 Verified Windows CI numbers below come from `CI Windows` runs `48041766506` and `48055052720` (2026-12-08, `Microsoft Windows NT 10.0.26100.0`, 4 logical CPUs). On run `48055052720`, `windows`, `asr-coverage`, `ui`, the 30-segment real Opus-MT step, WER, RAM, fresh-install, and the full Pipelined Streaming Remote overlay pass all passed; on the 4-minute Dual pass, `matchingCommitToOverlayTr p95 = 967 ms` passed its latency gate while `unrendered = 0` and `maxCommittedChunksBehind <= 1` await the Fix Round 3 `CI Windows` rerun (after fixing the short rolling-tail matcher false negative on `CALL#149`):
