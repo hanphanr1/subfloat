@@ -431,6 +431,32 @@ public sealed class SherpaOnnxStreamingRecognizerTests : IDisposable
     }
 
     [Fact]
+    public async Task Default_beam_options_keep_four_paths_and_calibrated_hotwords_score()
+    {
+        string vocabPath = pack.Combine("bpe.vocab");
+        File.WriteAllText(vocabPath, "<unk>\t0.0\n\u2581PYTORCH\t-1.5\n");
+        var native = new FakeSherpaOnnxNative();
+        var options = new SherpaOnnxStreamingOptions
+        {
+            ModelDirectory = pack.Path,
+            Hotwords = SubFloat.Core.Asr.HotwordList.BuiltInTerms,
+        };
+
+        Assert.Equal(4, SherpaOnnxStreamingOptions.DefaultMaxActivePaths);
+        Assert.Equal(SubFloat.Core.Asr.HotwordList.DefaultHotwordsScore, SherpaOnnxStreamingOptions.DefaultHotwordsScore);
+        Assert.Equal(1.5f, options.HotwordsScore);
+
+        await using var recognizer = new SherpaOnnxStreamingRecognizer(options, native);
+        await recognizer.LoadAsync(Ct).WaitAsync(Bound, Ct);
+
+        Assert.NotNull(native.LastDecoding);
+        Assert.True(native.LastDecoding.UseBeamSearch);
+        Assert.Equal(4, native.LastDecoding.MaxActivePaths);
+        Assert.Equal(1.5f, native.LastDecoding.HotwordsScore);
+        Assert.Contains("decoding=beam(4) hotwords=55", recognizer.Describe(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Native_path_helper_protects_windows_narrow_open_and_allows_ascii_or_short_paths()
     {
         const string nonAscii = @"Z:\Profiles\Nguyễn\AppData\Local\SubFloat\bpe.vocab";

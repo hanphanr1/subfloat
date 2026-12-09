@@ -9,13 +9,38 @@ namespace SubFloat.Core.Tests.Asr;
 public sealed class HotwordListTests
 {
     [Fact]
-    public void BuiltIn_list_has_45_normalised_unique_terms_within_buffer_limit()
+    public void BuiltIn_list_has_55_normalised_unique_terms_within_buffer_limit()
     {
-        Assert.Equal(45, HotwordList.BuiltInTerms.Count);
+        Assert.Equal(55, HotwordList.BuiltInTerms.Count);
+        Assert.True(HotwordList.BuiltInTerms.Count <= HotwordList.HighScoreMaxHotwords);
         IReadOnlyList<string> list = HotwordList.Build(glossary: null);
-        Assert.Equal(45, list.Count);
+        Assert.Equal(55, list.Count);
         Assert.Equal(list.Distinct(StringComparer.Ordinal).Count(), list.Count);
-        Assert.True(Encoding.UTF8.GetByteCount(HotwordList.FormatBuffer(list)) <= HotwordList.MaxBufferBytes);
+
+        string buffer = HotwordList.FormatBuffer(list);
+        Assert.True(Encoding.UTF8.GetByteCount(buffer) <= HotwordList.MaxBufferBytes);
+        Assert.Equal(list.Count, buffer.Split('\n').Length);
+        Assert.False(buffer.StartsWith('\n'));
+        Assert.False(buffer.EndsWith('\n'));
+
+        foreach (string term in HotwordList.BuiltInTerms)
+        {
+            Assert.Equal(term, HotwordList.NormalizeTerm(term));
+            Assert.InRange(term.Length, HotwordList.MinTermLength, HotwordList.MaxTermLength);
+            Assert.InRange(term.Split(' ').Length, 1, HotwordList.MaxWordsPerTerm);
+            Assert.All(term, static ch => Assert.True(
+                ch is (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '\'' or ' ',
+                $"Built-in hotword contains invalid BPE character '{ch}'."));
+        }
+    }
+
+    [Fact]
+    public void FormatBuffer_handles_null_empty_and_multi_term_lists_deterministically()
+    {
+        Assert.Equal(string.Empty, HotwordList.FormatBuffer(null));
+        Assert.Equal(string.Empty, HotwordList.FormatBuffer([]));
+        Assert.Equal("PYTORCH", HotwordList.FormatBuffer(["PYTORCH"]));
+        Assert.Equal("PYTORCH\nFASTAPI\nGRPC", HotwordList.FormatBuffer(["PYTORCH", "FASTAPI", "GRPC"]));
     }
 
     [Theory]
@@ -141,12 +166,13 @@ public sealed class HotwordListTests
     }
 
     [Theory]
-    [InlineData(0, 2.5f)]
-    [InlineData(45, 2.5f)]
-    [InlineData(60, 2.5f)]
-    [InlineData(61, 2.0f)]
-    [InlineData(200, 2.0f)]
-    public void ResolveScore_keeps_2_5_up_to_60_terms_and_scales_to_2_0_above(int count, float expected)
+    [InlineData(0, 1.5f)]
+    [InlineData(45, 1.5f)]
+    [InlineData(55, 1.5f)]
+    [InlineData(60, 1.5f)]
+    [InlineData(61, 1.25f)]
+    [InlineData(200, 1.25f)]
+    public void ResolveScore_keeps_1_5_up_to_60_terms_and_scales_to_1_25_above(int count, float expected)
     {
         Assert.Equal(expected, HotwordList.ResolveScore(count));
     }
