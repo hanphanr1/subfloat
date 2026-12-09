@@ -1827,11 +1827,11 @@ public sealed class AppController : IAsyncDisposable
         return options.SourceLanguage is null && LockedToStreaming(s) ? options with { SourceLanguage = detectedSource } : options;
     }
 
-    /// <summary>The model of the running session, or the one the next start would load.</summary>
     private string OfflinePack(AppSettings s, bool standardAvailable = true) =>
         OfflineTranslationModelAdvisor.SelectEnglishToVietnamese(
             s.Translation.OfflineTier, (hardware ?? HardwareProfile.Detect(s.Compute)).TotalMemoryBytes, standardAvailable);
 
+    /// <summary>The model of the running session, or the one the next start would load.</summary>
     private string CurrentSpeechModel() => session?.AsrModelId ?? SpeechModel(settings);
 
     private string AsrKey(AppSettings s) => $"{SpeechModel(s)}|{s.Compute.Mode}|{s.Asr.Threads}";
