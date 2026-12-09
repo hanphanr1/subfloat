@@ -2,10 +2,10 @@ using SubFloat.Core.Settings;
 
 namespace SubFloat.App.Features.Overlay.Captions;
 
-/// <summary>Inner padding of the caption plate in DIPs (token <c>Padding.OverlayPlate</c>: 16 horizontal, 12 vertical).</summary>
+/// <summary>Inner padding of the caption plate in DIPs (token <c>Padding.OverlayPlate</c>: 24 horizontal, 12 vertical).</summary>
 public readonly record struct CaptionPlatePadding(double Horizontal, double Vertical)
 {
-    public static CaptionPlatePadding Default => new(16, 12);
+    public static CaptionPlatePadding Default => new(24, 12);
 }
 
 /// <summary>Fixed geometry of the caption block for one mode and font size. Text never changes it (SPEC §4.3, gate 7).</summary>
@@ -40,14 +40,17 @@ public static class CaptionMetrics
     public const double DefaultFontSize = 28;
     public const double DefaultPlateOpacity = 0.72;
 
-    /// <summary>The outline is 2 px at the default 28 px size and scales with the font.</summary>
-    public const double ReferenceOutline = 2;
+    /// <summary>The outline is 1.25 px at the default 28 px size and scales with the font for crisp cinematic readability.</summary>
+    public const double ReferenceOutline = 1.25;
 
-    /// <summary>Tallest line box the caption needs: Vietnamese stacks a tone mark over a vowel mark (e.g. "Ẩ", "ợ").</summary>
-    public const double MinLineSpacingEm = 1.4;
+    /// <summary>Comfortable line box (~1.28×) preserving full headroom for stacked Vietnamese diacritics (e.g. "ệ", "ữ", "ộ", "ằ", "ẩ").</summary>
+    public const double MinLineSpacingEm = 1.28;
 
-    /// <summary>Space between the source and translation tracks in Dual (token <c>Space.4</c>).</summary>
-    public const double GroupGap = 4;
+    /// <summary>Space between the EN source and VI translation tracks in Dual (token <c>Space.8</c>).</summary>
+    public const double GroupGap = 8;
+
+    /// <summary>Broadcast-grade target maximum characters per caption line (~40–42 chars) for tight, balanced pills.</summary>
+    public const int TargetCharsPerLine = 42;
 
     /// <summary>Average advance of Latin and Vietnamese text in the bundled caption font, used until a font is measured.</summary>
     public const double DefaultCellEm = 0.56;
@@ -140,6 +143,10 @@ public static class CaptionMetrics
     /// <summary>The cell grid follows the largest font the mode shows: the translation size, or the source size alone.</summary>
     public static double CellFontSize(CaptionMode mode, double fontSize) =>
         mode == CaptionMode.Source ? SourceFontSize(fontSize) : fontSize;
+
+    /// <summary>Preferred maximum line width in DIPs targeting ~42 characters at the active font size.</summary>
+    public static double TargetLineWidth(double fontSize, double cellEm) =>
+        TargetCharsPerLine * ClampFontSize(fontSize) * CellEm(cellEm);
 
     /// <summary>Whole cells that fit the text width: the caption width minus plate padding and the outline on both sides.</summary>
     public static int CellsPerLine(double captionWidth, CaptionPlatePadding padding, double fontSize, double cellEm)

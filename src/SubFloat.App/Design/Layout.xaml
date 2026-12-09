@@ -59,7 +59,7 @@
   <Thickness x:Key="Padding.Dialog">24</Thickness>
   <Thickness x:Key="Padding.NavItem">12,8</Thickness>
   <Thickness x:Key="Padding.Row">12,8</Thickness>
-  <Thickness x:Key="Padding.OverlayPlate">16,12</Thickness>
+  <Thickness x:Key="Padding.OverlayPlate">24,12</Thickness>
 
   <Thickness x:Key="Margin.None">0</Thickness>
   <Thickness x:Key="Margin.FocusOuter">-4</Thickness>
@@ -71,6 +71,7 @@
   <Thickness x:Key="Margin.Right.4">0,0,4,0</Thickness>
   <Thickness x:Key="Margin.Right.8">0,0,8,0</Thickness>
   <Thickness x:Key="Margin.Right.12">0,0,12,0</Thickness>
+  <Thickness x:Key="Margin.Top.8">0,8,0,0</Thickness>
   <Thickness x:Key="Margin.Top.12">0,12,0,0</Thickness>
   <Thickness x:Key="Margin.Top.16">0,16,0,0</Thickness>
   <Thickness x:Key="Margin.Top.24">0,24,0,0</Thickness>
@@ -82,7 +83,7 @@
   <sys:Double x:Key="Overlay.FontSize.Min">16</sys:Double>
   <sys:Double x:Key="Overlay.FontSize.Max">64</sys:Double>
   <sys:Double x:Key="Overlay.SourceFontScale">0.8</sys:Double>
-  <sys:Double x:Key="Overlay.OutlineThickness.Default">2</sys:Double>
+  <sys:Double x:Key="Overlay.OutlineThickness.Default">1.25</sys:Double>
   <sys:Double x:Key="Overlay.SnapDistance">8</sys:Double>
   <sys:Double x:Key="Overlay.UnstableTailOpacity">0.60</sys:Double>
   <Thickness x:Key="Overlay.UnlockedBorderThickness">1</Thickness>

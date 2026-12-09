@@ -6,7 +6,7 @@ namespace SubFloat.App.Tests.Overlay.Captions;
 
 public sealed class CaptionMetricsTests
 {
-    private static readonly CaptionPlatePadding Padding = new(Horizontal: 16, Vertical: 12);
+    private static readonly CaptionPlatePadding Padding = new(Horizontal: 24, Vertical: 12);
 
     [Theory]
     [InlineData(CaptionMode.Source, 2, 0)]
@@ -28,11 +28,19 @@ public sealed class CaptionMetricsTests
     }
 
     [Theory]
-    [InlineData(28, 2)]
-    [InlineData(56, 4)]
-    [InlineData(16, 2.0 * 16 / 28)]
-    public void Outline_is_two_pixels_at_the_default_size_and_scales_with_the_font(double size, double expected) =>
+    [InlineData(28, 1.25)]
+    [InlineData(56, 2.5)]
+    [InlineData(16, 1.25 * 16 / 28)]
+    public void Outline_is_crisp_1_25_pixels_at_the_default_size_and_scales_with_the_font(double size, double expected) =>
         Assert.Equal(expected, CaptionMetrics.OutlineThickness(size), 6);
+
+    [Fact]
+    public void Target_line_width_targets_42_characters_at_active_font_size()
+    {
+        double width28 = CaptionMetrics.TargetLineWidth(28, CaptionMetrics.DefaultCellEm);
+        Assert.Equal(42 * 28 * CaptionMetrics.DefaultCellEm, width28, 6);
+        Assert.True(CaptionMetrics.TargetLineWidth(40, CaptionMetrics.DefaultCellEm) > width28);
+    }
 
     [Theory]
     [InlineData(double.NaN, 28)]

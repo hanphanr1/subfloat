@@ -81,6 +81,9 @@ public sealed class FontCoverageTests
         string captionFont = ReadToken(typo, DesignTokenKeys.Fonts.Caption);
         Assert.Contains("Be Vietnam Pro", captionFont, StringComparison.Ordinal);
         Assert.Contains("Segoe UI", captionFont, StringComparison.Ordinal);
+        Assert.True(
+            captionFont.IndexOf("Be Vietnam Pro", StringComparison.Ordinal) < captionFont.IndexOf("Segoe UI", StringComparison.Ordinal),
+            $"Bundled Be Vietnam Pro must precede Segoe UI in Font.Caption so Vietnamese renders in Be Vietnam Pro, got '{captionFont}'.");
         Assert.Contains("Yu Gothic UI", captionFont, StringComparison.Ordinal);
         Assert.Contains("Malgun Gothic", captionFont, StringComparison.Ordinal);
         Assert.Contains("Microsoft YaHei UI", captionFont, StringComparison.Ordinal);
