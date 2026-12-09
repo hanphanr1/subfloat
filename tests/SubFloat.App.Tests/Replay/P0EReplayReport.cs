@@ -427,7 +427,7 @@ public static partial class P0EReplayReportCodec
                 AudioStartMs: r.AudioStartMs,
                 AudioEndMs: r.AudioEndMs,
                 SourceText: r.SourceText,
-                TranslationText: r.TranslationText,
+                TranslationText: r.HasFinalTranslation ? r.TranslationText : null,
                 Forced: r.Forced,
                 Refined: r.Refined,
                 CommitToTranslationMs: r.CommitToTranslationMs,
@@ -753,7 +753,7 @@ public static partial class P0EReplayReportCodec
         IReadOnlyList<P0EDisplaySegmentPair> displayPairs = BuildDisplayPairs(idleRecords);
         IReadOnlyList<P0EDisplaySegmentPair> sampleTen = SelectDiverseSamplePairs(displayPairs, 10);
         List<P0EDisplaySegmentPair> judgeSet = displayPairs.Take(30).ToList();
-        int translatedRawFinals = idleRecords.Count(static r => !string.IsNullOrWhiteSpace(r.SourceText) && !string.IsNullOrWhiteSpace(r.TranslationText));
+        int translatedRawFinals = idleRecords.Count(static r => !string.IsNullOrWhiteSpace(r.SourceText) && r.HasFinalTranslation);
         int untranslatedInJudgeSet = judgeSet.Count(static r => string.IsNullOrWhiteSpace(r.TranslationText));
 
         var sb = new StringBuilder();

@@ -170,7 +170,7 @@ public sealed class RealAudioReplayVerificationTests(WhisperModelFixture models,
 
             string hypothesis = string.Join(' ', records.Select(static r => r.SourceText));
             (double wer, int edits, int refWords, int hypWords) = ComputeFillerStrippedWer(reference, hypothesis);
-            int translatedCount = records.Count(static r => !string.IsNullOrWhiteSpace(r.TranslationText));
+            int translatedCount = records.Count(static r => r.HasFinalTranslation);
             int refinedCount = records.Count(static r => r.Refined);
 
             output.WriteLine(string.Create(
@@ -188,10 +188,10 @@ public sealed class RealAudioReplayVerificationTests(WhisperModelFixture models,
                 Assert.True(translatedCount >= 15, $"Expected >= 15 translated finals, got {translatedCount}.");
                 Assert.True(records.Count - translatedCount <= 1, $"dumpedUntranslated={records.Count - translatedCount} > 1.");
                 Assert.True(metrics.TranslationFailures <= 1, $"translationFailures={metrics.TranslationFailures} > 1.");
-                if (punctDir is not null)
-                {
-                    Assert.True(summary.UntranslatedFinals <= 1, $"untranslatedFinals={summary.UntranslatedFinals} > 1.");
-                }
+                Assert.True(summary.UntranslatedFinals <= 1, $"untranslatedFinals={summary.UntranslatedFinals} > 1.");
+
+                // Prefix-only Vietnamese is flagged in the dump, so both untranslated counters agree in every mode.
+                Assert.Equal(summary.UntranslatedFinals, records.Count - translatedCount);
             }
         }
         finally

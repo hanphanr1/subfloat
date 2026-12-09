@@ -303,10 +303,10 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
 
             string hypothesis = string.Join(' ', records.Select(static r => r.SourceText));
             (double wer, int edits, int refWords, int hypWords) = P0EReplayReportCodec.ComputeFillerStrippedWer(referenceText, hypothesis);
-            int translatedCount = records.Count(static r => !string.IsNullOrWhiteSpace(r.TranslationText));
+            int translatedCount = records.Count(static r => r.HasFinalTranslation);
             int refinedCount = records.Count(static r => r.Refined);
             int[] untranslatedSegIds = records
-                .Where(static r => string.IsNullOrWhiteSpace(r.TranslationText))
+                .Where(static r => !r.HasFinalTranslation)
                 .Select(static r => r.SegmentId)
                 .ToArray();
 

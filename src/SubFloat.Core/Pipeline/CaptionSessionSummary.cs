@@ -448,7 +448,11 @@ internal sealed class SessionSummaryTracker
     }
 }
 
-/// <summary>One JSONL line emitted by the opt-in <c>--dump-transcript</c> diagnostic hook.</summary>
+/// <summary>
+/// One JSONL line emitted by the opt-in <c>--dump-transcript</c> diagnostic hook. <see cref="TranslationIsPrefix"/>
+/// marks Vietnamese that came only from a live prefix of the segment (its final translation never arrived); such a
+/// line counts as untranslated, exactly like <see cref="CaptionSessionSummary.UntranslatedFinals"/>.
+/// </summary>
 public sealed record TranscriptDumpRecord(
     [property: JsonPropertyName("segmentId")] int SegmentId,
     [property: JsonPropertyName("audioStartMs")] long AudioStartMs,
@@ -459,7 +463,13 @@ public sealed record TranscriptDumpRecord(
     [property: JsonPropertyName("refined")] bool Refined,
     [property: JsonPropertyName("commitToTranslationMs")] double? CommitToTranslationMs,
     [property: JsonPropertyName("finalToTranslationMs")] double? FinalToTranslationMs,
-    [property: JsonPropertyName("refinementStartSegmentId")] int? RefinementStartSegmentId = null);
+    [property: JsonPropertyName("refinementStartSegmentId")] int? RefinementStartSegmentId = null,
+    [property: JsonPropertyName("translationIsPrefix")] bool TranslationIsPrefix = false)
+{
+    /// <summary>True when the segment has its own final (or refined) translation, not just a prefix-only fill.</summary>
+    [JsonIgnore]
+    public bool HasFinalTranslation => !TranslationIsPrefix && !string.IsNullOrWhiteSpace(TranslationText);
+}
 
 /// <summary>
 /// Strictly opt-in diagnostic JSONL transcript dumper (<c>--dump-transcript &lt;file&gt;</c>).
@@ -591,9 +601,15 @@ public sealed class TranscriptDumpWriter : IDisposable
             }
 
             MutableEntry entry = entries[idx];
-            if (isFinal || string.IsNullOrEmpty(entry.TranslationText))
+            if (isFinal)
             {
                 entry.TranslationText = translationText;
+                entry.TranslationIsPrefix = false;
+            }
+            else if (string.IsNullOrEmpty(entry.TranslationText))
+            {
+                entry.TranslationText = translationText;
+                entry.TranslationIsPrefix = true;
             }
 
             if (isRefinement)
@@ -645,7 +661,8 @@ public sealed class TranscriptDumpWriter : IDisposable
                     e.Refined,
                     e.CommitToTranslationMs,
                     e.FinalToTranslationMs,
-                    e.RefinementStartSegmentId);
+                    e.RefinementStartSegmentId,
+                    e.TranslationIsPrefix);
             }
 
             flushed = true;
@@ -709,5 +726,6 @@ public sealed class TranscriptDumpWriter : IDisposable
         public double? CommitToTranslationMs { get; set; }
         public double? FinalToTranslationMs { get; set; }
         public int? RefinementStartSegmentId { get; set; }
+        public bool TranslationIsPrefix { get; set; }
     }
 }

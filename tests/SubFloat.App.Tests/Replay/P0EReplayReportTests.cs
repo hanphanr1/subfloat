@@ -236,6 +236,24 @@ public sealed class P0EReplayReportTests
     }
 
     [Fact]
+    public void Prefix_only_dump_rows_count_and_render_as_untranslated()
+    {
+        TranscriptDumpRecord prefixOnly = new(10, 54_000, 65_000, "But if you go back to the eighties", "Nhưng nếu bạn quay lại",
+            Forced: true, Refined: false, CommitToTranslationMs: 900, FinalToTranslationMs: null, TranslationIsPrefix: true);
+        TranscriptDumpRecord final = new(11, 65_000, 70_000, "we had expert systems.", "chúng ta có hệ chuyên gia.",
+            Forced: false, Refined: false, CommitToTranslationMs: 400, FinalToTranslationMs: 300);
+
+        IReadOnlyList<TranscriptDumpRecord> parsed = P0EReplayReportCodec.ParseTranscriptDump(
+            JsonSerializer.Serialize(prefixOnly) + "\n" + JsonSerializer.Serialize(final));
+
+        Assert.False(parsed[0].HasFinalTranslation);
+        Assert.True(parsed[1].HasFinalTranslation);
+        IReadOnlyList<P0EDisplaySegmentPair> pairs = P0EReplayReportCodec.BuildDisplayPairs(parsed);
+        Assert.Null(pairs[0].TranslationText);
+        Assert.Equal("chúng ta có hệ chuyên gia.", pairs[1].TranslationText);
+    }
+
+    [Fact]
     public void Report_and_thirty_segment_markdown_render_accurate_decimal_numbers()
     {
         List<TranscriptDumpRecord> records = [];

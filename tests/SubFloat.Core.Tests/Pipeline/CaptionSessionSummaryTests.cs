@@ -139,6 +139,71 @@ public sealed class CaptionSessionSummaryTests
             Assert.True(second.Refined);
             Assert.Equal(1, second.RefinementStartSegmentId);
             Assert.Equal(300.0, second.FinalToTranslationMs);
+            Assert.False(first.TranslationIsPrefix);
+            Assert.False(second.TranslationIsPrefix);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Transcript_dump_writer_marks_prefix_only_translations_and_clears_flag_when_final_arrives()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "subfloat-dump-prefix-flag-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string dumpPath = Path.Combine(tempDir, "transcript.jsonl");
+
+        try
+        {
+            using (var writer = new TranscriptDumpWriter(dumpPath))
+            {
+                // Segment 1: only receives a late prefix translation, never a final -> translationIsPrefix must be true.
+                writer.RecordFinal(1, TimeSpan.FromSeconds(0), TimeSpan.FromSeconds(2), "Prefix only source", forced: true, 1_000);
+                writer.RecordTranslation(1, "Bản dịch tiền tố", isFinal: false, isRefinement: false, 1_500, finalToTranslationMs: null);
+
+                // Segment 2: receives a prefix translation first, then its final translation -> translationIsPrefix must clear to false.
+                writer.RecordFinal(2, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), "Prefix then final source", forced: false, 2_000);
+                writer.RecordTranslation(2, "Tiền tố tạm", isFinal: false, isRefinement: false, 2_200, finalToTranslationMs: null);
+                writer.RecordTranslation(2, "Bản dịch đầy đủ.", isFinal: true, isRefinement: false, 2_500, finalToTranslationMs: 500.0);
+
+                // Segment 3: untranslated -> TranslationText null, translationIsPrefix false.
+                writer.RecordFinal(3, TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(6), "No translation", forced: true, 3_000);
+
+                writer.Flush();
+            }
+
+            string[] lines = File.ReadAllLines(dumpPath);
+            Assert.Equal(3, lines.Length);
+            Assert.Contains("\"translationIsPrefix\":true", lines[0], StringComparison.Ordinal);
+            Assert.Contains("\"translationIsPrefix\":false", lines[1], StringComparison.Ordinal);
+            Assert.Contains("\"translationIsPrefix\":false", lines[2], StringComparison.Ordinal);
+
+            TranscriptDumpRecord? seg1 = JsonSerializer.Deserialize<TranscriptDumpRecord>(lines[0]);
+            TranscriptDumpRecord? seg2 = JsonSerializer.Deserialize<TranscriptDumpRecord>(lines[1]);
+            TranscriptDumpRecord? seg3 = JsonSerializer.Deserialize<TranscriptDumpRecord>(lines[2]);
+            Assert.NotNull(seg1);
+            Assert.NotNull(seg2);
+            Assert.NotNull(seg3);
+
+            Assert.Equal("Bản dịch tiền tố", seg1!.TranslationText);
+            Assert.True(seg1.TranslationIsPrefix);
+
+            Assert.Equal("Bản dịch đầy đủ.", seg2!.TranslationText);
+            Assert.False(seg2.TranslationIsPrefix);
+
+            Assert.Null(seg3!.TranslationText);
+            Assert.False(seg3.TranslationIsPrefix);
+
+            // Prefix-only Vietnamese counts as untranslated, like CaptionSessionSummary.UntranslatedFinals.
+            Assert.False(seg1.HasFinalTranslation);
+            Assert.True(seg2.HasFinalTranslation);
+            Assert.False(seg3.HasFinalTranslation);
+            Assert.All(lines, static l => Assert.DoesNotContain("hasFinalTranslation", l, StringComparison.OrdinalIgnoreCase));
         }
         finally
         {
