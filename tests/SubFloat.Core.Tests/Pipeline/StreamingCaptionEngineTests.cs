@@ -1427,6 +1427,155 @@ public sealed class StreamingCaptionEngineTests
         }
     }
 
+    [Theory]
+    [InlineData(',')]
+    [InlineData(';')]
+    public void Long_run_on_speech_prefers_clause_boundary_split_before_hard_character_cap_with_zero_rewrites(char clauseMark)
+    {
+        // Reproduces NASA seg 10 style 205-char run-on speech with a clause boundary around ~130 chars and no
+        // sentence punctuation: engine must warm-split cleanly at the clause boundary before reaching the 200-char
+        // forced hard cut, with 0 committed rewrites and <= 1 punctuator call per chunk.
+        string clause1 = "BUT IF YOU GO BACK TO THE EIGHTIES AND IN THE NINETIES WE HAD EXPERT SYSTEMS WHERE LIKE YOU HAND CODED ALL OF THE RULES BY HAND";
+        string clause2 = "AND SAY THE MACHINE OR SOFTWARE WENT OUTSIDE OF THOSE CONTROLS IT WOULD SOMETIMES MISBEHAVE OR NOT DO WHAT YOU EXPECT";
+        string[] words = $"{clause1} {clause2}".Split(' ');
+        var chunks = new string[words.Length];
+        for (int i = 0; i < words.Length; i++)
+        {
+            chunks[i] = string.Join(' ', words.Take(i + 1));
+        }
+
+        // "where" (~83 chars < 120) must NOT split early; "hand" (~127 chars in 120..200) MUST split before 200-char cap.
+        var punctuator = new ClauseBoundaryPunctuator(["where", "hand"], clauseMark);
+        var recognizer = new ScriptedRawRecognizer(chunks);
+        using var run = new EngineRun(recognizer, punctuator: punctuator);
+        var tracker = new SessionSummaryTracker();
+        long tick = 0;
+        run.Engine.PartialUpdated += p =>
+        {
+            tick += 100;
+            tracker.RecordPartial(p.SegmentId, p.Committed, tick, p.CommittedPrefix is not null);
+        };
+        run.Engine.Finalized += f =>
+        {
+            tick += 100;
+            tracker.RecordFinal(f.SegmentId, f.Text, tick, f.Forced, expectsTranslation: false);
+        };
+
+        int previousCalls = 0;
+        for (int i = 0; i < chunks.Length; i++)
+        {
+            run.Play(milliseconds: 320);
+            Assert.True(punctuator.Calls - previousCalls <= 1, $"Chunk {i} invoked punctuator more than once.");
+            previousCalls = punctuator.Calls;
+        }
+
+        run.Engine.EndAudio();
+
+        Assert.Equal(0, recognizer.Resets - 1); // only EndAudio resets
+        Assert.True(run.Finals.Count >= 2, string.Join(" | ", run.Finals.Select(static f => f.Text)));
+
+        FinalizedEvent first = run.Finals[0];
+        Assert.EndsWith($"hand{clauseMark}", first.Text, StringComparison.OrdinalIgnoreCase);
+        Assert.InRange(first.Text.Length, StreamingCaptionEngine.SoftSplitClauseMinChars, StreamingCaptionEngine.MaxCommittedSegmentChars - 1);
+        Assert.False(first.Forced, "clean clause-boundary split must not be flagged as a forced mid-phrase cap");
+        Assert.False(first.EndsSentence, "clause-boundary split keeps the sentence open for refinement");
+
+        string[] emitted = run.Finals
+            .SelectMany(static f => f.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            .Select(static w => w.TrimEnd('.', ',', ';', '?', '!').ToLowerInvariant())
+            .ToArray();
+        Assert.Equal(words.Select(static w => w.ToLowerInvariant()), emitted);
+        Assert.Equal(0, tracker.GetSnapshot().CommittedRewrites);
+    }
+
+    [Fact]
+    public void Sentence_punctuation_takes_priority_over_clause_boundary_in_warm_splits()
+    {
+        string text = "THE EARLY EXPERT SYSTEMS REQUIRED ENGINEERS TO HAND CODE EVERY SINGLE RULE CAREFULLY BY HAND "
+            + "THAT APPROACH WORKED FOR NARROW TASKS AND THEN MACHINE LEARNING CHANGED EVERYTHING FOR REAL WORLD SYSTEMS";
+        string[] words = text.Split(' ');
+        var chunks = new string[words.Length];
+        for (int i = 0; i < words.Length; i++)
+        {
+            chunks[i] = string.Join(' ', words.Take(i + 1));
+        }
+
+        // Comma on "hand" (char ~93), period on "tasks" (char ~125) -> sentence terminal must win cleanly.
+        var punctuator = new MixedPunctuator(sentenceEndWords: ["tasks"], clauseEndWords: ["hand", "everything"]);
+        var recognizer = new ScriptedRawRecognizer(chunks);
+        using var run = new EngineRun(recognizer, punctuator: punctuator);
+
+        for (int i = 0; i < chunks.Length; i++)
+        {
+            run.Play(milliseconds: 320);
+        }
+
+        run.Engine.EndAudio();
+
+        Assert.True(run.Finals.Count >= 2);
+        Assert.EndsWith("tasks.", run.Finals[0].Text, StringComparison.OrdinalIgnoreCase);
+        Assert.True(run.Finals[0].EndsSentence);
+    }
+
+    private sealed class ClauseBoundaryPunctuator(HashSet<string> clauseWords, char mark) : IOnlinePunctuator
+    {
+        public bool IsAvailable => true;
+
+        public bool HasFailed => false;
+
+        public int Calls { get; private set; }
+
+        public string Restore(string text, string? leftContext, bool sentenceStart, SubFloat.Core.Translation.Primitives.Glossary? glossary = null)
+        {
+            Calls++;
+            string[] tokens = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                string core = tokens[i].TrimEnd('.', ',', ';', '?', '!');
+                if (clauseWords.Contains(core))
+                {
+                    tokens[i] = core + mark;
+                }
+            }
+
+            return string.Join(' ', tokens);
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class MixedPunctuator(HashSet<string> sentenceEndWords, HashSet<string> clauseEndWords) : IOnlinePunctuator
+    {
+        public bool IsAvailable => true;
+
+        public bool HasFailed => false;
+
+        public string Restore(string text, string? leftContext, bool sentenceStart, SubFloat.Core.Translation.Primitives.Glossary? glossary = null)
+        {
+            string[] tokens = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                string core = tokens[i].TrimEnd('.', ',', ';', '?', '!');
+                if (sentenceEndWords.Contains(core))
+                {
+                    tokens[i] = core + ".";
+                }
+                else if (clauseEndWords.Contains(core))
+                {
+                    tokens[i] = core + ",";
+                }
+            }
+
+            return string.Join(' ', tokens);
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
     private sealed class MultiSessionScriptedRecognizer(params string[][] sessions) : IStreamingRecognizer
     {
         public string Language => "en";

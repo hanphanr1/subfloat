@@ -70,6 +70,12 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     /// <summary>Minimum committed characters before a sentence-terminal warm soft split in a segment that began mid-sentence (after a <see cref="MaxCommittedSegmentChars"/> cut), so short continuation fragments are never published alone.</summary>
     public const int SoftSplitContinuationSentenceMinChars = 80;
 
+    /// <summary>Minimum committed characters on long run-on speech without sentence punctuation before a clean clause boundary (<c>,</c> or <c>;</c>) triggers a warm soft split.</summary>
+    public const int SoftSplitClauseMinChars = 120;
+
+    /// <summary>Minimum committed words required before a clause-boundary warm soft split (avoids splitting short comma lists).</summary>
+    public const int SoftSplitClauseMinWords = 10;
+
     /// <summary>Maximum committed characters in one continuous utterance before a warm soft split publishes a bounded segment without resetting the native stream.</summary>
     public const int MaxCommittedSegmentChars = 200;
 
@@ -604,7 +610,27 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             }
         }
 
-        // Rule 2: Hard segment character cap for continuous speech without pauses or sentence punctuation.
+        // Rule 1.5: On long run-on speech (120..200 chars without sentence punctuation), prefer splitting at a clean
+        // zero-shrink clause boundary (',' or ';') before reaching the forced hard character cap so captions read
+        // as coherent clauses and local MT stays inside its fast latency envelope.
+        if (splitWordCount == 0 && displayCommitted.Length >= SoftSplitClauseMinChars)
+        {
+            int minClauseSplitCount = Math.Max(SoftSplitClauseMinWords, lastPublishedCommittedWordCount);
+            int clauseEndWord = FindLastClauseBoundaryWordIndex(minClauseSplitCount - 1, snapshot.CommittedWordCount);
+            if (clauseEndWord >= 0)
+            {
+                string candidateSlice = stabilizer.GetCommittedSlice(0, clauseEndWord + 1);
+                string candidateDisplay = hideFillers ? StreamingCaptionText.RemoveFillers(candidateSlice) : candidateSlice;
+                if (candidateDisplay.Length >= SoftSplitClauseMinChars
+                    && PunctuationGuard.CountWords(candidateDisplay) >= SoftSplitClauseMinWords)
+                {
+                    splitWordCount = clauseEndWord + 1;
+                    continuation = true;
+                }
+            }
+        }
+
+        // Rule 2: Hard segment character cap for continuous speech without pauses or sentence/clause punctuation.
         // Defer by at most one chunk (up to +30 chars) if a boundary-merged suffix is mid-glue on the last word.
         bool forcedCap = false;
         if (splitWordCount == 0
@@ -739,6 +765,36 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         }
 
         return -1;
+    }
+
+    private int FindLastClauseBoundaryWordIndex(int minWordIndex, int wordCount)
+    {
+        int start = Math.Max(0, minWordIndex);
+        for (int i = wordCount - 1; i >= start; i--)
+        {
+            if (EndsWithClausePunctuation(stabilizer.GetCommittedWord(i)))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private static bool EndsWithClausePunctuation(string word)
+    {
+        if (string.IsNullOrEmpty(word))
+        {
+            return false;
+        }
+
+        int i = word.Length - 1;
+        while (i >= 0 && word[i] is '"' or '\'' or ')' or ']' or '\u201D' or '\u2019')
+        {
+            i--;
+        }
+
+        return i >= 0 && word[i] is ',' or ';';
     }
 
     /// <summary>
