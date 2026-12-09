@@ -175,6 +175,9 @@
     <value>Máy chủ không nhận dạng được tên mô hình này. Hãy chọn mô hình được hỗ trợ hoặc kiểm tra lại mã mô hình.</value>
   </data>
   <data name="Test_InsufficientBalance" xml:space="preserve">
+    <value>Tài khoản API không đủ số dư hoặc hạn mức. Hãy kiểm tra tín dụng thanh toán và thử lại.</value>
+  </data>
+  <data name="Test_InsufficientBalanceMiniMax" xml:space="preserve">
     <value>Tài khoản MiniMax không đủ số dư. Hãy nạp thêm tín dụng và thử lại.</value>
   </data>
   <data name="Test_RateLimited" xml:space="preserve">

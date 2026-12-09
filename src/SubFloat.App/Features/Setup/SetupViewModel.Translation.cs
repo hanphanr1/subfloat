@@ -45,6 +45,10 @@ public sealed partial class SetupViewModel
         _resolvedMiniMaxRegion = endpoint?.Preset == RemoteTranslationPreset.MiniMax
             ? endpoint.ResolvedRegion
             : MiniMaxRegion.Auto;
+        // Preserve a previously resolved region for an unchanged key so reopening Setup while offline
+        // does not force a failing probe or revert a working China route to International.
+        _miniMaxProbeCompleted = _resolvedMiniMaxRegion is MiniMaxRegion.International or MiniMaxRegion.China
+            && HasMiniMaxKey();
     }
 
     partial void OnSelectedMiniMaxRegionCodeChanged(string value)
@@ -312,27 +316,40 @@ public sealed partial class SetupViewModel
                 return;
             }
 
-            MiniMaxRegion resolved = outcome.State == ConnectionTestState.Ok
-                ? (outcome.ResolvedRegion is MiniMaxRegion.International or MiniMaxRegion.China
+            if (outcome.State == ConnectionTestState.Ok)
+            {
+                MiniMaxRegion resolved = outcome.ResolvedRegion is MiniMaxRegion.International or MiniMaxRegion.China
                     ? outcome.ResolvedRegion
-                    : (configuredRegion is MiniMaxRegion.International or MiniMaxRegion.China ? configuredRegion : MiniMaxRegion.Auto))
-                : MiniMaxRegion.Auto;
-            _resolvedMiniMaxRegion = resolved;
-            _miniMaxProbeCompleted = true;
-            SetMiniMaxConnectionState(outcome.State, resolved, outcome.InternationalState, outcome.ChinaState);
+                    : (configuredRegion is MiniMaxRegion.International or MiniMaxRegion.China ? configuredRegion : MiniMaxRegion.Auto);
+                _resolvedMiniMaxRegion = resolved;
+                _miniMaxProbeCompleted = true;
+                SetMiniMaxConnectionState(outcome.State, resolved, outcome.InternationalState, outcome.ChinaState);
+            }
+            else
+            {
+                // Only clear a cached working region on a confirmed auth rejection; transient offline/timeout
+                // failures preserve the last known working route.
+                if (outcome.State == ConnectionTestState.KeyRejected)
+                {
+                    _resolvedMiniMaxRegion = MiniMaxRegion.Auto;
+                }
+
+                _miniMaxProbeCompleted = true;
+                SetMiniMaxConnectionState(outcome.State, _resolvedMiniMaxRegion, outcome.InternationalState, outcome.ChinaState);
+            }
         }
         catch (OperationCanceledException)
         {
             if (IsMiniMaxProbeStillCurrent(generation, configuredRegion))
             {
-                SetMiniMaxConnectionState(ConnectionTestState.Timeout, MiniMaxRegion.Auto);
+                SetMiniMaxConnectionState(ConnectionTestState.Timeout, _resolvedMiniMaxRegion);
             }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             if (IsMiniMaxProbeStillCurrent(generation, configuredRegion))
             {
-                SetMiniMaxConnectionState(ConnectionTestState.EndpointError, MiniMaxRegion.Auto);
+                SetMiniMaxConnectionState(ConnectionTestState.EndpointError, _resolvedMiniMaxRegion);
             }
         }
         finally

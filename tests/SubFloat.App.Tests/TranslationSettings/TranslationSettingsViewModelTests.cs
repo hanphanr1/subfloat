@@ -1340,6 +1340,60 @@ public sealed class TranslationSettingsViewModelTests
         Assert.True(h.Persisted.Endpoint.DualRegionConsentGiven);
     }
 
+    [Fact]
+    public async Task Legacy_single_host_grant_401_does_not_claim_both_regions_rejected()
+    {
+        var legacy = new AppSettings();
+        legacy.Translation.Provider = TranslationProvider.OpenAiCompatible;
+        legacy.Translation.ConsentGiven = true;
+        legacy.Translation.Endpoint.Preset = RemoteTranslationPreset.MiniMax;
+        legacy.Translation.Endpoint.Region = MiniMaxRegion.Auto;
+        legacy.Translation.Endpoint.DualRegionConsentGiven = false;
+        legacy.Translation.Endpoint.BaseUrl = RemoteTranslationPresets.MiniMaxDefaultBaseUrl;
+        legacy.Translation.Endpoint.Model = RemoteTranslationPresets.MiniMaxDefaultModel;
+
+        using Harness h = await new Harness(legacy, culture: "en").LoadedAsync();
+        // Single-host probe returns KeyRejected with both regional outcomes null.
+        h.Tester.Outcome = ConnectionTestState.KeyRejected;
+        h.Tester.InternationalState = null;
+        h.Tester.ChinaState = null;
+
+        await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.Equal(ConnectionTestState.KeyRejected, h.ViewModel.ConnectionState);
+        Assert.Equal(h.Localizer["Translation", "Test_KeyRejected"], h.ViewModel.ConnectionStatusText);
+        Assert.DoesNotContain("both International", h.ViewModel.ConnectionStatusText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("api.minimaxi.com", h.ViewModel.ConnectionStatusText, StringComparison.OrdinalIgnoreCase);
+
+        h.Localizer.SetCulture("vi");
+        Assert.Equal(h.Localizer["Translation", "Test_KeyRejected"], h.ViewModel.ConnectionStatusText);
+        Assert.DoesNotContain("cả khu vực", h.ViewModel.ConnectionStatusText, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Custom_endpoint_insufficient_balance_copy_is_provider_neutral_in_both_languages()
+    {
+        using Harness h = await new Harness(RemoteSettings(RemoteUrl, consent: true), culture: "en").LoadedAsync();
+        h.Tester.Outcome = ConnectionTestState.InsufficientBalance;
+
+        await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.Equal(ConnectionTestState.InsufficientBalance, h.ViewModel.ConnectionState);
+        Assert.DoesNotContain("MiniMax", h.ViewModel.ConnectionStatusText, StringComparison.OrdinalIgnoreCase);
+
+        h.Localizer.SetCulture("vi");
+        Assert.DoesNotContain("MiniMax", h.ViewModel.ConnectionStatusText, StringComparison.OrdinalIgnoreCase);
+
+        // MiniMax preset still shows MiniMax-specific balance copy.
+        string miniMaxEn = TranslationSettingsViewModel.DescribeConnectionState(
+            new Localizer(),
+            ConnectionTestState.InsufficientBalance,
+            RemoteTranslationPreset.MiniMax,
+            MiniMaxRegion.Auto,
+            MiniMaxRegion.Auto);
+        Assert.Contains("MiniMax", miniMaxEn, StringComparison.Ordinal);
+    }
+
     private static void AssertNoExposure(TranslationSettingsViewModel vm, string secret)
     {
         Assert.DoesNotContain(secret, vm.ToString(), StringComparison.Ordinal);

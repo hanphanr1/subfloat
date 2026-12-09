@@ -287,6 +287,57 @@ public sealed class SetupViewModelTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Setup_reopened_with_cached_China_region_preserves_China_route_when_confirmed_offline(bool runOfflineTestFirst)
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var initialSettings = new AppSettings();
+        initialSettings.Translation.Provider = TranslationProvider.OpenAiCompatible;
+        initialSettings.Translation.ConsentGiven = true;
+        initialSettings.Translation.Endpoint.Preset = RemoteTranslationPreset.MiniMax;
+        initialSettings.Translation.Endpoint.Region = MiniMaxRegion.Auto;
+        initialSettings.Translation.Endpoint.ResolvedRegion = MiniMaxRegion.China;
+        initialSettings.Translation.Endpoint.DualRegionConsentGiven = true;
+        initialSettings.Translation.Endpoint.BaseUrl = RemoteTranslationPresets.MiniMaxChinaBaseUrl;
+        initialSettings.Translation.Endpoint.Model = RemoteTranslationPresets.MiniMaxDefaultModel;
+        initialSettings.Translation.Endpoint.UseDedicatedMiniMaxAccount = true;
+
+        var controller = new FakeShellController(initialSettings);
+        var transfer = new FakeModelTransferService();
+        var secrets = new InMemorySecretStore();
+        secrets.Set(SecretNames.MiniMaxApiKey, new Secret("existing-china-key"));
+        var tester = new ScriptedConnectionTester
+        {
+            Outcome = ConnectionTestState.NetworkError,
+        };
+
+        using var vm = new SetupViewModel(catalog, transfer, controller, new Localizer(), new FakeModelLinkOpener(),
+            new InlineUiDispatcher(), new ManualTimeProvider(), secrets: secrets, connectionTester: tester);
+        vm.ContinueFromLanguage();
+
+        if (runOfflineTestFirst)
+        {
+            await vm.TestMiniMaxKeyAsync(null);
+            Assert.Single(tester.Requests);
+        }
+
+        vm.LicencesAccepted = true;
+        await vm.ConfirmAndStartDownloadAsync();
+
+        if (!runOfflineTestFirst)
+        {
+            Assert.Empty(tester.Requests);
+        }
+
+        TranslationEndpoint saved = controller.CurrentSettings.Translation.Endpoint;
+        Assert.Equal(MiniMaxRegion.Auto, saved.Region);
+        Assert.Equal(MiniMaxRegion.China, saved.ResolvedRegion);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxChinaBaseUrl, saved.BaseUrl);
+        Assert.True(saved.DualRegionConsentGiven);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Setup_skips_to_offline_with_or_without_the_skip_button_when_no_key_is_saved(bool skip)

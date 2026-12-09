@@ -372,12 +372,18 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
                 }
             }
 
+            if (state == ConnectionTestState.InsufficientBalance)
+            {
+                return localizer[Area, "Test_InsufficientBalanceMiniMax"];
+            }
+
             if (state == ConnectionTestState.KeyRejected)
             {
                 if (configuredRegion == MiniMaxRegion.Auto)
                 {
-                    bool bothConfirmedRejected = (internationalState is null && chinaState is null)
-                        || (internationalState == ConnectionTestState.KeyRejected && chinaState == ConnectionTestState.KeyRejected);
+                    // Reserve "both regions rejected" strictly for two confirmed regional auth rejections.
+                    bool bothConfirmedRejected = internationalState == ConnectionTestState.KeyRejected
+                        && chinaState == ConnectionTestState.KeyRejected;
                     return bothConfirmedRejected
                         ? localizer[Area, "Test_MiniMaxKeyRejectedBoth"]
                         : localizer[Area, "Test_KeyRejected"];
