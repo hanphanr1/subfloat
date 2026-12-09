@@ -36,6 +36,7 @@ public enum TrayMenuItemId
     History,
     Settings,
     Quit,
+    OfflineHint,
 }
 
 /// <summary>Immutable descriptor for a tray context-menu item or separator.</summary>
@@ -604,6 +605,12 @@ public sealed class TrayController : IDisposable
             BuildTargetLanguageSubmenuLocked(),
         ];
 
+        if (appState.ShowsOfflineHint)
+        {
+            items.Add(TrayMenuItemModel.Separator);
+            items.Add(BuildOfflineHintItemLocked());
+        }
+
         if (hotkeys.HasConflicts)
         {
             items.Add(TrayMenuItemModel.Separator);
@@ -907,6 +914,21 @@ public sealed class TrayController : IDisposable
             Action: null,
             Children: children.ToImmutableArray());
     }
+
+    /// <summary>Opens the Translation page, where a MiniMax key can be pasted.</summary>
+    private TrayMenuItemModel BuildOfflineHintItemLocked() => new(
+        TrayMenuItemId.OfflineHint,
+        localizer["Translation", "Hint_OfflineBasic"],
+        IsEnabled: navigation.CanNavigate(TrayNavigationTarget.Settings),
+        IsCheckable: false,
+        IsChecked: false,
+        InputGestureText: string.Empty,
+        Action: () =>
+        {
+            navigation.RequestNavigation(TrayNavigationTarget.Settings);
+            return Task.CompletedTask;
+        },
+        Children: []);
 
     private TrayMenuItemModel BuildHotkeyConflictItemLocked()
     {

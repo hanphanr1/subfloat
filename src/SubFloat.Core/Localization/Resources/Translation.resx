@@ -234,4 +234,7 @@
   <data name="Preset_MiniMax" xml:space="preserve">
     <value>MiniMax (Recommended)</value>
   </data>
+  <data name="Hint_OfflineBasic" xml:space="preserve">
+    <value>Basic offline translation — paste a MiniMax key for higher quality</value>
+  </data>
 </root>

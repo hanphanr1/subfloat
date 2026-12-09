@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using SubFloat.App.Features.TranslationPreferences;
+using SubFloat.Core.Catalog;
 using SubFloat.Core.Settings;
 
 namespace SubFloat.App.Features.Setup;
@@ -18,10 +19,12 @@ public sealed partial class SetupViewModel
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsOfflineTranslationSelected))]
+    [NotifyPropertyChangedFor(nameof(ShowOfflineHint))]
     private bool _isMiniMaxSelected = true;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowOfflinePackPlan))]
+    [NotifyPropertyChangedFor(nameof(ShowOfflineHint))]
     private bool _isTranslationChoiceAvailable;
 
     [ObservableProperty]
@@ -41,6 +44,9 @@ public sealed partial class SetupViewModel
     public bool IsOfflineTranslationSelected => !IsMiniMaxSelected;
     public bool CanTestMiniMaxKey => !IsTestingMiniMaxKey && _connectionTester is not null;
     public bool ShowOfflinePackPlan => PlansOfflinePack || !IsTranslationChoiceAvailable;
+
+    /// <summary>Offline translation is chosen and no MiniMax key is saved: suggest one, without blocking.</summary>
+    public bool ShowOfflineHint => IncludeTranslation && IsTranslationChoiceAvailable && IsOfflineTranslationSelected && !HasMiniMaxKey();
 
     private bool UseMiniMaxTranslation => IncludeTranslation && IsTranslationChoiceAvailable &&
         IsMiniMaxSelected && HasMiniMaxKey();
@@ -128,6 +134,7 @@ public sealed partial class SetupViewModel
             bool licencesAccepted = LicencesAccepted;
             _useDedicatedMiniMaxKey = true;
             _miniMaxConnectionState = ConnectionTestState.Idle;
+            OnPropertyChanged(nameof(ShowOfflineHint));
             RebuildModelPlan();
             if (licencesAccepted)
             {
@@ -264,7 +271,10 @@ public sealed partial class SetupViewModel
     public string OfflineTranslationLabel => _localizer["Translation", "Provider_Local"];
     public string OfflineDescription => _localizer[ResourceArea, "Models_OfflineDescription"];
     public string OfflineFallbackLabel => _localizer[ResourceArea, "Models_OfflineFallback"];
-    public string SkipMiniMaxLabel => _localizer[ResourceArea, "Models_SkipMiniMax"];
+    public string SkipMiniMaxLabel => _localizer.Format(ResourceArea, "Models_SkipMiniMax",
+        _localizer["Translation", PreferredOfflinePack == OfflineTranslationModelAdvisor.StandardPack ? "Offline_Standard" : "Offline_Light"]);
+
+    public string OfflineHintText => _localizer["Translation", "Hint_OfflineBasic"];
 
     private void RefreshTranslationSetupCopy()
     {
@@ -278,6 +288,8 @@ public sealed partial class SetupViewModel
         OnPropertyChanged(nameof(OfflineDescription));
         OnPropertyChanged(nameof(OfflineFallbackLabel));
         OnPropertyChanged(nameof(SkipMiniMaxLabel));
+        OnPropertyChanged(nameof(OfflineHintText));
+        OnPropertyChanged(nameof(ShowOfflineHint));
         MiniMaxKeyStatus = _miniMaxConnectionState == ConnectionTestState.Idle
             ? (HasMiniMaxKey() ? _localizer["Translation", "Key_StatusSaved"] : string.Empty)
             : TranslationSettingsViewModel.DescribeConnectionState(_localizer, _miniMaxConnectionState);

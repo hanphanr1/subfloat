@@ -43,6 +43,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
     private readonly CaptionOverlayViewModel _viewModel;
+    private readonly OfflineHintSchedule _offlineHint;
 
     private readonly Lock _gate = new();
     private readonly Queue<QueuedSnapshot> _snapshots = new(MaxQueuedSnapshots);
@@ -59,6 +60,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
     private CultureChangedEventArgs? _pendingCulture;
     private bool _pendingAppText;
     private bool _pendingReducedMotion;
+    private bool _pendingOfflineHint;
     private AppSettings? _pendingSettings;
     private CaptionSettings? _pendingCaptionSettings;
     private bool _flushQueued;
@@ -101,6 +103,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         _logger = (ILogger?)logger ?? NullLogger.Instance;
         _time = time ?? TimeProvider.System;
         _viewModel = new CaptionOverlayViewModel(localizer);
+        _offlineHint = new OfflineHintSchedule(_time, OnOfflineHintExpired);
         _onSnapshot = OnSnapshot;
         _flush = Flush;
         _detachUi = DetachUi;
@@ -208,6 +211,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
             _snapshots.Clear();
         }
 
+        _offlineHint.Dispose();
         _controller.StateChanged -= OnStateChanged;
         _controller.PresenterChanged -= OnPresenterChanged;
         _appText.Changed -= OnAppTextChanged;
@@ -369,6 +373,16 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         Schedule();
     }
 
+    private void OnOfflineHintExpired()
+    {
+        lock (_gate)
+        {
+            _pendingOfflineHint = true;
+        }
+
+        Schedule();
+    }
+
     private void OnReducedMotionChanged(object? sender, bool reduced)
     {
         lock (_gate)
@@ -444,6 +458,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         bool presenterChanged;
         bool appText;
         bool reducedMotion;
+        bool offlineHint;
         int count;
         lock (_gate)
         {
@@ -461,6 +476,8 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
             presenterChanged = _presenterChanged;
             appText = _pendingAppText;
             reducedMotion = _pendingReducedMotion;
+            offlineHint = _pendingOfflineHint;
+            _pendingOfflineHint = false;
             _pendingSettings = null;
             _pendingCaptionSettings = null;
             _pendingCulture = null;
@@ -523,6 +540,10 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         {
             ApplyState(state ?? _state);
         }
+        else if (offlineHint)
+        {
+            Render(_viewModel.SetOfflineHint(_offlineHint.IsVisible));
+        }
     }
 
     private void ApplyState(AppState? state)
@@ -537,6 +558,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         string? text = status.Pill == CaptionPillKind.Error ? _appText.Text.IssueTitle : null;
         Render(_viewModel.ApplyAppPill(state.Mode, status.Pill, text));
         Render(_viewModel.SetAppTranslationIssue(status.TranslationUnavailable));
+        Render(_viewModel.SetOfflineHint(_offlineHint.Update(state.ShowsOfflineHint)));
 
         if (!state.OverlayShown)
         {

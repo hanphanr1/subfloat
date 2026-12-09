@@ -234,4 +234,7 @@
   <data name="Preset_MiniMax" xml:space="preserve">
     <value>MiniMax (Khuyên dùng)</value>
   </data>
+  <data name="Hint_OfflineBasic" xml:space="preserve">
+    <value>Bản dịch offline cơ bản — dán key MiniMax để dịch tốt hơn</value>
+  </data>
 </root>

@@ -229,6 +229,6 @@
     <value>Tải thêm gói Ngoại tuyến (Cơ bản) (50 MB) để tự động dự phòng</value>
   </data>
   <data name="Models_SkipMiniMax" xml:space="preserve">
-    <value>Bỏ qua — dùng Ngoại tuyến (Cơ bản)</value>
+    <value>Bỏ qua — dùng {0}</value>
   </data>
 </root>

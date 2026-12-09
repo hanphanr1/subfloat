@@ -411,6 +411,12 @@
                 <TextBlock Text="{Binding OfflineDescription}" Style="{StaticResource Text.CaptionMuted}" TextWrapping="Wrap" />
               </StackPanel>
             </RadioButton>
+            <TextBlock Text="{Binding OfflineHintText}"
+                       Style="{StaticResource Text.CaptionMuted}"
+                       TextWrapping="Wrap"
+                       Margin="{StaticResource Margin.Bottom.8}"
+                       AutomationProperties.LiveSetting="Polite"
+                       Visibility="{Binding ShowOfflineHint, Converter={StaticResource BoolToVisibility}}" />
           </StackPanel>
 
           <Border Style="{StaticResource SubFloat.Border.Card}"

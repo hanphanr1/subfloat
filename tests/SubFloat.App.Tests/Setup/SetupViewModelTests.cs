@@ -142,6 +142,39 @@ public sealed class SetupViewModelTests
     }
 
     [Fact]
+    public async Task Offline_choice_shows_the_minimax_hint_until_a_key_is_saved()
+    {
+        var localizer = new Localizer();
+        var secrets = new InMemorySecretStore();
+        using var vm = new SetupViewModel(ModelCatalog.LoadFromJson(SampleCatalogJson), new FakeModelTransferService(),
+            new FakeShellController(), localizer, new FakeModelLinkOpener(), new InlineUiDispatcher(), new ManualTimeProvider(),
+            secrets: secrets, connectionTester: new ScriptedConnectionTester());
+        vm.ContinueFromLanguage();
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        Assert.False(vm.ShowOfflineHint);
+        Assert.StartsWith(localizer.Format(SetupViewModel.ResourceArea, "Models_SkipMiniMax", string.Empty), vm.SkipMiniMaxLabel, StringComparison.Ordinal);
+        Assert.True(vm.SkipMiniMaxLabel.EndsWith(localizer["Translation", "Offline_Standard"], StringComparison.Ordinal)
+            || vm.SkipMiniMaxLabel.EndsWith(localizer["Translation", "Offline_Light"], StringComparison.Ordinal));
+
+        vm.SelectOfflineTranslation();
+        Assert.True(vm.ShowOfflineHint);
+        Assert.Contains(nameof(SetupViewModel.ShowOfflineHint), changed);
+        Assert.Equal(localizer["Translation", "Hint_OfflineBasic"], vm.OfflineHintText);
+
+        vm.IncludeTranslation = false;
+        Assert.False(vm.ShowOfflineHint);
+        vm.IncludeTranslation = true;
+        Assert.True(vm.ShowOfflineHint);
+
+        changed.Clear();
+        Assert.True(await vm.SaveMiniMaxKeyAsync("setup-test-key"));
+        Assert.Contains(nameof(SetupViewModel.ShowOfflineHint), changed);
+        Assert.False(vm.ShowOfflineHint);
+    }
+
+    [Fact]
     public async Task Setup_key_test_cancels_after_ten_seconds_on_the_injected_clock()
     {
         var clock = new FakeTimerTimeProvider();

@@ -49,6 +49,9 @@ public sealed class CaptionOverlayViewModel
     private bool _overlayVisible;
     private bool _presenterBadge;
     private bool _appTranslationIssue;
+    private bool _offlineHint;
+    private string _sourceOnlyText = string.Empty;
+    private string _offlineHintText = string.Empty;
     private bool _hasExplicitSettings;
     private long _lastSequence;
     private long _cultureVersion;
@@ -187,6 +190,22 @@ public sealed class CaptionOverlayViewModel
 
         ResetMotions();
         _appTranslationIssue = unavailable;
+        return UpdateBadge(animate: true);
+    }
+
+    /// <summary>
+    /// The one-shot offline-translation hint (see <see cref="OfflineHintSchedule"/>). It shares the badge; a translation
+    /// issue takes precedence.
+    /// </summary>
+    public CaptionChanges SetOfflineHint(bool visible)
+    {
+        if (visible == _offlineHint)
+        {
+            return CaptionChanges.None;
+        }
+
+        ResetMotions();
+        _offlineHint = visible;
         return UpdateBadge(animate: true);
     }
 
@@ -357,10 +376,20 @@ public sealed class CaptionOverlayViewModel
 
     private CaptionChanges UpdateBadge(bool animate)
     {
-        bool visible = _hasPresenter && _overlayVisible && Mode != CaptionMode.Source && (_presenterBadge || _appTranslationIssue);
+        bool issue = _presenterBadge || _appTranslationIssue;
+        bool visible = _hasPresenter && _overlayVisible && Mode != CaptionMode.Source && (issue || _offlineHint);
+        bool textChanged = false;
+        if (visible)
+        {
+            // A fading badge keeps its words.
+            string text = BadgeCopy(issue);
+            textChanged = !string.Equals(text, BadgeText, StringComparison.Ordinal);
+            BadgeText = text;
+        }
+
         if (visible == IsBadgeVisible)
         {
-            return CaptionChanges.None;
+            return textChanged ? CaptionChanges.Badge : CaptionChanges.None;
         }
 
         IsBadgeVisible = visible;
@@ -404,8 +433,12 @@ public sealed class CaptionOverlayViewModel
         DragHintText = _localizer[OverlayCopy.Area, OverlayCopy.DragHint];
         LockButtonText = _localizer[OverlayCopy.Area, OverlayCopy.LockButton];
         CaptionsName = _localizer[OverlayCopy.Area, OverlayCopy.CaptionsName];
-        BadgeText = _localizer[OverlayCopy.Area, OverlayCopy.BadgeSourceOnly];
+        _sourceOnlyText = _localizer[OverlayCopy.Area, OverlayCopy.BadgeSourceOnly];
+        _offlineHintText = _localizer["Translation", "Hint_OfflineBasic"];
+        BadgeText = BadgeCopy(!_offlineHint || _presenterBadge || _appTranslationIssue);
     }
+
+    private string BadgeCopy(bool translationIssue) => translationIssue ? _sourceOnlyText : _offlineHintText;
 
     private CaptionBlockMetrics ComputeBlock() => CaptionMetrics.Block(Mode, FontSize, _lineSpacingEm, _padding);
 }

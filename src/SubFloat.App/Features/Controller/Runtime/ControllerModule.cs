@@ -72,7 +72,8 @@ internal sealed class ControllerModule : IFeatureModule
                 }
             },
             HardwareProfile.Detect(null),
-            sp.GetRequiredService<IProcessPowerThrottling>()));
+            sp.GetRequiredService<IProcessPowerThrottling>(),
+            sp.GetService<ISecretStore>()));
         services.AddSingleton(sp => new LocalizedAppState(
             sp.GetRequiredService<Core.Localization.Localizer>(), sp.GetRequiredService<AppController>()));
     }

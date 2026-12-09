@@ -80,6 +80,48 @@ public sealed class TrayMenuControllerTests
     }
 
     [Fact]
+    public async Task Offline_hint_item_shows_only_while_offline_translation_runs_and_opens_translation_settings()
+    {
+        var localizer = new Localizer();
+        var nav = new TrayNavigationService();
+        List<TrayNavigationTarget> navigated = [];
+        using IDisposable navRegistration = nav.RegisterHandler(navigated.Add);
+        using var controller = new TrayController(
+            localizer,
+            new RecordingTrayCommandTarget(),
+            new FakeAppShell(),
+            nav,
+            new StaticProcessCaptureAvailability(supported: true),
+            initialSettings: new AppSettings());
+
+        controller.ApplyState(new AppState(1, AppStatus.Listening, null, null, null, CaptionMode.Dual, true, true));
+        Assert.Null(FindItem(controller.Menu.Items, TrayMenuItemId.OfflineHint));
+
+        controller.ApplyState(new AppState(2, AppStatus.Listening, null, null, null, CaptionMode.Dual, true, true, OfflineTranslation: true));
+        TrayMenuItemModel hint = FindRequired(controller.Menu.Items, TrayMenuItemId.OfflineHint);
+        Assert.Equal(localizer["Translation", "Hint_OfflineBasic"], hint.Header);
+        Assert.True(hint.IsEnabled);
+        await hint.Action!().WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Equal(TrayNavigationTarget.Settings, Assert.Single(navigated));
+
+        controller.ApplyState(new AppState(3, AppStatus.Listening, null, null, null, CaptionMode.Source, true, true, OfflineTranslation: true));
+        Assert.Null(FindItem(controller.Menu.Items, TrayMenuItemId.OfflineHint));
+
+        controller.ApplyState(new AppState(4, AppStatus.Off, null, null, null, CaptionMode.Dual, true, true, OfflineTranslation: true));
+        Assert.Null(FindItem(controller.Menu.Items, TrayMenuItemId.OfflineHint));
+    }
+
+    [Theory]
+    [InlineData(AppStatus.Listening, CaptionMode.Dual, true, true)]
+    [InlineData(AppStatus.Paused, CaptionMode.Translation, true, true)]
+    [InlineData(AppStatus.Listening, CaptionMode.Source, true, false)]
+    [InlineData(AppStatus.Loading, CaptionMode.Dual, true, false)]
+    [InlineData(AppStatus.Listening, CaptionMode.Dual, false, false)]
+    public void Offline_hint_needs_running_offline_translation_in_a_translating_mode(
+        AppStatus status, CaptionMode mode, bool offline, bool expected) =>
+        Assert.Equal(expected, new AppState(1, status, null, null, null, mode, true, true, offline).ShowsOfflineHint);
+
+    [Fact]
     public async Task Unregistered_navigation_targets_are_disabled_and_enable_live_when_handlers_register()
     {
         var localizer = new Localizer();

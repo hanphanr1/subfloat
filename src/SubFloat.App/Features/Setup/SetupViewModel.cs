@@ -1029,6 +1029,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
     {
         if (!_disposed)
         {
+            OnPropertyChanged(nameof(ShowOfflineHint));
             RefreshSpeechRecommendation();
             RebuildModelPlan();
         }

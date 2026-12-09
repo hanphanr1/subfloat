@@ -173,6 +173,7 @@ public sealed record DownloadStatus(
 /// <param name="Issue">What needs attention: the error (<see cref="AppStatus.Error"/>), the setup reason, the slow hint, or a notice such as a finished source.</param>
 /// <param name="TranslationIssue">The "translation unavailable" badge: captions show the source line only.</param>
 /// <param name="Download">The download in progress, also while captions run (translation packs download in the background).</param>
+/// <param name="OfflineTranslation">The current captions session translates with the offline model and no online key is saved.</param>
 public sealed record AppState(
     long Version,
     AppStatus Status,
@@ -181,10 +182,14 @@ public sealed record AppState(
     DownloadStatus? Download,
     CaptionMode Mode,
     bool OverlayVisible,
-    bool OverlayLocked)
+    bool OverlayLocked,
+    bool OfflineTranslation = false)
 {
     /// <summary>True while captions run (listening, silent, slow) or are paused.</summary>
     public bool IsActive => Status is AppStatus.Listening or AppStatus.Silence or AppStatus.Slow or AppStatus.Paused;
+
+    /// <summary>Suggest an online key: captions translate offline right now and the mode shows the translation.</summary>
+    public bool ShowsOfflineHint => OfflineTranslation && IsActive && Mode != CaptionMode.Source;
 
     /// <summary>Overlay visibility per SPEC §5.3: hidden without captions, shown for loading, captions and errors.</summary>
     public bool OverlayShown => OverlayVisible && Status is not (AppStatus.Off or AppStatus.SetupRequired or AppStatus.Downloading);
