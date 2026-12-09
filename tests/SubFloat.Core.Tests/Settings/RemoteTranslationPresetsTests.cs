@@ -20,6 +20,7 @@ public sealed class RemoteTranslationPresetsTests
     [Theory]
     [InlineData("https://api.minimax.io/v1", true)]
     [InlineData("https://api.minimaxi.com/v1", true)]
+    [InlineData("https://api.minimax.cn/v1", true)]
     [InlineData("https://API.MINIMAX.IO/v1", true)]
     [InlineData("https://api.example.com/v1", false)]
     [InlineData("http://127.0.0.1:18080/v1", false)]
@@ -127,6 +128,7 @@ public sealed class RemoteTranslationPresetsTests
         Assert.Empty(corrections);
         Assert.Equal(MiniMaxRegion.Auto, restored.Translation.Endpoint.Region);
         Assert.Equal(MiniMaxRegion.Auto, restored.Translation.Endpoint.ResolvedRegion);
+        Assert.False(restored.Translation.Endpoint.DualRegionConsentGiven);
         Assert.Equal(
             expectedInitialRegion,
             RemoteTranslationPresets.GetInitialMiniMaxRegion(
@@ -149,6 +151,7 @@ public sealed class RemoteTranslationPresetsTests
 
         Assert.Equal(MiniMaxRegion.International, RemoteTranslationPresets.TryGetMiniMaxRegion("https://api.minimax.io/v1"));
         Assert.Equal(MiniMaxRegion.China, RemoteTranslationPresets.TryGetMiniMaxRegion("https://api.minimaxi.com/v1"));
+        Assert.Equal(MiniMaxRegion.China, RemoteTranslationPresets.TryGetMiniMaxRegion("https://api.minimax.cn/v1"));
         Assert.Null(RemoteTranslationPresets.TryGetMiniMaxRegion("http://127.0.0.1:8080/v1"));
 
         // Explicit region overrides cached resolved region and saved URL.

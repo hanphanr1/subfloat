@@ -86,7 +86,9 @@ public static class RemoteTranslationPresets
 
         string host = uri.IdnHost.TrimEnd('.');
         if (string.Equals(host, "api.minimaxi.com", StringComparison.OrdinalIgnoreCase)
-            || host.EndsWith(".minimaxi.com", StringComparison.OrdinalIgnoreCase))
+            || host.EndsWith(".minimaxi.com", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(host, "api.minimax.cn", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".minimax.cn", StringComparison.OrdinalIgnoreCase))
         {
             return MiniMaxRegion.China;
         }

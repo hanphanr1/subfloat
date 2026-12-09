@@ -198,6 +198,13 @@ public sealed class TranslationEndpoint
     /// </summary>
     public MiniMaxRegion ResolvedRegion { get; set; } = MiniMaxRegion.Auto;
 
+    /// <summary>
+    /// Whether the user explicitly consented to dual-host MiniMax Auto routing
+    /// (<c>api.minimax.io</c> and <c>api.minimaxi.com</c>). Pre-upgrade single-host grants leave this
+    /// <see langword="false"/> so live caption text is never silently sent to the alternate origin.
+    /// </summary>
+    public bool DualRegionConsentGiven { get; set; }
+
     /// <summary>Plain <c>http</c>/<c>https</c> URL without user-info, query or fragment (see <see cref="SettingsUrl"/>); empty = unset.</summary>
     public string BaseUrl { get; set; } = "";
 

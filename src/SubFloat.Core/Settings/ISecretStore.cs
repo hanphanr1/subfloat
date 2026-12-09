@@ -36,5 +36,6 @@ public static class SecretNames
         Uri.TryCreate(endpoint.BaseUrl, UriKind.Absolute, out Uri? uri) &&
         uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort &&
         (uri.IdnHost.Equals("api.minimax.io", StringComparison.OrdinalIgnoreCase) ||
-            uri.IdnHost.Equals("api.minimaxi.com", StringComparison.OrdinalIgnoreCase));
+            uri.IdnHost.Equals("api.minimaxi.com", StringComparison.OrdinalIgnoreCase) ||
+            uri.IdnHost.Equals("api.minimax.cn", StringComparison.OrdinalIgnoreCase));
 }
