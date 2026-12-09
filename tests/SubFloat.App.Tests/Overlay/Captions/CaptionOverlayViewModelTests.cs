@@ -64,7 +64,7 @@ public sealed class CaptionOverlayViewModelTests
     }
 
     [Fact]
-    public void Updating_the_text_of_a_shown_line_starts_no_motion()
+    public void Appending_words_to_a_shown_line_plans_word_append_with_prefix_offset()
     {
         var vm = NewViewModel();
         vm.AttachPresenter();
@@ -75,8 +75,37 @@ public sealed class CaptionOverlayViewModelTests
 
         Assert.True(changes.HasFlag(CaptionChanges.Lines));
         Assert.Equal("xin chào", vm.SourceLine(0).Text);
-        Assert.Equal(CaptionMotionKind.None, vm.SourceMotion(0));
+        Assert.Equal(CaptionMotionKind.WordAppend, vm.SourceMotion(0));
+        Assert.Equal("xin".Length, vm.SourceAppendFrom(0));
         Assert.Equal(CaptionMotionKind.None, vm.PlateMotion);
+    }
+
+    [Fact]
+    public void Silence_auto_hide_hides_plate_first_then_fades_captions_and_speech_wakes_immediately()
+    {
+        var vm = NewViewModel();
+        vm.AttachPresenter();
+        vm.ApplySnapshot(Snapshot(1, CaptionMode.Dual, source: ["hello"], sourceTransition: CaptionTrackTransition.LineAdded));
+        Assert.True(vm.IsPlateVisible);
+        Assert.True(vm.AreCaptionsVisible);
+
+        CaptionChanges plateHide = vm.ApplySilenceAutoHide(SilenceAutoHideStage.PlateHidden);
+        Assert.True(plateHide.HasFlag(CaptionChanges.Plate));
+        Assert.False(vm.IsPlateVisible);
+        Assert.Equal(CaptionMotionKind.PlateHide, vm.PlateMotion);
+        Assert.True(vm.AreCaptionsVisible);
+
+        CaptionChanges captionsHide = vm.ApplySilenceAutoHide(SilenceAutoHideStage.Hidden);
+        Assert.True(captionsHide.HasFlag(CaptionChanges.Silence));
+        Assert.False(vm.AreCaptionsVisible);
+        Assert.Equal(CaptionMotionKind.SilenceHide, vm.CaptionsVisibilityMotion);
+
+        CaptionChanges wake = vm.ApplySnapshot(Snapshot(2, CaptionMode.Dual, source: ["hello again"], sourceTransition: CaptionTrackTransition.Updated));
+        Assert.True(wake.HasFlag(CaptionChanges.Silence));
+        Assert.True(wake.HasFlag(CaptionChanges.Plate));
+        Assert.True(vm.AreCaptionsVisible);
+        Assert.True(vm.IsPlateVisible);
+        Assert.Equal(CaptionMotionKind.SilenceWake, vm.CaptionsVisibilityMotion);
     }
 
     [Fact]
@@ -209,7 +238,7 @@ public sealed class CaptionOverlayViewModelTests
     {
         var vm = NewViewModel();
 
-        CaptionChanges changes = vm.ApplySettings(new CaptionSettings { FontSize = 200, PlateOpacity = 0.5, Outline = false, FontFamily = "Be Vietnam Pro" });
+        CaptionChanges changes = vm.ApplySettings(new CaptionSettings { FontSize = 200, PlateOpacity = 0.5, Outline = false, FontFamily = CaptionSettings.DefaultFontFamily });
 
         Assert.True(changes.HasFlag(CaptionChanges.Layout));
         Assert.Equal(64, vm.FontSize);
@@ -218,6 +247,7 @@ public sealed class CaptionOverlayViewModelTests
         Assert.Equal(CaptionChanges.None, vm.ApplySettings(new CaptionSettings { FontSize = 200, PlateOpacity = 0.5, Outline = false }));
 
         CaptionChanges style = vm.ApplySettings(new CaptionSettings { FontSize = 200, PlateOpacity = 0.9, Outline = false });
+        Assert.Equal(0.80, vm.PlateOpacity);
         Assert.False(vm.IsOutlineDrawn);
         Assert.False(style.HasFlag(CaptionChanges.Layout));
         Assert.True(style.HasFlag(CaptionChanges.Style));

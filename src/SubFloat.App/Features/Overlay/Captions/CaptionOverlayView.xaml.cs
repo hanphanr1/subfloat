@@ -7,26 +7,28 @@ using System.Windows.Shapes;
 using SubFloat.App.Design;
 using SubFloat.App.Infrastructure.Motion;
 using SubFloat.Core.Captions.Presentation;
+using SubFloat.Core.Settings;
 
 namespace SubFloat.App.Features.Overlay.Captions;
 
 /// <summary>
-/// The caption block inside the overlay window: plate, four fixed line slots (two per track), status pill and the
-/// translation-unavailable badge. It renders a <see cref="CaptionOverlayViewModel"/> after each change and runs only the
-/// motions the view model planned. UI thread only.
+/// The caption block inside the overlay window: 3-mode 12 px rounded plate, four fixed line slots (two per track),
+/// status pill and the translation-unavailable badge. It renders a <see cref="CaptionOverlayViewModel"/> after each
+/// change and runs only the motions the view model planned. UI thread only.
 /// </summary>
 public partial class CaptionOverlayView
 {
     /// <summary>Latin and Vietnamese sample whose average advance sizes one display cell.</summary>
     private const string CellSample = "Phụ đề trực tiếp cho mọi video, the quick brown fox jumps over";
 
-    private const double ShadowAlpha = 0.45;
+    private const double ShadowPenAlpha = 0.42;
+    private const double ShadowFillAlpha = 0.48;
 
-    /// <summary>The bundled caption face inside the app assembly (Typography.xaml <c>Font.Caption</c>, first entry).</summary>
+    /// <summary>The bundled caption face inside the app assembly (<c>Typography.xaml</c> <c>Font.CaptionBundled</c>).</summary>
     internal const string BundledCaptionFontSource = "/SubFloat;component/Assets/Fonts/#Be Vietnam Pro";
 
     private const CaptionChanges AllChanges = CaptionChanges.Layout | CaptionChanges.Style | CaptionChanges.Text
-        | CaptionChanges.Pill | CaptionChanges.Badge | CaptionChanges.Lines | CaptionChanges.Plate;
+        | CaptionChanges.Pill | CaptionChanges.Badge | CaptionChanges.Lines | CaptionChanges.Plate | CaptionChanges.Silence;
 
     // Theme brushes followed through resource references, so a theme or high-contrast switch restyles the captions.
     private static readonly DependencyProperty TranslationBrushProperty = RegisterThemeBrush("CaptionTranslationBrush");
@@ -41,6 +43,7 @@ public partial class CaptionOverlayView
     private string? _measuredFamily;
     private double _measuredSize;
     private CaptionPillKind _pillIconKind = CaptionPillKind.None;
+    private OverlayBackgroundMode? _appliedBackgroundMode;
     private bool _initialized;
 
     public CaptionOverlayView(CaptionOverlayViewModel viewModel, ReducedMotionService? reducedMotion)
@@ -75,7 +78,7 @@ public partial class CaptionOverlayView
 
     public CaptionGeometryCache GeometryCache => _cache;
 
-    /// <summary>The font family list the caption lines draw with (bundled face first, then system fallbacks).</summary>
+    /// <summary>The font family list the caption lines draw with.</summary>
     public string CaptionFontSource { get; private set; } = string.Empty;
 
     /// <summary>
@@ -156,7 +159,13 @@ public partial class CaptionOverlayView
 
         if ((changes & (CaptionChanges.Plate | CaptionChanges.Style)) != 0)
         {
-            ApplyFade(Plate, ViewModel.IsPlateVisible, ViewModel.PlateMotion, ViewModel.PlateOpacity);
+            ApplyPlateBackgroundMode();
+            ApplyFade(Plate, ViewModel.IsPlateVisible, ViewModel.PlateMotion, ViewModel.EffectivePlateOpacity);
+        }
+
+        if ((changes & CaptionChanges.Silence) != 0)
+        {
+            ApplyFade(Slots, ViewModel.AreCaptionsVisible, ViewModel.CaptionsVisibilityMotion, 1);
         }
 
         if ((changes & CaptionChanges.Pill) != 0)
@@ -187,9 +196,42 @@ public partial class CaptionOverlayView
         return line;
     }
 
+    private void ApplyPlateBackgroundMode()
+    {
+        OverlayBackgroundMode mode = ViewModel.BackgroundMode;
+        if (_appliedBackgroundMode == mode)
+        {
+            return;
+        }
+
+        _appliedBackgroundMode = mode;
+        switch (mode)
+        {
+            case OverlayBackgroundMode.None:
+                Plate.SetResourceReference(Border.BackgroundProperty, DesignTokenKeys.Brushes.Transparent);
+                Plate.SetResourceReference(Border.BorderBrushProperty, DesignTokenKeys.Brushes.Transparent);
+                FrostedHighlight.Visibility = Visibility.Collapsed;
+                break;
+
+            case OverlayBackgroundMode.FrostedGlass:
+                Plate.SetResourceReference(Border.BackgroundProperty, DesignTokenKeys.Brushes.OverlayFrostedTint);
+                Plate.SetResourceReference(Border.BorderBrushProperty, DesignTokenKeys.Brushes.OverlayFrostedHighlight);
+                FrostedHighlight.Visibility = Visibility.Visible;
+                break;
+
+            default:
+                Plate.SetResourceReference(Border.BackgroundProperty, DesignTokenKeys.Brushes.OverlayPlate);
+                Plate.SetResourceReference(Border.BorderBrushProperty, DesignTokenKeys.Brushes.OverlayPlateBorder);
+                FrostedHighlight.Visibility = Visibility.Collapsed;
+                break;
+        }
+    }
+
     private void ApplyLayoutAndStyle()
     {
         CaptionOverlayViewModel vm = ViewModel;
+        _animator.SetCaptionReducedMotion(vm.ReducedMotion);
+
         FontFamily family = ResolveFamily(vm.FontFamily);
         CaptionFontSource = family.Source;
         if (!string.Equals(_measuredFamily, vm.FontFamily, StringComparison.Ordinal) || _measuredSize != vm.FontSize)
@@ -212,7 +254,9 @@ public partial class CaptionOverlayView
 
         Visibility sourceVisibility = showSource ? Visibility.Visible : Visibility.Collapsed;
         Visibility translationVisibility = showTranslation ? Visibility.Visible : Visibility.Collapsed;
-        CaptionTextStyle sourceStyle = BuildStyle(family, FontWeights.Medium, CaptionMetrics.SourceFontSize(vm.FontSize), SourceBrushProperty);
+
+        // P0-F hierarchy: EN is SemiBold at 0.8x with softer contrast; VI is larger & brighter primary focal line.
+        CaptionTextStyle sourceStyle = BuildStyle(family, FontWeights.SemiBold, CaptionMetrics.SourceFontSize(vm.FontSize), SourceBrushProperty);
         CaptionTextStyle translationStyle = BuildStyle(family, FontWeights.SemiBold, vm.FontSize, TranslationBrushProperty);
         for (int slot = 0; slot < CaptionMetrics.LinesPerTrack; slot++)
         {
@@ -234,6 +278,7 @@ public partial class CaptionOverlayView
         {
             CaptionLine line = source ? ViewModel.SourceLine(slot) : ViewModel.TranslationLine(slot);
             CaptionMotionKind motion = source ? ViewModel.SourceMotion(slot) : ViewModel.TranslationMotion(slot);
+            int appendFrom = source ? ViewModel.SourceAppendFrom(slot) : ViewModel.TranslationAppendFrom(slot);
             OutlinedCaptionLine element = elements[slot];
             switch (motion)
             {
@@ -245,6 +290,38 @@ public partial class CaptionOverlayView
                 case CaptionMotionKind.TailSettle:
                     element.SetLine(line, keepSplitForSettle: true);
                     _animator.RunLine(element, motion);
+                    break;
+                case CaptionMotionKind.WordAppend:
+                    element.IsExpiring = false;
+                    if (_animator.IsReducedMotionActive)
+                    {
+                        element.SetLine(line);
+                        CaptionAnimator.Snap(element, OpacityProperty, 1);
+                        CaptionAnimator.Snap(element.Offset, TranslateTransform.YProperty, 0);
+                        CaptionAnimator.Snap(element.AppendLayer, DrawingGroup.OpacityProperty, 1);
+                        CaptionAnimator.Snap(element.AppendOffset, TranslateTransform.YProperty, 0);
+                    }
+                    else
+                    {
+                        element.SetLine(line, appendFrom: appendFrom);
+                        _animator.RunLine(element, motion);
+                    }
+
+                    break;
+                case CaptionMotionKind.Crossfade:
+                    element.IsExpiring = false;
+                    if (_animator.IsReducedMotionActive)
+                    {
+                        element.SetLine(line);
+                        CaptionAnimator.Snap(element, OpacityProperty, 1);
+                        CaptionAnimator.Snap(element.Offset, TranslateTransform.YProperty, 0);
+                    }
+                    else
+                    {
+                        element.SetLineWithCrossfade(line);
+                        _animator.RunLine(element, motion);
+                    }
+
                     break;
                 case CaptionMotionKind.Enter:
                     element.IsExpiring = false;
@@ -318,7 +395,8 @@ public partial class CaptionOverlayView
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         _measuredFamily = null;
-        Render(CaptionChanges.Layout | CaptionChanges.Style);
+        _appliedBackgroundMode = null;
+        Render(CaptionChanges.Layout | CaptionChanges.Style | CaptionChanges.Plate);
     }
 
     private void OnSizeChanged(object sender, SizeChangedEventArgs e)
@@ -331,10 +409,26 @@ public partial class CaptionOverlayView
 
     private FontFamily ResolveFamily(string name)
     {
-        if (string.Equals(name, CaptionOverlayViewModel.DefaultFontFamily, StringComparison.OrdinalIgnoreCase)
-            && TryFindResource(DesignTokenKeys.Fonts.Caption) is FontFamily bundled)
+        if (string.Equals(name, CaptionSettings.DefaultFontFamily, StringComparison.OrdinalIgnoreCase))
         {
-            return bundled;
+            if (TryFindResource(DesignTokenKeys.Fonts.Caption) is FontFamily modernDefault)
+            {
+                return modernDefault;
+            }
+
+            return TryFindResource(DesignTokenKeys.Fonts.CaptionFallback) is FontFamily fb
+                ? new FontFamily($"Segoe UI Variable Text, Segoe UI Variable, {fb.Source}")
+                : new FontFamily("Segoe UI Variable Text, Segoe UI Variable, Segoe UI");
+        }
+
+        if (string.Equals(name, CaptionSettings.BundledFontFamily, StringComparison.OrdinalIgnoreCase))
+        {
+            if (TryFindResource(DesignTokenKeys.Fonts.CaptionBundled) is FontFamily bundled)
+            {
+                return bundled;
+            }
+
+            return new FontFamily(BundledCaptionFontSource + ", Segoe UI");
         }
 
         return TryFindResource(DesignTokenKeys.Fonts.CaptionFallback) is FontFamily fallback
@@ -380,25 +474,48 @@ public partial class CaptionOverlayView
     {
         Brush fill = GetValue(fillProperty) as Brush ?? Brushes.White;
         var typeface = new Typeface(family, FontStyles.Normal, weight, FontStretches.Normal);
-        if (!ViewModel.IsOutlineDrawn)
+        bool drawOutline = ViewModel.IsOutlineDrawn;
+        bool drawShadow = ViewModel.IsDropShadowDrawn;
+        if (!drawOutline && !drawShadow)
         {
             return new CaptionTextStyle(typeface, size, fill, null, null, Transform.Identity);
         }
 
         double outline = CaptionMetrics.OutlineThickness(size);
         Color outlineColor = (GetValue(OutlineBrushProperty) as SolidColorBrush)?.Color ?? Colors.Black;
-        var outlineBrush = new SolidColorBrush(outlineColor);
-        outlineBrush.Freeze();
-        var shadowBrush = new SolidColorBrush(outlineColor) { Opacity = ShadowAlpha };
-        shadowBrush.Freeze();
 
-        // The pen is centred on the glyph edge and the fill covers its inner half: 2 x outline shows outline outside.
-        var pen = new Pen(outlineBrush, 2 * outline) { LineJoin = PenLineJoin.Round };
-        pen.Freeze();
-        var shadow = new Pen(shadowBrush, 3 * outline) { LineJoin = PenLineJoin.Round };
-        shadow.Freeze();
-        var shadowOffset = new TranslateTransform(0, outline);
-        shadowOffset.Freeze();
-        return new CaptionTextStyle(typeface, size, fill, pen, shadow, shadowOffset);
+        Pen? pen = null;
+        if (drawOutline)
+        {
+            var outlineBrush = new SolidColorBrush(outlineColor);
+            outlineBrush.Freeze();
+            // The pen is centred on the glyph edge and the fill covers its inner half: 2 x outline shows outline outside.
+            pen = new Pen(outlineBrush, 2 * outline) { LineJoin = PenLineJoin.Round };
+            pen.Freeze();
+        }
+
+        Pen? shadowPen = null;
+        Brush? shadowFill = null;
+        Transform shadowOffset = Transform.Identity;
+        if (drawShadow)
+        {
+            var shadowFillBrush = new SolidColorBrush(outlineColor) { Opacity = ShadowFillAlpha };
+            shadowFillBrush.Freeze();
+            shadowFill = shadowFillBrush;
+
+            if (drawOutline)
+            {
+                var shadowPenBrush = new SolidColorBrush(outlineColor) { Opacity = ShadowPenAlpha };
+                shadowPenBrush.Freeze();
+                shadowPen = new Pen(shadowPenBrush, 2.8 * outline) { LineJoin = PenLineJoin.Round };
+                shadowPen.Freeze();
+            }
+
+            var offset = new TranslateTransform(0, Math.Max(1.5, outline));
+            offset.Freeze();
+            shadowOffset = offset;
+        }
+
+        return new CaptionTextStyle(typeface, size, fill, pen, shadowPen, shadowOffset, shadowFill);
     }
 }

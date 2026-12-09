@@ -12,25 +12,24 @@ public sealed class CaptionMotionTests
     private static readonly CaptionLine Empty = CaptionLine.Empty;
 
     [Fact]
-    public void Text_change_inside_a_line_starts_no_animation()
+    public void Appending_words_to_an_active_line_plans_append_only_word_motion_except_on_mode_change()
     {
         CaptionLine before = Line(7, "xin chào", tailFrom: 4);
         CaptionLine after = Line(7, "xin chào các bạn", tailFrom: 9);
 
-        foreach (CaptionTrackTransition transition in Enum.GetValues<CaptionTrackTransition>())
-        {
-            Assert.Equal(CaptionMotionKind.None, CaptionMotionPlanner.ForSlot(0, before, Empty, after, transition));
-            Assert.Equal(CaptionMotionKind.None, CaptionMotionPlanner.ForSlot(1, before, Empty, after, transition));
-        }
+        Assert.Equal(CaptionMotionKind.WordAppend, CaptionMotionPlanner.ForSlot(0, before, Empty, after, CaptionTrackTransition.Updated));
+        Assert.Equal(CaptionMotionKind.WordAppend, CaptionMotionPlanner.ForSlot(1, before, Empty, after, CaptionTrackTransition.Updated));
+        Assert.Equal(CaptionMotionKind.None, CaptionMotionPlanner.ForSlot(0, before, Empty, after, CaptionTrackTransition.ModeChanged));
     }
 
     [Fact]
-    public void A_final_that_revises_the_text_swaps_it_without_motion()
+    public void A_source_revision_updates_in_place_while_a_translation_refinement_crossfades()
     {
         CaptionLine partial = Line(3, "the quick brown", tailFrom: 10);
         CaptionLine revised = Line(3, "the quick round", tailFrom: -1);
 
-        Assert.Equal(CaptionMotionKind.None, CaptionMotionPlanner.ForSlot(0, partial, Empty, revised, CaptionTrackTransition.Updated));
+        Assert.Equal(CaptionMotionKind.None, CaptionMotionPlanner.ForSlot(0, partial, Empty, revised, CaptionTrackTransition.Updated, isTranslation: false));
+        Assert.Equal(CaptionMotionKind.Crossfade, CaptionMotionPlanner.ForSlot(0, partial, Empty, revised, CaptionTrackTransition.Updated, isTranslation: true));
     }
 
     [Fact]

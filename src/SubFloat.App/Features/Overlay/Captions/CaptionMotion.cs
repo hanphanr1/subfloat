@@ -25,6 +25,18 @@ public enum CaptionMotionKind
     PlateHide,
     PillShow,
     PillHide,
+
+    /// <summary>Append-only entrance for newly appended words/tail on the active line (prefix stays rock-steady).</summary>
+    WordAppend,
+
+    /// <summary>Smooth in-place crossfade when provisional translation is refined or finalized in the same slot.</summary>
+    Crossfade,
+
+    /// <summary>Smooth silence fade-out when no speech has arrived for the auto-hide threshold.</summary>
+    SilenceHide,
+
+    /// <summary>Crisp wake-up fade-in when speech resumes after silence auto-hide.</summary>
+    SilenceWake,
 }
 
 /// <summary>What a step animates. Every target is an <c>Opacity</c> or a <c>RenderTransform</c> value.</summary>
@@ -35,6 +47,9 @@ public enum CaptionMotionTarget
     TailOpacity,
     PlateOpacity,
     PillOpacity,
+    AppendOpacity,
+    AppendOffsetY,
+    OutgoingOpacity,
 }
 
 public enum CaptionMotionCurve
@@ -113,6 +128,28 @@ public static class CaptionMotion
         new(CaptionMotionTarget.PillOpacity, 0, MotionPolicy.PopoverExit, CaptionMotionCurve.Enter, MotionKind.Opacity),
     ];
 
+    private static readonly CaptionMotionStep[] WordAppendSteps =
+    [
+        new(CaptionMotionTarget.AppendOpacity, 1, MotionPolicy.CaptionWordEnter, CaptionMotionCurve.Enter, MotionKind.Opacity),
+        new(CaptionMotionTarget.AppendOffsetY, 0, MotionPolicy.CaptionWordEnter, CaptionMotionCurve.Enter, MotionKind.Transform),
+    ];
+
+    private static readonly CaptionMotionStep[] CrossfadeSteps =
+    [
+        new(CaptionMotionTarget.LineOpacity, 1, MotionPolicy.CaptionCrossfade, CaptionMotionCurve.Enter, MotionKind.Opacity),
+        new(CaptionMotionTarget.OutgoingOpacity, 0, MotionPolicy.CaptionCrossfade, CaptionMotionCurve.Enter, MotionKind.Opacity),
+    ];
+
+    private static readonly CaptionMotionStep[] SilenceHideSteps =
+    [
+        new(CaptionMotionTarget.LineOpacity, 0, MotionPolicy.OverlayAutoHide, CaptionMotionCurve.Enter, MotionKind.Opacity),
+    ];
+
+    private static readonly CaptionMotionStep[] SilenceWakeSteps =
+    [
+        new(CaptionMotionTarget.LineOpacity, 1, MotionPolicy.OverlayWake, CaptionMotionCurve.Enter, MotionKind.Opacity),
+    ];
+
     public static ReadOnlySpan<CaptionMotionStep> Steps(CaptionMotionKind kind) => kind switch
     {
         CaptionMotionKind.Enter => EnterSteps,
@@ -123,6 +160,10 @@ public static class CaptionMotion
         CaptionMotionKind.PlateHide => PlateHideSteps,
         CaptionMotionKind.PillShow => PillShowSteps,
         CaptionMotionKind.PillHide => PillHideSteps,
+        CaptionMotionKind.WordAppend => WordAppendSteps,
+        CaptionMotionKind.Crossfade => CrossfadeSteps,
+        CaptionMotionKind.SilenceHide => SilenceHideSteps,
+        CaptionMotionKind.SilenceWake => SilenceWakeSteps,
         _ => [],
     };
 
@@ -133,7 +174,8 @@ public static class CaptionMotion
         _ => CaptionMotionStart.Current,
     };
 
-    public static bool IsTransform(CaptionMotionTarget target) => target == CaptionMotionTarget.LineOffsetY;
+    public static bool IsTransform(CaptionMotionTarget target) =>
+        target is CaptionMotionTarget.LineOffsetY or CaptionMotionTarget.AppendOffsetY;
 
     public static (double X1, double Y1, double X2, double Y2) SplinePoints(CaptionMotionCurve curve) =>
         curve == CaptionMotionCurve.Move ? MotionPolicy.MoveSplinePoints : MotionPolicy.EnterSplinePoints;
@@ -154,12 +196,14 @@ public static class CaptionMotionPlanner
     /// <param name="previousLineTwo">What line 2 of the same track showed before (the line a scroll promotes).</param>
     /// <param name="next">What this slot shows now.</param>
     /// <param name="transition">The track transition of the new snapshot.</param>
+    /// <param name="isTranslation">True for the translation (VI) track so in-place refinements crossfade smoothly.</param>
     public static CaptionMotionKind ForSlot(
         int slot,
         in CaptionLine previous,
         in CaptionLine previousLineTwo,
         in CaptionLine next,
-        CaptionTrackTransition transition)
+        CaptionTrackTransition transition,
+        bool isTranslation = false)
     {
         if (next.IsEmpty)
         {
@@ -168,10 +212,35 @@ public static class CaptionMotionPlanner
                 : CaptionMotionKind.None;
         }
 
+        if (transition == CaptionTrackTransition.ModeChanged)
+        {
+            return CaptionMotionKind.None;
+        }
+
         if (!previous.IsEmpty && previous.LineId == next.LineId)
         {
-            // Text and committed/tail transitions inside a line change brush immediately with zero pulse or settle flash.
-            return CaptionMotionKind.None;
+            if (string.Equals(previous.Text, next.Text, StringComparison.Ordinal))
+            {
+                // Identical text (e.g. unstable tail becoming committed): zero flicker or settle flash.
+                return CaptionMotionKind.None;
+            }
+
+            if (IsWordAppend(previous.Text, next.Text))
+            {
+                return CaptionMotionKind.WordAppend;
+            }
+
+            return isTranslation ? CaptionMotionKind.Crossfade : CaptionMotionKind.None;
+        }
+
+        if (transition == CaptionTrackTransition.Updated
+            && isTranslation
+            && !previous.IsEmpty
+            && !string.Equals(previous.Text, next.Text, StringComparison.Ordinal))
+        {
+            return IsWordAppend(previous.Text, next.Text)
+                ? CaptionMotionKind.WordAppend
+                : CaptionMotionKind.Crossfade;
         }
 
         return transition switch
@@ -182,4 +251,11 @@ public static class CaptionMotionPlanner
             _ => CaptionMotionKind.None,
         };
     }
+
+    /// <summary>True when <paramref name="next"/> strictly extends <paramref name="previous"/> with new non-empty trailing characters.</summary>
+    public static bool IsWordAppend(string? previous, string? next) =>
+        !string.IsNullOrEmpty(previous)
+        && !string.IsNullOrEmpty(next)
+        && next.Length > previous.Length
+        && next.StartsWith(previous, StringComparison.Ordinal);
 }

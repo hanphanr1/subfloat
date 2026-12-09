@@ -90,7 +90,7 @@ public sealed class CaptionRenderingWindowsTests
     }
 
     [Fact]
-    public void Text_change_inside_a_line_starts_no_animation()
+    public void Appending_words_inside_a_line_animates_only_the_appended_layer_and_never_moves_prefix()
     {
         RunOnSta(() =>
         {
@@ -101,19 +101,49 @@ public sealed class CaptionRenderingWindowsTests
             OutlinedCaptionLine line = view.SourceLineElement(0);
             Assert.False(line.HasAnimatedProperties);
 
-            for (int i = 1; i <= 20; i++)
+            string previous = "xin";
+            for (int i = 1; i <= 10; i++)
             {
-                string text = "xin chào" + new string('!', i);
+                string text = previous + " w" + i;
                 view.Render(vm.ApplySnapshot(CaptionOverlayViewModelTests.Snapshot(i, CaptionMode.Dual, source: [text])));
                 Assert.Equal(text, line.Text);
+                Assert.Equal(previous.Length, line.AppendStart);
+                // The line container and prefix stay rock-steady; only the appended suffix animates.
                 Assert.False(line.HasAnimatedProperties);
                 Assert.False(line.Offset.HasAnimatedProperties);
                 Assert.False(line.TailLayer.HasAnimatedProperties);
+                Assert.True(line.AppendLayer.HasAnimatedProperties);
+                Assert.True(line.AppendOffset.HasAnimatedProperties);
+                previous = text;
             }
 
             view.Render(vm.ApplySnapshot(CaptionOverlayViewModelTests.Snapshot(
-                30, CaptionMode.Dual, source: ["xin chào", "dòng mới"], sourceTransition: CaptionTrackTransition.LineAdded)));
+                30, CaptionMode.Dual, source: [previous, "dòng mới"], sourceTransition: CaptionTrackTransition.LineAdded)));
             Assert.True(view.SourceLineElement(1).HasAnimatedProperties, "a new line enters with motion");
+        });
+    }
+
+    [Fact]
+    public void Reduced_motion_toggle_completes_word_append_and_crossfade_immediately_with_zero_animations()
+    {
+        RunOnSta(() =>
+        {
+            (_, CaptionOverlayView view) = ShowCaptionOverlay();
+            CaptionOverlayViewModel vm = view.ViewModel;
+            vm.AttachPresenter();
+            view.Render(vm.ApplySettings(new CaptionSettings { ReducedMotion = true }));
+
+            view.Render(vm.ApplySnapshot(CaptionOverlayViewModelTests.Snapshot(0, CaptionMode.Dual, source: ["xin"], translation: ["tạm dịch"])));
+            view.Render(vm.ApplySnapshot(CaptionOverlayViewModelTests.Snapshot(1, CaptionMode.Dual, source: ["xin chào"], translation: ["bản dịch hoàn chỉnh"])));
+
+            OutlinedCaptionLine src = view.SourceLineElement(0);
+            OutlinedCaptionLine tr = view.TranslationLineElement(0);
+            Assert.False(src.AppendLayer.HasAnimatedProperties);
+            Assert.False(src.AppendOffset.HasAnimatedProperties);
+            Assert.False(tr.IncomingLayer.HasAnimatedProperties);
+            Assert.False(tr.OutgoingLayer.HasAnimatedProperties);
+            Assert.Equal("xin chào", src.Text);
+            Assert.Equal("bản dịch hoàn chỉnh", tr.Text);
         });
     }
 
@@ -216,10 +246,10 @@ public sealed class CaptionRenderingWindowsTests
             Assert.True(view.SourceLineElement(0).IsOutlineDrawn);
             Assert.True(view.TranslationLineElement(1).IsOutlineDrawn);
 
-            view.Render(view.ViewModel.ApplySettings(new CaptionSettings { Outline = false, PlateOpacity = 0.9 }));
+            view.Render(view.ViewModel.ApplySettings(new CaptionSettings { Outline = false, PlateOpacity = 0.78 }));
             Assert.False(view.SourceLineElement(0).IsOutlineDrawn);
 
-            view.Render(view.ViewModel.ApplySettings(new CaptionSettings { Outline = true, PlateOpacity = 0.9 }));
+            view.Render(view.ViewModel.ApplySettings(new CaptionSettings { Outline = true, PlateOpacity = 0.78 }));
             Assert.True(view.SourceLineElement(0).IsOutlineDrawn);
         });
     }

@@ -237,7 +237,7 @@ public sealed class CaptionFixR1WindowsTests
             using var host = new CaptionOverlayHost(rig.Controller, appText, localizer, windows);
 
             host.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
-            host.ApplyCaptionSettings(new CaptionSettings { FontSize = 44, PlateOpacity = 0.9 });
+            host.ApplyCaptionSettings(new CaptionSettings { FontSize = 44, PlateOpacity = 0.78 });
             PumpUntil(() => host.ViewModel.FontSize == 44);
             for (int i = 0; i < 10; i++)
             {
@@ -246,7 +246,7 @@ public sealed class CaptionFixR1WindowsTests
             }
 
             Assert.Equal(44, host.ViewModel.FontSize);
-            Assert.Equal(0.9, host.ViewModel.PlateOpacity);
+            Assert.Equal(0.78, host.ViewModel.PlateOpacity);
             host.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
             windows.Dispose();
             rig.DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -318,7 +318,7 @@ public sealed class CaptionFixR1WindowsTests
 
             view.Render(view.ViewModel.ApplySettings(new CaptionSettings { FontFamily = "be vietnam pro" }));
 
-            var bundled = (FontFamily)view.FindResource(DesignTokenKeys.Fonts.Caption);
+            var bundled = (FontFamily)view.FindResource(DesignTokenKeys.Fonts.CaptionBundled);
             Assert.Equal(bundled.Source, view.TranslationLineElement(0).TextStyle!.Typeface.FontFamily.Source);
         });
     }

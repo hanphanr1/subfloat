@@ -76,7 +76,28 @@ public static class CaptionMetrics
 
     /// <summary>SPEC §5.2: whenever the plate is below 70 % opacity the outline is drawn, whatever the setting says.</summary>
     public static bool IsOutlineDrawn(bool outlineSetting, double plateOpacity) =>
-        outlineSetting || ClampPlateOpacity(plateOpacity) < SettingsLimits.ForcedOutlineBelowPlateOpacity;
+        IsOutlineDrawn(outlineSetting, plateOpacity, OverlayBackgroundMode.TranslucentDark);
+
+    /// <summary>
+    /// Outline is always forced on in <see cref="OverlayBackgroundMode.None"/>, or in
+    /// <see cref="OverlayBackgroundMode.TranslucentDark"/> whenever plate opacity is below 70 %.
+    /// </summary>
+    public static bool IsOutlineDrawn(bool outlineSetting, double plateOpacity, OverlayBackgroundMode backgroundMode) =>
+        outlineSetting
+        || backgroundMode == OverlayBackgroundMode.None
+        || (backgroundMode == OverlayBackgroundMode.TranslucentDark && ClampPlateOpacity(plateOpacity) < SettingsLimits.ForcedOutlineBelowPlateOpacity);
+
+    /// <summary>Subtle drop shadow is always forced on in <see cref="OverlayBackgroundMode.None"/> so text stays crisp without a plate.</summary>
+    public static bool IsDropShadowDrawn(bool subtleDropShadowSetting, OverlayBackgroundMode backgroundMode) =>
+        subtleDropShadowSetting || backgroundMode == OverlayBackgroundMode.None;
+
+    /// <summary>Effective plate opacity for the chosen background mode (0 in None, 1 in FrostedGlass, 0–0.80 in TranslucentDark).</summary>
+    public static double EffectivePlateOpacity(OverlayBackgroundMode backgroundMode, double plateOpacity) => backgroundMode switch
+    {
+        OverlayBackgroundMode.None => 0.0,
+        OverlayBackgroundMode.FrostedGlass => 1.0,
+        _ => ClampPlateOpacity(plateOpacity),
+    };
 
     /// <summary>
     /// Whole-pixel line slot for a font: the font's line spacing (at least <see cref="MinLineSpacingEm"/>) plus room for

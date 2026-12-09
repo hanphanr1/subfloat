@@ -16,8 +16,8 @@ public readonly record struct CaptionGeometryKey(string Text, Typeface Typeface,
 /// </summary>
 public sealed class CaptionGeometryCache
 {
-    /// <summary>Two runs (committed, tail) for each of four slots, twice over so a scroll still hits.</summary>
-    public const int DefaultCapacity = 16;
+    /// <summary>Bounded LRU capacity covering committed prefixes, incremental appended tails, and promoted lines across 4 slots.</summary>
+    public const int DefaultCapacity = 48;
 
     private readonly BoundedLruCache<CaptionGeometryKey, CaptionGlyphRun> _runs;
 

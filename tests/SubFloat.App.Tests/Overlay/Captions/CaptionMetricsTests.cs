@@ -153,10 +153,21 @@ public sealed class CaptionMetricsTests
     [Theory]
     [InlineData(double.NaN, 0.72)]
     [InlineData(-1, 0)]
-    [InlineData(2, 1)]
+    [InlineData(2, 0.80)]
+    [InlineData(0.95, 0.80)]
     [InlineData(0.5, 0.5)]
     public void Plate_opacity_is_clamped(double raw, double expected) =>
         Assert.Equal(expected, CaptionMetrics.ClampPlateOpacity(raw));
+
+    [Fact]
+    public void Background_mode_none_forces_outline_and_shadow_and_zeroes_plate_opacity()
+    {
+        Assert.True(CaptionMetrics.IsOutlineDrawn(false, 0.80, OverlayBackgroundMode.None));
+        Assert.True(CaptionMetrics.IsDropShadowDrawn(false, OverlayBackgroundMode.None));
+        Assert.Equal(0.0, CaptionMetrics.EffectivePlateOpacity(OverlayBackgroundMode.None, 0.72));
+        Assert.Equal(1.0, CaptionMetrics.EffectivePlateOpacity(OverlayBackgroundMode.FrostedGlass, 0.30));
+        Assert.Equal(0.65, CaptionMetrics.EffectivePlateOpacity(OverlayBackgroundMode.TranslucentDark, 0.65));
+    }
 
     [Fact]
     public void Height_depends_only_on_mode_and_font_size()

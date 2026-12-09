@@ -92,11 +92,11 @@ public sealed class CaptionOverlayFixR1Tests
     public void Startup_settings_do_not_overwrite_settings_applied_earlier()
     {
         var vm = new CaptionOverlayViewModel(new Localizer());
-        vm.ApplySettings(new CaptionSettings { FontSize = 40, PlateOpacity = 0.9 });
+        vm.ApplySettings(new CaptionSettings { FontSize = 40, PlateOpacity = 0.78 });
 
         Assert.Equal(CaptionChanges.None, vm.ApplyStartupSettings(new CaptionSettings { FontSize = 28, PlateOpacity = 0.72 }));
         Assert.Equal(40, vm.FontSize);
-        Assert.Equal(0.9, vm.PlateOpacity);
+        Assert.Equal(0.78, vm.PlateOpacity);
     }
 
     [Fact]

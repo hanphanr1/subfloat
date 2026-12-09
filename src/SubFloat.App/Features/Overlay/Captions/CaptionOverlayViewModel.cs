@@ -18,16 +18,20 @@ public enum CaptionChanges
     /// <summary>Mode, font size, font family or line spacing: the fixed block geometry.</summary>
     Layout = 16,
 
-    /// <summary>Plate opacity or outline.</summary>
+    /// <summary>Background mode, plate opacity, outline, drop shadow, or reduced motion.</summary>
     Style = 32,
 
-    /// <summary>Localised chrome words (drag hint, lock button, badge, accessible name).</summary>
+    /// <summary>Localised chrome words (drag hint, mini controls, badge, accessible name).</summary>
     Text = 64,
+
+    /// <summary>Auto-hide silence visibility fade for the captions layer.</summary>
+    Silence = 128,
 }
 
 /// <summary>
 /// The overlay caption state between the presenter (SPEC §4.3) and the view: two fixed line slots per track, the status
-/// pill, the translation-unavailable badge and the plate, each with the motion SPEC §5.1 allows for this change.
+/// pill, the translation-unavailable badge, the 3-mode background plate, and silence auto-hide state, each with the
+/// motion allowed for this change.
 /// </summary>
 /// <remarks>
 /// UI thread only; the host marshals presenter snapshots, app state and culture events here. Snapshots at or below the
@@ -37,13 +41,15 @@ public enum CaptionChanges
 /// </remarks>
 public sealed class CaptionOverlayViewModel
 {
-    public const string DefaultFontFamily = "Be Vietnam Pro";
+    public const string DefaultFontFamily = CaptionSettings.DefaultFontFamily;
 
     private readonly Localizer _localizer;
     private readonly CaptionLine[] _source = [CaptionLine.Empty, CaptionLine.Empty];
     private readonly CaptionLine[] _translation = [CaptionLine.Empty, CaptionLine.Empty];
     private readonly CaptionMotionKind[] _sourceMotion = new CaptionMotionKind[CaptionMetrics.LinesPerTrack];
     private readonly CaptionMotionKind[] _translationMotion = new CaptionMotionKind[CaptionMetrics.LinesPerTrack];
+    private readonly int[] _sourceAppendFrom = new int[CaptionMetrics.LinesPerTrack];
+    private readonly int[] _translationAppendFrom = new int[CaptionMetrics.LinesPerTrack];
 
     private bool _hasPresenter;
     private bool _overlayVisible;
@@ -66,8 +72,13 @@ public sealed class CaptionOverlayViewModel
         Mode = CaptionMode.Dual;
         FontSize = CaptionMetrics.DefaultFontSize;
         FontFamily = DefaultFontFamily;
+        BackgroundMode = OverlayBackgroundMode.TranslucentDark;
         PlateOpacity = CaptionMetrics.DefaultPlateOpacity;
         IsOutlineDrawn = true;
+        IsDropShadowDrawn = true;
+        ReducedMotion = false;
+        AutoHideSilenceSeconds = SettingsLimits.DefaultAutoHideSilenceSeconds;
+        SilenceStage = SilenceAutoHideStage.Active;
         PillText = string.Empty;
         ResolveTexts();
         Block = ComputeBlock();
@@ -81,9 +92,26 @@ public sealed class CaptionOverlayViewModel
 
     public string FontFamily { get; private set; }
 
+    public OverlayBackgroundMode BackgroundMode { get; private set; }
+
     public double PlateOpacity { get; private set; }
 
+    /// <summary>Effective opacity target for the active background mode (0 in None, 1 in FrostedGlass, 0–0.80 in TranslucentDark).</summary>
+    public double EffectivePlateOpacity => CaptionMetrics.EffectivePlateOpacity(BackgroundMode, PlateOpacity);
+
     public bool IsOutlineDrawn { get; private set; }
+
+    public bool IsDropShadowDrawn { get; private set; }
+
+    public bool ReducedMotion { get; private set; }
+
+    public int AutoHideSilenceSeconds { get; private set; }
+
+    public SilenceAutoHideStage SilenceStage { get; private set; }
+
+    public bool AreCaptionsVisible => SilenceStage != SilenceAutoHideStage.Hidden;
+
+    public CaptionMotionKind CaptionsVisibilityMotion { get; private set; }
 
     public bool IsPlateVisible { get; private set; }
 
@@ -104,12 +132,26 @@ public sealed class CaptionOverlayViewModel
 
     public CaptionMotionKind BadgeMotion { get; private set; }
 
+    /// <summary>True when at least one source or translation slot currently holds text.</summary>
+    public bool HasAnyCaptionLines =>
+        !_source[0].IsEmpty || !_source[1].IsEmpty || !_translation[0].IsEmpty || !_translation[1].IsEmpty;
+
     /// <summary>The last call cleared every slot at once (captions stopped): drop fading lines without motion.</summary>
     public bool LinesReset { get; private set; }
 
     public string DragHintText { get; private set; } = string.Empty;
 
     public string LockButtonText { get; private set; } = string.Empty;
+
+    public string MiniControlDragGripText { get; private set; } = string.Empty;
+
+    public string MiniControlBackgroundModeText { get; private set; } = string.Empty;
+
+    public string MiniControlPauseText { get; private set; } = string.Empty;
+
+    public string MiniControlResumeText { get; private set; } = string.Empty;
+
+    public string MiniControlSettingsText { get; private set; } = string.Empty;
 
     public string CaptionsName { get; private set; } = string.Empty;
 
@@ -120,6 +162,18 @@ public sealed class CaptionOverlayViewModel
     public CaptionMotionKind SourceMotion(int slot) => _sourceMotion[slot];
 
     public CaptionMotionKind TranslationMotion(int slot) => _translationMotion[slot];
+
+    public int SourceAppendFrom(int slot) => _sourceAppendFrom[slot];
+
+    public int TranslationAppendFrom(int slot) => _translationAppendFrom[slot];
+
+    /// <summary>Returns the next background mode in quick-cycle order: None -&gt; FrostedGlass -&gt; TranslucentDark -&gt; None.</summary>
+    public static OverlayBackgroundMode NextBackgroundMode(OverlayBackgroundMode current) => current switch
+    {
+        OverlayBackgroundMode.None => OverlayBackgroundMode.FrostedGlass,
+        OverlayBackgroundMode.FrostedGlass => OverlayBackgroundMode.TranslucentDark,
+        _ => OverlayBackgroundMode.None,
+    };
 
     /// <summary>A presenter now drives the overlay; its sequence numbers start again (its first snapshot is number 0).</summary>
     public void AttachPresenter()
@@ -140,6 +194,7 @@ public sealed class CaptionOverlayViewModel
         CaptionChanges changes = SetMode(mode) | CaptionChanges.Lines;
         ClearTrack(_source);
         ClearTrack(_translation);
+        changes |= SetSilenceStage(SilenceAutoHideStage.Active, animate: false);
         changes |= SetPill(CaptionPillKind.None, null, null, animate: false);
         changes |= UpdateBadge(animate: false);
         changes |= UpdatePlate(animate: false);
@@ -159,8 +214,8 @@ public sealed class CaptionOverlayViewModel
         ResetMotions();
         bool visible = snapshot.IsOverlayVisible;
         CaptionChanges changes = SetMode(snapshot.Mode);
-        changes |= ApplyTrack(_source, _sourceMotion, visible ? snapshot.SourceLines : default, snapshot.SourceTransition);
-        changes |= ApplyTrack(_translation, _translationMotion, visible ? snapshot.TranslationLines : default, snapshot.TranslationTransition);
+        changes |= ApplyTrack(_source, _sourceMotion, _sourceAppendFrom, visible ? snapshot.SourceLines : default, snapshot.SourceTransition, isTranslation: false);
+        changes |= ApplyTrack(_translation, _translationMotion, _translationAppendFrom, visible ? snapshot.TranslationLines : default, snapshot.TranslationTransition, isTranslation: true);
 
         CaptionPillState pill = visible ? snapshot.Pill : CaptionPillState.Hidden;
         bool badge = pill.IsVisible && pill.Kind == CaptionPillKind.TranslationUnavailable;
@@ -170,10 +225,31 @@ public sealed class CaptionOverlayViewModel
         // Keyboard actions (the mode hotkey) never animate.
         bool hotkey = snapshot.SourceTransition == CaptionTrackTransition.ModeChanged
             || snapshot.TranslationTransition == CaptionTrackTransition.ModeChanged;
+
+        // New speech or status activity wakes the overlay from silence auto-hide immediately.
+        if (HasAnyCaptionLines || pillKind != CaptionPillKind.None)
+        {
+            changes |= SetSilenceStage(SilenceAutoHideStage.Active, animate: !hotkey);
+        }
+
         _overlayVisible = visible;
         _presenterBadge = badge;
         changes |= UpdateBadge(animate: !hotkey);
         changes |= UpdatePlate(animate: !hotkey);
+        return changes;
+    }
+
+    /// <summary>Applies a progressive silence auto-hide stage from <see cref="OverlaySilenceAutoHide"/>.</summary>
+    public CaptionChanges ApplySilenceAutoHide(SilenceAutoHideStage stage)
+    {
+        if (stage == SilenceStage)
+        {
+            return CaptionChanges.None;
+        }
+
+        ResetMotions();
+        CaptionChanges changes = SetSilenceStage(stage, animate: true);
+        changes |= UpdatePlate(animate: true);
         return changes;
     }
 
@@ -219,6 +295,11 @@ public sealed class CaptionOverlayViewModel
 
         ResetMotions();
         CaptionChanges changes = SetMode(mode);
+        if (kind != CaptionPillKind.None)
+        {
+            changes |= SetSilenceStage(SilenceAutoHideStage.Active, animate: true);
+        }
+
         return changes | SetPill(kind == CaptionPillKind.TranslationUnavailable ? CaptionPillKind.None : kind, null, text, animate: true);
     }
 
@@ -242,8 +323,14 @@ public sealed class CaptionOverlayViewModel
         ResetMotions();
         double fontSize = CaptionMetrics.ClampFontSize(settings.FontSize);
         string family = string.IsNullOrWhiteSpace(settings.FontFamily) ? DefaultFontFamily : settings.FontFamily.Trim();
+        OverlayBackgroundMode bgMode = Enum.IsDefined(settings.BackgroundMode)
+            ? settings.BackgroundMode
+            : OverlayBackgroundMode.TranslucentDark;
         double plate = CaptionMetrics.ClampPlateOpacity(settings.PlateOpacity);
-        bool outline = CaptionMetrics.IsOutlineDrawn(settings.Outline, plate);
+        bool outline = CaptionMetrics.IsOutlineDrawn(settings.Outline, plate, bgMode);
+        bool dropShadow = CaptionMetrics.IsDropShadowDrawn(settings.SubtleDropShadow, bgMode);
+        bool reducedMotion = settings.ReducedMotion;
+        int autoHide = NormalizeAutoHideSeconds(settings.AutoHideSilenceSeconds);
 
         CaptionChanges changes = CaptionChanges.None;
         if (!_hasPresenter)
@@ -259,11 +346,26 @@ public sealed class CaptionOverlayViewModel
             changes |= CaptionChanges.Layout | CaptionChanges.Style;
         }
 
-        if (plate != PlateOpacity || outline != IsOutlineDrawn)
+        if (bgMode != BackgroundMode
+            || plate != PlateOpacity
+            || outline != IsOutlineDrawn
+            || dropShadow != IsDropShadowDrawn
+            || reducedMotion != ReducedMotion
+            || autoHide != AutoHideSilenceSeconds)
         {
+            BackgroundMode = bgMode;
             PlateOpacity = plate;
             IsOutlineDrawn = outline;
+            IsDropShadowDrawn = dropShadow;
+            ReducedMotion = reducedMotion;
+            AutoHideSilenceSeconds = autoHide;
             changes |= CaptionChanges.Style;
+            if (autoHide == 0 && SilenceStage != SilenceAutoHideStage.Active)
+            {
+                changes |= SetSilenceStage(SilenceAutoHideStage.Active, animate: false);
+            }
+
+            changes |= UpdatePlate(animate: false);
         }
 
         return changes;
@@ -308,6 +410,14 @@ public sealed class CaptionOverlayViewModel
     public int CellsPerLine(double captionWidth, double cellEm) =>
         CaptionMetrics.CellsPerLine(captionWidth, _padding, CaptionMetrics.CellFontSize(Mode, FontSize), cellEm);
 
+    private static int NormalizeAutoHideSeconds(int value) => value switch
+    {
+        <= SettingsLimits.AutoHideSilenceOff => SettingsLimits.AutoHideSilenceOff,
+        < SettingsLimits.MinAutoHideSilenceSeconds => SettingsLimits.MinAutoHideSilenceSeconds,
+        > SettingsLimits.MaxAutoHideSilenceSeconds => SettingsLimits.MaxAutoHideSilenceSeconds,
+        _ => value,
+    };
+
     private static void ClearTrack(CaptionLine[] lines)
     {
         lines[0] = CaptionLine.Empty;
@@ -317,16 +427,21 @@ public sealed class CaptionOverlayViewModel
     private static CaptionChanges ApplyTrack(
         CaptionLine[] current,
         CaptionMotionKind[] motions,
+        int[] appendFrom,
         ImmutableArray<CaptionLine> lines,
-        CaptionTrackTransition transition)
+        CaptionTrackTransition transition,
+        bool isTranslation)
     {
         CaptionLine next0 = !lines.IsDefault && lines.Length > 0 ? lines[0] : CaptionLine.Empty;
         CaptionLine next1 = !lines.IsDefault && lines.Length > 1 ? lines[1] : CaptionLine.Empty;
         CaptionTrackTransition effective = lines.IsDefault ? CaptionTrackTransition.Cleared : transition;
 
         // Both slots are planned against the previous pair before either changes: line 1 may be the old line 2.
-        motions[0] = CaptionMotionPlanner.ForSlot(0, current[0], current[1], next0, effective);
-        motions[1] = CaptionMotionPlanner.ForSlot(1, current[1], current[1], next1, effective);
+        motions[0] = CaptionMotionPlanner.ForSlot(0, current[0], current[1], next0, effective, isTranslation);
+        motions[1] = CaptionMotionPlanner.ForSlot(1, current[1], current[1], next1, effective, isTranslation);
+
+        appendFrom[0] = motions[0] == CaptionMotionKind.WordAppend ? current[0].Text.Length : -1;
+        appendFrom[1] = motions[1] == CaptionMotionKind.WordAppend ? current[1].Text.Length : -1;
 
         bool changed = current[0] != next0 || current[1] != next1;
         current[0] = next0;
@@ -346,6 +461,28 @@ public sealed class CaptionOverlayViewModel
         Mode = mode;
         Block = ComputeBlock();
         return CaptionChanges.Layout;
+    }
+
+    private CaptionChanges SetSilenceStage(SilenceAutoHideStage stage, bool animate)
+    {
+        if (stage == SilenceStage)
+        {
+            return CaptionChanges.None;
+        }
+
+        bool wasHidden = SilenceStage == SilenceAutoHideStage.Hidden;
+        SilenceStage = stage;
+        bool isHidden = stage == SilenceAutoHideStage.Hidden;
+
+        if (wasHidden != isHidden)
+        {
+            CaptionsVisibilityMotion = animate
+                ? (isHidden ? CaptionMotionKind.SilenceHide : CaptionMotionKind.SilenceWake)
+                : CaptionMotionKind.None;
+            return CaptionChanges.Silence;
+        }
+
+        return CaptionChanges.None;
     }
 
     private CaptionChanges SetPill(CaptionPillKind kind, string? reason, string? overrideText, bool animate)
@@ -403,7 +540,9 @@ public sealed class CaptionOverlayViewModel
 
     private CaptionChanges UpdatePlate(bool animate)
     {
-        bool visible = !_source[0].IsEmpty || !_source[1].IsEmpty || !_translation[0].IsEmpty || !_translation[1].IsEmpty;
+        bool visible = HasAnyCaptionLines
+            && BackgroundMode != OverlayBackgroundMode.None
+            && SilenceStage == SilenceAutoHideStage.Active;
         if (visible == IsPlateVisible)
         {
             return CaptionChanges.None;
@@ -422,9 +561,12 @@ public sealed class CaptionOverlayViewModel
     {
         Array.Clear(_sourceMotion);
         Array.Clear(_translationMotion);
+        Array.Fill(_sourceAppendFrom, -1);
+        Array.Fill(_translationAppendFrom, -1);
         PlateMotion = CaptionMotionKind.None;
         PillMotion = CaptionMotionKind.None;
         BadgeMotion = CaptionMotionKind.None;
+        CaptionsVisibilityMotion = CaptionMotionKind.None;
         LinesReset = false;
     }
 
@@ -432,6 +574,11 @@ public sealed class CaptionOverlayViewModel
     {
         DragHintText = _localizer[OverlayCopy.Area, OverlayCopy.DragHint];
         LockButtonText = _localizer[OverlayCopy.Area, OverlayCopy.LockButton];
+        MiniControlDragGripText = _localizer[OverlayCopy.Area, OverlayCopy.MiniControlDragGrip];
+        MiniControlBackgroundModeText = _localizer[OverlayCopy.Area, OverlayCopy.MiniControlBackgroundMode];
+        MiniControlPauseText = _localizer[OverlayCopy.Area, OverlayCopy.MiniControlPause];
+        MiniControlResumeText = _localizer[OverlayCopy.Area, OverlayCopy.MiniControlResume];
+        MiniControlSettingsText = _localizer[OverlayCopy.Area, OverlayCopy.MiniControlSettings];
         CaptionsName = _localizer[OverlayCopy.Area, OverlayCopy.CaptionsName];
         _sourceOnlyText = _localizer[OverlayCopy.Area, OverlayCopy.BadgeSourceOnly];
         _offlineHintText = _localizer["Translation", "Hint_OfflineBasic"];
