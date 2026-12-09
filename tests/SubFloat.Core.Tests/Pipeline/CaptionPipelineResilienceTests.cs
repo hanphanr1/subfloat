@@ -24,7 +24,7 @@ public sealed class CaptionPipelineResilienceTests
         var source = new FakeAudioSource();
         await using var pipeline = new CaptionPipeline(new ScriptedTranscriber(), clock);
         using var gate = new ManualResetEventSlim();
-        BlockFirstListening(pipeline, gate);
+        ListeningHold hold = BlockFirstListening(pipeline, gate);
 
         await pipeline.StartAsync(source);
         OverflowNotices(pipeline, source, extra: 4);
@@ -40,6 +40,7 @@ public sealed class CaptionPipelineResilienceTests
         Wait.Until(() => pipeline.RunningLoops == 0, "Both loops exit once the source fails or ends.");
         gate.Set();
         await pipeline.WhenNoticesAppliedAsync().WaitAsync(PipelineProbe.Timeout, TestContext.Current.CancellationToken);
+        Assert.True(hold.Released, "The notice worker must stay held until the queue overflow is verified.");
 
         var expected = fail
             ? new CaptionPipelineState(CaptionPipelineStatus.Error, CaptionPipelineError.SourceFailed)
@@ -63,7 +64,7 @@ public sealed class CaptionPipelineResilienceTests
         var source = new FakeAudioSource();
         await using var pipeline = new CaptionPipeline(new ScriptedTranscriber(), clock, history: history);
         using var gate = new ManualResetEventSlim();
-        BlockFirstListening(pipeline, gate);
+        ListeningHold hold = BlockFirstListening(pipeline, gate);
 
         await pipeline.StartAsync(source);
         int utterances = OverflowNotices(pipeline, source, extra: 8);
@@ -77,6 +78,7 @@ public sealed class CaptionPipelineResilienceTests
         Assert.True(all, $"{Volatile.Read(ref written)} of {Emitted()} emitted finals reached history " +
             $"({utterances} utterances, {pipeline.GetMetrics().DroppedNotices} notices dropped).");
         await pipeline.StopAsync();
+        Assert.True(hold.Released, "The notice worker must stay held until the queue overflow is verified.");
         var entries = history.ReadEntries(Assert.Single(history.ListSessions()).Id).ToArray();
         Assert.Equal(Emitted(), entries.Length);
         Assert.True(entries.Length > 0, "The utterances produced finals.");
@@ -333,17 +335,34 @@ public sealed class CaptionPipelineResilienceTests
         Assert.True(drained.IsCompletedSuccessfully);
     }
 
-    /// <summary>Blocks the notification worker inside the first Listening state callback until the gate opens.</summary>
-    private static void BlockFirstListening(CaptionPipeline pipeline, ManualResetEventSlim gate)
+    /// <summary>
+    /// Blocks the notification worker inside the first Listening state callback until the gate opens. The safety
+    /// timeout only bounds a broken test: <see cref="ListeningHold.Released"/> says the gate, not the timeout, let go.
+    /// </summary>
+    private static ListeningHold BlockFirstListening(CaptionPipeline pipeline, ManualResetEventSlim gate)
     {
+        var hold = new ListeningHold();
         int blocked = 0;
         pipeline.StateChanged += state =>
         {
             if (state.Status == CaptionPipelineStatus.Listening && Interlocked.Exchange(ref blocked, 1) == 0)
             {
-                gate.Wait(PipelineProbe.Timeout);
+                hold.Released = gate.Wait(TimeSpan.FromSeconds(55));
             }
         };
+
+        return hold;
+    }
+
+    private sealed class ListeningHold
+    {
+        private volatile bool _released;
+
+        public bool Released
+        {
+            get => _released;
+            set => _released = value;
+        }
     }
 
     /// <summary>

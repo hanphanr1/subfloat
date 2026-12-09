@@ -53,7 +53,10 @@ public sealed class ThirdPartyNoticesParserTests : IDisposable
 
         Assert.Contains(doc.NativeLibraries, n => n.Name == "CTranslate2" && n.Licence == "MIT");
         Assert.Contains(doc.NativeLibraries, n => n.Name == "SentencePiece" && n.Licence == "Apache-2.0");
-        Assert.Contains(doc.NativeLibraries, n => n.Name.StartsWith("cpuinfo", StringComparison.Ordinal) && n.Licence == "BSD-2-Clause");
+        Assert.Contains(doc.NativeLibraries, n => n.Name.StartsWith("oneDNN", StringComparison.Ordinal) && n.Licence == "Apache-2.0");
+        Assert.Contains(doc.NativeLibraries, n => n.Name.StartsWith("Xbyak", StringComparison.Ordinal) && n.Licence == "BSD-3-Clause");
+        Assert.Contains(doc.NativeLibraries, n => n.Name.StartsWith("cpu_features", StringComparison.Ordinal) && n.Licence == "Apache-2.0");
+        Assert.DoesNotContain(doc.NativeLibraries, n => n.Name.StartsWith("cpuinfo", StringComparison.Ordinal));
         Assert.Contains(doc.NativeLibraries, n => n.Name.Contains("Protocol Buffers", StringComparison.Ordinal) && n.Licence == "BSD-3-Clause");
 
         Assert.Contains(doc.Fonts, f => f.Name == "Be Vietnam Pro" && f.Licence.Contains("OFL", StringComparison.OrdinalIgnoreCase));
