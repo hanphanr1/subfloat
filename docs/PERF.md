@@ -598,6 +598,8 @@ RAM policy: Dual + Light must stay `<= 550 MB` private and Dual + Standard `<= 6
 
 Windows CI run `48206898869` (16 GB runner, Standard pack loaded) measured the 4-minute Dual pass at `matchingCommitToTr p50 / p95 / max 246 / 907 / 1,371 ms`, `maxTrGap 2,160 ms`, `unrendered 0`, `failed 0`, RAM peak WS / Private `586.6 / 615.7 MB` (ceiling `650 MB`) and post-unload release `507.9 MB`; the 30-segment eval on the Standard pack scored `30/30`, `0` rejected, proper nouns `39/39`, rubric `4.76`. The same run measured one `2`-chunk backlog where a finished final's overlay update waited about `73 ms` behind its history write; the pipeline now updates the overlay before writing history.
 
+Following that fix, **5/5 green `CI Windows` run `48212524639`** (`windows`, `asr-coverage`, `overlay-realtime-gate`, `ui`, `package`, 16 GB runner, Standard pack loaded) confirmed every Dual + Standard overlay gate: `maxChunksBehind = 1`, `matchingCommitToTr p50 / p95 / max = 220 / 839 / 1,353 ms`, `unrendered = 0`, `failed = 0`, peak RAM WS / Private `584.3 / 609.9 MB` (ceiling `650 MB`) -> post-unload Private release `506.3 MB`, and 30-segment eval `30/30` success, `0` rejected, proper nouns `39/39`, heuristic rubric `4.76/5`.
+
 ### 8.2 Windows CI Overlay Proof Gate (`windows-latest`, 4 vCPU, Release)
 
 Verified Windows CI numbers below come from `CI Windows` runs `48041766506` and `48055052720` (2026-12-08, `Microsoft Windows NT 10.0.26100.0`, 4 logical CPUs). On run `48055052720`, `windows`, `asr-coverage`, `ui`, the 30-segment real Opus-MT step, WER, RAM, fresh-install, and the full Pipelined Streaming Remote overlay pass all passed; on the 4-minute Dual pass, `matchingCommitToOverlayTr p95 = 967 ms` passed its latency gate while `unrendered = 0` and `maxCommittedChunksBehind <= 1` await the Fix Round 3 `CI Windows` rerun (after fixing the short rolling-tail matcher false negative on `CALL#149`):
@@ -619,3 +621,23 @@ Verified Windows CI numbers below come from `CI Windows` runs `48041766506` and 
 | AMI Conversational Stress 4-clip WER (clean / music, filler-stripped) | `9.89%` / `19.78%`, `<= 319.0 MB` (`48055052720`) | `<= 20%` / `<= 24%`, Source Private `<= 400 MB` | Verified PASS |
 | 30-segment real Opus-MT + streaming mock translation quality gate (`SUBFLOAT_REQUIRE_LOCAL_MT=1`) | **`29/30` success** (`1` `ValidationFailed` `3.3%`), passthrough/degen/leaks `0/0/0`, proper nouns **`39/39` (`100.0%`)**, diacritics `29/29`, latency **`p50/p95/max 379.9 / 557.3 / 685.5 ms`**, chunked `10/10` + refined `5/5`, heuristic rubric `3.70 / 4.83 / 4.83 / 4.38` (`48041766506`; also PASS on `48055052720`) | `<= 5%` rejected, `0%` passthrough/degen/leaks, `>= 90%` proper nouns, JSON + MD artifacts | Verified PASS |
 | Fresh-install Setup defaults & `source=auto` streaming lock | `lockLatency 8715 ms`, `postLockFirstText 785 ms`, `postLockMaxGap 705 ms` (`48055052720`) | `<= 15000 ms`, `<= 2000 ms`, `<= 1500 ms` | Verified PASS |
+
+---
+
+### 8.3 Continuous Real-Audio Replay Proof Gate (`nasa424_music_48k`, 4-Core CPU Limit)
+
+In addition to the synthetic/stitched overlay gate above, `CI Windows` runs a parallel `p0e-replay-gate` job (and gates `package` on it) against a continuous `224.30 s` multi-speaker real-audio clip with no clean pauses:
+
+- **Fixture (`tests/fixtures/replay/` + `tools/fixtures/fetch-replay-fixture.sh`):** NASA Johnson Space Center, *Houston We Have a Podcast*, Episode 424 *"AI at NASA"* (`234.60..458.90 s`, `598` reference words, Public Domain), peak-normalized to `-3.0 dBFS` (`-1.2 dB` gain) and mixed at `48 kHz` stereo IEEE float32 (`10,766,400` frames) with Kevin MacLeod's *"Wallpaper"* (CC BY 4.0) looped at `15.0 dB` below speech mean (`-20.1 dB` gain). Verified by exact source SHA-256s, exact frame count, and `225` per-second RMS dBFS buckets within `±0.1 dB`. Media files are fetched/cached outside git (`tests/fixtures/replay/` is `< 15 KB`).
+- **Windows CI harness (`P0ERealAudioReplayGateTests`):** launches the real `SubFloat.exe --demo <nasa424_music_48k.wav> --data-dir <tmp> --dump-transcript <jsonl> --demo-auto-exit` inside a Windows Job Object enforcing `JOB_OBJECT_LIMIT_AFFINITY` (`0xF`, 4 logical CPUs) + `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `DOTNET_PROCESSOR_COUNT=4` across two bounded passes: (1) idle 4-core and (2) contended 4-core (a separate 2-thread 50% duty-cycle — `10 ms` busy / `10 ms` sleep — helper process assigned to the same 4-core Job Object). All latency, freshness, RTF, and rewrite metrics are parsed strictly from the privacy-safe `Session summary:` line in `subfloat.log` (verified to contain zero transcript text), memory is sampled externally via OS process counters plus the post-release memory log line, and continuous EN WER + up to 30 real EN/VI segments (including 10 diverse representative pairs) are produced from the opt-in `--dump-transcript` JSONL dump.
+
+| Metric | Gate Threshold (Both Idle & Contended 4-Core Passes) | Linux VPS Verification (`RealAudioReplayVerificationTests`, Release, 1.0×, `punct=off`, Standard MT) | Windows CI 4-Core (`p0e-replay-gate`) |
+|---|---|---|---|
+| `commitToTrMs` `p95` | `<= 1,500 ms` | `p50 848 ms / p95 1,735 ms` *(2-core VPS, `punct=off` -> 200-char unpunctuated segments)* | *Pending initial `p0e-replay-gate` CI run* |
+| `finalToTrMs` `p95` | `<= 1,500 ms` | `p50 1,624 ms / p95 3,011 ms` (`n=19`, `punct=off` long segments) | *Pending initial `p0e-replay-gate` CI run* |
+| `maxChunksBehind` | `<= 1` | **`1`** | *Pending initial `p0e-replay-gate` CI run* |
+| `asrRtf` `p50 / p95` | `p95 <= 0.50` | **`0.177 / 0.239`** (`chunkMs 56.7 / 76.6 / 79.8 ms`) | *Pending initial `p0e-replay-gate` CI run* |
+| `committedRewrites` / `slowWarnings` | `0` / `0` | **`0`** / `0` | *Pending initial `p0e-replay-gate` CI run* |
+| `firstPartialAfterFinalMs` `p50` | `<= 1,000 ms` | Reported | *Pending initial `p0e-replay-gate` CI run* |
+| Peak RAM Private (Dual + Standard / Light) | `<= 650 MB` (`>= 8 GB`) / `<= 550 MB` (`< 8 GB`); post-stop release `>= 150 MB` | *Linux RSS not comparable to Windows Private Bytes* | *Pending initial `p0e-replay-gate` CI run* |
+| Continuous EN WER (filler-stripped, 598 ref words) | Reported (target `<= 6.5%`, sanity `<= 12.0%`) | **`6.35%`** (`38/598` edits, `22` finals) | *Pending initial `p0e-replay-gate` CI run* |

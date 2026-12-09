@@ -77,7 +77,7 @@ else
     exit 1
 fi
 
-for cmd in curl sha256sum ffmpeg; do
+for cmd in curl sha256sum; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
         printf 'fetch-replay-fixture: required tool not found: %s\n' "$cmd" >&2
         exit 1
@@ -312,6 +312,11 @@ elif [[ -f "$ENVELOPE_PATH" ]]; then
 fi
 
 if (( NEED_RENDER == 1 )); then
+    if ! command -v ffmpeg >/dev/null 2>&1; then
+        printf 'fetch-replay-fixture: required tool not found for rendering: ffmpeg\n' >&2
+        exit 1
+    fi
+
     printf 'Extracting speech excerpt (%s s + %s s) -> temporary clip...\n' "$SPEECH_START" "$SPEECH_DUR"
     ffmpeg -hide_banner -loglevel error -y -ss "$SPEECH_START" -t "$SPEECH_DUR" -i "$SPEECH_MP3" -c:a pcm_f32le "$TMP_CLIP"
 
