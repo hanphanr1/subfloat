@@ -60,9 +60,11 @@ internal static class OpusMtFactGuard
         var source = new NumberSet(required, allowed);
         var output = new NumberSet(strong, evidence);
 
-        Units sourceUnits = ScanEnglish(english, ref source);
-        Units outputUnits = ScanVietnamese(vietnamese, ref output);
-        if (sourceUnits != outputUnits)
+        var sourceUnits = default(UnitScan);
+        var outputUnits = default(UnitScan);
+        ScanEnglish(english, ref source, ref sourceUnits);
+        ScanVietnamese(vietnamese, ref output, ref outputUnits);
+        if (!UnitsAgree(sourceUnits, outputUnits))
         {
             return OpusMtDegenerationReason.UnitMismatch;
         }
@@ -87,6 +89,42 @@ internal static class OpusMtFactGuard
 
         return OpusMtDegenerationReason.None;
     }
+
+    /// <summary>
+    /// Units one side names. <see cref="Strict"/> units must be named by the other side too. A single second or
+    /// minute is <see cref="Loose"/>: "wait a second" / "một phút nghỉ" mean a moment, so it is never required, only
+    /// accepted as cover for the other side. One after an explicit digit ("1 second", "1s", "1 phút") is also kept in
+    /// <see cref="Digit"/>: it may still be dropped, but not swapped for a different time unit.
+    /// </summary>
+    private struct UnitScan
+    {
+        public Units Strict;
+        public Units Loose;
+        public Units Digit;
+
+        public readonly Units Named => Strict | Loose;
+
+        public void AddSingle(Units unit, bool digit)
+        {
+            Loose |= unit;
+            if (digit)
+            {
+                Digit |= unit;
+            }
+        }
+    }
+
+    private const Units TimeUnits = Units.Seconds | Units.Minutes;
+
+    private static bool UnitsAgree(in UnitScan source, in UnitScan output) =>
+        (source.Strict & ~output.Named) == 0 && (output.Strict & ~source.Named) == 0 &&
+        !IsDigitSwap(source.Digit, output.Named) && !IsDigitSwap(output.Digit, source.Named);
+
+    // "1 second" -> "1 phút": both sides name a time unit, but never the one the explicit digit named.
+    private static bool IsDigitSwap(Units digit, Units otherNamed) =>
+        digit != Units.None && (otherNamed & TimeUnits) != Units.None && (digit & otherNamed) == Units.None;
+
+    private static bool IsSingleTime(Units unit) => unit is Units.Seconds or Units.Minutes;
 
     /// <summary>
     /// Rewrites spelled English cardinals of two or more (and "and a half") as digits, for the retry after a numeric
@@ -159,7 +197,8 @@ internal static class OpusMtFactGuard
             }
 
             position = cursor;
-            if (replaceStart < 0 || !parser.TryGetValue(out double value) || value < 2)
+            // "one" stays a word ("one connection"); "one and a half" becomes 1.5.
+            if (replaceStart < 0 || !parser.TryGetValue(out double value) || (value < 2 && value == Math.Floor(value)))
             {
                 continue;
             }
@@ -227,9 +266,8 @@ internal static class OpusMtFactGuard
         return end > start;
     }
 
-    private static Units ScanEnglish(ReadOnlySpan<char> text, ref NumberSet numbers)
+    private static void ScanEnglish(ReadOnlySpan<char> text, ref NumberSet numbers, ref UnitScan units)
     {
-        Units units = Units.None;
         var number = new EnglishNumber();
         bool previousWasNumber = false;
         bool previousWasQuantifier = false;
@@ -241,7 +279,7 @@ internal static class OpusMtFactGuard
         {
             if (leading == '$')
             {
-                units |= Units.Currency;
+                units.Strict |= Units.Currency;
             }
 
             if (TrySplitNumber(token, out double value, out ReadOnlySpan<char> suffix, out bool identifier))
@@ -260,11 +298,11 @@ internal static class OpusMtFactGuard
                 previousWasOne = value == 1;
                 if (!suffix.IsEmpty)
                 {
-                    units |= EnglishUnit(suffix, afterNumber: true, single: previousWasOne);
+                    units.Strict |= EnglishUnit(suffix, afterNumber: true, idiom: false, digitOne: previousWasOne, ref units);
                     previousWasNumber = false;
                 }
 
-                units |= trailing == '%' ? Units.Percent : Units.None;
+                units.Strict |= trailing == '%' ? Units.Percent : Units.None;
                 continue;
             }
 
@@ -322,7 +360,8 @@ internal static class OpusMtFactGuard
                 }
 
                 bool hadNumber = number.WordCount > 0;
-                bool single = hadNumber ? number.TryGetValue(out double flushed) && flushed == 1 : previousWasOne;
+                bool spelledOne = hadNumber && number.TryGetValue(out double flushed) && flushed == 1;
+                bool digitOne = !hadNumber && previousWasOne;
                 FlushEnglish(ref number, ref numbers, ref previousWasNumber);
                 if (hadNumber && number.TryAdd(word))
                 {
@@ -330,8 +369,8 @@ internal static class OpusMtFactGuard
                     continue;
                 }
 
-                single |= previousWasQuantifier && previousWasArticle;
-                units |= EnglishUnit(word, previousWasNumber || previousWasQuantifier, single);
+                bool idiom = spelledOne || (previousWasQuantifier && previousWasArticle);
+                units.Strict |= EnglishUnit(word, previousWasNumber || previousWasQuantifier, idiom, digitOne, ref units);
                 previousWasNumber = false;
                 previousWasOne = false;
                 previousWasQuantifier = quantifier;
@@ -342,7 +381,7 @@ internal static class OpusMtFactGuard
             if (trailing == '%')
             {
                 FlushEnglish(ref number, ref numbers, ref previousWasNumber);
-                units |= Units.Percent;
+                units.Strict |= Units.Percent;
             }
 
             if (trailing is not (NoSeparator or '%'))
@@ -355,7 +394,6 @@ internal static class OpusMtFactGuard
         }
 
         FlushEnglish(ref number, ref numbers, ref previousWasNumber);
-        return units;
     }
 
     // "a second", "per minute", "every second": a duration without a number.
@@ -390,11 +428,17 @@ internal static class OpusMtFactGuard
     }
 
     // A single second or minute ("wait a second", "take a minute", "một phút nghỉ") is an idiom for a moment in both
-    // languages, so it is not compared as a duration; any other count or unit is.
-    private static Units EnglishUnit(ReadOnlySpan<char> word, bool afterNumber, bool single = false)
+    // languages, so it is only a loose mention (see UnitScan); any other count or unit is strict.
+    private static Units EnglishUnit(ReadOnlySpan<char> word, bool afterNumber, bool idiom, bool digitOne, ref UnitScan units)
     {
         Units unit = EnglishUnitCore(word, afterNumber);
-        return single && unit is Units.Seconds or Units.Minutes ? Units.None : unit;
+        if ((idiom || digitOne) && IsSingleTime(unit))
+        {
+            units.AddSingle(unit, digit: digitOne && !idiom);
+            return Units.None;
+        }
+
+        return unit;
     }
 
     private static Units EnglishUnitCore(ReadOnlySpan<char> word, bool afterNumber)
@@ -466,10 +510,11 @@ internal static class OpusMtFactGuard
             return Units.Currency;
         }
 
-        // Singular or abbreviated units are only units right after a number ("a second chance" is not a duration).
+        // Singular or abbreviated units are only units right after a number ("a second chance" is not a duration);
+        // a bare unit symbol in its canonical spelling ("measured in MB") is one anywhere, as in Vietnamese.
         if (!afterNumber)
         {
-            return Units.None;
+            return BareSymbolUnit(word);
         }
 
         if (word.Equals("second", StringComparison.OrdinalIgnoreCase) || word.Equals("sec", StringComparison.OrdinalIgnoreCase)
@@ -485,6 +530,15 @@ internal static class OpusMtFactGuard
 
         return SymbolUnit(word);
     }
+
+    // Without a number only the canonical case counts, so "MS", "Ms." or "mb" in prose are not units.
+    private static Units BareSymbolUnit(ReadOnlySpan<char> word) =>
+        word.Equals("KB", StringComparison.Ordinal) || word.Equals("MB", StringComparison.Ordinal)
+        || word.Equals("GB", StringComparison.Ordinal) || word.Equals("TB", StringComparison.Ordinal)
+        || word.Equals("Hz", StringComparison.Ordinal) || word.Equals("kHz", StringComparison.Ordinal)
+        || word.Equals("MHz", StringComparison.Ordinal) || word.Equals("GHz", StringComparison.Ordinal)
+            ? SymbolUnit(word)
+            : Units.None;
 
     private static Units SymbolUnit(ReadOnlySpan<char> word)
     {
@@ -548,9 +602,8 @@ internal static class OpusMtFactGuard
         }
     }
 
-    private static Units ScanVietnamese(ReadOnlySpan<char> text, ref NumberSet numbers)
+    private static void ScanVietnamese(ReadOnlySpan<char> text, ref NumberSet numbers, ref UnitScan units)
     {
-        Units units = Units.None;
         var number = new VietnameseNumber();
         bool previousWasMili = false;
         bool previousWasOrdinal = false;
@@ -561,7 +614,7 @@ internal static class OpusMtFactGuard
         {
             if (leading == '$')
             {
-                units |= Units.Currency;
+                units.Strict |= Units.Currency;
             }
 
             if (TrySplitNumber(token, out double value, out ReadOnlySpan<char> suffix, out bool identifier, vietnamese: true))
@@ -579,10 +632,19 @@ internal static class OpusMtFactGuard
                 previousNumberStrong = true;
                 if (!suffix.IsEmpty)
                 {
-                    units |= SymbolUnit(suffix);
+                    // "3s" / "2,5s" are seconds, as on the English side; "1s" is a single second.
+                    Units suffixUnit = suffix.Equals("s", StringComparison.Ordinal) ? Units.Seconds : SymbolUnit(suffix);
+                    if (value == 1 && IsSingleTime(suffixUnit))
+                    {
+                        units.AddSingle(suffixUnit, digit: true);
+                    }
+                    else
+                    {
+                        units.Strict |= suffixUnit;
+                    }
                 }
 
-                units |= trailing == '%' ? Units.Percent : Units.None;
+                units.Strict |= trailing == '%' ? Units.Percent : Units.None;
                 continue;
             }
 
@@ -627,12 +689,14 @@ internal static class OpusMtFactGuard
                     continue;
                 }
 
-                bool single = number.WordCount > 0
-                    ? number.TryGetValue(out double pending) && pending == 1
-                    : previousNumber == 1;
+                // "một giây" is a moment unless "rưỡi" follows (một giây rưỡi = 1.5 s); "1 giây" is an explicit single.
+                bool spelledOne = number.WordCount > 0 && number.TryGetValue(out double pending) && pending == 1;
+                bool earlierOne = number.WordCount == 0 && previousNumber == 1;
+                bool digitOne = earlierOne && previousNumberStrong;
                 Units unit = VietnameseUnit(word, text, position, token, i, previousWasMili, number.WordCount > 0 || !double.IsNaN(previousNumber));
-                if (single && unit is Units.Seconds or Units.Minutes)
+                if ((spelledOne || earlierOne) && IsSingleTime(unit) && !next.Equals("rưỡi", StringComparison.OrdinalIgnoreCase))
                 {
+                    units.AddSingle(unit, digit: digitOne);
                     unit = Units.None;
                 }
 
@@ -644,7 +708,7 @@ internal static class OpusMtFactGuard
                     continue;
                 }
 
-                units |= unit;
+                units.Strict |= unit;
                 previousWasMili = word.Equals("mili", StringComparison.OrdinalIgnoreCase);
                 previousWasOrdinal = word.Equals("thứ", StringComparison.OrdinalIgnoreCase);
                 if (unit == Units.None && !previousWasMili)
@@ -656,7 +720,7 @@ internal static class OpusMtFactGuard
             if (trailing == '%')
             {
                 FlushVietnamese(ref number, ref numbers, unitFollows: true, previousWasOrdinal, ref previousNumber, ref previousNumberStrong);
-                units |= Units.Percent;
+                units.Strict |= Units.Percent;
             }
 
             if (trailing is not (NoSeparator or '%'))
@@ -667,7 +731,6 @@ internal static class OpusMtFactGuard
         }
 
         FlushVietnamese(ref number, ref numbers, unitFollows: false, previousWasOrdinal, ref previousNumber, ref previousNumberStrong);
-        return units;
     }
 
     private static void FlushVietnamese(
@@ -822,7 +885,7 @@ internal static class OpusMtFactGuard
             return Units.Gigahertz;
         }
 
-        return afterNumber || word.Length >= 2 && char.IsUpper(word[0]) ? SymbolUnit(word) : Units.None;
+        return afterNumber ? SymbolUnit(word) : BareSymbolUnit(word);
     }
 
     // Splits "50", "2.5", "100,000", "40ms", "16kHz", "50MB" into a value and a unit suffix. Letter/digit mixes that are
