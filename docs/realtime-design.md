@@ -123,7 +123,9 @@ The default English streaming path pairs Zipformer with an optional CNN-BiLSTM o
 
 Setup preselects English as the spoken language, the default LibriSpeech + GigaSpeech streaming English model (`sherpa-zipformer-en-giga-int8`), and the online English punctuation pack (`sherpa-online-punct-en`). On machines with less than 8 GB of RAM when local Opus-MT translation is active, `AsrModelAdvisor` automatically selects the lower-RAM Light streaming model (`sherpa-zipformer-en-int8`), and existing installations that already have only the Light pack continue working without interruption. Auto-detect stays one click away. An auto-detect source that was never chosen by the user (older versions preselected it) moves to English once the streaming model is installed. At start the log records one line such as `ASR engine active: StreamingZipformer (sherpa-zipformer-en-giga-int8); source en.`
 
-Setup recommends MiniMax Cloud for live Vietnamese translation when connected. Enter a key and optionally test it before confirming. The app saves the key in the Windows secret store and sends recognized caption text to the MiniMax API. Audio stays on the PC. With a downloaded offline pack, translation can continue locally when the remote request fails or stalls. Skip or continue without a key to use Offline (Basic) with the Opus-MT pack.
+Setup recommends MiniMax Cloud for live Vietnamese translation when connected. Enter a key and optionally test it before confirming. The app saves the key in the Windows secret store and sends recognized caption text to the MiniMax API. Audio stays on the PC. With a downloaded offline pack, translation can continue locally when the remote request fails or stalls. Skip or continue without a key to use offline translation: Offline (Standard) on PCs with at least 8 GB of RAM, Offline (Light) below that; the skip button names the tier it will use.
+
+While captions translate offline and no online key is saved, a short localized hint suggests pasting a MiniMax key in three places: under the Offline choice in setup, as a tray item that opens the Translation page, and once per app run as an 8 s overlay badge on caption start. The badge uses one one-shot timer that exists only while it shows, never takes focus and keeps the overlay click-through. Every surface hides as soon as a key is saved, the mode shows source only, or captions stop. A translation-unavailable badge takes precedence over the hint.
 
 ### 3.5 Translation
 
@@ -137,7 +139,13 @@ MiniMax uses a compact subtitle prompt with up to three recent bilingual pairs a
 
 English-to-Vietnamese Opus-MT inference replaces up to eight glossary terms and version identifiers with short placeholders per input sentence. The decoder runs greedily with per-token cancellation. The adapter restores technical spellings and removes duplicate placeholder echoes before validation.
 
-A finished sentence that spans multiple committed chunks can be translated again on spare capacity. The scheduler keeps just one refinement pending, expires stale work, and uses local refinement only at idle with a measured mean call time of 450 ms or less.
+The offline English-to-Vietnamese leg follows a RAM policy. Automatic selection uses the Standard pack (`opus-mt-tc-big-en-vi`) on PCs with at least 8 GB of physical RAM and the Light pack (`opus-mt-en-vi`) below that. The user can pick Standard or Light explicitly. A Standard pack that is missing or fails to load falls back to Light and logs a warning; it never blocks captions. The translator loads on caption start, unloads on stop, and runs with at most 2 intra-op threads next to the 2-thread speech model.
+
+Marian models stop at the first end-of-sentence token, so a single decode of `"Okay. So today we test…"` loses the second sentence. An input that fits one segment (400 characters, which covers every live prefix and local refinement) and holds an inner sentence end is split into sentences. Completed leading sentences come from a 16-entry cache; the rest are decoded as separate segments of one native batch, so a prefix still costs one native call. The trailing sentence is still being spoken and is never served from the cache. Longer inputs keep the packed sentence segmentation.
+
+A finished sentence that spans multiple committed chunks can be translated again on spare capacity. Streaming finals report whether they end a sentence, so a sentence-ending final triggers refinement even when it carries no terminal punctuation. The scheduler keeps just one refinement pending, expires stale work, and uses local refinement only at idle with a smoothed call time of 1.2 s or less (local refinements are capped at 300 characters, consistent with the 1.5 s p95 budget). Every skipped refinement is counted in the dropped-refinement metric. A same-segment local provisional translation shorter than 55% of the visible preview is held back, so live Vietnamese never visibly shrinks.
+
+Every 30 s while captions run, the session log writes a numbers-only health line: translations by kind (prefix, final, refine) with stale and refinement drops, commit-to-translation p50/p95/last, final-to-translation p50/last, failures, and the translator label with the offline tier. It never contains transcript text.
 
 ### 3.6 Presentation
 
@@ -148,7 +156,7 @@ A finished sentence that spans multiple committed chunks can be translated again
 - **Translation mode is never blank.** If a segment has no translation 600 ms after its source first appeared, its source text is shown dimmed in the translation line and swapped in place when the translation arrives.
 - A newer translation replaces a provisional line within a single snapshot. If a provisional translation fails without a replacement, the presenter retracts it.
 - In Dual mode, live translation advances as soon as matching text is ready and accepts recent translations within the display expiry. Late results behind the live watermark are written to history.
-- A sentence refinement can replace the visible final once if it fits the current lines. The presenter preserves the line IDs and publishes a zero-scroll update. The overlay uses `CaptionMotionKind.None` for the text change, and history receives the refined translation patch.
+- A sentence refinement can replace the visible final once if it fits the current lines. A refinement that needs fewer lines keeps every line ID and clears the trailing slot, which the next text fills without scrolling. The presenter publishes a zero-scroll update, the overlay uses `CaptionMotionKind.None` for the text change, and history receives the refined translation patch.
 
 ---
 
@@ -160,6 +168,10 @@ A finished sentence that spans multiple committed chunks can be translated again
 | Whisper window | 8 s |
 | Whisper finals waiting | 1 (merged, at most 16 s of audio) |
 | Streaming ASR model (`sherpa-zipformer-en-giga-int8`) | ≈ 240 MB RSS on Linux (Source-mode private working set `≤ 400 MB`, Dual + local Opus-MT private working set `≤ 550 MB` enforced on Windows CI) |
+| Offline translation pack | Light (`opus-mt-en-vi`, below 8 GB RAM): Dual `≤ 550 MB` private, enforced on Windows CI; Standard (`opus-mt-tc-big-en-vi`, 8 GB or more): Dual `≤ 650 MB` private target, not yet a CI gate; unloaded on stop (post-stop release `≥ 150 MB`) |
+| Local sentence cache | 16 entries (source `≤ 400` chars, translation `≤ 800` chars), guarded by the model gate, cleared when the loaded packs change and on unload or dispose |
+| Commit-to-translation telemetry | 16 pending commits + one fixed sample ring of the tracker window (256 samples); zero allocations while recording |
+| Offline hint timer | one one-shot 8 s timer, alive only while the overlay hint shows, at most once per app run |
 | Online punctuation model (`sherpa-online-punct-en`) | ≈ 8 MB RSS; `≤ 2` sentences / `400` chars left context; disposed on stop |
 | Contextual biasing hotwords | `≤ 200` terms (`≤ 8 KB` UTF-8 buffer), rebuilt only on session start; 24,017 B (`<= 25 KB`) Public Domain 24-bit prefix-collision hash table |
 | Display stabilizer (`StreamingDisplayStabilizer`) | fixed `128`-word pre-allocated arrays for a `≤ 24 s` utterance; `FormatWindow = 4` unfrozen words; zero allocations on settled unchanged chunks |

@@ -578,6 +578,24 @@ Measured on the Linux VPS CPU (`.NET 10.0.15`, `Release`, `sherpa-zipformer-en-g
 | Chunked-sentence refinement (chunks ok / refined ok / chunk `p50`/`p95`) | **`10/10` / `5/5` (`300.6 / 459.2 ms`)** | - |
 | Automatic heuristic rubric (`0–5` lexical proxy: Adeq / Flu / Terms / Overall) | `3.68 / 4.83 / 4.83 / 4.37` *(non-semantic proxy; see §6.3 for semantic caveats)* | Gate: `>= 4.0 / 5` when live key supplied |
 
+### 8.1.1 Offline translation tiers, sentence-aware decoding and telemetry (Linux VPS, Release)
+
+Measured on the same Linux VPS with the static oneDNN CTranslate2 native library and the converted `opus-mt-en-vi` (Light) and `opus-mt-tc-big-en-vi` (Standard) packs:
+
+| Check | Measured | Target | Status |
+|---|---:|---:|:---:|
+| Two-sentence input on the Light pack (`"Okay. So today we test…"`, `"Good evening, everyone. Tomorrow…"`) | Both sentences translated; output equals the two single-sentence translations joined. The previous packed decode returned only `"Hôm nay chúng ta sẽ thử nghiệm…"` and dropped `"Được."` | both sentences present | PASS |
+| Native calls for a two-sentence live prefix (fake native) | `1` batch of `2` segments; the next prefix of the same sentence decodes only the trailing sentence (`1` segment, completed sentence from cache) | one native call per prefix | PASS |
+| Real Opus-MT integration suites (`OpusMtIntegrationTests`, `OpusMtTcBigIntegrationTests`, `OpusMtNativeSmokeTests`) | `29/29` passed, incl. Standard unload release `>= 150 MB` and corrupt Standard pack falling back to Light; en->vi `20` lines median / p95 `228.6 / 264.6 ms` | all pass | PASS |
+| 30-segment En -> Vi tech-speech eval, real Standard pack (`TranslationEvalHarness`) | **`30/30`** success, `0` rejected (segment 1 `"T3 Code? It's free…"` now decodes as two sentences), passthrough / degeneration / leaks `0 / 0 / 0`, proper nouns `39/39`, latency `p50 / p95 / max 1123 / 1404 / 1687 ms`, chunked `10/10` + refined `5/5`, heuristic rubric overall `4.76` | `<= 5%` rejected, `>= 90%` proper nouns | PASS |
+| Pipelined streaming remote mock (`5` clips over `-16 dB` music) | `firstText 674 ms`, active-speech gap `1309 ms`, `matchingCommitToTr p50/p95/max 304/1019/1511 ms` (`n=32`, `unrendered 0`, `failed 0`), `maxBehind 1`, `peakConcurrent 2`, refinements completed / applied in place / jumps `4 / 4 / 0` | `p95 <= 1500 ms`, `<= 1` behind, `0` jumps | PASS |
+| Streaming ASR 2 threads, spinning off | CPU `10,535 ms` vs `7,358 ms` single-thread (`1.43x`), identical FLEURS decode | `<= 2x` | PASS |
+| Real-speech WER (clean / music) | FLEURS `2.15% / 3.23%`, Narrated Tech `6.59% / 5.49%`, AMI `10.99% / 14.29%` | `<= 12/18%`, AMI `<= 20/24%` | PASS |
+
+The local refinement budget is a smoothed call time of `1.2 s`; the earlier `450 ms` budget skipped every refinement on typical laptop CPUs. Skipped refinements are counted as dropped refinements and appear in the 30 s `Captions health` log line, which now reports translations by kind (prefix, final, refine), stale and refinement drops, and commit-to-translation `p50 / p95 / last` next to final-to-translation, with the translator label naming the offline tier (`Local (Standard)` or `Local (Light)`).
+
+RAM policy: Dual + Light stays under the Windows CI gate of `<= 550 MB` private. Dual + Standard targets `<= 650 MB` private on PCs with 8 GB or more. That target is not yet a CI gate, because the Windows runners do not install the Standard pack. Both tiers unload on stop.
+
 ### 8.2 Windows CI Overlay Proof Gate (`windows-latest`, 4 vCPU, Release)
 
 Verified Windows CI numbers below come from `CI Windows` runs `48041766506` and `48055052720` (2026-12-08, `Microsoft Windows NT 10.0.26100.0`, 4 logical CPUs). On run `48055052720`, `windows`, `asr-coverage`, `ui`, the 30-segment real Opus-MT step, WER, RAM, fresh-install, and the full Pipelined Streaming Remote overlay pass all passed; on the 4-minute Dual pass, `matchingCommitToOverlayTr p95 = 967 ms` passed its latency gate while `unrendered = 0` and `maxCommittedChunksBehind <= 1` await the Fix Round 3 `CI Windows` rerun (after fixing the short rolling-tail matcher false negative on `CALL#149`):
