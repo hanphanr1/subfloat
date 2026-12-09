@@ -171,6 +171,33 @@
   <data name="Test_Cancelled" xml:space="preserve">
     <value>Test stopped.</value>
   </data>
+  <data name="Test_ModelNotFound" xml:space="preserve">
+    <value>The server did not recognize this model name. Choose a supported model or check the model ID.</value>
+  </data>
+  <data name="Test_OkMiniMaxChina" xml:space="preserve">
+    <value>Connected to MiniMax (China)</value>
+  </data>
+  <data name="Test_OkMiniMaxInternational" xml:space="preserve">
+    <value>Connected to MiniMax (International)</value>
+  </data>
+  <data name="Test_MiniMaxKeyRejectedBoth" xml:space="preserve">
+    <value>MiniMax rejected this key on both International (api.minimax.io) and China (api.minimaxi.com). Check the key or save a new one.</value>
+  </data>
+  <data name="Test_MiniMaxKeyRejectedRegion" xml:space="preserve">
+    <value>MiniMax ({0}) rejected this key. Check the key or switch Region to Auto.</value>
+  </data>
+  <data name="MiniMax_RegionLabel" xml:space="preserve">
+    <value>MiniMax region</value>
+  </data>
+  <data name="MiniMax_RegionAuto" xml:space="preserve">
+    <value>Auto</value>
+  </data>
+  <data name="MiniMax_RegionInternational" xml:space="preserve">
+    <value>International</value>
+  </data>
+  <data name="MiniMax_RegionChina" xml:space="preserve">
+    <value>China</value>
+  </data>
   <data name="Remote_Indicator" xml:space="preserve">
     <value>Text leaves this device: captions are sent to {0}.</value>
   </data>

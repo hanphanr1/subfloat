@@ -93,6 +93,9 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
     private long _keyStateVersion;
     private long _appliedSettingsVersion = -1;
     private long _appliedCultureVersion;
+    private RemoteTranslationPreset _connectionPreset = RemoteTranslationPreset.Custom;
+    private MiniMaxRegion _connectionConfiguredRegion = MiniMaxRegion.Auto;
+    private MiniMaxRegion _connectionResolvedRegion = MiniMaxRegion.Auto;
     private bool _remoteSelectionPending;
     private bool _suppressWrites;
     private bool _disposed;
@@ -118,6 +121,12 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         TargetLanguages = new ObservableCollection<LanguageOptionViewModel>(
             LanguageCatalog.TargetLanguages.Select(l => new LanguageOptionViewModel(l.Code, l.GetDisplayName(_localizer))));
         MiniMaxModelOptions = new ObservableCollection<ModelPresetOptionViewModel>(BuildMiniMaxModelOptions(_copy));
+        MiniMaxRegionOptions =
+        [
+            new(nameof(MiniMaxRegion.Auto), _localizer[Area, "MiniMax_RegionAuto"]),
+            new(nameof(MiniMaxRegion.International), _localizer[Area, "MiniMax_RegionInternational"]),
+            new(nameof(MiniMaxRegion.China), _localizer[Area, "MiniMax_RegionChina"]),
+        ];
         OfflineTiers =
         [
             new(nameof(OfflineTranslationTier.Auto), _localizer[Area, "Offline_Auto"]),
@@ -136,12 +145,20 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
 
     public ObservableCollection<ModelPresetOptionViewModel> MiniMaxModelOptions { get; }
 
+    public IReadOnlyList<LanguageOptionViewModel> MiniMaxRegionOptions { get; }
+
     public IReadOnlyList<LanguageOptionViewModel> OfflineTiers { get; }
 
     public string OfflineTierLabel => _localizer[Area, "Offline_Quality"];
 
     [ObservableProperty]
     private string _selectedOfflineTierCode = nameof(OfflineTranslationTier.Auto);
+
+    [ObservableProperty]
+    private string _selectedMiniMaxRegionCode = nameof(MiniMaxRegion.Auto);
+
+    public MiniMaxRegion SelectedMiniMaxRegion =>
+        Enum.TryParse(SelectedMiniMaxRegionCode, out MiniMaxRegion region) ? region : MiniMaxRegion.Auto;
 
     public ObservableCollection<GlossaryRowViewModel> GlossaryEntries { get; } = [];
 
@@ -281,10 +298,53 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             ConnectionTestState.InvalidEndpoint => "Test_InvalidEndpoint",
             ConnectionTestState.EndpointError => "Test_EndpointError",
             ConnectionTestState.Cancelled => "Test_Cancelled",
+            ConnectionTestState.ModelNotFound => "Test_ModelNotFound",
             _ => null,
         };
 
         return key is null ? string.Empty : localizer.Format(Area, key, (int)TestTimeout.TotalSeconds);
+    }
+
+    /// <summary>
+    /// Region-aware connection status copy: shows the concrete MiniMax region on success
+    /// (for example "Đã kết nối MiniMax (Trung Quốc)" / "Connected to MiniMax (China)") and specific
+    /// region-aware auth guidance on key rejection.
+    /// </summary>
+    public static string DescribeConnectionState(
+        Localizer localizer,
+        ConnectionTestState state,
+        RemoteTranslationPreset preset,
+        MiniMaxRegion configuredRegion,
+        MiniMaxRegion resolvedRegion)
+    {
+        ArgumentNullException.ThrowIfNull(localizer);
+        if (preset == RemoteTranslationPreset.MiniMax)
+        {
+            if (state == ConnectionTestState.Ok)
+            {
+                if (resolvedRegion == MiniMaxRegion.China)
+                {
+                    return localizer[Area, "Test_OkMiniMaxChina"];
+                }
+
+                if (resolvedRegion == MiniMaxRegion.International)
+                {
+                    return localizer[Area, "Test_OkMiniMaxInternational"];
+                }
+            }
+            else if (state == ConnectionTestState.KeyRejected)
+            {
+                return configuredRegion switch
+                {
+                    MiniMaxRegion.Auto => localizer[Area, "Test_MiniMaxKeyRejectedBoth"],
+                    MiniMaxRegion.China => localizer.Format(Area, "Test_MiniMaxKeyRejectedRegion", localizer[Area, "MiniMax_RegionChina"]),
+                    MiniMaxRegion.International => localizer.Format(Area, "Test_MiniMaxKeyRejectedRegion", localizer[Area, "MiniMax_RegionInternational"]),
+                    _ => localizer[Area, "Test_KeyRejected"],
+                };
+            }
+        }
+
+        return DescribeConnectionState(localizer, state);
     }
 
     public async Task LoadAsync()
@@ -382,6 +442,15 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         if (stored)
         {
             await NotifyOnlineKeyChangedAsync().ConfigureAwait(false);
+
+            // MiniMax key saved against an already-saved, consented MiniMax endpoint: probe automatically so Auto
+            // discovers International vs China immediately and displays the resolved region status.
+            if (!_disposed
+                && _persisted.Endpoint.Preset == RemoteTranslationPreset.MiniMax
+                && CanTestConnection)
+            {
+                await TestConnectionCoreAsync(ignoreCachedRegion: true).ConfigureAwait(false);
+            }
         }
 
         return stored;
@@ -430,11 +499,21 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
                 tier.Label = _localizer[Area, "Offline_" + tier.Code];
             }
 
+            foreach (LanguageOptionViewModel regionOption in MiniMaxRegionOptions)
+            {
+                regionOption.Label = _localizer[Area, "MiniMax_Region" + regionOption.Code];
+            }
+
             OnPropertyChanged(nameof(OfflineTierLabel));
             RefreshMiniMaxModelOptionLabels();
             RefreshDerivedText();
             RefreshKeyText();
-            ConnectionStatusText = DescribeConnectionState(_localizer, ConnectionState);
+            ConnectionStatusText = DescribeConnectionState(
+                _localizer,
+                ConnectionState,
+                _connectionPreset,
+                _connectionConfiguredRegion,
+                _connectionResolvedRegion);
         });
     }
 
@@ -500,7 +579,13 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             return;
         }
 
-        await ActivateAsync(new ConnectionTestRequest(url, model, _persisted.Endpoint.Preset)).ConfigureAwait(false);
+        await ActivateAsync(new ConnectionTestRequest(
+            url,
+            model,
+            _persisted.Endpoint.Preset,
+            _persisted.Endpoint.UseDedicatedMiniMaxAccount,
+            _persisted.Endpoint.Region,
+            _persisted.Endpoint.ResolvedRegion)).ConfigureAwait(false);
     }
 
     [RelayCommand]
@@ -536,7 +621,13 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         }
 
         SetProviderSelection(remote: true);
-        await ActivateAsync(new ConnectionTestRequest(url, model, SelectedPreset)).ConfigureAwait(false);
+        await ActivateAsync(new ConnectionTestRequest(
+            url,
+            model,
+            SelectedPreset,
+            _persisted.Endpoint.UseDedicatedMiniMaxAccount,
+            SelectedMiniMaxRegion,
+            _persisted.Endpoint.ResolvedRegion)).ConfigureAwait(false);
     }
 
     [RelayCommand]
@@ -593,8 +684,19 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         // an address on this PC is the user's explicit choice (no dialog, no remote indicator for loopback).
         bool ok = await WriteAsync(s =>
         {
+            MiniMaxRegion previousRegion = s.Translation.Endpoint.Region;
             s.Translation.Provider = TranslationProvider.OpenAiCompatible;
             s.Translation.Endpoint.Preset = target.Preset;
+            s.Translation.Endpoint.Region = target.Preset == RemoteTranslationPreset.MiniMax
+                ? target.Region
+                : MiniMaxRegion.Auto;
+            s.Translation.Endpoint.ResolvedRegion = target.Preset != RemoteTranslationPreset.MiniMax
+                ? MiniMaxRegion.Auto
+                : target.Region is MiniMaxRegion.International or MiniMaxRegion.China
+                    ? target.Region
+                    : previousRegion == MiniMaxRegion.Auto
+                        ? s.Translation.Endpoint.ResolvedRegion
+                        : MiniMaxRegion.Auto;
             s.Translation.Endpoint.BaseUrl = target.BaseUrl;
             s.Translation.Endpoint.Model = target.Model;
             s.Translation.ConsentGiven = true;
@@ -629,6 +731,34 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         {
             PendingWrite = WriteAsync(s => s.Translation.OfflineTier = tier);
         }
+    }
+
+    partial void OnSelectedMiniMaxRegionCodeChanged(string value)
+    {
+        if (_suppressWrites || !Enum.TryParse(value, out MiniMaxRegion region))
+        {
+            return;
+        }
+
+        if (SelectedPreset == RemoteTranslationPreset.MiniMax)
+        {
+            if (region == MiniMaxRegion.China
+                && (string.IsNullOrWhiteSpace(EndpointUrl) || RemoteTranslationPresets.IsMiniMaxHost(EndpointUrl)))
+            {
+                EndpointUrl = RemoteTranslationPresets.MiniMaxChinaBaseUrl;
+            }
+            else if (region == MiniMaxRegion.International
+                && (string.IsNullOrWhiteSpace(EndpointUrl) || RemoteTranslationPresets.IsMiniMaxHost(EndpointUrl)))
+            {
+                EndpointUrl = RemoteTranslationPresets.MiniMaxDefaultBaseUrl;
+            }
+            else if (region == MiniMaxRegion.Auto && string.IsNullOrWhiteSpace(EndpointUrl))
+            {
+                EndpointUrl = RemoteTranslationPresets.MiniMaxDefaultBaseUrl;
+            }
+        }
+
+        RefreshUnsaved();
     }
 
     partial void OnEndpointUrlChanged(string value)
@@ -668,7 +798,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         {
             if (string.IsNullOrWhiteSpace(EndpointUrl) || !RemoteTranslationPresets.IsMiniMaxHost(EndpointUrl))
             {
-                EndpointUrl = RemoteTranslationPresets.MiniMaxDefaultBaseUrl;
+                EndpointUrl = RemoteTranslationPresets.GetMiniMaxBaseUrl(SelectedMiniMaxRegion);
             }
 
             if (string.IsNullOrWhiteSpace(EndpointModel) || !RemoteTranslationPresets.IsMiniMaxModel(EndpointModel))
@@ -741,6 +871,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
     private void RefreshUnsaved()
     {
         HasUnsavedEndpointChanges = SelectedPreset != _persisted.Endpoint.Preset
+            || (SelectedPreset == RemoteTranslationPreset.MiniMax && SelectedMiniMaxRegion != _persisted.Endpoint.Region)
             || !string.Equals(EndpointUrl.Trim(), _persisted.Endpoint.BaseUrl, StringComparison.Ordinal)
             || !string.Equals(EndpointModel.Trim(), _persisted.Endpoint.Model, StringComparison.Ordinal);
         RefreshCanTest();
@@ -865,7 +996,9 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
     // ------------------------------------------------------------------ test connection
 
     [RelayCommand(CanExecute = nameof(CanTestConnection))]
-    private async Task TestConnectionAsync()
+    private Task TestConnectionAsync() => TestConnectionCoreAsync(ignoreCachedRegion: false);
+
+    private async Task TestConnectionCoreAsync(bool ignoreCachedRegion)
     {
         if (!CanTestConnection)
         {
@@ -875,6 +1008,8 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         string url = _persisted.Endpoint.BaseUrl;
         string model = _persisted.Endpoint.Model;
         RemoteTranslationPreset preset = _persisted.Endpoint.Preset;
+        MiniMaxRegion region = _persisted.Endpoint.Region;
+        MiniMaxRegion cachedResolved = ignoreCachedRegion ? MiniMaxRegion.Auto : _persisted.Endpoint.ResolvedRegion;
         bool useMiniMaxKey = _persisted.Endpoint.UseDedicatedMiniMaxAccount;
 
         CancellationTokenSource run;
@@ -902,27 +1037,31 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             // The previous probe already finished and released its token source.
         }
 
-        SetConnectionState(ConnectionTestState.Testing);
+        SetConnectionState(ConnectionTestState.Testing, preset, region, MiniMaxRegion.Auto);
 
-        ConnectionTestState result;
+        ConnectionTestOutcome outcome;
         using (var timeout = new CancellationTokenSource(TestTimeout, _time))
         using (var linked = CancellationTokenSource.CreateLinkedTokenSource(run.Token, timeout.Token))
         {
             try
             {
-                result = await _tester.TestAsync(new ConnectionTestRequest(url, model, preset, useMiniMaxKey), linked.Token).ConfigureAwait(false);
+                outcome = await _tester
+                    .TestDetailedAsync(
+                        new ConnectionTestRequest(url, model, preset, useMiniMaxKey, region, cachedResolved),
+                        linked.Token)
+                    .ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (timeout.IsCancellationRequested && !run.IsCancellationRequested)
             {
-                result = ConnectionTestState.Timeout;
+                outcome = new ConnectionTestOutcome(ConnectionTestState.Timeout);
             }
             catch (OperationCanceledException)
             {
-                result = ConnectionTestState.Cancelled;
+                outcome = new ConnectionTestOutcome(ConnectionTestState.Cancelled);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                result = ConnectionTestState.EndpointError;
+                outcome = new ConnectionTestOutcome(ConnectionTestState.EndpointError);
             }
         }
 
@@ -935,6 +1074,24 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         }
 
         run.Dispose();
+
+        MiniMaxRegion resolvedRegion = outcome.State == ConnectionTestState.Ok && preset == RemoteTranslationPreset.MiniMax
+            ? (outcome.ResolvedRegion is MiniMaxRegion.International or MiniMaxRegion.China
+                ? outcome.ResolvedRegion
+                : (region is MiniMaxRegion.International or MiniMaxRegion.China ? region : MiniMaxRegion.Auto))
+            : MiniMaxRegion.Auto;
+
+        bool isCurrentGeneration;
+        lock (_gate)
+        {
+            isCurrentGeneration = !_disposed && generation == _testGeneration;
+        }
+
+        if (!isCurrentGeneration)
+        {
+            return;
+        }
+
         RunOnUi(() =>
         {
             lock (_gate)
@@ -945,8 +1102,32 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
                 }
             }
 
-            SetConnectionState(result);
+            SetConnectionState(outcome.State, preset, region, resolvedRegion);
         });
+
+        if (outcome.State == ConnectionTestState.Ok
+            && preset == RemoteTranslationPreset.MiniMax
+            && resolvedRegion is MiniMaxRegion.International or MiniMaxRegion.China)
+        {
+            string expectedBaseUrl = RemoteTranslationPresets.GetMiniMaxBaseUrl(resolvedRegion);
+            bool needsRegionCacheUpdate = _persisted.Endpoint.ResolvedRegion != resolvedRegion
+                || (RemoteTranslationPresets.IsMiniMaxHost(_persisted.Endpoint.BaseUrl)
+                    && !string.Equals(_persisted.Endpoint.BaseUrl, expectedBaseUrl, StringComparison.OrdinalIgnoreCase));
+            if (needsRegionCacheUpdate)
+            {
+                await WriteAsync(s =>
+                {
+                    if (s.Translation.Endpoint.Preset == RemoteTranslationPreset.MiniMax)
+                    {
+                        s.Translation.Endpoint.ResolvedRegion = resolvedRegion;
+                        if (RemoteTranslationPresets.IsMiniMaxHost(s.Translation.Endpoint.BaseUrl))
+                        {
+                            s.Translation.Endpoint.BaseUrl = expectedBaseUrl;
+                        }
+                    }
+                }).ConfigureAwait(false);
+            }
+        }
     }
 
     [RelayCommand(CanExecute = nameof(IsTesting))]
@@ -967,13 +1148,20 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         }
     }
 
-    private void SetConnectionState(ConnectionTestState state)
+    private void SetConnectionState(
+        ConnectionTestState state,
+        RemoteTranslationPreset preset = RemoteTranslationPreset.Custom,
+        MiniMaxRegion configuredRegion = MiniMaxRegion.Auto,
+        MiniMaxRegion resolvedRegion = MiniMaxRegion.Auto)
     {
+        _connectionPreset = preset;
+        _connectionConfiguredRegion = configuredRegion;
+        _connectionResolvedRegion = resolvedRegion;
         ConnectionState = state;
         IsTesting = state == ConnectionTestState.Testing;
         IsConnectionOk = state == ConnectionTestState.Ok;
         IsConnectionProblem = state is not (ConnectionTestState.Idle or ConnectionTestState.Testing or ConnectionTestState.Ok);
-        ConnectionStatusText = DescribeConnectionState(_localizer, state);
+        ConnectionStatusText = DescribeConnectionState(_localizer, state, preset, configuredRegion, resolvedRegion);
     }
 
     private void ResetConnectionState()
@@ -1363,6 +1551,8 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             Endpoint = new TranslationEndpoint
             {
                 Preset = translation.Endpoint?.Preset ?? RemoteTranslationPreset.Custom,
+                Region = translation.Endpoint?.Region ?? MiniMaxRegion.Auto,
+                ResolvedRegion = translation.Endpoint?.ResolvedRegion ?? MiniMaxRegion.Auto,
                 BaseUrl = translation.Endpoint?.BaseUrl ?? string.Empty,
                 Model = translation.Endpoint?.Model ?? string.Empty,
                 UseDedicatedMiniMaxAccount = translation.Endpoint?.UseDedicatedMiniMaxAccount ?? false,
@@ -1385,6 +1575,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
                 SelectedPreset = _persisted.Endpoint.Preset;
                 IsMiniMaxPresetSelected = SelectedPreset == RemoteTranslationPreset.MiniMax;
                 IsCustomPresetSelected = SelectedPreset != RemoteTranslationPreset.MiniMax;
+                SelectedMiniMaxRegionCode = _persisted.Endpoint.Region.ToString();
                 EndpointUrl = _persisted.Endpoint.BaseUrl;
                 EndpointModel = _persisted.Endpoint.Model;
                 SyncMiniMaxModelChoiceFromText(EndpointModel);
@@ -1395,9 +1586,19 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             _suppressWrites = false;
         }
 
+        bool isAutoResolvedRegionSync = previous.Endpoint.Preset == RemoteTranslationPreset.MiniMax
+            && _persisted.Endpoint.Preset == RemoteTranslationPreset.MiniMax
+            && previous.Endpoint.Region == MiniMaxRegion.Auto
+            && _persisted.Endpoint.Region == MiniMaxRegion.Auto
+            && RemoteTranslationPresets.IsMiniMaxHost(previous.Endpoint.BaseUrl)
+            && RemoteTranslationPresets.IsMiniMaxHost(_persisted.Endpoint.BaseUrl)
+            && ConnectionState == ConnectionTestState.Ok
+            && _connectionResolvedRegion == _persisted.Endpoint.ResolvedRegion;
+
         if (previous.Provider != _persisted.Provider
             || previous.Endpoint.Preset != _persisted.Endpoint.Preset
-            || !string.Equals(previous.Endpoint.BaseUrl, _persisted.Endpoint.BaseUrl, StringComparison.Ordinal)
+            || previous.Endpoint.Region != _persisted.Endpoint.Region
+            || (!isAutoResolvedRegionSync && !string.Equals(previous.Endpoint.BaseUrl, _persisted.Endpoint.BaseUrl, StringComparison.Ordinal))
             || !string.Equals(previous.Endpoint.Model, _persisted.Endpoint.Model, StringComparison.Ordinal))
         {
             DropConnectionTest();

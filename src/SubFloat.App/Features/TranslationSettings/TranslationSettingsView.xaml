@@ -270,6 +270,18 @@
 
               <StackPanel Margin="{StaticResource Margin.Bottom.12}"
                           Visibility="{Binding IsMiniMaxPresetSelected, Converter={StaticResource BoolToVisibility}}">
+                <TextBlock Text="{Binding Copy.MiniMaxRegionLabel}" Style="{StaticResource Translation.FieldLabel}" />
+                <ComboBox ItemsSource="{Binding MiniMaxRegionOptions}"
+                          SelectedValuePath="Code"
+                          SelectedValue="{Binding SelectedMiniMaxRegionCode, Mode=TwoWay}"
+                          DisplayMemberPath="Label"
+                          MinHeight="{StaticResource Space.32}"
+                          FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                          AutomationProperties.Name="{Binding Copy.MiniMaxRegionLabel}" />
+              </StackPanel>
+
+              <StackPanel Margin="{StaticResource Margin.Bottom.12}"
+                          Visibility="{Binding IsMiniMaxPresetSelected, Converter={StaticResource BoolToVisibility}}">
                 <TextBlock Text="{Binding Copy.MiniMaxModelLabel}" Style="{StaticResource Translation.FieldLabel}" />
                 <ComboBox ItemsSource="{Binding MiniMaxModelOptions}"
                           SelectedValuePath="ModelId"

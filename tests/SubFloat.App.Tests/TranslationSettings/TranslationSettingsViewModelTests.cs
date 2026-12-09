@@ -509,6 +509,7 @@ public sealed class TranslationSettingsViewModelTests
     [InlineData(ConnectionTestState.InvalidEndpoint, "Test_InvalidEndpoint")]
     [InlineData(ConnectionTestState.EndpointError, "Test_EndpointError")]
     [InlineData(ConnectionTestState.Timeout, "Test_Timeout")]
+    [InlineData(ConnectionTestState.ModelNotFound, "Test_ModelNotFound")]
     public async Task Test_connection_reports_each_outcome_with_its_own_copy(ConnectionTestState outcome, string key)
     {
         using Harness h = await new Harness(RemoteSettings(RemoteUrl, consent: true)).LoadedAsync();
@@ -1149,6 +1150,93 @@ public sealed class TranslationSettingsViewModelTests
         Assert.Contains("Recommended", h.ViewModel.Copy.PresetMiniMax, StringComparison.Ordinal);
         string enCustomOption = h.ViewModel.MiniMaxModelOptions.Last().Label;
         Assert.Contains("Custom", enCustomOption, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Saving_MiniMax_key_in_Auto_mode_probes_caches_China_region_and_shows_localized_status()
+    {
+        var settings = new AppSettings();
+        settings.Translation.Provider = TranslationProvider.OpenAiCompatible;
+        settings.Translation.ConsentGiven = true;
+        settings.Translation.Endpoint.Preset = RemoteTranslationPreset.MiniMax;
+        settings.Translation.Endpoint.Region = MiniMaxRegion.Auto;
+        settings.Translation.Endpoint.BaseUrl = RemoteTranslationPresets.MiniMaxDefaultBaseUrl;
+        settings.Translation.Endpoint.Model = RemoteTranslationPresets.MiniMaxDefaultModel;
+
+        var secrets = new InMemorySecretStore();
+        using Harness h = await new Harness(settings, secrets, culture: "vi").LoadedAsync();
+        h.Tester.Outcome = ConnectionTestState.Ok;
+        h.Tester.ResolvedRegion = MiniMaxRegion.China;
+
+        bool saved = await h.ViewModel.SaveApiKeyAsync(SampleKey).WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.True(saved);
+        Assert.True(secrets.Contains(SecretNames.TranslationApiKey));
+        ConnectionTestRequest probed = Assert.Single(h.Tester.Requests);
+        Assert.Equal(RemoteTranslationPreset.MiniMax, probed.Preset);
+        Assert.Equal(MiniMaxRegion.Auto, probed.Region);
+        Assert.Equal(MiniMaxRegion.Auto, probed.ResolvedRegion);
+
+        Assert.Equal(ConnectionTestState.Ok, h.ViewModel.ConnectionState);
+        Assert.True(h.ViewModel.IsConnectionOk);
+        Assert.Equal("Đã kết nối MiniMax (Trung Quốc)", h.ViewModel.ConnectionStatusText);
+        Assert.Equal(MiniMaxRegion.China, h.Persisted.Endpoint.ResolvedRegion);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxChinaBaseUrl, h.Persisted.Endpoint.BaseUrl);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxChinaBaseUrl, h.ViewModel.EndpointUrl);
+        Assert.False(h.ViewModel.HasUnsavedEndpointChanges);
+
+        // Live culture switch updates status text and region option labels.
+        h.Localizer.SetCulture("en");
+        Assert.Equal("Connected to MiniMax (China)", h.ViewModel.ConnectionStatusText);
+        Assert.Equal(["Auto", "International", "China"], h.ViewModel.MiniMaxRegionOptions.Select(o => o.Label).ToArray());
+
+        AssertNoExposure(h.ViewModel, SampleKey);
+    }
+
+    [Fact]
+    public async Task MiniMax_region_dropdown_switches_endpoint_and_reports_specific_region_errors()
+    {
+        using Harness h = await new Harness(culture: "vi").LoadedAsync();
+        Assert.Equal(["Tự động (Auto)", "Quốc tế", "Trung Quốc"], h.ViewModel.MiniMaxRegionOptions.Select(o => o.Label).ToArray());
+
+        await h.ViewModel.SelectRemoteCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        h.ViewModel.SelectMiniMaxPresetCommand.Execute(null);
+        Assert.Equal(MiniMaxRegion.Auto, h.ViewModel.SelectedMiniMaxRegion);
+
+        // Switching to China updates the default MiniMax URL to api.minimaxi.com.
+        h.ViewModel.SelectedMiniMaxRegionCode = nameof(MiniMaxRegion.China);
+        Assert.Equal(MiniMaxRegion.China, h.ViewModel.SelectedMiniMaxRegion);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxChinaBaseUrl, h.ViewModel.EndpointUrl);
+
+        await h.ViewModel.SaveEndpointCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        await h.ViewModel.AcceptConsentCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        Assert.Equal(MiniMaxRegion.China, h.Persisted.Endpoint.Region);
+        Assert.Equal(MiniMaxRegion.China, h.Persisted.Endpoint.ResolvedRegion);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxChinaBaseUrl, h.Persisted.Endpoint.BaseUrl);
+
+        // Explicit China key rejection suggests checking the key or switching Region to Auto.
+        h.Tester.Outcome = ConnectionTestState.KeyRejected;
+        h.Tester.ResolvedRegion = MiniMaxRegion.Auto;
+        await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Contains("Trung Quốc", h.ViewModel.ConnectionStatusText, StringComparison.Ordinal);
+        Assert.Contains("Auto", h.ViewModel.ConnectionStatusText, StringComparison.Ordinal);
+
+        // Switching back to Auto reports a specific both-regions rejection message when both fail.
+        h.ViewModel.SelectedMiniMaxRegionCode = nameof(MiniMaxRegion.Auto);
+        await h.ViewModel.SaveEndpointCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Contains("api.minimax.io", h.ViewModel.ConnectionStatusText, StringComparison.Ordinal);
+        Assert.Contains("api.minimaxi.com", h.ViewModel.ConnectionStatusText, StringComparison.Ordinal);
+
+        // International success shows International status in both cultures.
+        h.Tester.Outcome = ConnectionTestState.Ok;
+        h.Tester.ResolvedRegion = MiniMaxRegion.International;
+        await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Equal("Đã kết nối MiniMax (Quốc tế)", h.ViewModel.ConnectionStatusText);
+
+        h.Localizer.SetCulture("en");
+        Assert.Equal("Connected to MiniMax (International)", h.ViewModel.ConnectionStatusText);
     }
 
     private static void AssertNoExposure(TranslationSettingsViewModel vm, string secret)

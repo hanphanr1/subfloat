@@ -543,6 +543,33 @@ public sealed class AppControllerCommandTests
         Assert.True(rig.Sources.Created[0].Disposed);
     }
 
+    [Fact]
+    public async Task Runtime_MiniMax_region_fallback_persists_resolved_China_region_without_reloading_translator()
+    {
+        var settings = new AppSettings();
+        settings.Translation.Provider = TranslationProvider.OpenAiCompatible;
+        settings.Translation.ConsentGiven = true;
+        settings.Translation.Endpoint.Preset = RemoteTranslationPreset.MiniMax;
+        settings.Translation.Endpoint.Region = MiniMaxRegion.Auto;
+        settings.Translation.Endpoint.BaseUrl = RemoteTranslationPresets.MiniMaxDefaultBaseUrl;
+        settings.Translation.Endpoint.Model = RemoteTranslationPresets.MiniMaxDefaultModel;
+        await using var rig = new ControllerRig(settings);
+        await rig.StartListeningAsync();
+
+        int loadsBefore = rig.Translators.Loads.Count;
+        Assert.NotNull(rig.Translators.LastRegionResolvedCallback);
+        rig.Translators.LastRegionResolvedCallback!(MiniMaxRegion.China);
+
+        // Drain the controller command queue so the fire-and-forget region persistence finishes deterministically.
+        AppSettings saved = await rig.Controller.GetSettingsAsync().WaitAsync(ControllerRig.Bound, Token);
+
+        Assert.Equal(MiniMaxRegion.Auto, saved.Translation.Endpoint.Region);
+        Assert.Equal(MiniMaxRegion.China, saved.Translation.Endpoint.ResolvedRegion);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxChinaBaseUrl, saved.Translation.Endpoint.BaseUrl);
+        Assert.Equal(loadsBefore, rig.Translators.Loads.Count);
+        Assert.Equal(0, rig.Translators.Releases);
+    }
+
     /// <summary>Holds the command queue with a settings edit that waits (bounded) until released.</summary>
     private sealed class QueueBlocker : IDisposable
     {

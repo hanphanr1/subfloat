@@ -211,7 +211,7 @@
     <value>Dịch tiếng Việt nhanh và chính xác nhất cho nội dung kỹ thuật và đời thường. Dịch trực tiếp theo luồng và tự chuyển sang ngoại tuyến nếu đã cài gói.</value>
   </data>
   <data name="Models_MiniMaxPrivacy" xml:space="preserve">
-    <value>Chỉ nội dung phụ đề nhận dạng được gửi tới api.minimax.io. Âm thanh luôn ở trên máy.</value>
+    <value>Chỉ nội dung phụ đề nhận dạng được gửi tới MiniMax (api.minimax.io hoặc api.minimaxi.com). Âm thanh luôn ở trên máy.</value>
   </data>
   <data name="Models_MiniMaxTest" xml:space="preserve">
     <value>Kiểm tra khóa</value>

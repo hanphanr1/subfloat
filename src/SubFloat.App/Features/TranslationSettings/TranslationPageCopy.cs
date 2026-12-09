@@ -42,6 +42,8 @@ public sealed record TranslationPageCopy
 
     public required string PresetCustomDescription { get; init; }
 
+    public required string MiniMaxRegionLabel { get; init; }
+
     public required string MiniMaxModelLabel { get; init; }
 
     public required string MiniMaxModelCustomOption { get; init; }
@@ -128,11 +130,12 @@ public sealed record TranslationPageCopy
             PresetCustomDescription = isVi
                 ? "Dùng máy chủ cục bộ (như Ollama, LM Studio) hoặc địa chỉ API tương thích OpenAI khác."
                 : "Use a local server (such as Ollama or LM Studio) or any other OpenAI-compatible endpoint.",
+            MiniMaxRegionLabel = T("MiniMax_RegionLabel"),
             MiniMaxModelLabel = isVi ? "Chọn mô hình MiniMax" : "MiniMax model",
             MiniMaxModelCustomOption = isVi ? "Mã mô hình tùy chỉnh…" : "Custom model ID…",
             MiniMaxUrlHint = isVi
-                ? "Mặc định: https://api.minimax.io/v1 (hỗ trợ cả https://api.minimaxi.com/v1)."
-                : "Default: https://api.minimax.io/v1 (https://api.minimaxi.com/v1 is also supported).",
+                ? "Chế độ Tự động (Auto) tự dò cả Quốc tế (https://api.minimax.io/v1) và Trung Quốc (https://api.minimaxi.com/v1)."
+                : "Auto probes both International (https://api.minimax.io/v1) and China (https://api.minimaxi.com/v1) automatically.",
             EndpointUrl = T("Endpoint_Url"),
             EndpointUrlExample = T("Endpoint_UrlExample"),
             EndpointModel = T("Endpoint_Model"),

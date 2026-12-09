@@ -106,6 +106,18 @@ public interface ITranslatorFactory
     /// <param name="sourceLanguage">Known spoken language, or <see langword="null"/> for auto-detect (packs load on demand).</param>
     Task<LoadedTranslator> LoadAsync(
         TranslatorKind kind, AppSettings settings, string? sourceLanguage, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Creates the local or remote translator with an optional callback invoked when MiniMax Auto mode resolves
+    /// a concrete region (<see cref="MiniMaxRegion.International"/> or <see cref="MiniMaxRegion.China"/>) at runtime.
+    /// </summary>
+    Task<LoadedTranslator> LoadAsync(
+        TranslatorKind kind,
+        AppSettings settings,
+        string? sourceLanguage,
+        Action<MiniMaxRegion>? onMiniMaxRegionResolved,
+        CancellationToken cancellationToken) =>
+        LoadAsync(kind, settings, sourceLanguage, cancellationToken);
 }
 
 /// <summary>Opens the configured audio source and names its failures.</summary>

@@ -211,7 +211,7 @@
     <value>Fastest, most accurate Vietnamese for tech and everyday speech. Streams live with automatic fallback when the offline pack is installed.</value>
   </data>
   <data name="Models_MiniMaxPrivacy" xml:space="preserve">
-    <value>Only recognized caption text is sent to api.minimax.io. Audio never leaves your PC.</value>
+    <value>Only recognized caption text is sent to MiniMax (api.minimax.io or api.minimaxi.com). Audio never leaves your PC.</value>
   </data>
   <data name="Models_MiniMaxTest" xml:space="preserve">
     <value>Test key</value>

@@ -33,6 +33,24 @@ public sealed class EngineTranslatorFactoryTests
     }
 
     [Fact]
+    public async Task Remote_load_preserves_MiniMax_region_and_resolved_region()
+    {
+        using var dir = new TestTempDirectory();
+        var store = new ModelStore(dir.Path);
+        var factory = new EngineTranslatorFactory(store, new InMemorySecretStore(), TimeProvider.System);
+        AppSettings settings = MiniMaxSettings();
+        settings.Translation.Endpoint.Region = MiniMaxRegion.Auto;
+        settings.Translation.Endpoint.ResolvedRegion = MiniMaxRegion.China;
+
+        await using LoadedTranslator loaded = await factory
+            .LoadAsync(TranslatorKind.Remote, settings, "en", _ => { }, TestContext.Current.CancellationToken)
+            .WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        OpenAiCompatibleTranslator remote = Assert.IsType<OpenAiCompatibleTranslator>(loaded.Translator);
+        Assert.Equal(MiniMaxRegion.China, remote.ActiveRegion);
+    }
+
+    [Fact]
     public async Task Remote_load_with_installed_opus_mt_pack_wraps_in_lazy_FallbackTranslator_with_zero_retries()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;

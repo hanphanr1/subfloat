@@ -725,7 +725,9 @@ public sealed class AppController : IAsyncDisposable
             try
             {
                 long translatorStarted = time.GetTimestamp();
-                LoadedTranslator loaded = await translators.LoadAsync(translatorKind, Clone(settings), options.SourceLanguage, token).ConfigureAwait(false);
+                LoadedTranslator loaded = await translators
+                    .LoadAsync(translatorKind, Clone(settings), options.SourceLanguage, OnMiniMaxRegionResolved, token)
+                    .ConfigureAwait(false);
                 logger.LogInformation("Translator loaded: {TranslatorKind} {ModelId} ({SourceLanguage} to {TargetLanguage}) in {ElapsedMs} ms.",
                     translatorKind,
                     translatorKind == TranslatorKind.Local ? settings.Translation.ModelId : "endpoint",
@@ -1933,10 +1935,50 @@ public sealed class AppController : IAsyncDisposable
 
     private string AsrKey(AppSettings s) => $"{SpeechModel(s)}|{s.Compute.Mode}|{s.Asr.Threads}";
 
+    private void OnMiniMaxRegionResolved(MiniMaxRegion resolvedRegion)
+    {
+        if (resolvedRegion is not (MiniMaxRegion.International or MiniMaxRegion.China))
+        {
+            return;
+        }
+
+        _ = PersistMiniMaxResolvedRegionAsync(resolvedRegion);
+    }
+
+    private async Task PersistMiniMaxResolvedRegionAsync(MiniMaxRegion resolvedRegion)
+    {
+        try
+        {
+            await UpdateSettingsAsync(s =>
+            {
+                TranslationEndpoint endpoint = s.Translation.Endpoint;
+                if (endpoint.Preset != RemoteTranslationPreset.MiniMax || endpoint.Region != MiniMaxRegion.Auto)
+                {
+                    return;
+                }
+
+                endpoint.ResolvedRegion = resolvedRegion;
+                if (string.IsNullOrWhiteSpace(endpoint.BaseUrl) || RemoteTranslationPresets.IsMiniMaxHost(endpoint.BaseUrl))
+                {
+                    endpoint.BaseUrl = RemoteTranslationPresets.GetMiniMaxBaseUrl(resolvedRegion);
+                }
+            }).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Runtime region caching must never surface unhandled exceptions or disrupt live translation.
+        }
+    }
+
     private static string TranslationKey(AppSettings s)
     {
         TranslationSettings t = s.Translation;
-        return $"{t.Provider}|{t.ModelId}|{t.OfflineTier}|{t.ConsentGiven}|{t.Endpoint.Preset}|{t.Endpoint.BaseUrl}|{t.Endpoint.Model}|{t.Endpoint.UseDedicatedMiniMaxAccount}|{s.Languages.Source}|{s.Languages.Target}";
+        string endpointAddressKey = t.Endpoint.Preset == RemoteTranslationPreset.MiniMax
+            && t.Endpoint.Region == MiniMaxRegion.Auto
+            && (string.IsNullOrWhiteSpace(t.Endpoint.BaseUrl) || RemoteTranslationPresets.IsMiniMaxHost(t.Endpoint.BaseUrl))
+            ? "minimax:auto"
+            : t.Endpoint.BaseUrl;
+        return $"{t.Provider}|{t.ModelId}|{t.OfflineTier}|{t.ConsentGiven}|{t.Endpoint.Preset}|{t.Endpoint.Region}|{endpointAddressKey}|{t.Endpoint.Model}|{t.Endpoint.UseDedicatedMiniMaxAccount}|{s.Languages.Source}|{s.Languages.Target}";
     }
 
     /// <summary>What identifies the capture: only the fields the chosen source kind uses (see <see cref="AudioRouting"/>).</summary>

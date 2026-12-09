@@ -14,8 +14,44 @@ public sealed partial class SetupViewModel
     private CancellationTokenSource? _keyTestCancellation;
     private bool _useDedicatedMiniMaxKey;
     private ConnectionTestState _miniMaxConnectionState;
+    private MiniMaxRegion _resolvedMiniMaxRegion = MiniMaxRegion.Auto;
 
     internal Func<string?>? TakeMiniMaxKey { get; set; }
+
+    public IReadOnlyList<LanguageOptionViewModel> MiniMaxRegionOptions { get; private set; } = [];
+
+    [ObservableProperty]
+    private string _selectedMiniMaxRegionCode = nameof(MiniMaxRegion.Auto);
+
+    public MiniMaxRegion SelectedMiniMaxRegion =>
+        Enum.TryParse(SelectedMiniMaxRegionCode, out MiniMaxRegion region) ? region : MiniMaxRegion.Auto;
+
+    private void InitializeMiniMaxRegion(TranslationEndpoint? endpoint)
+    {
+        MiniMaxRegionOptions =
+        [
+            new(nameof(MiniMaxRegion.Auto), _localizer["Translation", "MiniMax_RegionAuto"]),
+            new(nameof(MiniMaxRegion.International), _localizer["Translation", "MiniMax_RegionInternational"]),
+            new(nameof(MiniMaxRegion.China), _localizer["Translation", "MiniMax_RegionChina"]),
+        ];
+        MiniMaxRegion initialRegion = endpoint?.Preset == RemoteTranslationPreset.MiniMax
+            ? endpoint.Region
+            : MiniMaxRegion.Auto;
+        SelectedMiniMaxRegionCode = initialRegion.ToString();
+        _resolvedMiniMaxRegion = endpoint?.Preset == RemoteTranslationPreset.MiniMax
+            ? endpoint.ResolvedRegion
+            : MiniMaxRegion.Auto;
+    }
+
+    partial void OnSelectedMiniMaxRegionCodeChanged(string value)
+    {
+        _resolvedMiniMaxRegion = MiniMaxRegion.Auto;
+        if (_miniMaxConnectionState != ConnectionTestState.Idle)
+        {
+            _miniMaxConnectionState = ConnectionTestState.Idle;
+            MiniMaxKeyStatus = HasMiniMaxKey() ? _localizer["Translation", "Key_StatusSaved"] : string.Empty;
+        }
+    }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsOfflineTranslationSelected))]
@@ -134,6 +170,7 @@ public sealed partial class SetupViewModel
             bool licencesAccepted = LicencesAccepted;
             _useDedicatedMiniMaxKey = true;
             _miniMaxConnectionState = ConnectionTestState.Idle;
+            _resolvedMiniMaxRegion = MiniMaxRegion.Auto;
             OnPropertyChanged(nameof(ShowOfflineHint));
             RebuildModelPlan();
             if (licencesAccepted)
@@ -196,29 +233,41 @@ public sealed partial class SetupViewModel
                 _keyTestCancellation = timeout;
             }
 
-            SetMiniMaxConnectionState(ConnectionTestState.Testing);
+            SetMiniMaxConnectionState(ConnectionTestState.Testing, MiniMaxRegion.Auto);
             try
             {
-                var request = new ConnectionTestRequest(RemoteTranslationPresets.MiniMaxDefaultBaseUrl,
-                    RemoteTranslationPresets.MiniMaxDefaultModel, RemoteTranslationPreset.MiniMax, _useDedicatedMiniMaxKey);
-                ConnectionTestState result = await _connectionTester.TestAsync(request, timeout.Token).WaitAsync(timeout.Token);
+                MiniMaxRegion configuredRegion = SelectedMiniMaxRegion;
+                var request = new ConnectionTestRequest(
+                    RemoteTranslationPresets.GetMiniMaxBaseUrl(configuredRegion),
+                    RemoteTranslationPresets.MiniMaxDefaultModel,
+                    RemoteTranslationPreset.MiniMax,
+                    _useDedicatedMiniMaxKey,
+                    configuredRegion,
+                    MiniMaxRegion.Auto);
+                ConnectionTestOutcome outcome = await _connectionTester.TestDetailedAsync(request, timeout.Token).WaitAsync(timeout.Token);
                 if (!IsDisposed)
                 {
-                    SetMiniMaxConnectionState(result);
+                    MiniMaxRegion resolved = outcome.State == ConnectionTestState.Ok
+                        ? (outcome.ResolvedRegion is MiniMaxRegion.International or MiniMaxRegion.China
+                            ? outcome.ResolvedRegion
+                            : (configuredRegion is MiniMaxRegion.International or MiniMaxRegion.China ? configuredRegion : MiniMaxRegion.Auto))
+                        : MiniMaxRegion.Auto;
+                    _resolvedMiniMaxRegion = resolved;
+                    SetMiniMaxConnectionState(outcome.State, resolved);
                 }
             }
             catch (OperationCanceledException)
             {
                 if (!IsDisposed)
                 {
-                    SetMiniMaxConnectionState(ConnectionTestState.Timeout);
+                    SetMiniMaxConnectionState(ConnectionTestState.Timeout, MiniMaxRegion.Auto);
                 }
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 if (!IsDisposed)
                 {
-                    SetMiniMaxConnectionState(ConnectionTestState.EndpointError);
+                    SetMiniMaxConnectionState(ConnectionTestState.EndpointError, MiniMaxRegion.Auto);
                 }
             }
             finally
@@ -238,10 +287,15 @@ public sealed partial class SetupViewModel
         }
     }
 
-    private void SetMiniMaxConnectionState(ConnectionTestState state)
+    private void SetMiniMaxConnectionState(ConnectionTestState state, MiniMaxRegion resolvedRegion)
     {
         _miniMaxConnectionState = state;
-        MiniMaxKeyStatus = TranslationSettingsViewModel.DescribeConnectionState(_localizer, state);
+        MiniMaxKeyStatus = TranslationSettingsViewModel.DescribeConnectionState(
+            _localizer,
+            state,
+            RemoteTranslationPreset.MiniMax,
+            SelectedMiniMaxRegion,
+            resolvedRegion);
     }
 
     private void CancelMiniMaxKeyTest()
@@ -267,6 +321,7 @@ public sealed partial class SetupViewModel
     public string MiniMaxPrivacy => _localizer[ResourceArea, "Models_MiniMaxPrivacy"];
     public string MiniMaxTestLabel => _localizer[ResourceArea, "Models_MiniMaxTest"];
     public string MiniMaxKeyLabel => _localizer[ResourceArea, "Models_MiniMaxKey"];
+    public string MiniMaxRegionLabel => _localizer["Translation", "MiniMax_RegionLabel"];
     public string MiniMaxGetKeyLabel => _localizer[ResourceArea, "Models_MiniMaxGetKey"];
     public string OfflineTranslationLabel => _localizer["Translation", "Provider_Local"];
     public string OfflineDescription => _localizer[ResourceArea, "Models_OfflineDescription"];
@@ -283,7 +338,13 @@ public sealed partial class SetupViewModel
         OnPropertyChanged(nameof(MiniMaxPrivacy));
         OnPropertyChanged(nameof(MiniMaxTestLabel));
         OnPropertyChanged(nameof(MiniMaxKeyLabel));
+        OnPropertyChanged(nameof(MiniMaxRegionLabel));
         OnPropertyChanged(nameof(MiniMaxGetKeyLabel));
+        foreach (LanguageOptionViewModel regionOption in MiniMaxRegionOptions)
+        {
+            regionOption.Label = _localizer["Translation", "MiniMax_Region" + regionOption.Code];
+        }
+
         OnPropertyChanged(nameof(OfflineTranslationLabel));
         OnPropertyChanged(nameof(OfflineDescription));
         OnPropertyChanged(nameof(OfflineFallbackLabel));
@@ -292,6 +353,11 @@ public sealed partial class SetupViewModel
         OnPropertyChanged(nameof(ShowOfflineHint));
         MiniMaxKeyStatus = _miniMaxConnectionState == ConnectionTestState.Idle
             ? (HasMiniMaxKey() ? _localizer["Translation", "Key_StatusSaved"] : string.Empty)
-            : TranslationSettingsViewModel.DescribeConnectionState(_localizer, _miniMaxConnectionState);
+            : TranslationSettingsViewModel.DescribeConnectionState(
+                _localizer,
+                _miniMaxConnectionState,
+                RemoteTranslationPreset.MiniMax,
+                SelectedMiniMaxRegion,
+                _resolvedMiniMaxRegion);
     }
 }

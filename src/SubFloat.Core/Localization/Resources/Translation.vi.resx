@@ -171,6 +171,33 @@
   <data name="Test_Cancelled" xml:space="preserve">
     <value>Đã dừng kiểm tra.</value>
   </data>
+  <data name="Test_ModelNotFound" xml:space="preserve">
+    <value>Máy chủ không nhận dạng được tên mô hình này. Hãy chọn mô hình được hỗ trợ hoặc kiểm tra lại mã mô hình.</value>
+  </data>
+  <data name="Test_OkMiniMaxChina" xml:space="preserve">
+    <value>Đã kết nối MiniMax (Trung Quốc)</value>
+  </data>
+  <data name="Test_OkMiniMaxInternational" xml:space="preserve">
+    <value>Đã kết nối MiniMax (Quốc tế)</value>
+  </data>
+  <data name="Test_MiniMaxKeyRejectedBoth" xml:space="preserve">
+    <value>MiniMax từ chối khóa này ở cả khu vực Quốc tế (api.minimax.io) và Trung Quốc (api.minimaxi.com). Hãy kiểm tra lại khóa hoặc lưu khóa mới.</value>
+  </data>
+  <data name="Test_MiniMaxKeyRejectedRegion" xml:space="preserve">
+    <value>MiniMax ({0}) từ chối khóa này. Hãy kiểm tra lại khóa hoặc chuyển Khu vực sang Tự động (Auto).</value>
+  </data>
+  <data name="MiniMax_RegionLabel" xml:space="preserve">
+    <value>Khu vực MiniMax</value>
+  </data>
+  <data name="MiniMax_RegionAuto" xml:space="preserve">
+    <value>Tự động (Auto)</value>
+  </data>
+  <data name="MiniMax_RegionInternational" xml:space="preserve">
+    <value>Quốc tế</value>
+  </data>
+  <data name="MiniMax_RegionChina" xml:space="preserve">
+    <value>Trung Quốc</value>
+  </data>
   <data name="Remote_Indicator" xml:space="preserve">
     <value>Văn bản rời khỏi thiết bị này: phụ đề được gửi tới {0}.</value>
   </data>

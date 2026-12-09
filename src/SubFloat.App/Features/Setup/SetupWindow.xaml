@@ -369,6 +369,15 @@
               <StackPanel>
                 <TextBlock Text="{Binding MiniMaxPrivacy}" Style="{StaticResource Text.CaptionMuted}" TextWrapping="Wrap"
                            Margin="{StaticResource Margin.Bottom.8}" />
+                <TextBlock Text="{Binding MiniMaxRegionLabel}" Style="{StaticResource Text.BodyStrong}" />
+                <ComboBox ItemsSource="{Binding MiniMaxRegionOptions}"
+                          SelectedValuePath="Code"
+                          SelectedValue="{Binding SelectedMiniMaxRegionCode, Mode=TwoWay}"
+                          DisplayMemberPath="Label"
+                          MinHeight="{StaticResource Space.32}"
+                          Margin="{StaticResource Margin.Bottom.8}"
+                          FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                          AutomationProperties.Name="{Binding MiniMaxRegionLabel}" />
                 <TextBlock Text="{Binding MiniMaxKeyLabel}" Style="{StaticResource Text.BodyStrong}" />
                 <DockPanel Margin="{StaticResource Margin.Bottom.8}">
                   <Button DockPanel.Dock="Right"

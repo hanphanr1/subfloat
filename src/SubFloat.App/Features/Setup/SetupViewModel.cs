@@ -91,6 +91,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
 
         AppSettings initial = _controller.CurrentSettings;
         _latestState = _controller.State;
+        InitializeMiniMaxRegion(initial.Translation.Endpoint);
 
         SourceLanguages = [];
         foreach (LanguageInfo lang in LanguageCatalog.SourceLanguages)
@@ -747,8 +748,17 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
                 s.Translation.DownloadOfflineFallback = useMiniMax && useLocalTranslation;
                 if (useMiniMax)
                 {
+                    MiniMaxRegion configuredRegion = SelectedMiniMaxRegion;
+                    MiniMaxRegion resolvedRegion = configuredRegion is MiniMaxRegion.International or MiniMaxRegion.China
+                        ? configuredRegion
+                        : _resolvedMiniMaxRegion;
+                    MiniMaxRegion effectiveRegion = resolvedRegion is MiniMaxRegion.International or MiniMaxRegion.China
+                        ? resolvedRegion
+                        : MiniMaxRegion.International;
                     s.Translation.Endpoint.Preset = RemoteTranslationPreset.MiniMax;
-                    s.Translation.Endpoint.BaseUrl = RemoteTranslationPresets.MiniMaxDefaultBaseUrl;
+                    s.Translation.Endpoint.Region = configuredRegion;
+                    s.Translation.Endpoint.ResolvedRegion = resolvedRegion;
+                    s.Translation.Endpoint.BaseUrl = RemoteTranslationPresets.GetMiniMaxBaseUrl(effectiveRegion);
                     s.Translation.Endpoint.Model = RemoteTranslationPresets.MiniMaxDefaultModel;
                     s.Translation.Endpoint.UseDedicatedMiniMaxAccount = useMiniMaxKey;
                     s.Translation.ConsentGiven = true;

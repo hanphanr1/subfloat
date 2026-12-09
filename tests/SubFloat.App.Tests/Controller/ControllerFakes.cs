@@ -419,6 +419,8 @@ internal sealed class FakeTranslatorFactory : ITranslatorFactory
 
     public Exception? Failure { get; set; }
 
+    public Action<MiniMaxRegion>? LastRegionResolvedCallback { get; private set; }
+
     public int Releases => Volatile.Read(ref releases);
 
     public IReadOnlyList<TranslatorKind> Loads
@@ -432,8 +434,17 @@ internal sealed class FakeTranslatorFactory : ITranslatorFactory
         }
     }
 
-    public Task<LoadedTranslator> LoadAsync(TranslatorKind kind, AppSettings settings, string? sourceLanguage, CancellationToken cancellationToken)
+    public Task<LoadedTranslator> LoadAsync(TranslatorKind kind, AppSettings settings, string? sourceLanguage, CancellationToken cancellationToken) =>
+        LoadAsync(kind, settings, sourceLanguage, onMiniMaxRegionResolved: null, cancellationToken);
+
+    public Task<LoadedTranslator> LoadAsync(
+        TranslatorKind kind,
+        AppSettings settings,
+        string? sourceLanguage,
+        Action<MiniMaxRegion>? onMiniMaxRegionResolved,
+        CancellationToken cancellationToken)
     {
+        LastRegionResolvedCallback = onMiniMaxRegionResolved;
         lock (loads)
         {
             loads.Add(kind);

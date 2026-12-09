@@ -115,6 +115,76 @@ public sealed class SetupViewModelTests
         Assert.Equal(downloadFallback, transfer.DownloadCalls.Contains("opus-mt-en-vi"));
     }
 
+    [Fact]
+    public async Task MiniMax_China_key_in_Setup_Auto_mode_shows_China_status_and_persists_resolved_region()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        var secrets = new InMemorySecretStore();
+        var localizer = new Localizer();
+        var tester = new ScriptedConnectionTester
+        {
+            Outcome = ConnectionTestState.Ok,
+            ResolvedRegion = MiniMaxRegion.China,
+        };
+        using var vm = new SetupViewModel(catalog, transfer, controller, localizer, new FakeModelLinkOpener(),
+            new InlineUiDispatcher(), new ManualTimeProvider(), secrets: secrets, connectionTester: tester);
+        vm.ContinueFromLanguage();
+
+        Assert.Equal(MiniMaxRegion.Auto, vm.SelectedMiniMaxRegion);
+        await vm.TestMiniMaxKeyAsync("setup-china-key");
+
+        ConnectionTestRequest probed = Assert.Single(tester.Requests);
+        Assert.Equal(MiniMaxRegion.Auto, probed.Region);
+        Assert.Equal("Đã kết nối MiniMax (Trung Quốc)", vm.MiniMaxKeyStatus);
+
+        await vm.SelectUiLanguageAsync("en");
+        Assert.Equal("Connected to MiniMax (China)", vm.MiniMaxKeyStatus);
+
+        vm.LicencesAccepted = true;
+        await vm.ConfirmAndStartDownloadAsync();
+
+        TranslationEndpoint saved = controller.CurrentSettings.Translation.Endpoint;
+        Assert.Equal(RemoteTranslationPreset.MiniMax, saved.Preset);
+        Assert.Equal(MiniMaxRegion.Auto, saved.Region);
+        Assert.Equal(MiniMaxRegion.China, saved.ResolvedRegion);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxChinaBaseUrl, saved.BaseUrl);
+        Assert.True(secrets.Contains(SecretNames.MiniMaxApiKey));
+    }
+
+    [Fact]
+    public async Task Setup_explicit_China_region_targets_China_endpoint_directly()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        var secrets = new InMemorySecretStore();
+        var tester = new ScriptedConnectionTester
+        {
+            Outcome = ConnectionTestState.Ok,
+            ResolvedRegion = MiniMaxRegion.China,
+        };
+        using var vm = new SetupViewModel(catalog, transfer, controller, new Localizer(), new FakeModelLinkOpener(),
+            new InlineUiDispatcher(), new ManualTimeProvider(), secrets: secrets, connectionTester: tester);
+        vm.ContinueFromLanguage();
+
+        vm.SelectedMiniMaxRegionCode = nameof(MiniMaxRegion.China);
+        await vm.TestMiniMaxKeyAsync("setup-china-key");
+
+        ConnectionTestRequest probed = Assert.Single(tester.Requests);
+        Assert.Equal(MiniMaxRegion.China, probed.Region);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxChinaBaseUrl, probed.BaseUrl);
+
+        vm.LicencesAccepted = true;
+        await vm.ConfirmAndStartDownloadAsync();
+
+        TranslationEndpoint saved = controller.CurrentSettings.Translation.Endpoint;
+        Assert.Equal(MiniMaxRegion.China, saved.Region);
+        Assert.Equal(MiniMaxRegion.China, saved.ResolvedRegion);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxChinaBaseUrl, saved.BaseUrl);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

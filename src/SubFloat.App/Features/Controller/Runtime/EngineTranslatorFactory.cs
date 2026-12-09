@@ -18,8 +18,16 @@ public sealed class EngineTranslatorFactory(
 {
     private readonly ModelStore store = store ?? throw new ArgumentNullException(nameof(store));
 
+    public Task<LoadedTranslator> LoadAsync(
+        TranslatorKind kind, AppSettings settings, string? sourceLanguage, CancellationToken cancellationToken) =>
+        LoadAsync(kind, settings, sourceLanguage, onMiniMaxRegionResolved: null, cancellationToken);
+
     public async Task<LoadedTranslator> LoadAsync(
-        TranslatorKind kind, AppSettings settings, string? sourceLanguage, CancellationToken cancellationToken)
+        TranslatorKind kind,
+        AppSettings settings,
+        string? sourceLanguage,
+        Action<MiniMaxRegion>? onMiniMaxRegionResolved,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(settings);
         if (kind == TranslatorKind.Remote)
@@ -32,7 +40,8 @@ public sealed class EngineTranslatorFactory(
                 OpenAiCompatibleTranslatorOptions options = OpenAiCompatibleTranslatorOptions.FromEndpoint(
                     endpoint,
                     secretName: SecretNames.ForTranslationEndpoint(endpoint),
-                    maxRetries: hasLocalFallback ? 0 : OpenAiCompatibleTranslatorOptions.DefaultMaxRetries);
+                    maxRetries: hasLocalFallback ? 0 : OpenAiCompatibleTranslatorOptions.DefaultMaxRetries,
+                    onRegionResolved: onMiniMaxRegionResolved);
                 remote = new OpenAiCompatibleTranslator(options, secrets, time);
             }
             catch (Exception ex) when (ex is ArgumentException or RemoteTranslationException)
