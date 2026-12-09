@@ -944,7 +944,9 @@ public sealed class OpusMtTranslatorTests : IDisposable
 
             return "Điều phối đa tác nhân, và";
         };
-        using OpusMtTranslator translator = Create();
+
+        // Fake time: the retry deadline can never beat the caller's cancellation on a loaded machine.
+        using OpusMtTranslator translator = Create(timeProvider: new FakeTimeProvider());
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
 
         ValueTask<TranslationResult> pending = translator.TranslateAsync(Request("multi-agent orchestration, and"), cts.Token);
