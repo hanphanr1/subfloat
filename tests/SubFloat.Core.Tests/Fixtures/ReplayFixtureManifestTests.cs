@@ -44,7 +44,8 @@ public sealed class ReplayFixtureManifestTests
         JsonElement root = manifestDoc.RootElement;
         Assert.Equal(1, root.GetProperty("schemaVersion").GetInt32());
         Assert.Equal("nasa424_music_48k", root.GetProperty("id").GetString());
-        Assert.Equal(0.1, root.GetProperty("envelopeToleranceDb").GetDouble(), precision: 6);
+        Assert.Equal(0.25, root.GetProperty("envelopeToleranceDb").GetDouble(), precision: 6);
+        Assert.Equal(0.05, root.GetProperty("overallRmsToleranceDb").GetDouble(), precision: 6);
 
         JsonElement refNode = root.GetProperty("referenceTranscript");
         byte[] refBytes = File.ReadAllBytes(refTextPath);
@@ -68,6 +69,9 @@ public sealed class ReplayFixtureManifestTests
         using JsonDocument envDoc = JsonDocument.Parse(File.ReadAllText(envelopePath));
         JsonElement envRoot = envDoc.RootElement;
         Assert.Equal(ExpectedFrameCount, envRoot.GetProperty("frameCount").GetInt64());
+        Assert.Equal(0.25, envRoot.GetProperty("toleranceDb").GetDouble(), precision: 6);
+        Assert.Equal(0.05, envRoot.GetProperty("overallToleranceDb").GetDouble(), precision: 6);
+        Assert.InRange(envRoot.GetProperty("overallRmsDbfs").GetDouble(), -40.0, 0.0);
         JsonElement buckets = envRoot.GetProperty("rmsDbfsPerSecond");
         Assert.Equal(ExpectedEnvelopeBuckets, buckets.GetArrayLength());
         foreach (JsonElement item in buckets.EnumerateArray())

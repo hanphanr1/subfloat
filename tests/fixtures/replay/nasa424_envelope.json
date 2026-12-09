@@ -5,7 +5,9 @@
   "channels": 2,
   "frameCount": 10766400,
   "bucketSeconds": 1.0,
-  "toleranceDb": 0.1,
+  "toleranceDb": 0.25,
+  "overallToleranceDb": 0.05,
+  "overallRmsDbfs": -16.661,
   "rmsDbfsPerSecond": [
     -30.501,
     -15.3,

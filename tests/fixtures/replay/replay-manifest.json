@@ -11,7 +11,8 @@
     "licence": "Public Domain"
   },
   "envelopeFile": "nasa424_envelope.json",
-  "envelopeToleranceDb": 0.1,
+  "envelopeToleranceDb": 0.25,
+  "overallRmsToleranceDb": 0.05,
   "sources": {
     "speech": {
       "title": "Houston We Have a Podcast, Episode 424: AI at NASA",

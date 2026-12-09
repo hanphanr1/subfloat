@@ -4,7 +4,9 @@ set -euo pipefail
 # Fetches the pinned continuous real-audio replay sources (NASA Ep. 424 Public Domain speech
 # + Kevin MacLeod "Wallpaper" CC BY 4.0 music bed), renders the 224.30 s 48 kHz stereo float32
 # mix into ${SUBFLOAT_FIXTURE_DIR:-$HOME/work/_tools/subfloat-fixtures}/replay/, and verifies
-# exact source SHA-256s, exact frame count (10,766,400), and per-second RMS envelope (+/- 0.1 dB).
+# exact source SHA-256s, exact frame count (10,766,400), overall full-clip RMS (+/- 0.05 dB),
+# and per-second RMS envelope (+/- 0.25 dB; covers measured 0.111 dB FFmpeg 9.1 vs git-master
+# MP3 decoder priming offset).
 # Compatible with Linux bash and Git Bash on Windows CI runners.
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -114,6 +116,7 @@ vals = {
     "SPEECH_TARGET_PEAK": str(r["speechTargetPeakDbfs"]),
     "MUSIC_REL_DB": str(r["musicRelativeToSpeechMeanDb"]),
     "TOLERANCE_DB": str(m["envelopeToleranceDb"]),
+    "OVERALL_TOLERANCE_DB": str(m["overallRmsToleranceDb"]),
     "REF_BYTES": str(ref["bytes"]),
     "REF_SHA256": ref["sha256"],
     "REF_WORDS": str(ref["wordCount"]),
@@ -198,14 +201,15 @@ download_verified "$MUSIC_FILE" "$MUSIC_URL" "$MUSIC_MP3" "$MUSIC_BYTES" "$MUSIC
 
 # 3. Render the 48 kHz stereo float32 mix if missing, forced, or updating envelope.
 check_wav() {
-    "$PYTHON_BIN" - "$OUT_WAV" "$ENVELOPE_PATH" "$TARGET_SR" "$TARGET_CH" "$TARGET_FRAMES" "$TOLERANCE_DB" "$1" <<'PY'
+    "$PYTHON_BIN" - "$OUT_WAV" "$ENVELOPE_PATH" "$TARGET_SR" "$TARGET_CH" "$TARGET_FRAMES" "$TOLERANCE_DB" "$OVERALL_TOLERANCE_DB" "$1" <<'PY'
 import array, json, math, struct, sys
 
-wav_path, env_path, sr_s, ch_s, frames_s, tol_s, mode = sys.argv[1:8]
+wav_path, env_path, sr_s, ch_s, frames_s, tol_s, overall_tol_s, mode = sys.argv[1:9]
 target_sr = int(sr_s)
 target_ch = int(ch_s)
 target_frames = int(frames_s)
 tol_db = float(tol_s)
+overall_tol_db = float(overall_tol_s)
 
 with open(wav_path, "rb") as fh:
     riff = fh.read(12)
@@ -247,6 +251,8 @@ with open(wav_path, "rb") as fh:
     fh.seek(data_offset)
     frames_per_sec = target_sr
     rms_db = []
+    total_sq = 0.0
+    total_samples = 0
     remaining = actual_frames
     while remaining > 0:
         bucket_frames = min(frames_per_sec, remaining)
@@ -258,10 +264,18 @@ with open(wav_path, "rb") as fh:
         acc = 0.0
         for s in samples:
             acc += s * s
+        total_sq += acc
+        total_samples += len(samples)
         mean_sq = acc / len(samples)
         db = 20.0 * math.log10(math.sqrt(mean_sq)) if mean_sq > 1e-20 else -200.0
         rms_db.append(round(db, 3))
         remaining -= bucket_frames
+
+overall_mean_sq = total_sq / total_samples
+overall_rms_db = round(
+    20.0 * math.log10(math.sqrt(overall_mean_sq)) if overall_mean_sq > 1e-20 else -200.0,
+    3,
+)
 
 if mode == "update":
     payload = {
@@ -272,19 +286,33 @@ if mode == "update":
         "frameCount": actual_frames,
         "bucketSeconds": 1.0,
         "toleranceDb": tol_db,
+        "overallToleranceDb": overall_tol_db,
+        "overallRmsDbfs": overall_rms_db,
         "rmsDbfsPerSecond": rms_db,
     }
     with open(env_path, "w", encoding="utf-8", newline="\n") as out:
         json.dump(payload, out, indent=2)
         out.write("\n")
-    print(f"Updated RMS envelope ({len(rms_db)} buckets, min={min(rms_db):.3f} dBFS, max={max(rms_db):.3f} dBFS): {env_path}")
+    print(
+        f"Updated RMS envelope ({len(rms_db)} buckets, overall={overall_rms_db:.3f} dBFS, "
+        f"min={min(rms_db):.3f} dBFS, max={max(rms_db):.3f} dBFS): {env_path}"
+    )
     sys.exit(0)
 
 with open(env_path, "r", encoding="utf-8") as efh:
-    expected = json.load(efh)["rmsDbfsPerSecond"]
+    env_data = json.load(efh)
+    expected = env_data["rmsDbfsPerSecond"]
+    expected_overall = float(env_data["overallRmsDbfs"])
 
 if len(rms_db) != len(expected):
     raise RuntimeError(f"Envelope bucket count mismatch: actual={len(rms_db)}, expected={len(expected)}")
+
+overall_diff = round(abs(overall_rms_db - expected_overall), 6)
+if overall_diff > overall_tol_db:
+    raise RuntimeError(
+        f"Overall full-clip RMS mismatch: actual={overall_rms_db:.3f} dBFS, "
+        f"expected={expected_overall:.3f} dBFS (diff={overall_diff:.3f} dB > {overall_tol_db} dB)"
+    )
 
 max_diff = 0.0
 worst_sec = 0
@@ -305,6 +333,7 @@ if max_diff > tol_db:
 
 print(
     f"Verified WAV: {actual_frames} frames ({actual_frames / target_sr:.2f} s, {target_sr} Hz, {target_ch} ch float32); "
+    f"overall RMS {overall_rms_db:.3f} dBFS (diff {overall_diff:.4f} dB <= {overall_tol_db} dB); "
     f"{len(rms_db)}/225 RMS buckets within +/-{tol_db} dB (max diff {max_diff:.4f} dB at s={worst_sec})"
 )
 PY
