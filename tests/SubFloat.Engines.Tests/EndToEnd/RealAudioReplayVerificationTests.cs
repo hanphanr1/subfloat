@@ -155,6 +155,12 @@ public sealed class RealAudioReplayVerificationTests(WhisperModelFixture models,
             string reference = await File.ReadAllTextAsync(refPath, cts.Token);
 
             Assert.True(File.Exists(dumpPath), "Expected transcript dump JSONL to be flushed on stop.");
+
+            // Opt-in: keep the dump for before/after segment review (the temp directory is deleted below).
+            if (Environment.GetEnvironmentVariable("SUBFLOAT_REPLAY_DUMP_OUT") is { Length: > 0 } dumpOut)
+            {
+                File.Copy(dumpPath, dumpOut, overwrite: true);
+            }
             List<TranscriptDumpRecord> records = [];
             foreach (string line in await File.ReadAllLinesAsync(dumpPath, cts.Token))
             {
