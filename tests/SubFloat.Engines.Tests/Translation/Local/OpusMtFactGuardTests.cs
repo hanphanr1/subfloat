@@ -55,6 +55,11 @@ public sealed class OpusMtFactGuardTests
     [InlineData("Wait a second, it takes 5 minutes.", "Chờ một chút, mất 5 phút.")]
     [InlineData("It is measured in MB.", "Nó được đo bằng MB.")] // m4
     [InlineData("Ask MS support.", "Hỏi bộ phận hỗ trợ MS.")]
+    // ASR spells decades as a tens word plus "s" (real NASA replay seg 5 / Windows seg 10 failed on this every run).
+    [InlineData("if you go back to the eighty s and in ninety s we had expert systems",
+        "nếu bạn quay trở lại những năm 80 và 90, chúng ta đã có các hệ chuyên gia")]
+    [InlineData("back in the twenty s", "hồi những năm hai mươi")]
+    [InlineData("music from the 80s", "âm nhạc từ những năm 80")]
     public void Faithful_translations_pass(string english, string vietnamese) =>
         Assert.Equal(OpusMtDegenerationReason.None, OpusMtFactGuard.Check(english, vietnamese));
 
@@ -79,6 +84,8 @@ public sealed class OpusMtFactGuardTests
     [InlineData("It takes 1 minute.", "Nó mất 1 giây.", "UnitMismatch")]
     [InlineData("It takes 1s.", "Nó mất 1 phút.", "UnitMismatch")]
     [InlineData("Restart 3 jobs.", "Khởi động lại 3s.", "UnitMismatch")] // m2: invented seconds suffix
+    [InlineData("Wait 30 s.", "Chờ 30 phút.", "UnitMismatch")] // a decade-looking "s" never excuses another unit
+    [InlineData("back in the eighty s", "hồi những năm 70", "NumericMismatch")]
     [InlineData("It is measured in MB.", "Nó được đo bằng GB.", "UnitMismatch")] // m4
     public void Changed_or_invented_facts_are_caught(string english, string vietnamese, string expected) =>
         Assert.Equal(Enum.Parse<OpusMtDegenerationReason>(expected), OpusMtFactGuard.Check(english, vietnamese));

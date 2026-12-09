@@ -274,6 +274,7 @@ internal static class OpusMtFactGuard
         bool previousWasOne = false;
         bool previousWasArticle = false;
         bool pendingAnd = false;
+        double previousDigits = double.NaN;
         int position = 0;
         while (TryNextToken(text, ref position, out ReadOnlySpan<char> token, out char leading, out char trailing))
         {
@@ -296,9 +297,14 @@ internal static class OpusMtFactGuard
                 numbers.AddRequired(value);
                 previousWasNumber = true;
                 previousWasOne = value == 1;
+                previousDigits = value;
                 if (!suffix.IsEmpty)
                 {
-                    units.Strict |= EnglishUnit(suffix, afterNumber: true, idiom: false, digitOne: previousWasOne, ref units);
+                    if (!IsDecadeS(suffix, value))
+                    {
+                        units.Strict |= EnglishUnit(suffix, afterNumber: true, idiom: false, digitOne: previousWasOne, ref units);
+                    }
+
                     previousWasNumber = false;
                 }
 
@@ -360,8 +366,10 @@ internal static class OpusMtFactGuard
                 }
 
                 bool hadNumber = number.WordCount > 0;
-                bool spelledOne = hadNumber && number.TryGetValue(out double flushed) && flushed == 1;
+                double flushed = hadNumber && number.TryGetValue(out double spelled) ? spelled : double.NaN;
+                bool spelledOne = flushed == 1;
                 bool digitOne = !hadNumber && previousWasOne;
+                bool decade = IsDecadeS(word, hadNumber ? flushed : previousWasNumber ? previousDigits : double.NaN);
                 FlushEnglish(ref number, ref numbers, ref previousWasNumber);
                 if (hadNumber && number.TryAdd(word))
                 {
@@ -370,7 +378,7 @@ internal static class OpusMtFactGuard
                 }
 
                 bool idiom = spelledOne || (previousWasQuantifier && previousWasArticle);
-                units.Strict |= EnglishUnit(word, previousWasNumber || previousWasQuantifier, idiom, digitOne, ref units);
+                units.Strict |= decade ? Units.None : EnglishUnit(word, previousWasNumber || previousWasQuantifier, idiom, digitOne, ref units);
                 previousWasNumber = false;
                 previousWasOne = false;
                 previousWasQuantifier = quantifier;
@@ -395,6 +403,11 @@ internal static class OpusMtFactGuard
 
         FlushEnglish(ref number, ref numbers, ref previousWasNumber);
     }
+
+    // ASR spells a decade as its tens word plus "s" ("the eighty s", "in ninety s"), and "80s" is the decade too: the
+    // "s" is not seconds there. The number itself is still required.
+    private static bool IsDecadeS(ReadOnlySpan<char> word, double value) =>
+        word.Equals("s", StringComparison.Ordinal) && value is >= 10 and <= 90 && value % 10 == 0;
 
     // "a second", "per minute", "every second": a duration without a number.
     private static bool IsQuantifier(ReadOnlySpan<char> word) =>
