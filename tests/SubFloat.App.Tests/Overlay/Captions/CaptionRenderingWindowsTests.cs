@@ -188,7 +188,7 @@ public sealed class CaptionRenderingWindowsTests
     }
 
     [Fact]
-    public void The_tail_stays_at_constant_75_percent_with_zero_swim_and_no_settle_flash()
+    public void The_tail_stays_at_constant_75_percent_centered_with_no_settle_flash()
     {
         RunOnSta(() =>
         {
@@ -200,22 +200,23 @@ public sealed class CaptionRenderingWindowsTests
                 SourceLines = [CaptionMotionTests.Line(5, "hello", tailFrom: 0), CaptionLine.Empty],
             };
             view.Render(vm.ApplySnapshot(partial1));
+            Pump();
             OutlinedCaptionLine line = view.SourceLineElement(0);
-            double x1 = line.OriginX;
 
+            Assert.Equal(HorizontalAlignment.Center, line.HorizontalAlignment);
             Assert.Equal(1.0, line.Opacity);
             Assert.Equal(0.75, line.TailLayer.Opacity, 6);
             Assert.Equal(1.0, line.FitScale, 6);
             Assert.False(line.TailLayer.HasAnimatedProperties);
 
-            // Growing the line keeps OriginX completely constant (left-aligned inside centred fixed-width block).
+            // Growing the line keeps tail opacity steady and FitScale at 1.0 with zero animation flash.
             CaptionPresentationSnapshot partial2 = partial1 with
             {
                 SourceLines = [CaptionMotionTests.Line(5, "hello world from subfloat", tailFrom: 12), CaptionLine.Empty],
                 SequenceNumber = 1,
             };
             view.Render(vm.ApplySnapshot(partial2));
-            Assert.Equal(x1, line.OriginX, 6);
+            Pump();
             Assert.Equal(0.75, line.TailLayer.Opacity, 6);
             Assert.Equal(1.0, line.FitScale, 6);
             Assert.False(line.TailLayer.HasAnimatedProperties);
@@ -227,11 +228,60 @@ public sealed class CaptionRenderingWindowsTests
                 SequenceNumber = 2,
             };
             view.Render(vm.ApplySnapshot(final));
+            Pump();
 
             Assert.Equal(CaptionMotionKind.None, vm.SourceMotion(0));
-            Assert.Equal(x1, line.OriginX, 6);
             Assert.False(line.TailLayer.HasAnimatedProperties);
             Assert.False(line.Offset.HasAnimatedProperties);
+        });
+    }
+
+    [Fact]
+    public void Overlay_pill_shrinks_to_content_centers_horizontally_and_uses_be_vietnam_pro_hierarchy()
+    {
+        RunOnSta(() =>
+        {
+            (OverlayWindow window, CaptionOverlayView view) = ShowCaptionOverlay();
+            CaptionOverlayViewModel vm = view.ViewModel;
+            vm.AttachPresenter();
+
+            CaptionPresentationSnapshot snap = CaptionOverlayViewModelTests.Snapshot(
+                0,
+                CaptionMode.Dual,
+                source: ["Today we deploy local models."],
+                translation: ["Hôm nay chúng ta giữ vững độ ổn định — ệ ữ ộ ằ ẩ."]);
+            view.Render(vm.ApplySnapshot(snap));
+            Pump();
+
+            // 1. Bundled Be Vietnam Pro is primary in the resolved default caption font stack.
+            Assert.StartsWith(CaptionOverlayView.BundledCaptionFontSource, view.CaptionFontSource, StringComparison.Ordinal);
+
+            // 2. Pro typography hierarchy: EN Medium 0.8x above, VI SemiBold 1.0x below, crisp 1.25 px outline + feathered shadow.
+            OutlinedCaptionLine en = view.SourceLineElement(0);
+            OutlinedCaptionLine vi = view.TranslationLineElement(0);
+            Assert.Equal(FontWeights.Medium, en.TextStyle!.Typeface.Weight);
+            Assert.Equal(FontWeights.SemiBold, vi.TextStyle!.Typeface.Weight);
+            Assert.Equal(22.4, en.TextStyle.FontSize, 1);
+            Assert.Equal(28.0, vi.TextStyle.FontSize, 1);
+            Assert.Equal(2.5, vi.TextStyle.Outline!.Thickness, 2); // 2 * 1.25 px outer outline
+            Assert.NotNull(vi.TextStyle.ShadowMid);
+            Assert.NotNull(vi.TextStyle.ShadowOuter);
+            Assert.Equal(1.0, vi.FitScale, 6);
+
+            // 3. Shrink-to-content pill is strictly narrower than the 960 px window and horizontally centered.
+            Rect plateRect = view.Plate.TransformToAncestor(window).TransformBounds(new Rect(view.Plate.RenderSize));
+            Assert.True(plateRect.Width > 100 && plateRect.Width < window.ActualWidth - 60,
+                $"Expected shrink-to-content pill narrower than window ({window.ActualWidth}), got plate width {plateRect.Width:F1}.");
+            double plateCenterX = plateRect.Left + (plateRect.Width / 2.0);
+            double windowCenterX = window.ActualWidth / 2.0;
+            Assert.InRange(Math.Abs(plateCenterX - windowCenterX), 0, 2.5);
+
+            // 4. EN line sits above VI line and both lines are centered inside the pill.
+            Rect enRect = en.TransformToAncestor(window).TransformBounds(new Rect(en.RenderSize));
+            Rect viRect = vi.TransformToAncestor(window).TransformBounds(new Rect(vi.RenderSize));
+            Assert.True(enRect.Bottom <= viRect.Top + 1.0, $"Expected EN above VI: en={enRect}, vi={viRect}");
+            Assert.InRange(Math.Abs((enRect.Left + (enRect.Width / 2.0)) - plateCenterX), 0, 2.5);
+            Assert.InRange(Math.Abs((viRect.Left + (viRect.Width / 2.0)) - plateCenterX), 0, 2.5);
         });
     }
 

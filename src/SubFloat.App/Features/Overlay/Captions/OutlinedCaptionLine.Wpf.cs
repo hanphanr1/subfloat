@@ -6,8 +6,8 @@ using SubFloat.Core.Captions.Presentation;
 namespace SubFloat.App.Features.Overlay.Captions;
 
 /// <summary>
-/// How one caption track draws: typeface and size, fill, outline pen, and subtle drop-shadow brush/pen.
-/// <paramref name="ShadowTransform"/> is frozen and built once with the style.
+/// How one caption track draws: typeface and size, fill, thin crisp outline pen, and feathered multi-pass soft drop shadow.
+/// All brushes, pens, and shadow transforms are frozen and built once with the style (zero per-frame allocations).
 /// </summary>
 public sealed record CaptionTextStyle(
     Typeface Typeface,
@@ -16,13 +16,17 @@ public sealed record CaptionTextStyle(
     Pen? Outline,
     Pen? Shadow,
     Transform ShadowTransform,
-    Brush? ShadowFill = null);
+    Brush? ShadowFill = null,
+    Pen? ShadowMid = null,
+    Transform? ShadowMidTransform = null,
+    Pen? ShadowOuter = null,
+    Transform? ShadowOuterTransform = null);
 
 /// <summary>
-/// One caption line slot (SPEC §5.2 / P0-F): glyph outlines drawn with a crisp stroke and subtle downward drop shadow
-/// under the fill, committed text at full opacity and the unstable tail at constant 75 %, left-aligned inside the
-/// centred fixed-width block (zero horizontal swim as words append), scaled down only if a single unbreakable token
-/// exceeds the slot width.
+/// One centered caption line slot (SPEC §5.2 / P0-G): glyph outlines drawn with a thin crisp stroke and soft feathered
+/// downward drop shadow behind the fill, committed text at full opacity and the unstable tail at constant 75 %,
+/// centered inside the shrink-to-content rounded pill and scaled down only if a single unbreakable token exceeds the
+/// available slot width.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -64,6 +68,7 @@ public sealed class OutlinedCaptionLine : FrameworkElement
     private CaptionGlyphRun? _appendedTail;
     private bool _isCrossfading;
     private double _pixelsPerDip;
+    private double _lastDesiredWidth;
 
     public OutlinedCaptionLine(CaptionGeometryCache cache)
     {
@@ -118,8 +123,11 @@ public sealed class OutlinedCaptionLine : FrameworkElement
     /// <summary>Horizontal scale applied because the line was wider than the slot (1 when it fits).</summary>
     public double FitScale { get; private set; } = 1;
 
-    /// <summary>Horizontal draw origin inside the fixed-width slot (constant 0 for left-aligned rolling captions).</summary>
+    /// <summary>Horizontal draw origin inside the line element (centered horizontally).</summary>
     public double OriginX => _origin.X;
+
+    /// <summary>Measured text advance width (plus outline headroom) reported to the shrink-to-content pill.</summary>
+    public double ContentWidth => ComputeDesiredWidth();
 
     public void SetStyle(CaptionTextStyle style)
     {
@@ -138,6 +146,8 @@ public sealed class OutlinedCaptionLine : FrameworkElement
         else
         {
             RedrawLayeredGroups();
+            NotifyDesiredWidthChanged();
+            UpdatePlacement(RenderSize);
         }
 
         InvalidateVisual();
@@ -218,7 +228,22 @@ public sealed class OutlinedCaptionLine : FrameworkElement
         InvalidateVisual();
     }
 
-    protected override Size MeasureOverride(Size availableSize) => default;
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        double desiredWidth = ComputeDesiredWidth();
+        if (desiredWidth <= 0)
+        {
+            return default;
+        }
+
+        double width = double.IsFinite(availableSize.Width)
+            ? Math.Min(desiredWidth, availableSize.Width)
+            : desiredWidth;
+        double height = double.IsFinite(availableSize.Height)
+            ? availableSize.Height
+            : Math.Ceiling(MaxRunHeight());
+        return new Size(Math.Max(0, width), Math.Max(0, height));
+    }
 
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {
@@ -360,6 +385,20 @@ public sealed class OutlinedCaptionLine : FrameworkElement
 
     private static void DrawRun(DrawingContext context, CaptionTextStyle style, Geometry geometry)
     {
+        if (style.ShadowOuter is not null && style.ShadowOuterTransform is not null)
+        {
+            context.PushTransform(style.ShadowOuterTransform);
+            context.DrawGeometry(null, style.ShadowOuter, geometry);
+            context.Pop();
+        }
+
+        if (style.ShadowMid is not null && style.ShadowMidTransform is not null)
+        {
+            context.PushTransform(style.ShadowMidTransform);
+            context.DrawGeometry(null, style.ShadowMid, geometry);
+            context.Pop();
+        }
+
         if (style.Shadow is not null || style.ShadowFill is not null)
         {
             context.PushTransform(style.ShadowTransform);
@@ -369,11 +408,33 @@ public sealed class OutlinedCaptionLine : FrameworkElement
 
         if (style.Outline is not null)
         {
-            // Stroke first, fill on top: the visible outline is the outer half of the pen.
+            // Thin crisp stroke drawn strictly BEHIND the fill so the glyph interior stays sharp.
             context.DrawGeometry(null, style.Outline, geometry);
         }
 
         context.DrawGeometry(style.Fill, null, geometry);
+    }
+
+    private double ComputeDesiredWidth()
+    {
+        double width = TotalAdvance();
+        if (width <= 0)
+        {
+            return 0;
+        }
+
+        double strokePad = _style?.Outline is { } pen ? pen.Thickness : 0;
+        return Math.Ceiling(width + strokePad);
+    }
+
+    private void NotifyDesiredWidthChanged()
+    {
+        double nextDesiredWidth = ComputeDesiredWidth();
+        if (Math.Abs(nextDesiredWidth - _lastDesiredWidth) > 0.5)
+        {
+            _lastDesiredWidth = nextDesiredWidth;
+            InvalidateMeasure();
+        }
     }
 
     private double TotalAdvance() =>
@@ -412,6 +473,8 @@ public sealed class OutlinedCaptionLine : FrameworkElement
             _appendedCommitted = null;
             _appendedTail = null;
             RedrawLayeredGroups();
+            NotifyDesiredWidthChanged();
+            UpdatePlacement(RenderSize);
             return;
         }
 
@@ -449,6 +512,7 @@ public sealed class OutlinedCaptionLine : FrameworkElement
         }
 
         RedrawLayeredGroups();
+        NotifyDesiredWidthChanged();
         UpdatePlacement(RenderSize);
     }
 
@@ -504,11 +568,16 @@ public sealed class OutlinedCaptionLine : FrameworkElement
     private void UpdatePlacement(Size size)
     {
         double width = TotalAdvance();
-        FitScale = width > 0 && size.Width > 0 && width > size.Width ? size.Width / width : 1;
+        double strokePad = _style?.Outline is { } pen ? pen.Thickness : 0;
+        double availableTextWidth = Math.Max(0, size.Width - strokePad);
+        FitScale = width > 0 && availableTextWidth > 0 && width > availableTextWidth
+            ? availableTextWidth / width
+            : 1;
         double height = MaxRunHeight();
-        // Left-align runs inside the centred fixed-width block so appending words never shifts earlier words horizontally.
-        const double x = 0;
-        double y = Math.Round((size.Height - height) / 2);
+        double drawnWidth = width * FitScale;
+        // Center runs horizontally inside the line element (paired with HorizontalAlignment=Center in the pill).
+        double x = Math.Max(0, Math.Round((size.Width - drawnWidth) / 2.0));
+        double y = Math.Round((size.Height - height) / 2.0);
         double tailX = _committed?.Advance ?? 0;
         double appendX = tailX + (_tail?.Advance ?? 0);
 

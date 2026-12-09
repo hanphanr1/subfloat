@@ -8,11 +8,11 @@
              TextOptions.TextFormattingMode="Ideal"
              TextOptions.TextRenderingMode="Grayscale">
   <!--
-    SPEC §5.2 / P0-F caption block. The plate is a background layer only (12 px rounded corners), so its opacity never
-    dims the text. Line slots are created in code with fixed heights per mode and font size (SPEC §4.3), so text never
-    changes the block's size. The pill sits over the slots in the same cell and takes no layout space. The "source only"
-    badge has its own band under the plate, always reserved while a translation track is shown, centred so it never covers
-    caption text or the window's corner grips. Not hit-testable: the window's own backing handles dragging while unlocked.
+    SPEC §5.2 / P0-G caption block. The outer Block keeps a constant height per mode and font size so OverlayWindow
+    never resizes or jumps, while Card inside Block centers horizontally and shrinks tightly to the active caption
+    lines (24/12 padding, 12 px rounded corners). The plate is a background layer only so its opacity never dims the
+    text. The status pill sits centered over Block independent of Card width. The "source only" badge keeps its own
+    reserved band under Block, centered so it never covers caption text or corner grips.
   -->
   <Grid x:Name="Root">
     <Grid.RowDefinitions>
@@ -21,20 +21,26 @@
     </Grid.RowDefinitions>
 
     <Grid x:Name="Block" Grid.Row="0">
-      <Border x:Name="Plate"
-              Style="{DynamicResource SubFloat.Border.CaptionPlate}"
-              Opacity="0">
-        <!-- Subtle top inner glass highlight shown only in FrostedGlass mode (zero raw literals). -->
-        <Border x:Name="FrostedHighlight"
-                Visibility="Collapsed"
-                BorderBrush="{DynamicResource Brush.Overlay.FrostedHighlight}"
-                BorderThickness="{DynamicResource Border.Thickness.Hairline}"
-                CornerRadius="{DynamicResource Radius.OverlayPlate}"
-                Opacity="0.45"
-                IsHitTestVisible="False" />
-      </Border>
+      <Grid x:Name="Card"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Bottom">
+        <Border x:Name="Plate"
+                Style="{DynamicResource SubFloat.Border.CaptionPlate}"
+                Opacity="0">
+          <!-- Subtle inner glass rim highlight shown only in FrostedGlass mode (zero raw literals). -->
+          <Border x:Name="FrostedHighlight"
+                  Visibility="Collapsed"
+                  BorderBrush="{DynamicResource Brush.Overlay.FrostedHighlight}"
+                  BorderThickness="{DynamicResource Border.Thickness.Hairline}"
+                  CornerRadius="{DynamicResource Radius.OverlayPlate}"
+                  Opacity="0.65"
+                  IsHitTestVisible="False" />
+        </Border>
 
-      <Grid x:Name="Slots" Margin="{DynamicResource Padding.OverlayPlate}" />
+        <Grid x:Name="Slots"
+              Margin="{DynamicResource Padding.OverlayPlate}"
+              HorizontalAlignment="Center" />
+      </Grid>
 
       <Border x:Name="Pill"
               Style="{DynamicResource SubFloat.Border.StatusPill}"

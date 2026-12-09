@@ -21,8 +21,10 @@ public partial class CaptionOverlayView
     /// <summary>Latin and Vietnamese sample whose average advance sizes one display cell.</summary>
     private const string CellSample = "Phụ đề trực tiếp cho mọi video, the quick brown fox jumps over";
 
-    private const double ShadowPenAlpha = 0.42;
-    private const double ShadowFillAlpha = 0.48;
+    private const double ShadowCoreFillAlpha = 0.30;
+    private const double ShadowCorePenAlpha = 0.28;
+    private const double ShadowMidPenAlpha = 0.19;
+    private const double ShadowOuterPenAlpha = 0.11;
 
     /// <summary>The bundled caption face inside the app assembly (<c>Typography.xaml</c> <c>Font.CaptionBundled</c>).</summary>
     internal const string BundledCaptionFontSource = "/SubFloat;component/Assets/Fonts/#Be Vietnam Pro";
@@ -105,8 +107,9 @@ public partial class CaptionOverlayView
 
     public OutlinedCaptionLine TranslationLineElement(int slot) => _translationLines[slot];
 
-    /// <summary>Cells per line for the current width and font (SPEC §4.3), for <c>SetCellsPerLineAsync</c>.</summary>
-    public int ComputeCellsPerLine() => ViewModel.CellsPerLine(ActualWidth, CellEm);
+    /// <summary>Cells per line for the current width and font (capped at broadcast-grade ~42 chars per line).</summary>
+    public int ComputeCellsPerLine() =>
+        Math.Min(ViewModel.CellsPerLine(ActualWidth, CellEm), CaptionMetrics.TargetCharsPerLine);
 
     /// <summary>Returns the current font/width inputs for the glyph-advance measurer without allocating a new measurer.</summary>
     public bool TryGetWidthMeasurerInputs(out string fontFamily, out double fontSize, out double maxLineWidth)
@@ -122,8 +125,9 @@ public partial class CaptionOverlayView
 
         fontFamily = ViewModel.FontFamily;
         fontSize = ViewModel.FontSize;
-        // Leave a small 4 px safety margin so measured lines never clip or invoke FitScale.
-        maxLineWidth = Math.Max(16.0, slotWidth - 4.0);
+        // Target ~42 chars per line while never exceeding the available overlay slot width (4 px safety margin).
+        double targetWidth = CaptionMetrics.TargetLineWidth(fontSize, CellEm);
+        maxLineWidth = Math.Max(16.0, Math.Min(slotWidth - 4.0, targetWidth));
         return true;
     }
 
@@ -190,7 +194,10 @@ public partial class CaptionOverlayView
 
     private OutlinedCaptionLine AddLine(int row)
     {
-        var line = new OutlinedCaptionLine(_cache);
+        var line = new OutlinedCaptionLine(_cache)
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
         Grid.SetRow(line, row);
         Slots.Children.Add(line);
         return line;
@@ -246,17 +253,14 @@ public partial class CaptionOverlayView
         CaptionBlockMetrics block = vm.Block;
         bool showSource = block.SourceSlots > 0;
         bool showTranslation = block.TranslationSlots > 0;
-        _rows[0].Height = _rows[1].Height = new GridLength(showSource ? block.SourceLineHeight : 0);
-        _rows[2].Height = new GridLength(showSource && showTranslation ? block.GroupGap : 0);
-        _rows[3].Height = _rows[4].Height = new GridLength(showTranslation ? block.TranslationLineHeight : 0);
         Block.Height = block.Height;
         BadgeBand.Visibility = showTranslation ? Visibility.Visible : Visibility.Collapsed;
 
         Visibility sourceVisibility = showSource ? Visibility.Visible : Visibility.Collapsed;
         Visibility translationVisibility = showTranslation ? Visibility.Visible : Visibility.Collapsed;
 
-        // P0-F hierarchy: EN is SemiBold at 0.8x with softer contrast; VI is larger & brighter primary focal line.
-        CaptionTextStyle sourceStyle = BuildStyle(family, FontWeights.SemiBold, CaptionMetrics.SourceFontSize(vm.FontSize), SourceBrushProperty);
+        // P0-G typography hierarchy: EN secondary above is Medium at 0.8x muted gray; VI primary below is SemiBold 1.0x pure white.
+        CaptionTextStyle sourceStyle = BuildStyle(family, FontWeights.Medium, CaptionMetrics.SourceFontSize(vm.FontSize), SourceBrushProperty);
         CaptionTextStyle translationStyle = BuildStyle(family, FontWeights.SemiBold, vm.FontSize, TranslationBrushProperty);
         for (int slot = 0; slot < CaptionMetrics.LinesPerTrack; slot++)
         {
@@ -264,6 +268,39 @@ public partial class CaptionOverlayView
             _sourceLines[slot].SetStyle(sourceStyle);
             _translationLines[slot].Visibility = translationVisibility;
             _translationLines[slot].SetStyle(translationStyle);
+        }
+
+        UpdateRowHeights();
+    }
+
+    private void UpdateRowHeights()
+    {
+        CaptionBlockMetrics block = ViewModel.Block;
+        bool showSource = block.SourceSlots > 0;
+        bool showTranslation = block.TranslationSlots > 0;
+
+        bool src0Active = showSource && IsLineSlotOccupied(_sourceLines[0]);
+        bool src1Active = showSource && IsLineSlotOccupied(_sourceLines[1]);
+        bool tr0Active = showTranslation && IsLineSlotOccupied(_translationLines[0]);
+        bool tr1Active = showTranslation && IsLineSlotOccupied(_translationLines[1]);
+        bool hasAnySource = src0Active || src1Active;
+        bool hasAnyTranslation = tr0Active || tr1Active;
+
+        SetRowHeight(_rows[0], src0Active ? block.SourceLineHeight : 0);
+        SetRowHeight(_rows[1], src1Active ? block.SourceLineHeight : 0);
+        SetRowHeight(_rows[2], hasAnySource && hasAnyTranslation ? block.GroupGap : 0);
+        SetRowHeight(_rows[3], tr0Active ? block.TranslationLineHeight : 0);
+        SetRowHeight(_rows[4], tr1Active ? block.TranslationLineHeight : 0);
+    }
+
+    private static bool IsLineSlotOccupied(OutlinedCaptionLine line) =>
+        line.IsExpiring || !string.IsNullOrEmpty(line.Text);
+
+    private static void SetRowHeight(RowDefinition row, double height)
+    {
+        if (Math.Abs(row.Height.Value - height) > 0.01)
+        {
+            row.Height = new GridLength(height);
         }
     }
 
@@ -353,6 +390,8 @@ public partial class CaptionOverlayView
                     break;
             }
         }
+
+        UpdateRowHeights();
     }
 
     private void ApplyPill()
@@ -417,8 +456,8 @@ public partial class CaptionOverlayView
             }
 
             return TryFindResource(DesignTokenKeys.Fonts.CaptionFallback) is FontFamily fb
-                ? new FontFamily($"Segoe UI Variable Text, Segoe UI Variable, {fb.Source}")
-                : new FontFamily("Segoe UI Variable Text, Segoe UI Variable, Segoe UI");
+                ? new FontFamily($"{BundledCaptionFontSource}, Segoe UI Variable Text, Segoe UI Variable, {fb.Source}")
+                : new FontFamily($"{BundledCaptionFontSource}, Segoe UI Variable Text, Segoe UI Variable, Segoe UI");
         }
 
         if (string.Equals(name, CaptionSettings.BundledFontFamily, StringComparison.OrdinalIgnoreCase))
@@ -482,40 +521,96 @@ public partial class CaptionOverlayView
         }
 
         double outline = CaptionMetrics.OutlineThickness(size);
-        Color outlineColor = (GetValue(OutlineBrushProperty) as SolidColorBrush)?.Color ?? Colors.Black;
+        Color outlineColor = (GetValue(OutlineBrushProperty) as SolidColorBrush)?.Color ?? Color.FromArgb(0xE6, 0, 0, 0);
 
         Pen? pen = null;
         if (drawOutline)
         {
             var outlineBrush = new SolidColorBrush(outlineColor);
             outlineBrush.Freeze();
-            // The pen is centred on the glyph edge and the fill covers its inner half: 2 x outline shows outline outside.
-            pen = new Pen(outlineBrush, 2 * outline) { LineJoin = PenLineJoin.Round };
+            // The pen is centred on the glyph edge and the opaque fill covers its inner half: 2 x outline shows outline outside.
+            pen = new Pen(outlineBrush, 2.0 * outline)
+            {
+                LineJoin = PenLineJoin.Round,
+                StartLineCap = PenLineCap.Round,
+                EndLineCap = PenLineCap.Round,
+            };
             pen.Freeze();
         }
 
         Pen? shadowPen = null;
         Brush? shadowFill = null;
         Transform shadowOffset = Transform.Identity;
+        Pen? shadowMid = null;
+        Transform? shadowMidOffset = null;
+        Pen? shadowOuter = null;
+        Transform? shadowOuterOffset = null;
         if (drawShadow)
         {
-            var shadowFillBrush = new SolidColorBrush(outlineColor) { Opacity = ShadowFillAlpha };
+            // Lightweight 3-pass feathered vector shadow (~4 px soft radius, ~0.55 peak opacity, 1.3-2.2 px downward offset).
+            // All brushes, pens, and transforms are frozen once per style change -> zero shader/bitmap RAM or per-frame CPU churn.
+            Color shadowBase = Color.FromRgb(outlineColor.R, outlineColor.G, outlineColor.B);
+            double blurScale = size / CaptionMetrics.DefaultFontSize;
+            double baseStroke = drawOutline ? 2.0 * outline : 0.0;
+
+            var shadowFillBrush = new SolidColorBrush(shadowBase) { Opacity = ShadowCoreFillAlpha };
             shadowFillBrush.Freeze();
             shadowFill = shadowFillBrush;
 
-            if (drawOutline)
+            var shadowCorePenBrush = new SolidColorBrush(shadowBase) { Opacity = ShadowCorePenAlpha };
+            shadowCorePenBrush.Freeze();
+            shadowPen = new Pen(shadowCorePenBrush, baseStroke + (1.4 * blurScale))
             {
-                var shadowPenBrush = new SolidColorBrush(outlineColor) { Opacity = ShadowPenAlpha };
-                shadowPenBrush.Freeze();
-                shadowPen = new Pen(shadowPenBrush, 2.8 * outline) { LineJoin = PenLineJoin.Round };
-                shadowPen.Freeze();
-            }
+                LineJoin = PenLineJoin.Round,
+                StartLineCap = PenLineCap.Round,
+                EndLineCap = PenLineCap.Round,
+            };
+            shadowPen.Freeze();
 
-            var offset = new TranslateTransform(0, Math.Max(1.5, outline));
-            offset.Freeze();
-            shadowOffset = offset;
+            var coreShift = new TranslateTransform(0, 1.3 * blurScale);
+            coreShift.Freeze();
+            shadowOffset = coreShift;
+
+            var shadowMidBrush = new SolidColorBrush(shadowBase) { Opacity = ShadowMidPenAlpha };
+            shadowMidBrush.Freeze();
+            shadowMid = new Pen(shadowMidBrush, baseStroke + (3.5 * blurScale))
+            {
+                LineJoin = PenLineJoin.Round,
+                StartLineCap = PenLineCap.Round,
+                EndLineCap = PenLineCap.Round,
+            };
+            shadowMid.Freeze();
+
+            var midShift = new TranslateTransform(0, 1.7 * blurScale);
+            midShift.Freeze();
+            shadowMidOffset = midShift;
+
+            var shadowOuterBrush = new SolidColorBrush(shadowBase) { Opacity = ShadowOuterPenAlpha };
+            shadowOuterBrush.Freeze();
+            shadowOuter = new Pen(shadowOuterBrush, baseStroke + (6.5 * blurScale))
+            {
+                LineJoin = PenLineJoin.Round,
+                StartLineCap = PenLineCap.Round,
+                EndLineCap = PenLineCap.Round,
+            };
+            shadowOuter.Freeze();
+
+            var outerShift = new TranslateTransform(0, 2.2 * blurScale);
+            outerShift.Freeze();
+            shadowOuterOffset = outerShift;
         }
 
-        return new CaptionTextStyle(typeface, size, fill, pen, shadowPen, shadowOffset, shadowFill);
+        return new CaptionTextStyle(
+            typeface,
+            size,
+            fill,
+            pen,
+            shadowPen,
+            shadowOffset,
+            shadowFill,
+            shadowMid,
+            shadowMidOffset,
+            shadowOuter,
+            shadowOuterOffset);
     }
 }
