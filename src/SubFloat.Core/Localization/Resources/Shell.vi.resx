@@ -273,4 +273,46 @@
   <data name="Captions_ActionResetDefaults" xml:space="preserve">
     <value>Khôi phục mặc định phụ đề</value>
   </data>
+  <data name="Captions_BackgroundModeLabel" xml:space="preserve">
+    <value>Nền lớp phủ</value>
+  </data>
+  <data name="Captions_BackgroundMode_None" xml:space="preserve">
+    <value>Không nền (viền chữ)</value>
+  </data>
+  <data name="Captions_BackgroundMode_FrostedGlass" xml:space="preserve">
+    <value>Kính mờ</value>
+  </data>
+  <data name="Captions_BackgroundMode_TranslucentDark" xml:space="preserve">
+    <value>Nền tối mờ</value>
+  </data>
+  <data name="Captions_BackgroundModeNoneNotice" xml:space="preserve">
+    <value>Đang dùng chế độ không nền. Viền chữ và bóng mờ nhẹ được tự động giữ bật để phụ đề luôn rõ trên mọi video.</value>
+  </data>
+  <data name="Captions_BackgroundModeFrostedHint" xml:space="preserve">
+    <value>Dùng nền kính mờ trên Windows 11 và tự động chuyển sang nền mờ tinh tế khi không hỗ trợ.</value>
+  </data>
+  <data name="Captions_SubtleDropShadowLabel" xml:space="preserve">
+    <value>Bóng mờ nhẹ</value>
+  </data>
+  <data name="Captions_SubtleDropShadowHint" xml:space="preserve">
+    <value>Thêm bóng mờ nhẹ dưới chữ để phụ đề sắc nét trên cảnh sáng hoặc chuyển động nhanh.</value>
+  </data>
+  <data name="Captions_ReducedMotionLabel" xml:space="preserve">
+    <value>Giảm hiệu ứng</value>
+  </data>
+  <data name="Captions_ReducedMotionHint" xml:space="preserve">
+    <value>Hiển thị phụ đề tức thì, tắt hiệu ứng trượt và mờ dần trên lớp phủ.</value>
+  </data>
+  <data name="Captions_AutoHideSilenceLabel" xml:space="preserve">
+    <value>Tự ẩn khi im lặng</value>
+  </data>
+  <data name="Captions_AutoHideSilenceHint" xml:space="preserve">
+    <value>Tự động ẩn nền và làm mờ phụ đề khi hết giọng nói, hiện lại ngay khi có tiếng mới.</value>
+  </data>
+  <data name="Captions_AutoHideOff" xml:space="preserve">
+    <value>Tắt</value>
+  </data>
+  <data name="Captions_AutoHideSecondsFormat" xml:space="preserve">
+    <value>{0} giây</value>
+  </data>
 </root>

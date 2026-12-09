@@ -273,4 +273,46 @@
   <data name="Captions_ActionResetDefaults" xml:space="preserve">
     <value>Reset caption defaults</value>
   </data>
+  <data name="Captions_BackgroundModeLabel" xml:space="preserve">
+    <value>Overlay background</value>
+  </data>
+  <data name="Captions_BackgroundMode_None" xml:space="preserve">
+    <value>No background (text outline)</value>
+  </data>
+  <data name="Captions_BackgroundMode_FrostedGlass" xml:space="preserve">
+    <value>Frosted glass</value>
+  </data>
+  <data name="Captions_BackgroundMode_TranslucentDark" xml:space="preserve">
+    <value>Translucent dark</value>
+  </data>
+  <data name="Captions_BackgroundModeNoneNotice" xml:space="preserve">
+    <value>No background is active. Text outline and subtle shadow stay on automatically so captions stay crisp over any video.</value>
+  </data>
+  <data name="Captions_BackgroundModeFrostedHint" xml:space="preserve">
+    <value>Uses a frosted glass backdrop on Windows 11 with a smooth translucent fallback elsewhere.</value>
+  </data>
+  <data name="Captions_SubtleDropShadowLabel" xml:space="preserve">
+    <value>Subtle drop shadow</value>
+  </data>
+  <data name="Captions_SubtleDropShadowHint" xml:space="preserve">
+    <value>Adds a soft shadow below caption glyphs so text reads crisply over bright or moving video.</value>
+  </data>
+  <data name="Captions_ReducedMotionLabel" xml:space="preserve">
+    <value>Reduce motion</value>
+  </data>
+  <data name="Captions_ReducedMotionHint" xml:space="preserve">
+    <value>Completes caption transitions immediately without slide or fade animations.</value>
+  </data>
+  <data name="Captions_AutoHideSilenceLabel" xml:space="preserve">
+    <value>Auto-hide on silence</value>
+  </data>
+  <data name="Captions_AutoHideSilenceHint" xml:space="preserve">
+    <value>Smoothly hides the background and fades captions out after silence, waking immediately on speech.</value>
+  </data>
+  <data name="Captions_AutoHideOff" xml:space="preserve">
+    <value>Off</value>
+  </data>
+  <data name="Captions_AutoHideSecondsFormat" xml:space="preserve">
+    <value>{0} s</value>
+  </data>
 </root>

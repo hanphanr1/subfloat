@@ -48,4 +48,28 @@
   <data name="Error_Generic" xml:space="preserve">
     <value>Phụ đề đã dừng</value>
   </data>
+  <data name="MiniControl_DragGrip" xml:space="preserve">
+    <value>Kéo để di chuyển lớp phủ</value>
+  </data>
+  <data name="MiniControl_BackgroundMode" xml:space="preserve">
+    <value>Đổi kiểu nền</value>
+  </data>
+  <data name="MiniControl_Pause" xml:space="preserve">
+    <value>Tạm dừng phụ đề</value>
+  </data>
+  <data name="MiniControl_Resume" xml:space="preserve">
+    <value>Tiếp tục phụ đề</value>
+  </data>
+  <data name="MiniControl_Settings" xml:space="preserve">
+    <value>Cài đặt phụ đề</value>
+  </data>
+  <data name="BackgroundMode_None" xml:space="preserve">
+    <value>Không nền (viền chữ)</value>
+  </data>
+  <data name="BackgroundMode_FrostedGlass" xml:space="preserve">
+    <value>Kính mờ</value>
+  </data>
+  <data name="BackgroundMode_TranslucentDark" xml:space="preserve">
+    <value>Nền tối mờ</value>
+  </data>
 </root>

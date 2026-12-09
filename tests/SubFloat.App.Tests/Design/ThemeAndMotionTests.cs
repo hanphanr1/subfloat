@@ -116,9 +116,15 @@ public sealed class ThemeAndMotionTests
             MotionPolicy.DialogEnter,
             MotionPolicy.DialogExit,
             MotionPolicy.CaptionEnter,
+            MotionPolicy.CaptionWordEnter,
             MotionPolicy.CaptionPromote,
+            MotionPolicy.CaptionCrossfade,
             MotionPolicy.CaptionExit,
             MotionPolicy.CaptionTailSettle,
+            MotionPolicy.OverlayAutoHide,
+            MotionPolicy.OverlayWake,
+            MotionPolicy.OverlayHoverEnter,
+            MotionPolicy.OverlayHoverExit,
         ];
 
         Assert.All(allDurations, d => Assert.True(d <= MotionPolicy.MaxAllowedDuration, $"Duration {d} exceeds 300 ms."));
@@ -127,6 +133,7 @@ public sealed class ThemeAndMotionTests
         Assert.True(MotionPolicy.PageExit < MotionPolicy.PageEnter);
         Assert.True(MotionPolicy.DialogExit < MotionPolicy.DialogEnter);
         Assert.True(MotionPolicy.CaptionExit < MotionPolicy.CaptionEnter);
+        Assert.True(MotionPolicy.OverlayHoverExit < MotionPolicy.OverlayHoverEnter);
         Assert.True(MotionPolicy.PageEnter <= TimeSpan.FromMilliseconds(280));
         Assert.True(MotionPolicy.DialogEnter <= TimeSpan.FromMilliseconds(280));
     }

@@ -222,6 +222,7 @@ public sealed class DesignTokenContractTests
         Assert.Equal("6", ReadElementText(layout, DesignTokenKeys.Radii.Chip));
         Assert.Equal("8", ReadElementText(layout, DesignTokenKeys.Radii.Control));
         Assert.Equal("10", ReadElementText(layout, DesignTokenKeys.Radii.Card));
+        Assert.Equal("12", ReadElementText(layout, DesignTokenKeys.Radii.OverlayPlate));
         Assert.Equal("16", ReadElementText(layout, DesignTokenKeys.Radii.Dialog));
 
         double[] expectedSpaceScale = [0, 4, 8, 12, 16, 20, 24, 32, 40, 48, 64];

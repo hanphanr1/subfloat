@@ -2,9 +2,10 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:sys="clr-namespace:System;assembly=System.Runtime">
 
-  <!-- SPEC §5.1 Font families: Windows 11 -> 10 chrome stack and bundled Be Vietnam Pro caption stack. -->
+  <!-- SPEC §5.1 / P0-F Font families: Segoe UI Variable (Win11) -> Segoe UI (Win10) -> bundled Be Vietnam Pro + CJK fallbacks. -->
   <FontFamily x:Key="Font.Chrome">Segoe UI Variable Text, Segoe UI</FontFamily>
-  <FontFamily x:Key="Font.Caption">/SubFloat;component/Assets/Fonts/#Be Vietnam Pro, Segoe UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI</FontFamily>
+  <FontFamily x:Key="Font.Caption">Segoe UI Variable Text, Segoe UI Variable, Segoe UI, /SubFloat;component/Assets/Fonts/#Be Vietnam Pro, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI</FontFamily>
+  <FontFamily x:Key="Font.CaptionBundled">/SubFloat;component/Assets/Fonts/#Be Vietnam Pro, Segoe UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI</FontFamily>
   <FontFamily x:Key="Font.CaptionFallback">Segoe UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI</FontFamily>
 
   <!-- SPEC §5.1 Type scale: 12/18, 14/21 (body), 16/24, 20/28, 28/34. -->
@@ -82,20 +83,22 @@
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
 
-  <!-- SPEC §5.2 Caption line styles (Be Vietnam Pro SemiBold primary / Medium secondary). -->
+  <!-- SPEC §5.2 / P0-F Caption line styles: Grayscale rendering prevents ClearType halos on transparent overlays. -->
   <Style x:Key="Text.Caption.Translation" TargetType="TextBlock">
     <Setter Property="FontFamily" Value="{StaticResource Font.Caption}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="Foreground" Value="{DynamicResource Brush.Overlay.Translation}" />
     <Setter Property="TextWrapping" Value="NoWrap" />
     <Setter Property="TextOptions.TextFormattingMode" Value="Ideal" />
+    <Setter Property="TextOptions.TextRenderingMode" Value="Grayscale" />
   </Style>
 
   <Style x:Key="Text.Caption.Source" TargetType="TextBlock">
     <Setter Property="FontFamily" Value="{StaticResource Font.Caption}" />
-    <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="Foreground" Value="{DynamicResource Brush.Overlay.Source}" />
     <Setter Property="TextWrapping" Value="NoWrap" />
     <Setter Property="TextOptions.TextFormattingMode" Value="Ideal" />
+    <Setter Property="TextOptions.TextRenderingMode" Value="Grayscale" />
   </Style>
 </ResourceDictionary>

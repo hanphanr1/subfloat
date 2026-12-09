@@ -28,6 +28,10 @@ public static class DesignTokenKeys
         public const string OverlaySource = "Color.Overlay.Source";
         public const string OverlayPlate = "Color.Overlay.Plate";
         public const string OverlayOutline = "Color.Overlay.Outline";
+        public const string OverlayPlateBorder = "Color.Overlay.PlateBorder";
+        public const string OverlayFrostedTint = "Color.Overlay.FrostedTint";
+        public const string OverlayFrostedHighlight = "Color.Overlay.FrostedHighlight";
+        public const string OverlayHoverBar = "Color.Overlay.HoverBar";
 
         public static readonly string[] CoreSemanticKeys =
         [
@@ -70,6 +74,10 @@ public static class DesignTokenKeys
         public const string OverlaySource = "Brush.Overlay.Source";
         public const string OverlayPlate = "Brush.Overlay.Plate";
         public const string OverlayOutline = "Brush.Overlay.Outline";
+        public const string OverlayPlateBorder = "Brush.Overlay.PlateBorder";
+        public const string OverlayFrostedTint = "Brush.Overlay.FrostedTint";
+        public const string OverlayFrostedHighlight = "Brush.Overlay.FrostedHighlight";
+        public const string OverlayHoverBar = "Brush.Overlay.HoverBar";
 
         public static readonly string[] CoreSemanticKeys =
         [
@@ -94,6 +102,7 @@ public static class DesignTokenKeys
     {
         public const string Chrome = "Font.Chrome";
         public const string Caption = "Font.Caption";
+        public const string CaptionBundled = "Font.CaptionBundled";
         public const string CaptionFallback = "Font.CaptionFallback";
     }
 
@@ -102,6 +111,7 @@ public static class DesignTokenKeys
         public const string Chip = "Radius.Chip";
         public const string Control = "Radius.Control";
         public const string Card = "Radius.Card";
+        public const string OverlayPlate = "Radius.OverlayPlate";
         public const string Dialog = "Radius.Dialog";
     }
 

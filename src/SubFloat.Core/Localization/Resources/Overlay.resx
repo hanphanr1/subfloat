@@ -48,4 +48,28 @@
   <data name="Error_Generic" xml:space="preserve">
     <value>Captions stopped</value>
   </data>
+  <data name="MiniControl_DragGrip" xml:space="preserve">
+    <value>Drag to move overlay</value>
+  </data>
+  <data name="MiniControl_BackgroundMode" xml:space="preserve">
+    <value>Switch background mode</value>
+  </data>
+  <data name="MiniControl_Pause" xml:space="preserve">
+    <value>Pause captions</value>
+  </data>
+  <data name="MiniControl_Resume" xml:space="preserve">
+    <value>Resume captions</value>
+  </data>
+  <data name="MiniControl_Settings" xml:space="preserve">
+    <value>Caption settings</value>
+  </data>
+  <data name="BackgroundMode_None" xml:space="preserve">
+    <value>No background (text outline)</value>
+  </data>
+  <data name="BackgroundMode_FrostedGlass" xml:space="preserve">
+    <value>Frosted glass</value>
+  </data>
+  <data name="BackgroundMode_TranslucentDark" xml:space="preserve">
+    <value>Translucent dark</value>
+  </data>
 </root>

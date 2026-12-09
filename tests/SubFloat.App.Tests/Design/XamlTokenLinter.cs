@@ -93,6 +93,12 @@ public static partial class XamlTokenLinter
         "Overlay.UnlockedBorderThickness",
     };
 
+    private static readonly HashSet<string> OverlayCornerRadiusAllowlistKeys = new(StringComparer.Ordinal)
+    {
+        // P0-F premium overlay plate uses a 12 px rounded corner token inside Design/Layout.xaml.
+        "Radius.OverlayPlate",
+    };
+
     private static readonly HashSet<string> Non4PxDoubleAllowlistKeyPrefixes = new(StringComparer.Ordinal)
     {
         "Type.",
@@ -159,10 +165,13 @@ public static partial class XamlTokenLinter
                 }
             }
 
-            // Gate item 3: CornerRadius element anywhere.
+            // Gate item 3: CornerRadius element anywhere (allowlisting the Design/ overlay plate token).
             if (localName == "CornerRadius")
             {
-                CheckCornerRadiusValue(element.Value.Trim(), relativePath, resourceKey ?? localName, violations);
+                if (!isDesignFile || resourceKey is null || !OverlayCornerRadiusAllowlistKeys.Contains(resourceKey))
+                {
+                    CheckCornerRadiusValue(element.Value.Trim(), relativePath, resourceKey ?? localName, violations);
+                }
             }
 
             // Gate item 3: Thickness element range check everywhere (exempting hairline/focus keys inside Design/).

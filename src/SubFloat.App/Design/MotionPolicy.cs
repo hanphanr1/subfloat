@@ -22,14 +22,21 @@ public static class MotionPolicy
     public static readonly TimeSpan DialogExit = TimeSpan.FromMilliseconds(200);
 
     public static readonly TimeSpan CaptionEnter = TimeSpan.FromMilliseconds(150);
-    public static readonly TimeSpan CaptionPromote = TimeSpan.FromMilliseconds(150);
+    public static readonly TimeSpan CaptionWordEnter = TimeSpan.FromMilliseconds(140);
+    public static readonly TimeSpan CaptionPromote = TimeSpan.FromMilliseconds(200);
+    public static readonly TimeSpan CaptionCrossfade = TimeSpan.FromMilliseconds(160);
     public static readonly TimeSpan CaptionExit = TimeSpan.FromMilliseconds(120);
     public static readonly TimeSpan CaptionTailSettle = TimeSpan.FromMilliseconds(120);
+    public static readonly TimeSpan OverlayAutoHide = TimeSpan.FromMilliseconds(240);
+    public static readonly TimeSpan OverlayWake = TimeSpan.FromMilliseconds(120);
+    public static readonly TimeSpan OverlayHoverEnter = TimeSpan.FromMilliseconds(140);
+    public static readonly TimeSpan OverlayHoverExit = TimeSpan.FromMilliseconds(110);
 
     public static readonly TimeSpan SpinnerDelay = TimeSpan.FromMilliseconds(200);
     public static readonly TimeSpan SpinnerMinVisible = TimeSpan.FromMilliseconds(400);
 
     public const double CaptionEnterRisePx = 6.0;
+    public const double CaptionWordEnterRisePx = 4.0;
     public const double UnstableTailOpacity = 0.75;
     public const double PressScale = 0.97;
     public const double PopoverEnterScale = 0.96;

@@ -15,10 +15,11 @@
   <sys:Double x:Key="Space.48">48</sys:Double>
   <sys:Double x:Key="Space.64">64</sys:Double>
 
-  <!-- SPEC §5.1 Corner radii: strictly {6, 8, 10, 16}. -->
+  <!-- SPEC §5.1 Corner radii: {6, 8, 10, 16} + 12 px overlay caption plate (P0-F). -->
   <CornerRadius x:Key="Radius.Chip">6</CornerRadius>
   <CornerRadius x:Key="Radius.Control">8</CornerRadius>
   <CornerRadius x:Key="Radius.Card">10</CornerRadius>
+  <CornerRadius x:Key="Radius.OverlayPlate">12</CornerRadius>
   <CornerRadius x:Key="Radius.Dialog">16</CornerRadius>
 
   <!-- WPF-UI corner-radius bridge (stays strictly inside {6, 8, 10, 16}). -->

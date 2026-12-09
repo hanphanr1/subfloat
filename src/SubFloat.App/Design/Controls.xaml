@@ -220,9 +220,18 @@
 
   <Style x:Key="SubFloat.Border.CaptionPlate" TargetType="Border">
     <Setter Property="Background" Value="{DynamicResource Brush.Overlay.Plate}" />
-    <Setter Property="CornerRadius" Value="{StaticResource Radius.Card}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Overlay.PlateBorder}" />
+    <Setter Property="BorderThickness" Value="{StaticResource Border.Thickness.Hairline}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Radius.OverlayPlate}" />
     <Setter Property="Padding" Value="{StaticResource Padding.OverlayPlate}" />
     <Setter Property="SnapsToDevicePixels" Value="True" />
+  </Style>
+
+  <Style x:Key="SubFloat.Border.HoverBar" TargetType="Border" BasedOn="{StaticResource SubFloat.Border.Chip}">
+    <Setter Property="Background" Value="{DynamicResource Brush.Overlay.HoverBar}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Overlay.PlateBorder}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Radius.Control}" />
+    <Setter Property="Padding" Value="{StaticResource Padding.Chip}" />
   </Style>
 
   <!-- Text input with 8 px radius, hairline input border, and 2 px accent focus ring. -->

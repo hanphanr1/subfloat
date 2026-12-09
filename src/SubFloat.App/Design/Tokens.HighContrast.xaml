@@ -31,6 +31,10 @@
   <Color x:Key="Color.Overlay.Source">#E4E4E7</Color>
   <Color x:Key="Color.Overlay.Plate">#000000</Color>
   <Color x:Key="Color.Overlay.Outline">#000000</Color>
+  <Color x:Key="Color.Overlay.PlateBorder">#FFFFFF</Color>
+  <Color x:Key="Color.Overlay.FrostedTint">#000000</Color>
+  <Color x:Key="Color.Overlay.FrostedHighlight">#FFFFFF</Color>
+  <Color x:Key="Color.Overlay.HoverBar">#000000</Color>
 
   <!-- Dynamic SystemColors brushes honouring the active Windows High-Contrast scheme. -->
   <SolidColorBrush x:Key="Brush.Background" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
@@ -54,6 +58,10 @@
   <SolidColorBrush x:Key="Brush.Overlay.Source" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
   <SolidColorBrush x:Key="Brush.Overlay.Plate" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
   <SolidColorBrush x:Key="Brush.Overlay.Outline" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
+  <SolidColorBrush x:Key="Brush.Overlay.PlateBorder" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+  <SolidColorBrush x:Key="Brush.Overlay.FrostedTint" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
+  <SolidColorBrush x:Key="Brush.Overlay.FrostedHighlight" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+  <SolidColorBrush x:Key="Brush.Overlay.HoverBar" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
 
   <!--
     High-Contrast marker consumed by Controls.xaml templates (HighContrastMarker element): only this dictionary

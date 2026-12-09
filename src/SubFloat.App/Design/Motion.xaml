@@ -20,11 +20,17 @@
   <Duration x:Key="Motion.Duration.DialogEnter">0:0:0.26</Duration>
   <Duration x:Key="Motion.Duration.DialogExit">0:0:0.20</Duration>
 
-  <!-- Caption line-level transitions only (in-line text updates never animate). -->
+  <!-- Caption line-level and append-only word transitions (P0-F premium overlay). -->
   <Duration x:Key="Motion.Duration.CaptionEnter">0:0:0.15</Duration>
-  <Duration x:Key="Motion.Duration.CaptionPromote">0:0:0.15</Duration>
+  <Duration x:Key="Motion.Duration.CaptionWordEnter">0:0:0.14</Duration>
+  <Duration x:Key="Motion.Duration.CaptionPromote">0:0:0.20</Duration>
+  <Duration x:Key="Motion.Duration.CaptionCrossfade">0:0:0.16</Duration>
   <Duration x:Key="Motion.Duration.CaptionExit">0:0:0.12</Duration>
   <Duration x:Key="Motion.Duration.CaptionTailSettle">0:0:0.12</Duration>
+  <Duration x:Key="Motion.Duration.OverlayAutoHide">0:0:0.24</Duration>
+  <Duration x:Key="Motion.Duration.OverlayWake">0:0:0.12</Duration>
+  <Duration x:Key="Motion.Duration.OverlayHoverEnter">0:0:0.14</Duration>
+  <Duration x:Key="Motion.Duration.OverlayHoverExit">0:0:0.11</Duration>
 
   <!-- Loading spinner visibility thresholds (SPEC §5.3: 200 ms delay, 400 ms minimum visible). -->
   <sys:TimeSpan x:Key="Motion.Spinner.Delay">0:0:0.20</sys:TimeSpan>
@@ -36,6 +42,7 @@
 
   <!-- Transform parameters. -->
   <sys:Double x:Key="Motion.Offset.CaptionEnterY">6</sys:Double>
+  <sys:Double x:Key="Motion.Offset.CaptionWordEnterY">4</sys:Double>
   <sys:Double x:Key="Motion.Scale.Press">0.97</sys:Double>
   <sys:Double x:Key="Motion.Scale.PopoverEnter">0.96</sys:Double>
 </ResourceDictionary>

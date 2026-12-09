@@ -11,6 +11,16 @@ public static class OverlayCopy
     public const string LockButton = "LockButton";
     public const string CaptionsName = "CaptionsName";
 
+    public const string MiniControlDragGrip = "MiniControl_DragGrip";
+    public const string MiniControlBackgroundMode = "MiniControl_BackgroundMode";
+    public const string MiniControlPause = "MiniControl_Pause";
+    public const string MiniControlResume = "MiniControl_Resume";
+    public const string MiniControlSettings = "MiniControl_Settings";
+
+    public const string BackgroundModeNone = "BackgroundMode_None";
+    public const string BackgroundModeFrostedGlass = "BackgroundMode_FrostedGlass";
+    public const string BackgroundModeTranslucentDark = "BackgroundMode_TranslucentDark";
+
     public const string PillLoading = "Pill_Loading";
     public const string PillListening = "Pill_Listening";
     public const string PillPaused = "Pill_Paused";
@@ -27,6 +37,14 @@ public static class OverlayCopy
         DragHint,
         LockButton,
         CaptionsName,
+        MiniControlDragGrip,
+        MiniControlBackgroundMode,
+        MiniControlPause,
+        MiniControlResume,
+        MiniControlSettings,
+        BackgroundModeNone,
+        BackgroundModeFrostedGlass,
+        BackgroundModeTranslucentDark,
         PillLoading,
         PillListening,
         PillPaused,
