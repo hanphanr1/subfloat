@@ -177,6 +177,7 @@ public sealed class MiniMaxRegionResolutionTests
 
         await intl.WaitForRequestCountAsync(1, ct).WaitAsync(Bound, ct);
         await china.WaitForRequestCountAsync(1, ct).WaitAsync(Bound, ct);
+        Assert.True(SpinWait.SpinUntil(() => time.ActiveTimerCount == 2, Bound));
         time.Advance(TimeSpan.FromSeconds(2));
 
         RemoteConnectionTestResult result = await probeTask.WaitAsync(Bound, ct);
@@ -394,5 +395,253 @@ public sealed class MiniMaxRegionResolutionTests
         Assert.Equal(RemoteTranslationErrorKind.ModelNotFound, probe.ErrorKind);
         // 1 initial + 4 catalog fallbacks = 5 total bounded requests.
         Assert.Equal(5, server.RequestCount);
+    }
+
+    [Theory]
+    [InlineData(2022, "invalid params")]
+    [InlineData(2061, "your current token plan not support this")]
+    [InlineData(2068, "plan restriction")]
+    [InlineData(2069, "deprecated endpoint")]
+    public async Task Documented_MiniMax_numeric_model_error_codes_advance_fallback_chain(int statusCode, string statusMsg)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var seenModels = new ConcurrentQueue<string>();
+
+        await using var china = new LoopbackTestServer((req, _) =>
+        {
+            using JsonDocument doc = JsonDocument.Parse(req.Body);
+            string requestedModel = doc.RootElement.GetProperty("model").GetString()!;
+            seenModels.Enqueue(requestedModel);
+
+            if (requestedModel == "MiniMax-M2.5-highspeed")
+            {
+                string envelope = $$$"""{"choices":null,"base_resp":{"status_code":{{{statusCode}}},"status_msg":{{{JsonSerializer.Serialize(statusMsg)}}}}}""";
+                return Task.FromResult(new TestHttpResponse(200, "OK", envelope));
+            }
+
+            return Task.FromResult(new TestHttpResponse(200, "OK", OkJson("Xin chào.")));
+        });
+
+        OpenAiCompatibleTranslatorOptions options = OpenAiCompatibleTranslatorOptions.CreateMiniMax(
+            baseUrl: china.BaseUrl,
+            model: "MiniMax-M2.5-highspeed",
+            enableStreaming: false,
+            maxRetries: 0);
+
+        using var translator = new OpenAiCompatibleTranslator(options, StoreWithCanary());
+        TranslationResult result = await translator
+            .TranslateAsync(new TranslationRequest("Hello.", "en", "vi"), ct)
+            .AsTask()
+            .WaitAsync(Bound, ct);
+
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal("Xin chào.", result.Text);
+        Assert.Equal("MiniMax-M2.7-highspeed", translator.ActiveModel);
+        Assert.Equal(["MiniMax-M2.5-highspeed", "MiniMax-M2.7-highspeed"], seenModels.ToArray());
+    }
+
+    [Fact]
+    public async Task Single_host_consent_cannot_send_live_caption_text_to_alternate_region_on_401()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await using var intl = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(401, "Unauthorized", """{"base_resp":{"status_code":2049,"status_msg":"invalid api key"}}""")));
+        await using var china = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(200, "OK", OkJson("Không được phép"))));
+
+        // Pre-upgrade / single-host grant: DualRegionConsentGiven == false => SupportsRegionFallback == false.
+        var preUpgradeEndpoint = new TranslationEndpoint
+        {
+            Preset = RemoteTranslationPreset.MiniMax,
+            Region = MiniMaxRegion.Auto,
+            BaseUrl = RemoteTranslationPresets.MiniMaxDefaultBaseUrl,
+            Model = RemoteTranslationPresets.MiniMaxDefaultModel,
+            DualRegionConsentGiven = false,
+        };
+        OpenAiCompatibleTranslatorOptions fromEndpoint = OpenAiCompatibleTranslatorOptions.FromEndpoint(preUpgradeEndpoint);
+        Assert.False(fromEndpoint.SupportsRegionFallback);
+
+        OpenAiCompatibleTranslatorOptions options = fromEndpoint
+            .WithMiniMaxRegionEndpointsForTesting(intl.BaseUrl, china.BaseUrl);
+        Assert.False(options.SupportsRegionFallback);
+
+        using var translator = new OpenAiCompatibleTranslator(options, StoreWithCanary());
+        RemoteTranslationException ex = await Assert.ThrowsAsync<RemoteTranslationException>(async () =>
+            await translator.TranslateAsync(new TranslationRequest("Private live caption.", "en", "vi"), ct).AsTask().WaitAsync(Bound, ct));
+
+        Assert.Equal(RemoteTranslationErrorKind.KeyRejected, ex.ErrorKind);
+        Assert.Equal(1, intl.RequestCount);
+        Assert.Equal(0, china.RequestCount);
+    }
+
+    [Fact]
+    public async Task Live_401_to_alternate_503_caps_alternate_host_at_exactly_one_POST()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await using var intl = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(401, "Unauthorized", """{"base_resp":{"status_code":2049,"status_msg":"invalid api key"}}""")));
+        await using var china = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(503, "Service Unavailable", """{"error":{"message":"unavailable"}}""")));
+
+        OpenAiCompatibleTranslatorOptions options = OpenAiCompatibleTranslatorOptions
+            .CreateMiniMax(region: MiniMaxRegion.Auto, maxRetries: 2, enableStreaming: false)
+            .WithMiniMaxRegionEndpointsForTesting(intl.BaseUrl, china.BaseUrl);
+
+        using var translator = new OpenAiCompatibleTranslator(options, StoreWithCanary());
+        RemoteTranslationException ex = await Assert.ThrowsAsync<RemoteTranslationException>(async () =>
+            await translator.TranslateAsync(new TranslationRequest("Hello.", "en", "vi"), ct).AsTask().WaitAsync(Bound, ct));
+
+        Assert.Equal(RemoteTranslationErrorKind.ServerError, ex.ErrorKind);
+        Assert.Equal(1, intl.RequestCount);
+        Assert.Equal(1, china.RequestCount);
+    }
+
+    [Fact]
+    public async Task Live_401_to_alternate_unknown_model_2022_caps_alternate_host_at_exactly_one_POST()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await using var intl = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(401, "Unauthorized", """{"base_resp":{"status_code":2049,"status_msg":"invalid api key"}}""")));
+        await using var china = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(200, "OK", """{"base_resp":{"status_code":2022,"status_msg":"invalid params"}}""")));
+
+        OpenAiCompatibleTranslatorOptions options = OpenAiCompatibleTranslatorOptions
+            .CreateMiniMax(model: "MiniMax-M2.5-highspeed", region: MiniMaxRegion.Auto, maxRetries: 2, enableStreaming: false)
+            .WithMiniMaxRegionEndpointsForTesting(intl.BaseUrl, china.BaseUrl);
+
+        using var translator = new OpenAiCompatibleTranslator(options, StoreWithCanary());
+        RemoteTranslationException ex = await Assert.ThrowsAsync<RemoteTranslationException>(async () =>
+            await translator.TranslateAsync(new TranslationRequest("Hello.", "en", "vi"), ct).AsTask().WaitAsync(Bound, ct));
+
+        Assert.Equal(RemoteTranslationErrorKind.ModelNotFound, ex.ErrorKind);
+        Assert.Equal(1, intl.RequestCount);
+        Assert.Equal(1, china.RequestCount);
+    }
+
+    [Fact]
+    public async Task Auto_probe_mixed_401_and_Timeout_preserves_both_outcomes_without_claiming_both_rejected()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var time = new FakeTimeProvider();
+        await using var intl = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(401, "Unauthorized", """{"base_resp":{"status_code":2049,"status_msg":"invalid api key"}}""")));
+        await using var china = new LoopbackTestServer(async (_, serverCt) =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(30), serverCt).ConfigureAwait(false);
+            return new TestHttpResponse(200, "OK", OkJson("OK"));
+        });
+
+        OpenAiCompatibleTranslatorOptions options = OpenAiCompatibleTranslatorOptions
+            .CreateMiniMax(region: MiniMaxRegion.Auto, requestTimeout: TimeSpan.FromSeconds(2))
+            .WithMiniMaxRegionEndpointsForTesting(intl.BaseUrl, china.BaseUrl);
+
+        using var translator = new OpenAiCompatibleTranslator(options, StoreWithCanary(), time);
+        Task<RemoteConnectionTestResult> probeTask = translator.TestConnectionAsync(ct);
+
+        await intl.WaitForRequestCountAsync(1, ct).WaitAsync(Bound, ct);
+        await china.WaitForRequestCountAsync(1, ct).WaitAsync(Bound, ct);
+        // Wait until International has processed its 401 and disposed its attempt timer, leaving only China's timer active.
+        Assert.True(SpinWait.SpinUntil(() => time.ActiveTimerCount == 1, Bound));
+        time.Advance(TimeSpan.FromSeconds(2));
+
+        RemoteConnectionTestResult result = await probeTask.WaitAsync(Bound, ct);
+        Assert.False(result.IsSuccess);
+        Assert.Equal(RemoteTranslationErrorKind.Timeout, result.ErrorKind);
+        Assert.Equal(RemoteTranslationErrorKind.KeyRejected, result.InternationalErrorKind);
+        Assert.Equal(RemoteTranslationErrorKind.Timeout, result.ChinaErrorKind);
+        Assert.Equal(0, time.ActiveTimerCount);
+    }
+
+    [Fact]
+    public async Task Auto_probe_mixed_401_and_NetworkError_preserves_both_outcomes()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await using var intl = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(401, "Unauthorized", """{"base_resp":{"status_code":2049,"status_msg":"invalid api key"}}""")));
+
+        // Bind then immediately dispose a loopback server so its port refuses connections deterministically.
+        string closedChinaUrl;
+        await using (var transient = new LoopbackTestServer((_, _) => Task.FromResult(new TestHttpResponse(200, "OK", OkJson("OK")))))
+        {
+            closedChinaUrl = transient.BaseUrl;
+        }
+
+        OpenAiCompatibleTranslatorOptions options = OpenAiCompatibleTranslatorOptions
+            .CreateMiniMax(region: MiniMaxRegion.Auto, requestTimeout: TimeSpan.FromSeconds(2))
+            .WithMiniMaxRegionEndpointsForTesting(intl.BaseUrl, closedChinaUrl);
+
+        using var translator = new OpenAiCompatibleTranslator(options, StoreWithCanary());
+        RemoteConnectionTestResult result = await translator.TestConnectionAsync(ct).WaitAsync(Bound, ct);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(RemoteTranslationErrorKind.NetworkError, result.ErrorKind);
+        Assert.Equal(RemoteTranslationErrorKind.KeyRejected, result.InternationalErrorKind);
+        Assert.Equal(RemoteTranslationErrorKind.NetworkError, result.ChinaErrorKind);
+    }
+
+    [Fact]
+    public async Task Base_resp_1008_insufficient_balance_does_not_trigger_cross_region_fallback_and_surfaces_in_probe()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        const string balanceBody = """{"choices":null,"base_resp":{"status_code":1008,"status_msg":"insufficient balance"}}""";
+
+        await using var intl = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(200, "OK", balanceBody)));
+        await using var china = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(200, "OK", OkJson("Should not be called"))));
+
+        OpenAiCompatibleTranslatorOptions liveOptions = OpenAiCompatibleTranslatorOptions
+            .CreateMiniMax(region: MiniMaxRegion.Auto, maxRetries: 0, enableStreaming: false)
+            .WithMiniMaxRegionEndpointsForTesting(intl.BaseUrl, china.BaseUrl);
+
+        using (var translator = new OpenAiCompatibleTranslator(liveOptions, StoreWithCanary()))
+        {
+            RemoteTranslationException ex = await Assert.ThrowsAsync<RemoteTranslationException>(async () =>
+                await translator.TranslateAsync(new TranslationRequest("Hello.", "en", "vi"), ct).AsTask().WaitAsync(Bound, ct));
+
+            Assert.Equal(RemoteTranslationErrorKind.InsufficientBalance, ex.ErrorKind);
+            Assert.Equal(1, intl.RequestCount);
+            Assert.Equal(0, china.RequestCount);
+        }
+
+        // In Auto probe, International 401 + China 1008 reports InsufficientBalance (not KeyRejected).
+        await using var intlReject = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(401, "Unauthorized", """{"base_resp":{"status_code":2049,"status_msg":"invalid api key"}}""")));
+        await using var chinaUnfunded = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(200, "OK", balanceBody)));
+
+        OpenAiCompatibleTranslatorOptions probeOptions = OpenAiCompatibleTranslatorOptions
+            .CreateMiniMax(region: MiniMaxRegion.Auto)
+            .WithMiniMaxRegionEndpointsForTesting(intlReject.BaseUrl, chinaUnfunded.BaseUrl);
+
+        using var probeTranslator = new OpenAiCompatibleTranslator(probeOptions, StoreWithCanary());
+        RemoteConnectionTestResult probe = await probeTranslator.TestConnectionAsync(ct).WaitAsync(Bound, ct);
+
+        Assert.False(probe.IsSuccess);
+        Assert.Equal(RemoteTranslationErrorKind.InsufficientBalance, probe.ErrorKind);
+        Assert.Equal(RemoteTranslationErrorKind.KeyRejected, probe.InternationalErrorKind);
+        Assert.Equal(RemoteTranslationErrorKind.InsufficientBalance, probe.ChinaErrorKind);
+    }
+
+    [Fact]
+    public async Task Auto_probe_surfaces_RateLimited_when_China_returns_1002_and_International_returns_401()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await using var intl = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(401, "Unauthorized", """{"base_resp":{"status_code":2049,"status_msg":"invalid api key"}}""")));
+        await using var china = new LoopbackTestServer((_, _) =>
+            Task.FromResult(new TestHttpResponse(200, "OK", """{"base_resp":{"status_code":1002,"status_msg":"rate limit"}}""")));
+
+        OpenAiCompatibleTranslatorOptions options = OpenAiCompatibleTranslatorOptions
+            .CreateMiniMax(region: MiniMaxRegion.Auto)
+            .WithMiniMaxRegionEndpointsForTesting(intl.BaseUrl, china.BaseUrl);
+
+        using var translator = new OpenAiCompatibleTranslator(options, StoreWithCanary());
+        RemoteConnectionTestResult probe = await translator.TestConnectionAsync(ct).WaitAsync(Bound, ct);
+
+        Assert.False(probe.IsSuccess);
+        Assert.Equal(RemoteTranslationErrorKind.RateLimited, probe.ErrorKind);
+        Assert.Equal(RemoteTranslationErrorKind.KeyRejected, probe.InternationalErrorKind);
+        Assert.Equal(RemoteTranslationErrorKind.RateLimited, probe.ChinaErrorKind);
     }
 }

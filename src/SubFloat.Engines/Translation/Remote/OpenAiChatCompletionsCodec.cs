@@ -384,8 +384,15 @@ internal static class OpenAiChatCompletionsCodec
 
                 if (isChoices)
                 {
-                    foundChoices = true;
-                    (deltaContent, finishReason) = ReadFirstChoiceDelta(ref reader);
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        // MiniMax error envelopes often emit "choices": null before "base_resp"; keep reading.
+                    }
+                    else
+                    {
+                        foundChoices = true;
+                        (deltaContent, finishReason) = ReadFirstChoiceDelta(ref reader);
+                    }
                 }
                 else if (isBaseResp && reader.TokenType == JsonTokenType.StartObject)
                 {
@@ -689,8 +696,15 @@ internal static class OpenAiChatCompletionsCodec
 
                 if (isChoices)
                 {
-                    foundChoices = true;
-                    (assistantContent, finishReason) = ReadFirstChoicePayload(ref reader);
+                    if (reader.TokenType == JsonTokenType.Null)
+                    {
+                        // MiniMax error envelopes often emit "choices": null before "base_resp"; keep reading.
+                    }
+                    else
+                    {
+                        foundChoices = true;
+                        (assistantContent, finishReason) = ReadFirstChoicePayload(ref reader);
+                    }
                 }
                 else if (isBaseResp && reader.TokenType == JsonTokenType.StartObject)
                 {
@@ -1014,16 +1028,24 @@ internal static class OpenAiChatCompletionsCodec
             return null;
         }
 
-        // Known MiniMax base_resp status codes:
-        // 1004 (login fail / missing or invalid auth), 2049 (invalid api key) -> KeyRejected.
+        // Documented MiniMax base_resp status codes (mapped BEFORE inspecting status_msg text):
+        // 1004 (login fail / missing auth), 2049 (invalid api key) -> KeyRejected.
+        // 1008 (insufficient balance) -> InsufficientBalance (must NOT trigger cross-region fallback).
         // 1002 / 1039 -> RateLimited.
-        // 1008 (insufficient balance) -> AccessDenied.
-        // 2013 / 2047 with model wording (or any non-zero code with model-not-found wording) -> ModelNotFound.
-        if (statusCode is 1004 or 2049 || IsAuthErrorMessage(statusMsg))
+        // 2022 (unknown model), 2061 / 2068 (plan does not support model), 2069 (retired model) -> ModelNotFound.
+        if (statusCode is 1004 or 2049)
         {
             return new RemoteTranslationException(
                 RemoteTranslationErrorKind.KeyRejected,
                 "API key was rejected by MiniMax.",
+                httpStatus);
+        }
+
+        if (statusCode is 1008)
+        {
+            return new RemoteTranslationException(
+                RemoteTranslationErrorKind.InsufficientBalance,
+                "The MiniMax account has insufficient balance.",
                 httpStatus);
         }
 
@@ -1035,11 +1057,27 @@ internal static class OpenAiChatCompletionsCodec
                 httpStatus);
         }
 
-        if (statusCode is 1008)
+        if (statusCode is 2022 or 2061 or 2068 or 2069)
         {
             return new RemoteTranslationException(
-                RemoteTranslationErrorKind.AccessDenied,
-                "The translation endpoint denied access for this API key or account.",
+                RemoteTranslationErrorKind.ModelNotFound,
+                "The requested translation model is not supported by this endpoint.",
+                httpStatus);
+        }
+
+        if (IsAuthErrorMessage(statusMsg))
+        {
+            return new RemoteTranslationException(
+                RemoteTranslationErrorKind.KeyRejected,
+                "API key was rejected by MiniMax.",
+                httpStatus);
+        }
+
+        if (IsInsufficientBalanceMessage(statusMsg))
+        {
+            return new RemoteTranslationException(
+                RemoteTranslationErrorKind.InsufficientBalance,
+                "The MiniMax account has insufficient balance.",
                 httpStatus);
         }
 
@@ -1105,6 +1143,19 @@ internal static class OpenAiChatCompletionsCodec
             }
         }
 
+        if (string.Equals(code, "1008", StringComparison.Ordinal)
+            || string.Equals(code, "insufficient_balance", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(code, "insufficient_quota", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(type, "insufficient_balance", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(type, "insufficient_quota", StringComparison.OrdinalIgnoreCase)
+            || IsInsufficientBalanceMessage(message))
+        {
+            return new RemoteTranslationException(
+                RemoteTranslationErrorKind.InsufficientBalance,
+                "The MiniMax account has insufficient balance.",
+                httpStatus);
+        }
+
         if (string.Equals(code, "invalid_api_key", StringComparison.OrdinalIgnoreCase)
             || string.Equals(code, "authentication_error", StringComparison.OrdinalIgnoreCase)
             || string.Equals(code, "unauthorized", StringComparison.OrdinalIgnoreCase)
@@ -1123,6 +1174,10 @@ internal static class OpenAiChatCompletionsCodec
             || string.Equals(code, "invalid_model", StringComparison.OrdinalIgnoreCase)
             || string.Equals(code, "model_deprecated", StringComparison.OrdinalIgnoreCase)
             || string.Equals(code, "unsupported_model", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(code, "2022", StringComparison.Ordinal)
+            || string.Equals(code, "2061", StringComparison.Ordinal)
+            || string.Equals(code, "2068", StringComparison.Ordinal)
+            || string.Equals(code, "2069", StringComparison.Ordinal)
             || IsModelNotFoundMessage(message))
         {
             return new RemoteTranslationException(
@@ -1132,6 +1187,8 @@ internal static class OpenAiChatCompletionsCodec
         }
 
         if (string.Equals(code, "rate_limit_exceeded", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(code, "1002", StringComparison.Ordinal)
+            || string.Equals(code, "1039", StringComparison.Ordinal)
             || string.Equals(type, "rate_limit_error", StringComparison.OrdinalIgnoreCase))
         {
             return new RemoteTranslationException(
@@ -1149,6 +1206,19 @@ internal static class OpenAiChatCompletionsCodec
         }
 
         return null;
+    }
+
+    private static bool IsInsufficientBalanceMessage(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return false;
+        }
+
+        return message.Contains("insufficient balance", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("insufficient_balance", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("insufficient quota", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("余额不足", StringComparison.Ordinal);
     }
 
     private static bool IsAuthErrorMessage(string? message)

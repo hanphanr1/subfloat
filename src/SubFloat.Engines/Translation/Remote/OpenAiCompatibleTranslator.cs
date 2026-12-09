@@ -306,13 +306,25 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
         cancellationToken.ThrowIfCancellationRequested();
         ThrowIfDisposed();
 
-        RemoteTranslationException combined = SelectCombinedMiniMaxProbeError(firstOutcome.Error, secondOutcome.Error);
+        RemoteTranslationException? intlError = firstOutcome.Region == MiniMaxRegion.International
+            ? firstOutcome.Error
+            : secondOutcome.Error;
+        RemoteTranslationException? chinaError = firstOutcome.Region == MiniMaxRegion.China
+            ? firstOutcome.Error
+            : secondOutcome.Error;
+        RemoteTranslationException combined = SelectCombinedMiniMaxProbeError(intlError, chinaError);
         TimeSpan elapsed = _timeProvider.GetElapsedTime(startedTimestamp);
         EmitLog(
             RemoteTranslatorLogLevel.Warning,
             "connection.test.failed",
-            string.Create(CultureInfo.InvariantCulture, $"MiniMax Auto probe failed ({combined.ErrorKind}) in {elapsed.TotalMilliseconds:F0} ms."));
-        return RemoteConnectionTestResult.Failed(combined.ErrorKind, combined.Message, elapsed, combined.StatusCode);
+            string.Create(CultureInfo.InvariantCulture, $"MiniMax Auto probe failed ({combined.ErrorKind}, intl={intlError?.ErrorKind}, china={chinaError?.ErrorKind}) in {elapsed.TotalMilliseconds:F0} ms."));
+        return RemoteConnectionTestResult.Failed(
+            combined.ErrorKind,
+            combined.Message,
+            elapsed,
+            combined.StatusCode,
+            internationalErrorKind: intlError?.ErrorKind,
+            chinaErrorKind: chinaError?.ErrorKind);
     }
 
     private RemoteConnectionTestResult CompleteMiniMaxProbeSuccess(
@@ -365,47 +377,92 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
     }
 
     private static RemoteTranslationException SelectCombinedMiniMaxProbeError(
-        RemoteTranslationException? first,
-        RemoteTranslationException? second)
+        RemoteTranslationException? intl,
+        RemoteTranslationException? china)
     {
-        if (first is null && second is null)
+        if (intl is null && china is null)
         {
             return new RemoteTranslationException(
                 RemoteTranslationErrorKind.NetworkError,
                 "Could not reach MiniMax International or China endpoints.");
         }
 
-        if (first is null)
+        if (intl is null)
         {
-            return second!;
+            return china!;
         }
 
-        if (second is null)
+        if (china is null)
         {
-            return first;
+            return intl;
         }
 
-        bool firstAuth = first.ErrorKind is RemoteTranslationErrorKind.KeyRejected or RemoteTranslationErrorKind.AccessDenied;
-        bool secondAuth = second.ErrorKind is RemoteTranslationErrorKind.KeyRejected or RemoteTranslationErrorKind.AccessDenied;
-        if (firstAuth && secondAuth)
+        // If either host recognized the key and returned a specific non-auth account/model/rate status,
+        // surface that actionable status instead of claiming the key is invalid.
+        if (intl.ErrorKind == RemoteTranslationErrorKind.InsufficientBalance)
+        {
+            return intl;
+        }
+
+        if (china.ErrorKind == RemoteTranslationErrorKind.InsufficientBalance)
+        {
+            return china;
+        }
+
+        if (intl.ErrorKind == RemoteTranslationErrorKind.RateLimited)
+        {
+            return intl;
+        }
+
+        if (china.ErrorKind == RemoteTranslationErrorKind.RateLimited)
+        {
+            return china;
+        }
+
+        if (intl.ErrorKind == RemoteTranslationErrorKind.ModelNotFound)
+        {
+            return intl;
+        }
+
+        if (china.ErrorKind == RemoteTranslationErrorKind.ModelNotFound)
+        {
+            return china;
+        }
+
+        bool intlAuth = intl.ErrorKind is RemoteTranslationErrorKind.KeyRejected or RemoteTranslationErrorKind.AccessDenied;
+        bool chinaAuth = china.ErrorKind is RemoteTranslationErrorKind.KeyRejected or RemoteTranslationErrorKind.AccessDenied;
+        if (intlAuth && chinaAuth)
         {
             return new RemoteTranslationException(
                 RemoteTranslationErrorKind.KeyRejected,
                 "API key was rejected by both MiniMax International and China endpoints.",
-                first.StatusCode ?? second.StatusCode);
+                intl.StatusCode ?? china.StatusCode);
         }
 
-        return ErrorPriority(first.ErrorKind) >= ErrorPriority(second.ErrorKind) ? first : second;
+        // Mixed outcome (e.g., International rejected key, China timed out or was unreachable):
+        // never claim both hosts rejected the key; report the transport/timeout error while preserving both kinds.
+        if (intlAuth && china.ErrorKind is RemoteTranslationErrorKind.Timeout or RemoteTranslationErrorKind.NetworkError)
+        {
+            return china;
+        }
+
+        if (chinaAuth && intl.ErrorKind is RemoteTranslationErrorKind.Timeout or RemoteTranslationErrorKind.NetworkError)
+        {
+            return intl;
+        }
+
+        return ErrorPriority(intl.ErrorKind) >= ErrorPriority(china.ErrorKind) ? intl : china;
     }
 
     private static int ErrorPriority(RemoteTranslationErrorKind kind) => kind switch
     {
-        RemoteTranslationErrorKind.ModelNotFound => 7,
-        RemoteTranslationErrorKind.KeyRejected => 6,
-        RemoteTranslationErrorKind.AccessDenied => 5,
-        RemoteTranslationErrorKind.RateLimited => 4,
-        RemoteTranslationErrorKind.Timeout => 3,
-        RemoteTranslationErrorKind.NetworkError => 2,
+        RemoteTranslationErrorKind.InsufficientBalance => 8,
+        RemoteTranslationErrorKind.RateLimited => 7,
+        RemoteTranslationErrorKind.ModelNotFound => 6,
+        RemoteTranslationErrorKind.Timeout => 5,
+        RemoteTranslationErrorKind.NetworkError => 4,
+        RemoteTranslationErrorKind.KeyRejected => 3,
+        RemoteTranslationErrorKind.AccessDenied => 2,
         RemoteTranslationErrorKind.InvalidConfiguration => 1,
         _ => 0,
     };
@@ -469,7 +526,8 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
         catch (RemoteTranslationException ex) when (_options.SupportsRegionFallback
             && ex.ErrorKind is RemoteTranslationErrorKind.KeyRejected or RemoteTranslationErrorKind.AccessDenied)
         {
-            // Strictly bounded: on auth failure in Auto mode, try the alternate MiniMax host at most once.
+            // Strictly bounded: on auth failure in Auto mode, send AT MOST ONE HTTP POST to the alternate
+            // MiniMax host for this caption (zero retries and zero model-fallback fan-out on the alternate leg).
             MiniMaxRegion alternateRegion = RemoteTranslationPresets.GetAlternateMiniMaxRegion(currentRegion);
             EmitLog(
                 RemoteTranslatorLogLevel.Information,
@@ -483,8 +541,9 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
                 isProbe: false,
                 stream,
                 onDelta,
-                _options.MaxRetries,
-                cancellationToken).ConfigureAwait(false);
+                maxRetries: 0,
+                cancellationToken,
+                allowModelFallback: false).ConfigureAwait(false);
             RecordResolvedRegion(alternateRegion);
         }
 
@@ -519,7 +578,8 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
         bool stream,
         Action<TranslationStreamChunk>? onDelta,
         int maxRetries,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool allowModelFallback = true)
     {
         Uri targetUri = GetEndpointUri(region);
         string initialModel = Volatile.Read(ref _activeModel);
@@ -538,7 +598,7 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
                 cancellationToken).ConfigureAwait(false);
             return (payload, initialModel);
         }
-        catch (RemoteTranslationException ex) when (_options.IsMiniMaxProfile && ex.ErrorKind == RemoteTranslationErrorKind.ModelNotFound)
+        catch (RemoteTranslationException ex) when (allowModelFallback && _options.IsMiniMaxProfile && ex.ErrorKind == RemoteTranslationErrorKind.ModelNotFound)
         {
             IReadOnlyList<string> fallbacks = RemoteTranslationPresets.GetMiniMaxModelFallbacks(initialModel);
             RemoteTranslationException lastError = ex;

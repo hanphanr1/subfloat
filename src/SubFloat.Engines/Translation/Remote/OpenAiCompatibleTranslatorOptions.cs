@@ -80,7 +80,8 @@ public sealed class OpenAiCompatibleTranslatorOptions
         int maxConcurrency = 3,
         MiniMaxRegion region = MiniMaxRegion.Auto,
         MiniMaxRegion resolvedRegion = MiniMaxRegion.Auto,
-        Action<MiniMaxRegion>? onRegionResolved = null)
+        Action<MiniMaxRegion>? onRegionResolved = null,
+        bool allowCrossRegionFallback = true)
     {
         if (!Enum.IsDefined(preset))
         {
@@ -109,7 +110,7 @@ public sealed class OpenAiCompatibleTranslatorOptions
             InitialRegion = RemoteTranslationPresets.GetInitialMiniMaxRegion(region, resolvedRegion, trimmedBaseUrl);
             EndpointUri = InitialRegion == MiniMaxRegion.China ? ChinaEndpointUri : InternationalEndpointUri;
             BaseUrl = RemoteTranslationPresets.GetMiniMaxBaseUrl(InitialRegion);
-            SupportsRegionFallback = region == MiniMaxRegion.Auto;
+            SupportsRegionFallback = region == MiniMaxRegion.Auto && allowCrossRegionFallback;
             HasConcreteMiniMaxRegion = true;
         }
         else
@@ -122,6 +123,8 @@ public sealed class OpenAiCompatibleTranslatorOptions
             SupportsRegionFallback = false;
             HasConcreteMiniMaxRegion = false;
         }
+
+        AllowCrossRegionFallback = allowCrossRegionFallback;
 
         string trimmedModel = (model ?? string.Empty).Trim();
         if (trimmedModel.Length == 0 || HasControlChars(trimmedModel))
@@ -252,7 +255,8 @@ public sealed class OpenAiCompatibleTranslatorOptions
         int maxConcurrency = 3,
         MiniMaxRegion region = MiniMaxRegion.Auto,
         MiniMaxRegion resolvedRegion = MiniMaxRegion.Auto,
-        Action<MiniMaxRegion>? onRegionResolved = null) =>
+        Action<MiniMaxRegion>? onRegionResolved = null,
+        bool allowCrossRegionFallback = true) =>
         new(
             baseUrl: string.IsNullOrWhiteSpace(baseUrl)
                 ? RemoteTranslationPresets.GetMiniMaxBaseUrl(RemoteTranslationPresets.GetInitialMiniMaxRegion(region, resolvedRegion))
@@ -274,7 +278,8 @@ public sealed class OpenAiCompatibleTranslatorOptions
             maxConcurrency: maxConcurrency,
             region: region,
             resolvedRegion: resolvedRegion,
-            onRegionResolved: onRegionResolved);
+            onRegionResolved: onRegionResolved,
+            allowCrossRegionFallback: allowCrossRegionFallback);
 
     public static OpenAiCompatibleTranslatorOptions FromEndpoint(
         TranslationEndpoint endpoint,
@@ -296,7 +301,8 @@ public sealed class OpenAiCompatibleTranslatorOptions
                 log: log,
                 region: endpoint.Region,
                 resolvedRegion: endpoint.ResolvedRegion,
-                onRegionResolved: onRegionResolved);
+                onRegionResolved: onRegionResolved,
+                allowCrossRegionFallback: endpoint.Region == MiniMaxRegion.Auto && endpoint.DualRegionConsentGiven);
         }
 
         return new OpenAiCompatibleTranslatorOptions(
@@ -318,6 +324,8 @@ public sealed class OpenAiCompatibleTranslatorOptions
     public MiniMaxRegion InitialRegion { get; private init; }
 
     public bool SupportsRegionFallback { get; private init; }
+
+    public bool AllowCrossRegionFallback { get; }
 
     internal bool HasConcreteMiniMaxRegion { get; private init; }
 
@@ -403,13 +411,14 @@ public sealed class OpenAiCompatibleTranslatorOptions
             maxConcurrency: MaxConcurrency,
             region: Region,
             resolvedRegion: ResolvedRegion,
-            onRegionResolved: OnRegionResolved)
+            onRegionResolved: OnRegionResolved,
+            allowCrossRegionFallback: AllowCrossRegionFallback)
         {
             InternationalEndpointUri = intlUri,
             ChinaEndpointUri = chinaUri,
             EndpointUri = primaryUri,
             InitialRegion = initial,
-            SupportsRegionFallback = Region == MiniMaxRegion.Auto,
+            SupportsRegionFallback = Region == MiniMaxRegion.Auto && AllowCrossRegionFallback,
             HasConcreteMiniMaxRegion = true,
         };
     }

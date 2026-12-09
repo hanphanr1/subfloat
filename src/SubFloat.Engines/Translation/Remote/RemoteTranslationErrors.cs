@@ -25,6 +25,9 @@ public enum RemoteTranslationErrorKind
 
     /// <summary>The requested model ID is unknown, retired, or unsupported by this endpoint.</summary>
     ModelNotFound,
+
+    /// <summary>The account has insufficient balance or credits (for example MiniMax <c>base_resp.status_code = 1008</c>).</summary>
+    InsufficientBalance,
 }
 
 /// <summary>
@@ -68,7 +71,9 @@ public sealed record RemoteConnectionTestResult
         TimeSpan latency,
         string message,
         MiniMaxRegion resolvedRegion = MiniMaxRegion.Auto,
-        string? resolvedModel = null)
+        string? resolvedModel = null,
+        RemoteTranslationErrorKind? internationalErrorKind = null,
+        RemoteTranslationErrorKind? chinaErrorKind = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
         IsSuccess = isSuccess;
@@ -78,6 +83,8 @@ public sealed record RemoteConnectionTestResult
         Message = message;
         ResolvedRegion = resolvedRegion;
         ResolvedModel = string.IsNullOrWhiteSpace(resolvedModel) ? null : resolvedModel.Trim();
+        InternationalErrorKind = internationalErrorKind;
+        ChinaErrorKind = chinaErrorKind;
     }
 
     public bool IsSuccess { get; }
@@ -99,6 +106,12 @@ public sealed record RemoteConnectionTestResult
     /// <summary>Model identifier that succeeded during the probe (may differ after model fallback).</summary>
     public string? ResolvedModel { get; }
 
+    /// <summary>When an Auto dual-region probe fails, the specific failure reported by MiniMax International (if probed).</summary>
+    public RemoteTranslationErrorKind? InternationalErrorKind { get; }
+
+    /// <summary>When an Auto dual-region probe fails, the specific failure reported by MiniMax China (if probed).</summary>
+    public RemoteTranslationErrorKind? ChinaErrorKind { get; }
+
     public static RemoteConnectionTestResult Succeeded(
         TimeSpan latency,
         MiniMaxRegion resolvedRegion = MiniMaxRegion.Auto,
@@ -110,8 +123,10 @@ public sealed record RemoteConnectionTestResult
         string message,
         TimeSpan latency,
         HttpStatusCode? statusCode = null,
-        MiniMaxRegion resolvedRegion = MiniMaxRegion.Auto) =>
-        new(false, errorKind, statusCode, latency, message, resolvedRegion);
+        MiniMaxRegion resolvedRegion = MiniMaxRegion.Auto,
+        RemoteTranslationErrorKind? internationalErrorKind = null,
+        RemoteTranslationErrorKind? chinaErrorKind = null) =>
+        new(false, errorKind, statusCode, latency, message, resolvedRegion, resolvedModel: null, internationalErrorKind, chinaErrorKind);
 
     public override string ToString()
     {
