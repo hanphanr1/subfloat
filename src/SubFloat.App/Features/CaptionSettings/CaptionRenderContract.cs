@@ -1,4 +1,5 @@
 using SubFloat.App.Design;
+using SubFloat.App.Features.Overlay.Captions;
 using SubFloat.Core.Captions.Presentation;
 using SubFloat.Core.Settings;
 using CaptionSettingsModel = SubFloat.Core.Settings.CaptionSettings;
@@ -14,9 +15,9 @@ public enum CaptionPreviewBackdrop
 }
 
 /// <summary>
-/// Immutable visual contract shared between the live settings preview and the overlay renderer (LC-31).
-/// Enforces SPEC §5.2 scaling (source = 0.8× translation, outline = 2 px at 28 px) and the forced-outline
-/// safety rule whenever plate opacity is below 0.70.
+/// Immutable visual contract shared between the live settings preview and the overlay renderer (LC-31, LC-P0F-2).
+/// Enforces SPEC §5.2 scaling (source = 0.8× translation, outline = 2 px at 28 px), the three overlay background modes,
+/// forced outline/shadow rules, and 0–80% translucent-dark plate opacity bounds.
 /// </summary>
 public sealed record CaptionRenderStyle(
     CaptionMode Mode,
@@ -30,9 +31,16 @@ public sealed record CaptionRenderStyle(
     double OutlineThickness,
     double UnstableTailOpacity,
     int SourceSlotCount,
-    int TranslationSlotCount)
+    int TranslationSlotCount,
+    OverlayBackgroundMode BackgroundMode = OverlayBackgroundMode.TranslucentDark,
+    double EffectivePlateOpacity = 0.72,
+    bool SubtleDropShadowRequested = true,
+    bool EffectiveDropShadow = true,
+    bool ReducedMotion = false,
+    int AutoHideSilenceSeconds = SettingsLimits.DefaultAutoHideSilenceSeconds)
 {
-    public const string DefaultFontFamily = "Be Vietnam Pro";
+    public const string DefaultFontFamily = CaptionSettingsModel.DefaultFontFamily;
+    public const string BundledFontFamily = CaptionSettingsModel.BundledFontFamily;
     public const double SourceFontScale = 0.8;
     public const double ReferenceFontSize = 28.0;
     public const double ReferenceOutlineThickness = 2.0;
@@ -45,13 +53,23 @@ public sealed record CaptionRenderStyle(
         double sourceSize = Math.Round(fontSize * SourceFontScale, 1, MidpointRounding.AwayFromZero);
         double plateOpacity = Math.Clamp(settings.PlateOpacity, SettingsLimits.MinPlateOpacity, SettingsLimits.MaxPlateOpacity);
         int maxLines = Math.Clamp(settings.MaxLines, SettingsLimits.MinMaxLines, SettingsLimits.MaxMaxLines);
+        OverlayBackgroundMode backgroundMode = Enum.IsDefined(settings.BackgroundMode)
+            ? settings.BackgroundMode
+            : OverlayBackgroundMode.TranslucentDark;
 
-        bool forced = plateOpacity < SettingsLimits.ForcedOutlineBelowPlateOpacity;
-        bool effectiveOutline = settings.Outline || forced;
+        bool forced = backgroundMode == OverlayBackgroundMode.None
+            || (backgroundMode == OverlayBackgroundMode.TranslucentDark && plateOpacity < SettingsLimits.ForcedOutlineBelowPlateOpacity);
+        bool effectiveOutline = CaptionMetrics.IsOutlineDrawn(settings.Outline, plateOpacity, backgroundMode);
+        bool effectiveDropShadow = CaptionMetrics.IsDropShadowDrawn(settings.SubtleDropShadow, backgroundMode);
+        double effectivePlateOpacity = CaptionMetrics.EffectivePlateOpacity(backgroundMode, plateOpacity);
         double outlineThickness = Math.Max(1.0, Math.Round(ReferenceOutlineThickness * (fontSize / ReferenceFontSize), 2, MidpointRounding.AwayFromZero));
 
         int sourceSlots = settings.Mode is CaptionMode.Source or CaptionMode.Dual ? maxLines : 0;
         int translationSlots = settings.Mode is CaptionMode.Translation or CaptionMode.Dual ? maxLines : 0;
+
+        int autoHideSeconds = settings.AutoHideSilenceSeconds <= 0
+            ? 0
+            : Math.Clamp(settings.AutoHideSilenceSeconds, SettingsLimits.MinAutoHideSilenceSeconds, SettingsLimits.MaxAutoHideSilenceSeconds);
 
         string fontFamily = string.IsNullOrWhiteSpace(settings.FontFamily)
             ? DefaultFontFamily
@@ -69,7 +87,13 @@ public sealed record CaptionRenderStyle(
             OutlineThickness: outlineThickness,
             UnstableTailOpacity: MotionPolicy.UnstableTailOpacity,
             SourceSlotCount: sourceSlots,
-            TranslationSlotCount: translationSlots);
+            TranslationSlotCount: translationSlots,
+            BackgroundMode: backgroundMode,
+            EffectivePlateOpacity: effectivePlateOpacity,
+            SubtleDropShadowRequested: settings.SubtleDropShadow,
+            EffectiveDropShadow: effectiveDropShadow,
+            ReducedMotion: settings.ReducedMotion,
+            AutoHideSilenceSeconds: autoHideSeconds);
     }
 }
 

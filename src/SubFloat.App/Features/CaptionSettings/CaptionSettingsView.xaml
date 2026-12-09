@@ -252,7 +252,53 @@
                   LostKeyboardFocus="OnSliderCommitRequested"
                   AutomationProperties.Name="{Binding FontSizeLabel}" />
 
-          <!-- Plate Opacity Slider (0–100%) + Fixed-Width Tabular Readout -->
+          <!-- Overlay Background Mode (None / FrostedGlass / TranslucentDark) -->
+          <TextBlock Text="{Binding BackgroundModeLabel}"
+                     Style="{StaticResource Text.BodyStrong}"
+                     Margin="{StaticResource Margin.Bottom.8}" />
+          <ItemsControl x:Name="BackgroundModePicker"
+                        ItemsSource="{Binding BackgroundModeChoices}"
+                        Margin="{StaticResource Margin.Bottom.12}"
+                        Focusable="False">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <WrapPanel Orientation="Horizontal" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="{x:Type captions:BackgroundModeOptionViewModel}">
+                <RadioButton GroupName="CaptionsBackgroundModeGroup"
+                             Content="{Binding Label}"
+                             Style="{StaticResource Captions.OptionChip}"
+                             IsChecked="{Binding IsSelected, Mode=OneWay}"
+                             Command="{Binding DataContext.SelectBackgroundModeCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                             CommandParameter="{Binding Mode}"
+                             Margin="{StaticResource Padding.4}" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+
+          <!-- Background Mode None Notice -->
+          <Border x:Name="BackgroundNoneNoticeBanner"
+                  Style="{StaticResource SubFloat.Border.Elevated}"
+                  BorderBrush="{DynamicResource Brush.Accent}"
+                  Margin="{StaticResource Margin.Bottom.16}"
+                  Visibility="{Binding IsBackgroundNoneNoticeVisible, Converter={StaticResource BoolToVisibility}}">
+            <TextBlock Text="{Binding BackgroundModeNoneNoticeText}"
+                       Style="{StaticResource Text.Caption}"
+                       Foreground="{DynamicResource Brush.Foreground}"
+                       TextWrapping="Wrap" />
+          </Border>
+
+          <!-- Background Mode Frosted Glass Hint -->
+          <TextBlock x:Name="FrostedModeHintText"
+                     Text="{Binding BackgroundModeFrostedHintText}"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.16}"
+                     Visibility="{Binding IsFrostedHintVisible, Converter={StaticResource BoolToVisibility}}" />
+
+          <!-- Plate Opacity Slider (0–80%, active in TranslucentDark mode) + Fixed-Width Tabular Readout -->
           <DockPanel Margin="{StaticResource Margin.Bottom.8}">
             <TextBlock DockPanel.Dock="Right"
                        Text="{Binding PlateOpacityDisplay}"
@@ -264,8 +310,9 @@
           </DockPanel>
           <Slider x:Name="PlateOpacitySlider"
                   Minimum="0"
-                  Maximum="1"
+                  Maximum="{Binding MaxPlateOpacity}"
                   Value="{Binding PlateOpacity, Mode=TwoWay}"
+                  IsEnabled="{Binding IsPlateOpacityAdjustable}"
                   SmallChange="0.01"
                   LargeChange="0.05"
                   TickFrequency="0.01"
@@ -279,7 +326,7 @@
                   LostKeyboardFocus="OnSliderCommitRequested"
                   AutomationProperties.Name="{Binding PlateOpacityLabel}" />
 
-          <!-- Forced-Outline Safety Notice (visible whenever PlateOpacity < 0.70, SPEC §5.2) -->
+          <!-- Forced-Outline Safety Notice (visible whenever PlateOpacity < 0.70 in TranslucentDark mode) -->
           <Border x:Name="ForcedOutlineNoticeBanner"
                   Style="{StaticResource SubFloat.Border.Elevated}"
                   BorderBrush="{DynamicResource Brush.Warning}"
@@ -304,6 +351,7 @@
           <CheckBox x:Name="OutlineToggle"
                     IsChecked="{Binding Outline, Mode=TwoWay}"
                     MinHeight="{StaticResource Layout.MinHitTarget}"
+                    Margin="{StaticResource Margin.Bottom.12}"
                     FocusVisualStyle="{StaticResource FocusVisual.Accent}"
                     AutomationProperties.Name="{Binding OutlineLabel}">
             <StackPanel>
@@ -314,6 +362,67 @@
                          TextWrapping="Wrap" />
             </StackPanel>
           </CheckBox>
+
+          <!-- Subtle Drop Shadow Toggle -->
+          <CheckBox x:Name="SubtleDropShadowToggle"
+                    IsChecked="{Binding SubtleDropShadow, Mode=TwoWay}"
+                    MinHeight="{StaticResource Layout.MinHitTarget}"
+                    Margin="{StaticResource Margin.Bottom.12}"
+                    FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                    AutomationProperties.Name="{Binding SubtleDropShadowLabel}">
+            <StackPanel>
+              <TextBlock Text="{Binding SubtleDropShadowLabel}"
+                         Style="{StaticResource Text.BodyStrong}" />
+              <TextBlock Text="{Binding SubtleDropShadowHint}"
+                         Style="{StaticResource Text.CaptionMuted}"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </CheckBox>
+
+          <!-- Reduce Motion Toggle -->
+          <CheckBox x:Name="ReducedMotionToggle"
+                    IsChecked="{Binding ReducedMotion, Mode=TwoWay}"
+                    MinHeight="{StaticResource Layout.MinHitTarget}"
+                    Margin="{StaticResource Margin.Bottom.16}"
+                    FocusVisualStyle="{StaticResource FocusVisual.Accent}"
+                    AutomationProperties.Name="{Binding ReducedMotionLabel}">
+            <StackPanel>
+              <TextBlock Text="{Binding ReducedMotionLabel}"
+                         Style="{StaticResource Text.BodyStrong}" />
+              <TextBlock Text="{Binding ReducedMotionHint}"
+                         Style="{StaticResource Text.CaptionMuted}"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </CheckBox>
+
+          <!-- Auto-Hide on Silence -->
+          <TextBlock Text="{Binding AutoHideSilenceLabel}"
+                     Style="{StaticResource Text.BodyStrong}"
+                     Margin="{StaticResource Margin.Bottom.4}" />
+          <TextBlock Text="{Binding AutoHideSilenceHint}"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.8}" />
+          <ItemsControl x:Name="AutoHideSilencePicker"
+                        ItemsSource="{Binding AutoHideSilenceChoices}"
+                        Focusable="False">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <WrapPanel Orientation="Horizontal" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="{x:Type captions:AutoHideSilenceOptionViewModel}">
+                <RadioButton GroupName="CaptionsAutoHideSilenceGroup"
+                             Content="{Binding Label}"
+                             Style="{StaticResource Captions.OptionChip}"
+                             IsChecked="{Binding IsSelected, Mode=OneWay}"
+                             Command="{Binding DataContext.SelectAutoHideSilenceCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                             CommandParameter="{Binding Seconds}"
+                             Margin="{StaticResource Padding.4}" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
         </StackPanel>
       </Border>
 

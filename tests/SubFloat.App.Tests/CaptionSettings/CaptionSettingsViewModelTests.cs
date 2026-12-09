@@ -24,6 +24,7 @@ public sealed class CaptionSettingsViewModelTests
     {
         private static readonly CaptionFontEntry[] Fonts =
         [
+            new CaptionFontEntry(CaptionSettingsModel.DefaultFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: true),
             new CaptionFontEntry("Be Vietnam Pro", IsBundledDefault: true, HasVerifiedVietnameseCoverage: true),
             new CaptionFontEntry("Segoe UI", IsBundledDefault: false, HasVerifiedVietnameseCoverage: true),
             new CaptionFontEntry("Arial", IsBundledDefault: false, HasVerifiedVietnameseCoverage: false),
@@ -168,10 +169,15 @@ public sealed class CaptionSettingsViewModelTests
         await vm.LoadAsync();
 
         Assert.Equal(CaptionMode.Dual, vm.Mode);
-        Assert.Equal("Be Vietnam Pro", vm.FontFamily);
+        Assert.Equal(CaptionSettingsModel.DefaultFontFamily, vm.FontFamily);
         Assert.Equal(28.0, vm.FontSize);
         Assert.Equal(0.72, vm.PlateOpacity, precision: 2);
+        Assert.Equal(0.80, vm.MaxPlateOpacity, precision: 2);
+        Assert.Equal(OverlayBackgroundMode.TranslucentDark, vm.BackgroundMode);
         Assert.True(vm.Outline);
+        Assert.True(vm.SubtleDropShadow);
+        Assert.False(vm.ReducedMotion);
+        Assert.Equal(6, vm.AutoHideSilenceSeconds);
         Assert.Equal(OverlayPreset.BottomCenter, vm.PositionPreset);
 
         await vm.SetModeAsync(CaptionMode.Translation);
@@ -517,17 +523,88 @@ public sealed class CaptionSettingsViewModelTests
         await vm.SetFontSizeAsync(48.0);
         await vm.SetPlateOpacityAsync(0.30);
         await vm.SetOutlineAsync(false);
+        await vm.SetBackgroundModeAsync(OverlayBackgroundMode.None);
+        await vm.SetSubtleDropShadowAsync(false);
+        await vm.SetReducedMotionAsync(true);
+        await vm.SetAutoHideSilenceSecondsAsync(15);
         await vm.SetPositionPresetAsync(OverlayPreset.TopLeft);
 
         await vm.ResetDefaultsAsync();
 
         Assert.Equal(CaptionMode.Dual, vm.Mode);
-        Assert.Equal("Be Vietnam Pro", vm.FontFamily);
+        Assert.Equal(CaptionSettingsModel.DefaultFontFamily, vm.FontFamily);
         Assert.Equal(28.0, vm.FontSize);
         Assert.Equal(0.72, vm.PlateOpacity, precision: 2);
+        Assert.Equal(OverlayBackgroundMode.TranslucentDark, vm.BackgroundMode);
         Assert.True(vm.Outline);
+        Assert.True(vm.SubtleDropShadow);
+        Assert.False(vm.ReducedMotion);
+        Assert.Equal(6, vm.AutoHideSilenceSeconds);
         Assert.False(vm.IsForcedOutlineNoticeVisible);
         Assert.Equal(OverlayPreset.BottomCenter, vm.PositionPreset);
+    }
+
+    [Fact]
+    public async Task Background_modes_reduced_motion_and_auto_hide_update_preview_and_persist()
+    {
+        var localizer = new Localizer();
+        var controller = new FakeShellController();
+        var fonts = new FakeFontCatalogProvider();
+        var fakeTime = new FakeTimerTimeProvider();
+
+        using var vm = new CaptionSettingsViewModel(controller, localizer, fonts, new InlineUiDispatcher(), fakeTime);
+        await vm.LoadAsync();
+
+        Assert.Equal(3, vm.BackgroundModeChoices.Count);
+        Assert.True(vm.IsPlateOpacityAdjustable);
+
+        // Mode 1: None forces outline + drop shadow on and hides plate opacity slider adjustment.
+        await vm.SetOutlineAsync(false);
+        await vm.SetSubtleDropShadowAsync(false);
+        await vm.SetBackgroundModeAsync(OverlayBackgroundMode.None);
+        Assert.Equal(OverlayBackgroundMode.None, vm.BackgroundMode);
+        Assert.False(vm.IsPlateOpacityAdjustable);
+        Assert.True(vm.IsBackgroundNoneNoticeVisible);
+        Assert.False(vm.IsFrostedHintVisible);
+        Assert.True(vm.EffectiveOutline);
+        Assert.True(vm.EffectiveDropShadow);
+        Assert.Equal(0.0, vm.PreviewStyle.EffectivePlateOpacity, precision: 2);
+        Assert.True(vm.PreviewStyle.EffectiveOutline);
+        Assert.True(vm.PreviewStyle.EffectiveDropShadow);
+
+        // Mode 2: FrostedGlass uses frosted visual backdrop and shows frosted hint.
+        await vm.SetBackgroundModeAsync(OverlayBackgroundMode.FrostedGlass);
+        Assert.Equal(OverlayBackgroundMode.FrostedGlass, vm.BackgroundMode);
+        Assert.False(vm.IsPlateOpacityAdjustable);
+        Assert.False(vm.IsBackgroundNoneNoticeVisible);
+        Assert.True(vm.IsFrostedHintVisible);
+        Assert.Equal(1.0, vm.PreviewStyle.EffectivePlateOpacity, precision: 2);
+
+        // Mode 3: TranslucentDark clamps opacity to 0.00-0.80.
+        await vm.SetBackgroundModeAsync(OverlayBackgroundMode.TranslucentDark);
+        await vm.SetPlateOpacityAsync(0.95);
+        Assert.True(vm.IsPlateOpacityAdjustable);
+        Assert.Equal(0.80, vm.PlateOpacity, precision: 2);
+        Assert.Equal(0.80, vm.PreviewStyle.EffectivePlateOpacity, precision: 2);
+
+        // Reduced motion & auto-hide silence persist cleanly.
+        await vm.SetReducedMotionAsync(true);
+        await vm.SetAutoHideSilenceSecondsAsync(10);
+
+        AppSettings saved = await controller.GetSettingsAsync();
+        Assert.Equal(OverlayBackgroundMode.TranslucentDark, saved.Captions.BackgroundMode);
+        Assert.Equal(0.80, saved.Captions.PlateOpacity, precision: 2);
+        Assert.True(saved.Captions.ReducedMotion);
+        Assert.Equal(10, saved.Captions.AutoHideSilenceSeconds);
+        Assert.True(vm.PreviewStyle.ReducedMotion);
+        Assert.Equal(10, vm.PreviewStyle.AutoHideSilenceSeconds);
+
+        // Localization updates background mode and auto-hide labels cleanly in EN & VI.
+        localizer.SetCulture("vi");
+        Assert.Equal("Không nền (viền chữ)", vm.BackgroundModeChoices[0].Label);
+        Assert.Equal("Kính mờ", vm.BackgroundModeChoices[1].Label);
+        Assert.Equal("Nền tối mờ", vm.BackgroundModeChoices[2].Label);
+        Assert.Equal("Giảm hiệu ứng", vm.ReducedMotionLabel);
     }
 
     [Fact]

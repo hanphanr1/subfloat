@@ -6,13 +6,14 @@ using SubFloat.App.Design;
 namespace SubFloat.App.Features.CaptionPreferences;
 
 /// <summary>
-/// Lists the bundled default caption font (<c>Be Vietnam Pro</c>) first, followed by installed Windows
-/// font families sorted alphabetically. Caches enumeration and verifies Vietnamese coverage on demand
-/// via <see cref="GlyphTypeface.CharacterToGlyphMap"/> (fail-closed).
+/// Lists the default caption font (<c>Segoe UI Variable</c>, falling back cleanly to <c>Segoe UI</c> on Windows 10)
+/// and the bundled font (<c>Be Vietnam Pro</c>) first, followed by installed Windows font families sorted alphabetically.
+/// Caches enumeration and verifies Vietnamese coverage on demand via <see cref="GlyphTypeface.CharacterToGlyphMap"/> (fail-closed).
 /// </summary>
 public sealed class WpfFontCatalogProvider : IFontCatalogProvider
 {
     private static readonly Lazy<bool> BundledFontVerified = new(VerifyBundledFontCoverage);
+    private static readonly Lazy<bool> DefaultFontVerified = new(VerifyDefaultFontCoverage);
     // Process-lifetime cache: fonts newly installed while SubFloat is running appear after restart.
     private static readonly Lazy<IReadOnlyList<CaptionFontEntry>> CachedFonts = new(BuildFontList);
     private static readonly ConcurrentDictionary<string, bool> CoverageCache = new(StringComparer.OrdinalIgnoreCase);
@@ -29,6 +30,11 @@ public sealed class WpfFontCatalogProvider : IFontCatalogProvider
         string trimmed = familyName.Trim();
         if (string.Equals(trimmed, CaptionRenderStyle.DefaultFontFamily, StringComparison.OrdinalIgnoreCase))
         {
+            return DefaultFontVerified.Value;
+        }
+
+        if (string.Equals(trimmed, CaptionRenderStyle.BundledFontFamily, StringComparison.OrdinalIgnoreCase))
+        {
             return BundledFontVerified.Value;
         }
 
@@ -39,12 +45,14 @@ public sealed class WpfFontCatalogProvider : IFontCatalogProvider
     {
         var entries = new List<CaptionFontEntry>
         {
-            new(CaptionRenderStyle.DefaultFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: BundledFontVerified.Value),
+            new(CaptionRenderStyle.DefaultFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: DefaultFontVerified.Value),
+            new(CaptionRenderStyle.BundledFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: BundledFontVerified.Value),
         };
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             CaptionRenderStyle.DefaultFontFamily,
+            CaptionRenderStyle.BundledFontFamily,
         };
 
         try
@@ -67,7 +75,7 @@ public sealed class WpfFontCatalogProvider : IFontCatalogProvider
         }
         catch (Exception)
         {
-            // Headless or restricted environment: fall back to bundled default + Segoe UI.
+            // Headless or restricted environment: fall back to default + bundled + Segoe UI.
             if (seen.Add("Segoe UI"))
             {
                 entries.Add(new CaptionFontEntry("Segoe UI", IsBundledDefault: false, HasVerifiedVietnameseCoverage: false));
@@ -76,6 +84,12 @@ public sealed class WpfFontCatalogProvider : IFontCatalogProvider
 
         return entries;
     }
+
+    private static bool VerifyDefaultFontCoverage() =>
+        CheckInstalledFontCoverage("Segoe UI Variable Text")
+        || CheckInstalledFontCoverage("Segoe UI Variable")
+        || CheckInstalledFontCoverage("Segoe UI")
+        || BundledFontVerified.Value;
 
     private static bool CheckInstalledFontCoverage(string familyName)
     {

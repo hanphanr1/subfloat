@@ -35,6 +35,30 @@ public sealed partial class PreviewBackdropOptionViewModel(CaptionPreviewBackdro
     private bool _isSelected;
 }
 
+/// <summary>Selectable overlay background mode chip (None / FrostedGlass / TranslucentDark).</summary>
+public sealed partial class BackgroundModeOptionViewModel(OverlayBackgroundMode mode, string label) : ObservableObject
+{
+    public OverlayBackgroundMode Mode { get; } = mode;
+
+    [ObservableProperty]
+    private string _label = label;
+
+    [ObservableProperty]
+    private bool _isSelected;
+}
+
+/// <summary>Selectable silence auto-hide duration chip (Off or seconds).</summary>
+public sealed partial class AutoHideSilenceOptionViewModel(int seconds, string label) : ObservableObject
+{
+    public int Seconds { get; } = seconds;
+
+    [ObservableProperty]
+    private string _label = label;
+
+    [ObservableProperty]
+    private bool _isSelected;
+}
+
 /// <summary>
 /// View model for the Captions settings page: mode, font family, font size, plate opacity (with live
 /// forced-outline warning below 0.70), outline toggle, non-drag position presets, and a live preview
@@ -61,6 +85,8 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
         OverlayPreset.BottomRight,
     ];
 
+    private static readonly int[] AutoHideSilencePresets = [0, 3, 6, 10, 15];
+
     [Flags]
     private enum DirtyFields
     {
@@ -72,7 +98,12 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
         Outline = 1 << 4,
         Preset = 1 << 5,
         MaxLines = 1 << 6,
-        All = Mode | FontFamily | FontSize | PlateOpacity | Outline | Preset | MaxLines,
+        BackgroundMode = 1 << 7,
+        SubtleDropShadow = 1 << 8,
+        ReducedMotion = 1 << 9,
+        AutoHideSilenceSeconds = 1 << 10,
+        All = Mode | FontFamily | FontSize | PlateOpacity | Outline | Preset | MaxLines
+            | BackgroundMode | SubtleDropShadow | ReducedMotion | AutoHideSilenceSeconds,
     }
 
     private readonly record struct WriteBatch(
@@ -83,7 +114,11 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
         double PlateOpacity,
         bool Outline,
         OverlayPreset Preset,
-        int MaxLines);
+        int MaxLines,
+        OverlayBackgroundMode BackgroundMode,
+        bool SubtleDropShadow,
+        bool ReducedMotion,
+        int AutoHideSilenceSeconds);
 
     private readonly IShellController _controller;
     private readonly Localizer _localizer;
@@ -113,6 +148,10 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
     private bool _desiredOutline = true;
     private OverlayPreset _desiredPreset = OverlayPreset.BottomCenter;
     private int _desiredMaxLines = 2;
+    private OverlayBackgroundMode _desiredBackgroundMode = OverlayBackgroundMode.TranslucentDark;
+    private bool _desiredSubtleDropShadow = true;
+    private bool _desiredReducedMotion;
+    private int _desiredAutoHideSilenceSeconds = SettingsLimits.DefaultAutoHideSilenceSeconds;
 
     public CaptionSettingsViewModel(
         IShellController controller,
@@ -157,9 +196,21 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
             new PreviewBackdropOptionViewModel(CaptionPreviewBackdrop.Busy, _localizer[ShellArea, "Captions_BackdropBusy"]),
         ];
 
+        BackgroundModeChoices =
+        [
+            new BackgroundModeOptionViewModel(OverlayBackgroundMode.None, _localizer[ShellArea, "Captions_BackgroundMode_None"]),
+            new BackgroundModeOptionViewModel(OverlayBackgroundMode.FrostedGlass, _localizer[ShellArea, "Captions_BackgroundMode_FrostedGlass"]),
+            new BackgroundModeOptionViewModel(OverlayBackgroundMode.TranslucentDark, _localizer[ShellArea, "Captions_BackgroundMode_TranslucentDark"]),
+        ];
+
+        AutoHideSilenceChoices = new ObservableCollection<AutoHideSilenceOptionViewModel>(
+            AutoHideSilencePresets.Select(s => new AutoHideSilenceOptionViewModel(s, ResolveAutoHideLabel(s))));
+
         SelectModeCommand = new AsyncRelayCommand<CaptionMode>(SetModeAsync);
         SelectPresetCommand = new AsyncRelayCommand<OverlayPreset>(SetPositionPresetAsync);
         SelectBackdropCommand = new RelayCommand<CaptionPreviewBackdrop>(SelectBackdrop);
+        SelectBackgroundModeCommand = new AsyncRelayCommand<OverlayBackgroundMode>(SetBackgroundModeAsync);
+        SelectAutoHideSilenceCommand = new AsyncRelayCommand<int>(SetAutoHideSilenceSecondsAsync);
         ResetDefaultsCommand = new AsyncRelayCommand(ResetDefaultsAsync);
 
         _previewStyle = CaptionRenderStyle.FromSettings(new CaptionSettingsModel());
@@ -181,17 +232,27 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
 
     public ObservableCollection<PreviewBackdropOptionViewModel> BackdropChoices { get; }
 
+    public ObservableCollection<BackgroundModeOptionViewModel> BackgroundModeChoices { get; }
+
+    public ObservableCollection<AutoHideSilenceOptionViewModel> AutoHideSilenceChoices { get; }
+
     public IAsyncRelayCommand<CaptionMode> SelectModeCommand { get; }
 
     public IAsyncRelayCommand<OverlayPreset> SelectPresetCommand { get; }
 
     public IRelayCommand<CaptionPreviewBackdrop> SelectBackdropCommand { get; }
 
+    public IAsyncRelayCommand<OverlayBackgroundMode> SelectBackgroundModeCommand { get; }
+
+    public IAsyncRelayCommand<int> SelectAutoHideSilenceCommand { get; }
+
     public IAsyncRelayCommand ResetDefaultsCommand { get; }
 
     public double MinFontSize => SettingsLimits.MinFontSize;
 
     public double MaxFontSize => SettingsLimits.MaxFontSize;
+
+    public double MaxPlateOpacity => SettingsLimits.MaxPlateOpacity;
 
     [ObservableProperty]
     private CaptionMode _mode = CaptionMode.Dual;
@@ -213,6 +274,30 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
 
     [ObservableProperty]
     private bool _isForcedOutlineNoticeVisible;
+
+    [ObservableProperty]
+    private OverlayBackgroundMode _backgroundMode = OverlayBackgroundMode.TranslucentDark;
+
+    [ObservableProperty]
+    private bool _isPlateOpacityAdjustable = true;
+
+    [ObservableProperty]
+    private bool _isBackgroundNoneNoticeVisible;
+
+    [ObservableProperty]
+    private bool _isFrostedHintVisible;
+
+    [ObservableProperty]
+    private bool _subtleDropShadow = true;
+
+    [ObservableProperty]
+    private bool _effectiveDropShadow = true;
+
+    [ObservableProperty]
+    private bool _reducedMotion;
+
+    [ObservableProperty]
+    private int _autoHideSilenceSeconds = SettingsLimits.DefaultAutoHideSilenceSeconds;
 
     [ObservableProperty]
     private OverlayPreset _positionPreset = OverlayPreset.BottomCenter;
@@ -282,6 +367,33 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
 
     [ObservableProperty]
     private string _resetDefaultsLabel = string.Empty;
+
+    [ObservableProperty]
+    private string _backgroundModeLabel = string.Empty;
+
+    [ObservableProperty]
+    private string _backgroundModeNoneNoticeText = string.Empty;
+
+    [ObservableProperty]
+    private string _backgroundModeFrostedHintText = string.Empty;
+
+    [ObservableProperty]
+    private string _subtleDropShadowLabel = string.Empty;
+
+    [ObservableProperty]
+    private string _subtleDropShadowHint = string.Empty;
+
+    [ObservableProperty]
+    private string _reducedMotionLabel = string.Empty;
+
+    [ObservableProperty]
+    private string _reducedMotionHint = string.Empty;
+
+    [ObservableProperty]
+    private string _autoHideSilenceLabel = string.Empty;
+
+    [ObservableProperty]
+    private string _autoHideSilenceHint = string.Empty;
 
     public async Task LoadAsync()
     {
@@ -491,6 +603,102 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
         return MarkDirtyAndFlushNowAsync(DirtyFields.Outline);
     }
 
+    public Task SetBackgroundModeAsync(OverlayBackgroundMode backgroundMode)
+    {
+        if (_disposed)
+        {
+            return Task.CompletedTask;
+        }
+
+        OverlayBackgroundMode normalized = Enum.IsDefined(backgroundMode)
+            ? backgroundMode
+            : OverlayBackgroundMode.TranslucentDark;
+
+        _suppressWrites = true;
+        try
+        {
+            BackgroundMode = normalized;
+            UpdateBackgroundModeSelection(normalized);
+            UpdateDerivedAppearance();
+            RefreshPreview();
+        }
+        finally
+        {
+            _suppressWrites = false;
+        }
+
+        return MarkDirtyAndFlushNowAsync(DirtyFields.BackgroundMode);
+    }
+
+    public Task SetSubtleDropShadowAsync(bool subtleDropShadow)
+    {
+        if (_disposed)
+        {
+            return Task.CompletedTask;
+        }
+
+        _suppressWrites = true;
+        try
+        {
+            SubtleDropShadow = subtleDropShadow;
+            UpdateDerivedAppearance();
+            RefreshPreview();
+        }
+        finally
+        {
+            _suppressWrites = false;
+        }
+
+        return MarkDirtyAndFlushNowAsync(DirtyFields.SubtleDropShadow);
+    }
+
+    public Task SetReducedMotionAsync(bool reducedMotion)
+    {
+        if (_disposed)
+        {
+            return Task.CompletedTask;
+        }
+
+        _suppressWrites = true;
+        try
+        {
+            ReducedMotion = reducedMotion;
+            RefreshPreview();
+        }
+        finally
+        {
+            _suppressWrites = false;
+        }
+
+        return MarkDirtyAndFlushNowAsync(DirtyFields.ReducedMotion);
+    }
+
+    public Task SetAutoHideSilenceSecondsAsync(int seconds)
+    {
+        if (_disposed)
+        {
+            return Task.CompletedTask;
+        }
+
+        int normalized = seconds <= 0
+            ? 0
+            : Math.Clamp(seconds, SettingsLimits.MinAutoHideSilenceSeconds, SettingsLimits.MaxAutoHideSilenceSeconds);
+
+        _suppressWrites = true;
+        try
+        {
+            AutoHideSilenceSeconds = normalized;
+            UpdateAutoHideSelection(normalized);
+            RefreshPreview();
+        }
+        finally
+        {
+            _suppressWrites = false;
+        }
+
+        return MarkDirtyAndFlushNowAsync(DirtyFields.AutoHideSilenceSeconds);
+    }
+
     public Task SetPositionPresetAsync(OverlayPreset preset)
     {
         if (_disposed)
@@ -698,6 +906,29 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
         _ = MarkDirtyAndFlushNowAsync(DirtyFields.Outline);
     }
 
+    partial void OnSubtleDropShadowChanged(bool value)
+    {
+        if (_suppressWrites || _disposed)
+        {
+            return;
+        }
+
+        UpdateDerivedAppearance();
+        RefreshPreview();
+        _ = MarkDirtyAndFlushNowAsync(DirtyFields.SubtleDropShadow);
+    }
+
+    partial void OnReducedMotionChanged(bool value)
+    {
+        if (_suppressWrites || _disposed)
+        {
+            return;
+        }
+
+        RefreshPreview();
+        _ = MarkDirtyAndFlushNowAsync(DirtyFields.ReducedMotion);
+    }
+
     private bool IsLocalEditBusyLocked() =>
         _dirtyFields != DirtyFields.None
         || _writeLoopActive
@@ -739,6 +970,26 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
         if (fields.HasFlag(DirtyFields.MaxLines))
         {
             _desiredMaxLines = 2;
+        }
+
+        if (fields.HasFlag(DirtyFields.BackgroundMode))
+        {
+            _desiredBackgroundMode = BackgroundMode;
+        }
+
+        if (fields.HasFlag(DirtyFields.SubtleDropShadow))
+        {
+            _desiredSubtleDropShadow = SubtleDropShadow;
+        }
+
+        if (fields.HasFlag(DirtyFields.ReducedMotion))
+        {
+            _desiredReducedMotion = ReducedMotion;
+        }
+
+        if (fields.HasFlag(DirtyFields.AutoHideSilenceSeconds))
+        {
+            _desiredAutoHideSilenceSeconds = AutoHideSilenceSeconds;
         }
 
         _dirtyFields |= fields;
@@ -866,7 +1117,11 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
                         _desiredPlateOpacity,
                         _desiredOutline,
                         _desiredPreset,
-                        _desiredMaxLines);
+                        _desiredMaxLines,
+                        _desiredBackgroundMode,
+                        _desiredSubtleDropShadow,
+                        _desiredReducedMotion,
+                        _desiredAutoHideSilenceSeconds);
                     _dirtyFields = DirtyFields.None;
                     _flushRequestedWhileInFlight = false;
                 }
@@ -973,6 +1228,26 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
             {
                 s.Captions.MaxLines = batch.MaxLines;
             }
+
+            if (batch.Fields.HasFlag(DirtyFields.BackgroundMode))
+            {
+                s.Captions.BackgroundMode = batch.BackgroundMode;
+            }
+
+            if (batch.Fields.HasFlag(DirtyFields.SubtleDropShadow))
+            {
+                s.Captions.SubtleDropShadow = batch.SubtleDropShadow;
+            }
+
+            if (batch.Fields.HasFlag(DirtyFields.ReducedMotion))
+            {
+                s.Captions.ReducedMotion = batch.ReducedMotion;
+            }
+
+            if (batch.Fields.HasFlag(DirtyFields.AutoHideSilenceSeconds))
+            {
+                s.Captions.AutoHideSilenceSeconds = batch.AutoHideSilenceSeconds;
+            }
         });
 
     private (SettingsSnapshot? Snapshot, long ExpectedGen) TakeDeferredReconcileLocked()
@@ -1064,6 +1339,14 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
             FontSize = Math.Clamp(settings.Captions.FontSize, SettingsLimits.MinFontSize, SettingsLimits.MaxFontSize);
             PlateOpacity = Math.Clamp(settings.Captions.PlateOpacity, SettingsLimits.MinPlateOpacity, SettingsLimits.MaxPlateOpacity);
             Outline = settings.Captions.Outline;
+            BackgroundMode = Enum.IsDefined(settings.Captions.BackgroundMode)
+                ? settings.Captions.BackgroundMode
+                : OverlayBackgroundMode.TranslucentDark;
+            SubtleDropShadow = settings.Captions.SubtleDropShadow;
+            ReducedMotion = settings.Captions.ReducedMotion;
+            AutoHideSilenceSeconds = settings.Captions.AutoHideSilenceSeconds <= 0
+                ? 0
+                : Math.Clamp(settings.Captions.AutoHideSilenceSeconds, SettingsLimits.MinAutoHideSilenceSeconds, SettingsLimits.MaxAutoHideSilenceSeconds);
             PositionPreset = settings.Overlay.Preset;
 
             lock (_syncGate)
@@ -1075,9 +1358,15 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
                 _desiredOutline = Outline;
                 _desiredPreset = PositionPreset;
                 _desiredMaxLines = Math.Clamp(settings.Captions.MaxLines, SettingsLimits.MinMaxLines, SettingsLimits.MaxMaxLines);
+                _desiredBackgroundMode = BackgroundMode;
+                _desiredSubtleDropShadow = SubtleDropShadow;
+                _desiredReducedMotion = ReducedMotion;
+                _desiredAutoHideSilenceSeconds = AutoHideSilenceSeconds;
             }
 
             UpdateModeSelection(Mode);
+            UpdateBackgroundModeSelection(BackgroundMode);
+            UpdateAutoHideSelection(AutoHideSilenceSeconds);
             UpdatePresetSelection(PositionPreset);
             UpdateDerivedAppearance();
             UpdateFontCoverageNote();
@@ -1091,9 +1380,18 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
 
     private void UpdateDerivedAppearance()
     {
-        bool forced = PlateOpacity < SettingsLimits.ForcedOutlineBelowPlateOpacity;
-        IsForcedOutlineNoticeVisible = forced;
+        bool isNone = BackgroundMode == OverlayBackgroundMode.None;
+        bool isTranslucentDark = BackgroundMode == OverlayBackgroundMode.TranslucentDark;
+        bool isFrosted = BackgroundMode == OverlayBackgroundMode.FrostedGlass;
+        bool lowOpacityForced = isTranslucentDark && PlateOpacity < SettingsLimits.ForcedOutlineBelowPlateOpacity;
+        bool forced = isNone || lowOpacityForced;
+
+        IsPlateOpacityAdjustable = isTranslucentDark;
+        IsBackgroundNoneNoticeVisible = isNone;
+        IsFrostedHintVisible = isFrosted;
+        IsForcedOutlineNoticeVisible = lowOpacityForced;
         EffectiveOutline = Outline || forced;
+        EffectiveDropShadow = SubtleDropShadow || isNone;
         FontSizeDisplay = string.Create(CultureInfo.InvariantCulture, $"{Math.Round(FontSize):0} px");
         PlateOpacityDisplay = string.Create(CultureInfo.InvariantCulture, $"{Math.Round(PlateOpacity * 100.0):0} %");
         OutlineDescription = forced
@@ -1111,6 +1409,10 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
             PlateOpacity = PlateOpacity,
             Outline = Outline,
             MaxLines = 2,
+            BackgroundMode = BackgroundMode,
+            SubtleDropShadow = SubtleDropShadow,
+            ReducedMotion = ReducedMotion,
+            AutoHideSilenceSeconds = AutoHideSilenceSeconds,
         };
 
         PreviewStyle = CaptionRenderStyle.FromSettings(current);
@@ -1130,6 +1432,22 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
         foreach (ModeChoiceViewModel choice in ModeChoices)
         {
             choice.IsSelected = choice.Mode == active;
+        }
+    }
+
+    private void UpdateBackgroundModeSelection(OverlayBackgroundMode active)
+    {
+        foreach (BackgroundModeOptionViewModel choice in BackgroundModeChoices)
+        {
+            choice.IsSelected = choice.Mode == active;
+        }
+    }
+
+    private void UpdateAutoHideSelection(int activeSeconds)
+    {
+        foreach (AutoHideSilenceOptionViewModel option in AutoHideSilenceChoices)
+        {
+            option.IsSelected = option.Seconds == activeSeconds;
         }
     }
 
@@ -1185,6 +1503,15 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
         PositionHint = _localizer[ShellArea, "Captions_PositionHint"];
         CustomPresetNotice = _localizer[ShellArea, "Captions_PresetCustomNotice"];
         ResetDefaultsLabel = _localizer[ShellArea, "Captions_ActionResetDefaults"];
+        BackgroundModeLabel = _localizer[ShellArea, "Captions_BackgroundModeLabel"];
+        BackgroundModeNoneNoticeText = _localizer[ShellArea, "Captions_BackgroundModeNoneNotice"];
+        BackgroundModeFrostedHintText = _localizer[ShellArea, "Captions_BackgroundModeFrostedHint"];
+        SubtleDropShadowLabel = _localizer[ShellArea, "Captions_SubtleDropShadowLabel"];
+        SubtleDropShadowHint = _localizer[ShellArea, "Captions_SubtleDropShadowHint"];
+        ReducedMotionLabel = _localizer[ShellArea, "Captions_ReducedMotionLabel"];
+        ReducedMotionHint = _localizer[ShellArea, "Captions_ReducedMotionHint"];
+        AutoHideSilenceLabel = _localizer[ShellArea, "Captions_AutoHideSilenceLabel"];
+        AutoHideSilenceHint = _localizer[ShellArea, "Captions_AutoHideSilenceHint"];
 
         ModeChoices[0].Label = _localizer[ShellArea, "Mode_Dual"];
         ModeChoices[1].Label = _localizer[ShellArea, "Mode_Source"];
@@ -1194,6 +1521,15 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
         BackdropChoices[1].Label = _localizer[ShellArea, "Captions_BackdropLight"];
         BackdropChoices[2].Label = _localizer[ShellArea, "Captions_BackdropBusy"];
 
+        BackgroundModeChoices[0].Label = _localizer[ShellArea, "Captions_BackgroundMode_None"];
+        BackgroundModeChoices[1].Label = _localizer[ShellArea, "Captions_BackgroundMode_FrostedGlass"];
+        BackgroundModeChoices[2].Label = _localizer[ShellArea, "Captions_BackgroundMode_TranslucentDark"];
+
+        foreach (AutoHideSilenceOptionViewModel option in AutoHideSilenceChoices)
+        {
+            option.Label = ResolveAutoHideLabel(option.Seconds);
+        }
+
         foreach (PositionPresetOptionViewModel option in PositionPresets)
         {
             option.Label = ResolvePresetLabel(option.Preset);
@@ -1202,6 +1538,10 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
         UpdateDerivedAppearance();
         UpdateFontCoverageNote();
     }
+
+    private string ResolveAutoHideLabel(int seconds) => seconds <= 0
+        ? _localizer[ShellArea, "Captions_AutoHideOff"]
+        : string.Format(CultureInfo.CurrentCulture, _localizer[ShellArea, "Captions_AutoHideSecondsFormat"], seconds);
 
     private string ResolvePresetLabel(OverlayPreset preset) => preset switch
     {

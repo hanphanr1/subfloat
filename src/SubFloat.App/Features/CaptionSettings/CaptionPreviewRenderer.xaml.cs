@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using SubFloat.App.Design;
 using SubFloat.Core.Captions.Presentation;
+using SubFloat.Core.Settings;
 
 namespace SubFloat.App.Features.CaptionPreferences;
 
@@ -38,7 +39,7 @@ public partial class CaptionPreviewRenderer : UserControl
 
         for (int i = 0; i < 2; i++)
         {
-            _sourceLines[i] = CreateLineElement(DesignTokenKeys.Brushes.OverlaySource, FontWeights.Medium);
+            _sourceLines[i] = CreateLineElement(DesignTokenKeys.Brushes.OverlaySource, FontWeights.SemiBold);
             SourceSlotHost.Children.Add(_sourceLines[i]);
 
             _translationLines[i] = CreateLineElement(DesignTokenKeys.Brushes.OverlayTranslation, FontWeights.SemiBold);
@@ -71,7 +72,7 @@ public partial class CaptionPreviewRenderer : UserControl
     private void UpdateVisuals()
     {
         CaptionRenderStyle style = RenderStyle ?? CaptionRenderStyle.FromSettings(new Core.Settings.CaptionSettings());
-        PlateBackground.Opacity = style.PlateOpacity;
+        ApplyPlateMode(style);
 
         FontFamily resolvedFont = ResolveFontFamilyCached(style.FontFamily);
 
@@ -115,6 +116,7 @@ public partial class CaptionPreviewRenderer : UserControl
             el.FontSize = fontSize;
             el.OutlineEnabled = style.EffectiveOutline;
             el.OutlineThickness = style.OutlineThickness;
+            el.DropShadowEnabled = style.EffectiveDropShadow;
             el.TailOpacity = style.UnstableTailOpacity;
 
             if (i < lines.Length && !lines[i].IsEmpty)
@@ -140,7 +142,33 @@ public partial class CaptionPreviewRenderer : UserControl
         };
         el.SetResourceReference(OutlinedCaptionText.ForegroundProperty, foregroundBrushKey);
         el.SetResourceReference(OutlinedCaptionText.OutlineBrushProperty, DesignTokenKeys.Brushes.OverlayOutline);
+        el.SetResourceReference(OutlinedCaptionText.DropShadowBrushProperty, DesignTokenKeys.Brushes.OverlayOutline);
         return el;
+    }
+
+    private void ApplyPlateMode(CaptionRenderStyle style)
+    {
+        switch (style.BackgroundMode)
+        {
+            case OverlayBackgroundMode.None:
+                PlateBackground.Opacity = 0.0;
+                FrostedHighlight.Visibility = Visibility.Collapsed;
+                break;
+
+            case OverlayBackgroundMode.FrostedGlass:
+                PlateBackground.SetResourceReference(Border.BackgroundProperty, DesignTokenKeys.Brushes.OverlayFrostedTint);
+                PlateBackground.SetResourceReference(Border.BorderBrushProperty, DesignTokenKeys.Brushes.OverlayPlateBorder);
+                PlateBackground.Opacity = style.EffectivePlateOpacity;
+                FrostedHighlight.Visibility = Visibility.Visible;
+                break;
+
+            default:
+                PlateBackground.SetResourceReference(Border.BackgroundProperty, DesignTokenKeys.Brushes.OverlayPlate);
+                PlateBackground.SetResourceReference(Border.BorderBrushProperty, DesignTokenKeys.Brushes.OverlayPlateBorder);
+                PlateBackground.Opacity = style.EffectivePlateOpacity;
+                FrostedHighlight.Visibility = Visibility.Collapsed;
+                break;
+        }
     }
 
     private FontFamily ResolveFontFamilyCached(string familyName)
@@ -153,7 +181,12 @@ public partial class CaptionPreviewRenderer : UserControl
 
         FontFamily resolved;
         if (string.Equals(familyName, CaptionRenderStyle.DefaultFontFamily, StringComparison.OrdinalIgnoreCase)
-            && TryFindResource(DesignTokenKeys.Fonts.Caption) is FontFamily bundled)
+            && TryFindResource(DesignTokenKeys.Fonts.Caption) is FontFamily primary)
+        {
+            resolved = primary;
+        }
+        else if (string.Equals(familyName, CaptionRenderStyle.BundledFontFamily, StringComparison.OrdinalIgnoreCase)
+            && TryFindResource(DesignTokenKeys.Fonts.CaptionBundled) is FontFamily bundled)
         {
             resolved = bundled;
         }

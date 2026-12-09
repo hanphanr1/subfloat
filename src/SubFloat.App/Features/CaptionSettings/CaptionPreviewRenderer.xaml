@@ -2,13 +2,26 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:captions="clr-namespace:SubFloat.App.Features.CaptionPreferences"
+             TextOptions.TextRenderingMode="Grayscale"
+             TextOptions.TextFormattingMode="Ideal"
              SnapsToDevicePixels="True"
              UseLayoutRounding="True">
   <Grid HorizontalAlignment="Center" VerticalAlignment="Center">
-    <!-- Caption Plate Background (opacity controlled independently so text stays 100% opaque) -->
+    <!-- Caption Plate Background (opacity & brush reflect None / FrostedGlass / TranslucentDark) -->
     <Border x:Name="PlateBackground"
             Background="{DynamicResource Brush.Overlay.Plate}"
-            CornerRadius="{StaticResource Radius.Card}"
+            BorderBrush="{DynamicResource Brush.Overlay.PlateBorder}"
+            BorderThickness="{StaticResource Border.Thickness.Hairline}"
+            CornerRadius="{StaticResource Radius.OverlayPlate}"
+            SnapsToDevicePixels="True" />
+
+    <!-- Subtle inner top/edge frost highlight shown in FrostedGlass mode -->
+    <Border x:Name="FrostedHighlight"
+            BorderBrush="{DynamicResource Brush.Overlay.FrostedHighlight}"
+            BorderThickness="{StaticResource Border.Thickness.Hairline}"
+            CornerRadius="{StaticResource Radius.OverlayPlate}"
+            Visibility="Collapsed"
+            IsHitTestVisible="False"
             SnapsToDevicePixels="True" />
 
     <!-- Reserved Caption Line Slots (source above, translation below per SPEC §5.2) -->

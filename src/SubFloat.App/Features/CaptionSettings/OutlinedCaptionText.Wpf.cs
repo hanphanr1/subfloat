@@ -71,6 +71,23 @@ public sealed class OutlinedCaptionText : FrameworkElement
         typeof(OutlinedCaptionText),
         new FrameworkPropertyMetadata(0.60, FrameworkPropertyMetadataOptions.AffectsRender, OnBrushPropertyChanged));
 
+    public static readonly DependencyProperty DropShadowEnabledProperty = DependencyProperty.Register(
+        nameof(DropShadowEnabled),
+        typeof(bool),
+        typeof(OutlinedCaptionText),
+        new FrameworkPropertyMetadata(true, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender, OnAllVisualPropertiesChanged));
+
+    public static readonly DependencyProperty DropShadowBrushProperty = DependencyProperty.Register(
+        nameof(DropShadowBrush),
+        typeof(Brush),
+        typeof(OutlinedCaptionText),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender, OnBrushPropertyChanged));
+
+    private const double ShadowOffsetY = 1.5;
+    private const double ShadowOpacity = 0.48;
+
+    private static readonly TranslateTransform ShadowTransform = CreateFrozenShadowTransform();
+
     private Geometry? _committedGeometry;
     private double _committedAdvanceWidth;
     private double _committedHeight;
@@ -78,12 +95,20 @@ public sealed class OutlinedCaptionText : FrameworkElement
     private double _tailAdvanceWidth;
     private double _tailHeight;
     private Pen? _outlinePen;
+    private Pen? _shadowPen;
+    private Brush? _shadowBrush;
     private Brush? _tailBrush;
     private Size _measuredSize;
     private double _cachedDpi;
     private bool _committedDirty = true;
     private bool _tailDirty = true;
     private bool _brushesDirty = true;
+
+    public OutlinedCaptionText()
+    {
+        TextOptions.SetTextRenderingMode(this, TextRenderingMode.Grayscale);
+        TextOptions.SetTextFormattingMode(this, TextFormattingMode.Ideal);
+    }
 
     public string CommittedText
     {
@@ -145,6 +170,18 @@ public sealed class OutlinedCaptionText : FrameworkElement
         set => SetValue(TailOpacityProperty, value);
     }
 
+    public bool DropShadowEnabled
+    {
+        get => (bool)GetValue(DropShadowEnabledProperty);
+        set => SetValue(DropShadowEnabledProperty, value);
+    }
+
+    public Brush? DropShadowBrush
+    {
+        get => (Brush?)GetValue(DropShadowBrushProperty);
+        set => SetValue(DropShadowBrushProperty, value);
+    }
+
     protected override Size MeasureOverride(Size availableSize)
     {
         EnsureGeometryCache();
@@ -161,8 +198,17 @@ public sealed class OutlinedCaptionText : FrameworkElement
             return;
         }
 
+        Brush? shadowFill = DropShadowEnabled ? _shadowBrush : null;
+
         if (_committedGeometry is not null)
         {
+            if (shadowFill is not null)
+            {
+                drawingContext.PushTransform(ShadowTransform);
+                drawingContext.DrawGeometry(shadowFill, _shadowPen, _committedGeometry);
+                drawingContext.Pop();
+            }
+
             if (OutlineEnabled && _outlinePen is not null)
             {
                 drawingContext.DrawGeometry(null, _outlinePen, _committedGeometry);
@@ -173,6 +219,13 @@ public sealed class OutlinedCaptionText : FrameworkElement
 
         if (_tailGeometry is not null)
         {
+            if (shadowFill is not null)
+            {
+                drawingContext.PushTransform(ShadowTransform);
+                drawingContext.DrawGeometry(shadowFill, _shadowPen, _tailGeometry);
+                drawingContext.Pop();
+            }
+
             if (OutlineEnabled && _outlinePen is not null)
             {
                 drawingContext.DrawGeometry(null, _outlinePen, _tailGeometry);
@@ -302,6 +355,8 @@ public sealed class OutlinedCaptionText : FrameworkElement
         {
             _brushesDirty = false;
             _outlinePen = null;
+            _shadowPen = null;
+            _shadowBrush = null;
             _tailBrush = null;
 
             Brush clone = fill.CloneCurrentValue();
@@ -328,12 +383,48 @@ public sealed class OutlinedCaptionText : FrameworkElement
 
                 _outlinePen = pen;
             }
+
+            if (DropShadowEnabled && DropShadowBrush is not null)
+            {
+                Brush shadowClone = DropShadowBrush.CloneCurrentValue();
+                shadowClone.Opacity = ShadowOpacity;
+                if (shadowClone.CanFreeze)
+                {
+                    shadowClone.Freeze();
+                }
+
+                _shadowBrush = shadowClone;
+
+                if (stroke > 0)
+                {
+                    var shadowPen = new Pen(shadowClone, stroke * 1.4)
+                    {
+                        LineJoin = PenLineJoin.Round,
+                        StartLineCap = PenLineCap.Round,
+                        EndLineCap = PenLineCap.Round,
+                    };
+                    if (shadowPen.CanFreeze)
+                    {
+                        shadowPen.Freeze();
+                    }
+
+                    _shadowPen = shadowPen;
+                }
+            }
         }
 
         double totalWidth = _committedAdvanceWidth + _tailAdvanceWidth;
         double maxHeight = Math.Max(_committedHeight, _tailHeight);
+        double shadowPad = DropShadowEnabled ? Math.Ceiling(ShadowOffsetY) : 0.0;
         _measuredSize = totalWidth > 0
-            ? new Size(Math.Ceiling(totalWidth + (stroke * 2.0)), Math.Ceiling(maxHeight + (stroke * 2.0)))
+            ? new Size(Math.Ceiling(totalWidth + (stroke * 2.0)), Math.Ceiling(maxHeight + (stroke * 2.0) + shadowPad))
             : new Size(0, lineHeight);
+    }
+
+    private static TranslateTransform CreateFrozenShadowTransform()
+    {
+        var transform = new TranslateTransform(0.0, ShadowOffsetY);
+        transform.Freeze();
+        return transform;
     }
 }
