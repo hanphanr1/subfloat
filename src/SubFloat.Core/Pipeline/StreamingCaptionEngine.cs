@@ -1167,6 +1167,12 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         StreamingDisplayStabilizer.GetCoreBounds(firstToken, out int fCoreStart, out int fCoreEnd);
         ReadOnlySpan<char> firstCore = firstToken[fCoreStart..fCoreEnd];
 
+        if (!pendingCore.IsEmpty && firstCore.Equals(pendingCore, StringComparison.OrdinalIgnoreCase))
+        {
+            // Fresh session re-heard the whole carried word ("TODAY" + "TODAY AND THAT'S"): keep it once.
+            return firstStart == 0 ? sessionRaw : sessionRaw[firstStart..];
+        }
+
         if (secondEnd > secondStart && pendingCore.Length >= 3 && firstCore.Length >= 2)
         {
             ReadOnlySpan<char> secondToken = span[secondStart..secondEnd];
@@ -1191,6 +1197,11 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             return firstStart == 0 ? sessionRaw : sessionRaw[firstStart..];
         }
 
+        if (TryResumeAfterCarryJunk(sessionRaw, firstEnd, pendingSpan, pendingCore, firstToken, firstCore) is { } resumed)
+        {
+            return resumed;
+        }
+
         if (pendingCore.Length >= 2 && IsNonStandaloneSuffix(firstCore))
         {
             // Fresh session emitted only the trailing syllable ("INTELLIG" + "ENCE"): glue cleanly into one word.
@@ -1199,6 +1210,88 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 
         return string.Concat(pendingSpan, " ", span[firstStart..]);
     }
+
+    /// <summary>
+    /// After a rollover cut a word ("INTELLIG"), the fresh session may emit its broken tail and then revise its opening
+    /// ("ENCE INTELL", "ENCE AND INTELLIGENCE BECAUSE"). Resumes from the recovered whole word when it follows at most
+    /// <see cref="MaxCarryJunkTokens"/> short junk tokens, and drops a partial re-emission of the glued word, so the
+    /// mapped text stays prefix-stable and words the stabilizer already committed are never repeated. Returns
+    /// <see langword="null"/> when no such recovery applies (no allocation).
+    /// </summary>
+    private static string? TryResumeAfterCarryJunk(
+        string sessionRaw,
+        int firstEnd,
+        ReadOnlySpan<char> pendingSpan,
+        ReadOnlySpan<char> pendingCore,
+        ReadOnlySpan<char> firstToken,
+        ReadOnlySpan<char> firstCore)
+    {
+        if (pendingCore.Length < 4 || firstCore.Length > MaxCarryJunkChars)
+        {
+            return null;
+        }
+
+        ReadOnlySpan<char> span = sessionRaw.AsSpan();
+        int pos = firstEnd;
+        for (int t = 1; t <= MaxCarryJunkTokens; t++)
+        {
+            while (pos < span.Length && char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            if (pos >= span.Length)
+            {
+                return null;
+            }
+
+            int start = pos;
+            while (pos < span.Length && !char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            ReadOnlySpan<char> token = span[start..pos];
+            StreamingDisplayStabilizer.GetCoreBounds(token, out int coreStart, out int coreEnd);
+            ReadOnlySpan<char> core = token[coreStart..coreEnd];
+
+            // The recovered whole word, whose remainder is the broken tail ("INTELLIG" -> "INTELLIGENCE").
+            if (core.Length > pendingCore.Length
+                && core.StartsWith(pendingCore, StringComparison.OrdinalIgnoreCase)
+                && IsNonStandaloneSuffix(core[pendingCore.Length..]))
+            {
+                return sessionRaw[start..];
+            }
+
+            // A partial re-emission right after the tail ("ENCE INTELL"): keep the glued word once.
+            if (t == 1 && IsNonStandaloneSuffix(firstCore) && core.Length >= 3 && IsPrefixOfGlued(core, pendingCore, firstCore))
+            {
+                int rest = pos;
+                while (rest < span.Length && char.IsWhiteSpace(span[rest]))
+                {
+                    rest++;
+                }
+
+                return rest >= span.Length
+                    ? string.Concat(pendingSpan, firstToken)
+                    : string.Concat(pendingSpan, firstToken, " ", span[rest..]);
+            }
+
+            if (core.Length > MaxCarryJunkChars)
+            {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsPrefixOfGlued(ReadOnlySpan<char> core, ReadOnlySpan<char> pendingCore, ReadOnlySpan<char> tailCore) =>
+        core.Length <= pendingCore.Length
+            ? pendingCore.StartsWith(core, StringComparison.OrdinalIgnoreCase)
+            : core.Length < pendingCore.Length + tailCore.Length
+                && core.StartsWith(pendingCore, StringComparison.OrdinalIgnoreCase)
+                && tailCore.StartsWith(core[pendingCore.Length..], StringComparison.OrdinalIgnoreCase);
 
     private static bool TrySplitTrailingUncommittedWord(
         string utteranceRaw,
@@ -1305,6 +1398,10 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 
         return false;
     }
+
+    // A fresh session may put at most this many short tokens before the word a rollover cut ("ENCE AND INTELLIGENCE").
+    private const int MaxCarryJunkTokens = 2;
+    private const int MaxCarryJunkChars = 4;
 
     private static readonly string[] NonStandaloneSuffixes =
     [

@@ -1255,6 +1255,123 @@ public sealed class StreamingCaptionEngineTests
     }
 
     [Fact]
+    public void Hard_cap_rollover_resumes_from_a_recovered_word_behind_short_junk_without_duplicating_committed_words()
+    {
+        // Real Linux NASA replay trace at 8073537: after "... ARTIFICIAL INTELLIG" rolled over, the fresh session went
+        // "ENCE" -> "ENCE INTELL" -> "ENCE INTELLIGENCE BECAUSE PEOPLE ARE" -> "ENCE AND INTELLIGENCE BECAUSE ...",
+        // which published "intelligence because people because people are kind of experiencing it".
+        var session1Chunks = new List<string>(76);
+        string prefix = string.Empty;
+        for (int i = 0; i < 73; i++)
+        {
+            string word = i == 72 ? "ARTIFICIAL" : "WORD" + i.ToString(CultureInfo.InvariantCulture);
+            prefix = prefix.Length == 0 ? word : string.Concat(prefix, " ", word);
+            session1Chunks.Add(prefix);
+        }
+
+        session1Chunks.Add(prefix + " INTELLIG");
+        session1Chunks.Add(prefix + " INTELLIG");
+        const string tail = " BECAUSE PEOPLE ARE KIND OF EXPERIENCING IT TODAY IN ONE REALM";
+        string[] session2Chunks =
+        [
+            "ENCE",
+            "ENCE INTELL",
+            "ENCE INTELLIGENCE",
+            "ENCE INTELLIGENCE BECAUSE",
+            "ENCE INTELLIGENCE BECAUSE PEOPLE ARE",
+            "ENCE INTELLIGENCE BECAUSE PEOPLE ARE KIND",
+            "ENCE AND INTELLIGENCE BECAUSE PEOPLE ARE KIND OF EX",
+            "ENCE AND INTELLIGENCE BECAUSE PEOPLE ARE KIND OF EXPERIENCING IT",
+            "ENCE AND INTELLIGENCE BECAUSE PEOPLE ARE KIND OF EXPERIENCING IT TODAY",
+            "ENCE AND INTELLIGENCE" + tail,
+            "ENCE AND INTELLIGENCE" + tail,
+            "ENCE AND INTELLIGENCE" + tail,
+        ];
+
+        var recognizer = new MultiSessionScriptedRecognizer([.. session1Chunks], session2Chunks);
+        using var run = new EngineRun(recognizer);
+        var tracker = new SessionSummaryTracker();
+        var partials = new List<string>();
+        long tick = 0;
+        run.Engine.PartialUpdated += p =>
+        {
+            tick += 100;
+            partials.Add(p.Committed);
+            tracker.RecordPartial(p.SegmentId, p.Committed, tick, p.CommittedPrefix is not null);
+        };
+        run.Engine.Finalized += f =>
+        {
+            tick += 100;
+            tracker.RecordFinal(f.SegmentId, f.Text, tick, f.Forced, expectsTranslation: false);
+        };
+
+        run.Play(milliseconds: 24_000 + (320 * (session2Chunks.Length + 4)));
+        run.Engine.EndAudio();
+
+        string all = string.Join(" | ", run.Finals.Select(static f => f.Text));
+        int rolloverIdx = run.Finals.FindIndex(static f => f.Text.EndsWith("artificial", StringComparison.OrdinalIgnoreCase));
+        Assert.True(rolloverIdx >= 0 && rolloverIdx + 1 < run.Finals.Count, all);
+        string next = string.Join(' ', run.Finals.Skip(rolloverIdx + 1).Select(static f => f.Text));
+        Assert.StartsWith("intelligence because people are kind of experiencing it today", next, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("because people because people", next, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("and intelligence", next, StringComparison.OrdinalIgnoreCase);
+        Assert.All(partials, static p => Assert.DoesNotContain("intelligence intell", p, StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(0, tracker.GetSnapshot().CommittedRewrites);
+    }
+
+    [Theory]
+    [InlineData("TODAY AND THAT'S WHAT A LOT OF PEOPLE ARE THINKING ABOUT")] // fresh session re-hears the carried word
+    [InlineData("AND THAT'S WHAT A LOT OF PEOPLE ARE THINKING ABOUT")] // fresh session starts after it
+    public void Hard_cap_rollover_carries_a_whole_trailing_word_exactly_once(string postRolloverRaw)
+    {
+        // Real Linux NASA replay at 8073537: "... power a large language models today" | "today and that's what ...".
+        // The rollover holds back the whole trailing word "TODAY"; when the fresh session emits it again, the carry
+        // must not duplicate it.
+        var session1Chunks = new List<string>(76);
+        string prefix = string.Empty;
+        for (int i = 0; i < 74; i++)
+        {
+            string word = i == 73 ? "TODAY" : i == 72 ? "MODELS" : "WORD" + i.ToString(CultureInfo.InvariantCulture);
+            prefix = prefix.Length == 0 ? word : string.Concat(prefix, " ", word);
+            session1Chunks.Add(prefix);
+        }
+
+        session1Chunks.Add(prefix);
+
+        string[] postWords = postRolloverRaw.Split(' ');
+        var session2Chunks = new string[postWords.Length];
+        for (int i = 0; i < postWords.Length; i++)
+        {
+            session2Chunks[i] = string.Join(' ', postWords.Take(i + 1));
+        }
+
+        var recognizer = new MultiSessionScriptedRecognizer([.. session1Chunks], session2Chunks);
+        using var run = new EngineRun(recognizer);
+        var tracker = new SessionSummaryTracker();
+        long tick = 0;
+        run.Engine.PartialUpdated += p =>
+        {
+            tick += 100;
+            tracker.RecordPartial(p.SegmentId, p.Committed, tick, p.CommittedPrefix is not null);
+        };
+        run.Engine.Finalized += f =>
+        {
+            tick += 100;
+            tracker.RecordFinal(f.SegmentId, f.Text, tick, f.Forced, expectsTranslation: false);
+        };
+
+        run.Play(milliseconds: 24_000 + (320 * (postWords.Length + 2)));
+        run.Engine.EndAudio();
+
+        string all = string.Join(" | ", run.Finals.Select(static f => f.Text));
+        Assert.True(recognizer.Resets >= 1, all);
+        string joined = string.Join(' ', run.Finals.Select(static f => f.Text.TrimEnd('.', ',')));
+        Assert.Equal(1, joined.Split(' ').Count(static w => w.Equals("today", StringComparison.OrdinalIgnoreCase)));
+        Assert.Contains("models today and that's what", joined, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, tracker.GetSnapshot().CommittedRewrites);
+    }
+
+    [Fact]
     public void Warm_character_cap_never_splits_mid_word_when_boundary_merges_and_preserves_zero_rewrites()
     {
         // Build a long run-on utterance exceeding MaxCommittedSegmentChars (200 chars) where ASR emits a partial
