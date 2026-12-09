@@ -644,7 +644,7 @@ public sealed class CaptionSettingsViewModelTests
         CaptionRenderStyle style = CaptionRenderStyle.FromSettings(settings);
         Assert.Equal(28.0, style.TranslationFontSize);
         Assert.Equal(22.4, style.SourceFontSize, precision: 1);
-        Assert.Equal(2.0, style.OutlineThickness, precision: 2);
+        Assert.Equal(1.25, style.OutlineThickness, precision: 2);
         Assert.Equal(0.75, style.UnstableTailOpacity, precision: 2);
         Assert.True(style.EffectiveOutline);
         Assert.False(style.IsOutlineForced);
@@ -655,7 +655,7 @@ public sealed class CaptionSettingsViewModelTests
         CaptionRenderStyle large = CaptionRenderStyle.FromSettings(settings);
         Assert.Equal(56.0, large.TranslationFontSize);
         Assert.Equal(44.8, large.SourceFontSize, precision: 1);
-        Assert.Equal(4.0, large.OutlineThickness, precision: 2);
+        Assert.Equal(2.50, large.OutlineThickness, precision: 2);
         Assert.True(large.EffectiveOutline);
         Assert.True(large.IsOutlineForced);
     }

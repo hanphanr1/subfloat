@@ -15,9 +15,9 @@ public enum CaptionPreviewBackdrop
 }
 
 /// <summary>
-/// Immutable visual contract shared between the live settings preview and the overlay renderer (LC-31, LC-P0F-2).
-/// Enforces SPEC §5.2 scaling (source = 0.8× translation, outline = 2 px at 28 px), the three overlay background modes,
-/// forced outline/shadow rules, and 0–80% translucent-dark plate opacity bounds.
+/// Immutable visual contract shared between the live settings preview and the overlay renderer (LC-31, LC-P0F-2, LC-P0G-1).
+/// Enforces SPEC §5.2 / P0-G scaling (source = 0.8× translation, crisp outline = 1.25 px at 28 px), the three overlay
+/// background modes, forced outline/shadow rules, and 0–80% translucent-dark plate opacity bounds.
 /// </summary>
 public sealed record CaptionRenderStyle(
     CaptionMode Mode,
@@ -43,7 +43,7 @@ public sealed record CaptionRenderStyle(
     public const string BundledFontFamily = CaptionSettingsModel.BundledFontFamily;
     public const double SourceFontScale = 0.8;
     public const double ReferenceFontSize = 28.0;
-    public const double ReferenceOutlineThickness = 2.0;
+    public const double ReferenceOutlineThickness = 1.25;
 
     public static CaptionRenderStyle FromSettings(CaptionSettingsModel settings)
     {

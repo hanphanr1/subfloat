@@ -6,9 +6,10 @@ using SubFloat.App.Design;
 namespace SubFloat.App.Features.CaptionPreferences;
 
 /// <summary>
-/// Lists the default caption font (<c>Segoe UI Variable</c>, falling back cleanly to <c>Segoe UI</c> on Windows 10)
-/// and the bundled font (<c>Be Vietnam Pro</c>) first, followed by installed Windows font families sorted alphabetically.
-/// Caches enumeration and verifies Vietnamese coverage on demand via <see cref="GlyphTypeface.CharacterToGlyphMap"/> (fail-closed).
+/// Lists the default caption font (backed by bundled <c>Be Vietnam Pro</c> first, with <c>Segoe UI Variable</c> /
+/// <c>Segoe UI</c> and CJK fallbacks) and explicit <c>Be Vietnam Pro</c> first, followed by installed Windows font
+/// families sorted alphabetically. Caches enumeration and verifies Vietnamese coverage on demand via
+/// <see cref="GlyphTypeface.CharacterToGlyphMap"/> (fail-closed).
 /// </summary>
 public sealed class WpfFontCatalogProvider : IFontCatalogProvider
 {
@@ -86,10 +87,10 @@ public sealed class WpfFontCatalogProvider : IFontCatalogProvider
     }
 
     private static bool VerifyDefaultFontCoverage() =>
-        CheckInstalledFontCoverage("Segoe UI Variable Text")
+        BundledFontVerified.Value
+        || CheckInstalledFontCoverage("Segoe UI Variable Text")
         || CheckInstalledFontCoverage("Segoe UI Variable")
-        || CheckInstalledFontCoverage("Segoe UI")
-        || BundledFontVerified.Value;
+        || CheckInstalledFontCoverage("Segoe UI");
 
     private static bool CheckInstalledFontCoverage(string familyName)
     {

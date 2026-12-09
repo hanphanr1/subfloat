@@ -63,7 +63,7 @@ public sealed class OutlinedCaptionText : FrameworkElement
         nameof(OutlineThickness),
         typeof(double),
         typeof(OutlinedCaptionText),
-        new FrameworkPropertyMetadata(2.0, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender, OnAllVisualPropertiesChanged));
+        new FrameworkPropertyMetadata(1.25, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender, OnAllVisualPropertiesChanged));
 
     public static readonly DependencyProperty TailOpacityProperty = DependencyProperty.Register(
         nameof(TailOpacity),
@@ -83,10 +83,11 @@ public sealed class OutlinedCaptionText : FrameworkElement
         typeof(OutlinedCaptionText),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender, OnBrushPropertyChanged));
 
-    private const double ShadowOffsetY = 1.5;
-    private const double ShadowOpacity = 0.48;
-
-    private static readonly TranslateTransform ShadowTransform = CreateFrozenShadowTransform();
+    private const double ReferenceFontSize = 28.0;
+    private const double ShadowCoreFillAlpha = 0.30;
+    private const double ShadowCorePenAlpha = 0.28;
+    private const double ShadowMidPenAlpha = 0.19;
+    private const double ShadowOuterPenAlpha = 0.11;
 
     private Geometry? _committedGeometry;
     private double _committedAdvanceWidth;
@@ -96,7 +97,12 @@ public sealed class OutlinedCaptionText : FrameworkElement
     private double _tailHeight;
     private Pen? _outlinePen;
     private Pen? _shadowPen;
+    private Pen? _shadowMidPen;
+    private Pen? _shadowOuterPen;
     private Brush? _shadowBrush;
+    private Transform? _shadowCoreTransform;
+    private Transform? _shadowMidTransform;
+    private Transform? _shadowOuterTransform;
     private Brush? _tailBrush;
     private Size _measuredSize;
     private double _cachedDpi;
@@ -202,12 +208,7 @@ public sealed class OutlinedCaptionText : FrameworkElement
 
         if (_committedGeometry is not null)
         {
-            if (shadowFill is not null)
-            {
-                drawingContext.PushTransform(ShadowTransform);
-                drawingContext.DrawGeometry(shadowFill, _shadowPen, _committedGeometry);
-                drawingContext.Pop();
-            }
+            DrawShadowPasses(drawingContext, shadowFill, _committedGeometry);
 
             if (OutlineEnabled && _outlinePen is not null)
             {
@@ -219,12 +220,7 @@ public sealed class OutlinedCaptionText : FrameworkElement
 
         if (_tailGeometry is not null)
         {
-            if (shadowFill is not null)
-            {
-                drawingContext.PushTransform(ShadowTransform);
-                drawingContext.DrawGeometry(shadowFill, _shadowPen, _tailGeometry);
-                drawingContext.Pop();
-            }
+            DrawShadowPasses(drawingContext, shadowFill, _tailGeometry);
 
             if (OutlineEnabled && _outlinePen is not null)
             {
@@ -232,6 +228,35 @@ public sealed class OutlinedCaptionText : FrameworkElement
             }
 
             drawingContext.DrawGeometry(_tailBrush ?? fill, null, _tailGeometry);
+        }
+    }
+
+    private void DrawShadowPasses(DrawingContext drawingContext, Brush? shadowFill, Geometry geometry)
+    {
+        if (shadowFill is null)
+        {
+            return;
+        }
+
+        if (_shadowOuterPen is not null && _shadowOuterTransform is not null)
+        {
+            drawingContext.PushTransform(_shadowOuterTransform);
+            drawingContext.DrawGeometry(null, _shadowOuterPen, geometry);
+            drawingContext.Pop();
+        }
+
+        if (_shadowMidPen is not null && _shadowMidTransform is not null)
+        {
+            drawingContext.PushTransform(_shadowMidTransform);
+            drawingContext.DrawGeometry(null, _shadowMidPen, geometry);
+            drawingContext.Pop();
+        }
+
+        if (_shadowCoreTransform is not null)
+        {
+            drawingContext.PushTransform(_shadowCoreTransform);
+            drawingContext.DrawGeometry(shadowFill, _shadowPen, geometry);
+            drawingContext.Pop();
         }
     }
 
@@ -292,8 +317,8 @@ public sealed class OutlinedCaptionText : FrameworkElement
         }
 
         double fontSize = Math.Max(8.0, FontSize);
-        double stroke = OutlineEnabled ? Math.Max(1.0, OutlineThickness) : 0.0;
-        double lineHeight = Math.Ceiling(fontSize * 1.38);
+        double stroke = OutlineEnabled ? Math.Max(0.75, OutlineThickness) : 0.0;
+        double lineHeight = Math.Ceiling(fontSize * 1.28);
         Brush fill = Foreground ?? Brushes.White;
         Typeface? typeface = null;
 
@@ -356,7 +381,12 @@ public sealed class OutlinedCaptionText : FrameworkElement
             _brushesDirty = false;
             _outlinePen = null;
             _shadowPen = null;
+            _shadowMidPen = null;
+            _shadowOuterPen = null;
             _shadowBrush = null;
+            _shadowCoreTransform = null;
+            _shadowMidTransform = null;
+            _shadowOuterTransform = null;
             _tailBrush = null;
 
             Brush clone = fill.CloneCurrentValue();
@@ -386,44 +416,51 @@ public sealed class OutlinedCaptionText : FrameworkElement
 
             if (DropShadowEnabled && DropShadowBrush is not null)
             {
-                Brush shadowClone = DropShadowBrush.CloneCurrentValue();
-                shadowClone.Opacity = ShadowOpacity;
-                if (shadowClone.CanFreeze)
-                {
-                    shadowClone.Freeze();
-                }
+                Color shadowBase = DropShadowBrush is SolidColorBrush scb
+                    ? Color.FromRgb(scb.Color.R, scb.Color.G, scb.Color.B)
+                    : Colors.Black;
+                double blurScale = fontSize / ReferenceFontSize;
+                double baseStroke = stroke * 2.0;
 
-                _shadowBrush = shadowClone;
+                var coreFill = new SolidColorBrush(shadowBase) { Opacity = ShadowCoreFillAlpha };
+                coreFill.Freeze();
+                _shadowBrush = coreFill;
 
-                if (stroke > 0)
-                {
-                    var shadowPen = new Pen(shadowClone, stroke * 1.4)
-                    {
-                        LineJoin = PenLineJoin.Round,
-                        StartLineCap = PenLineCap.Round,
-                        EndLineCap = PenLineCap.Round,
-                    };
-                    if (shadowPen.CanFreeze)
-                    {
-                        shadowPen.Freeze();
-                    }
+                _shadowPen = CreateFrozenShadowPen(shadowBase, ShadowCorePenAlpha, baseStroke + (1.4 * blurScale));
+                _shadowMidPen = CreateFrozenShadowPen(shadowBase, ShadowMidPenAlpha, baseStroke + (3.5 * blurScale));
+                _shadowOuterPen = CreateFrozenShadowPen(shadowBase, ShadowOuterPenAlpha, baseStroke + (6.5 * blurScale));
 
-                    _shadowPen = shadowPen;
-                }
+                _shadowCoreTransform = CreateFrozenShadowTransform(1.3 * blurScale);
+                _shadowMidTransform = CreateFrozenShadowTransform(1.7 * blurScale);
+                _shadowOuterTransform = CreateFrozenShadowTransform(2.2 * blurScale);
             }
         }
 
         double totalWidth = _committedAdvanceWidth + _tailAdvanceWidth;
         double maxHeight = Math.Max(_committedHeight, _tailHeight);
-        double shadowPad = DropShadowEnabled ? Math.Ceiling(ShadowOffsetY) : 0.0;
+        double shadowPad = DropShadowEnabled ? Math.Ceiling(2.2 * (fontSize / ReferenceFontSize)) : 0.0;
         _measuredSize = totalWidth > 0
             ? new Size(Math.Ceiling(totalWidth + (stroke * 2.0)), Math.Ceiling(maxHeight + (stroke * 2.0) + shadowPad))
             : new Size(0, lineHeight);
     }
 
-    private static TranslateTransform CreateFrozenShadowTransform()
+    private static Pen CreateFrozenShadowPen(Color baseColor, double opacity, double thickness)
     {
-        var transform = new TranslateTransform(0.0, ShadowOffsetY);
+        var brush = new SolidColorBrush(baseColor) { Opacity = opacity };
+        brush.Freeze();
+        var pen = new Pen(brush, thickness)
+        {
+            LineJoin = PenLineJoin.Round,
+            StartLineCap = PenLineCap.Round,
+            EndLineCap = PenLineCap.Round,
+        };
+        pen.Freeze();
+        return pen;
+    }
+
+    private static TranslateTransform CreateFrozenShadowTransform(double offsetY)
+    {
+        var transform = new TranslateTransform(0.0, offsetY);
         transform.Freeze();
         return transform;
     }

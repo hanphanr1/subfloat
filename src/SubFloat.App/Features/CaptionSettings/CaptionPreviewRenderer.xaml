@@ -20,18 +20,19 @@
             BorderBrush="{DynamicResource Brush.Overlay.FrostedHighlight}"
             BorderThickness="{StaticResource Border.Thickness.Hairline}"
             CornerRadius="{StaticResource Radius.OverlayPlate}"
+            Opacity="0.65"
             Visibility="Collapsed"
             IsHitTestVisible="False"
             SnapsToDevicePixels="True" />
 
-    <!-- Reserved Caption Line Slots (source above, translation below per SPEC §5.2) -->
+    <!-- Reserved Caption Line Slots (EN secondary above, VI primary below, centered inside shrink-to-content pill) -->
     <StackPanel x:Name="CaptionLinesPanel"
                 Margin="{StaticResource Padding.OverlayPlate}"
                 HorizontalAlignment="Center">
       <StackPanel x:Name="SourceSlotHost" HorizontalAlignment="Center" />
       <StackPanel x:Name="TranslationSlotHost"
                   HorizontalAlignment="Center"
-                  Margin="{StaticResource Margin.Top.12}" />
+                  Margin="{StaticResource Margin.Top.8}" />
     </StackPanel>
   </Grid>
 </UserControl>

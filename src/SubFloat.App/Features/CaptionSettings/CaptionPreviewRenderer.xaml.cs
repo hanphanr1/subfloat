@@ -39,7 +39,7 @@ public partial class CaptionPreviewRenderer : UserControl
 
         for (int i = 0; i < 2; i++)
         {
-            _sourceLines[i] = CreateLineElement(DesignTokenKeys.Brushes.OverlaySource, FontWeights.SemiBold);
+            _sourceLines[i] = CreateLineElement(DesignTokenKeys.Brushes.OverlaySource, FontWeights.Medium);
             SourceSlotHost.Children.Add(_sourceLines[i]);
 
             _translationLines[i] = CreateLineElement(DesignTokenKeys.Brushes.OverlayTranslation, FontWeights.SemiBold);
@@ -85,7 +85,7 @@ public partial class CaptionPreviewRenderer : UserControl
         SourceSlotHost.Visibility = showSource ? Visibility.Visible : Visibility.Collapsed;
         TranslationSlotHost.Visibility = showTranslation ? Visibility.Visible : Visibility.Collapsed;
         TranslationSlotHost.Margin = showSource && showTranslation
-            ? (TryFindResource("Margin.Top.12") as Thickness? ?? default)
+            ? (TryFindResource("Margin.Top.8") as Thickness? ?? default)
             : (TryFindResource("Margin.None") as Thickness? ?? default);
 
         ApplyTrack(_sourceLines, sourceLines, style.SourceSlotCount, resolvedFont, style.SourceFontSize, style);
@@ -122,11 +122,15 @@ public partial class CaptionPreviewRenderer : UserControl
             if (i < lines.Length && !lines[i].IsEmpty)
             {
                 CaptionLine line = lines[i];
+                el.Visibility = Visibility.Visible;
                 el.CommittedText = line.CommittedText.ToString();
                 el.TailText = line.TailText.ToString();
             }
             else
             {
+                // Keep slot 0 visible when the track is empty so preview maintains a steady height,
+                // while collapsing an unused slot 1 so the rounded pill wraps tightly around active lines.
+                el.Visibility = i == 0 ? Visibility.Visible : Visibility.Collapsed;
                 el.CommittedText = string.Empty;
                 el.TailText = string.Empty;
             }
@@ -157,7 +161,7 @@ public partial class CaptionPreviewRenderer : UserControl
 
             case OverlayBackgroundMode.FrostedGlass:
                 PlateBackground.SetResourceReference(Border.BackgroundProperty, DesignTokenKeys.Brushes.OverlayFrostedTint);
-                PlateBackground.SetResourceReference(Border.BorderBrushProperty, DesignTokenKeys.Brushes.OverlayPlateBorder);
+                PlateBackground.SetResourceReference(Border.BorderBrushProperty, DesignTokenKeys.Brushes.OverlayFrostedHighlight);
                 PlateBackground.Opacity = style.EffectivePlateOpacity;
                 FrostedHighlight.Visibility = Visibility.Visible;
                 break;
@@ -180,15 +184,17 @@ public partial class CaptionPreviewRenderer : UserControl
         }
 
         FontFamily resolved;
-        if (string.Equals(familyName, CaptionRenderStyle.DefaultFontFamily, StringComparison.OrdinalIgnoreCase)
-            && TryFindResource(DesignTokenKeys.Fonts.Caption) is FontFamily primary)
+        if (string.Equals(familyName, CaptionRenderStyle.DefaultFontFamily, StringComparison.OrdinalIgnoreCase))
         {
-            resolved = primary;
+            resolved = TryFindResource(DesignTokenKeys.Fonts.Caption) is FontFamily primary
+                ? primary
+                : new FontFamily("/SubFloat;component/Assets/Fonts/#Be Vietnam Pro, Segoe UI Variable Text, Segoe UI Variable, Segoe UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI");
         }
-        else if (string.Equals(familyName, CaptionRenderStyle.BundledFontFamily, StringComparison.OrdinalIgnoreCase)
-            && TryFindResource(DesignTokenKeys.Fonts.CaptionBundled) is FontFamily bundled)
+        else if (string.Equals(familyName, CaptionRenderStyle.BundledFontFamily, StringComparison.OrdinalIgnoreCase))
         {
-            resolved = bundled;
+            resolved = TryFindResource(DesignTokenKeys.Fonts.CaptionBundled) is FontFamily bundled
+                ? bundled
+                : new FontFamily("/SubFloat;component/Assets/Fonts/#Be Vietnam Pro, Segoe UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI");
         }
         else
         {
