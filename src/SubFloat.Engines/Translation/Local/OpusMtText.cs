@@ -455,6 +455,33 @@ internal static class OpusMtText
     private static OpusMtException Malformed() =>
         new(OpusMtErrorKind.Internal, "The local translation engine returned a malformed batch.");
 
+    // ASCII terminal punctuation is a boundary when followed by more words. Keep hesitation ellipses,
+    // decimal points and stacked commas with their sentence so input shaping can handle them.
+    internal static int FindInnerSentenceEnd(string text, int start)
+    {
+        for (int i = start; i < text.Length - 1; i++)
+        {
+            char mark = text[i];
+            if (mark is not ('.' or '?' or '!') || (mark == '.' && i > start && text[i - 1] is '.' or ',' or ';' or ':'))
+            {
+                continue;
+            }
+
+            int next = i + 1;
+            while (next < text.Length && text[next] is '?' or '!' or '"' or '\'' or '”' or '’' or ')')
+            {
+                next++;
+            }
+
+            if (next < text.Length && text[next] == ' ')
+            {
+                return next;
+            }
+        }
+
+        return text.Length;
+    }
+
     private static int FindSentenceEnd(string text, int start)
     {
         for (int i = start; i < text.Length; i++)

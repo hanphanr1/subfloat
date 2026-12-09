@@ -18,6 +18,9 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
     internal static readonly TimeSpan MaxRetryAttemptTimeout = TimeSpan.FromMilliseconds(1_500);
 
     private const double RetryBudgetMsPerDecodeToken = 8.0;
+    private const int SentenceCacheCapacity = 16;
+    private const int MaxCachedSentenceChars = OpusMtTranslatorOptions.DefaultMaxSegmentChars;
+    private const int MaxCachedTranslationChars = 800;
 
     private static readonly TimeSpan DisposeWait = TimeSpan.FromSeconds(10);
     private static readonly string[] RequiredPackFiles = ["model.bin", "config.json", "source.spm", "target.spm"];
@@ -37,6 +40,14 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
     // Guarded by _gate. Enhanced packs that failed to load; never retried by this instance. Bounded by the
     // enhanced pack count (OpusMtRoute.EnhancedPackIds).
     private readonly HashSet<string> _failedEnhancedPacks = new(StringComparer.Ordinal);
+    // Guarded by _gate. Translations of completed leading sentences of live prefixes, a fixed ring of
+    // SentenceCacheCapacity entries; cleared whenever the resident packs change and on unload.
+    private (string? Source, string? Target)[]? _completedSentences;
+    private string? _cacheSource;
+    private string? _cacheTarget;
+    private Glossary? _cacheGlossary;
+    private int _nextSentence;
+
     private IOpusMtNative? _native;
     private int _abiVersion;
 
@@ -291,20 +302,161 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         string Text,
         string? RejectionReason,
         string? RetryUnavailableReason,
-        bool SingleSegmentRetried);
+        bool SingleSegmentRetried)
+    {
+        public bool Failed => RejectionReason is not null || RetryUnavailableReason is not null;
+    }
 
     // Runs on a pool thread while holding _gate.
     private RouteOutput RunRoute(OpusMtRoute route, string text, Glossary? glossary, CancellationToken cancellationToken)
     {
         IReadOnlyList<OpusMtPackModel> models = EnsureLoaded(route, cancellationToken);
+
+        // A single-segment input packs every sentence into one decode, where Marian stops at the first sentence's
+        // <eos>. Decode such sentences separately instead; longer inputs are already split on sentence ends.
+        if (text.Length <= OpusMtTranslatorOptions.DefaultMaxSegmentChars && OpusMtText.FindInnerSentenceEnd(text, 0) < text.Length)
+        {
+            return RunSentences(route, models, text, glossary, cancellationToken);
+        }
+
         IReadOnlyList<string> originalSegments = OpusMtText.Segment(text, OpusMtTranslatorOptions.DefaultMaxSegmentChars, OpusMtTranslatorOptions.MaxSegments);
-        int segmentCount = originalSegments.Count;
-        var current = new string[segmentCount];
-        for (int i = 0; i < segmentCount; i++)
+        var current = new string[originalSegments.Count];
+        for (int i = 0; i < current.Length; i++)
         {
             current[i] = originalSegments[i];
         }
 
+        RouteOutput output = TranslateSegments(route, models, current, glossary, cancellationToken);
+        return output.Failed ? output : output with { Text = OpusMtText.Join(current, route.TargetLanguage) };
+    }
+
+    // Completed leading sentences come from the cache; every other sentence is decoded as its own segment of one
+    // batch, so a live prefix costs one native call however many sentences it holds.
+    private RouteOutput RunSentences(OpusMtRoute route, IReadOnlyList<OpusMtPackModel> models, string text,
+        Glossary? glossary, CancellationToken cancellationToken)
+    {
+        if (_cacheSource != route.SourceLanguage || _cacheTarget != route.TargetLanguage || _cacheGlossary != glossary)
+        {
+            ClearSentenceCache();
+            _cacheSource = route.SourceLanguage;
+            _cacheTarget = route.TargetLanguage;
+            _cacheGlossary = glossary;
+        }
+
+        var sentences = new List<string>(4);
+        int start = 0;
+        while (start < text.Length)
+        {
+            int end = OpusMtText.FindInnerSentenceEnd(text, start);
+            ReadOnlySpan<char> sentence = text.AsSpan(start, end - start).Trim();
+            if (!sentence.IsEmpty)
+            {
+                sentences.Add(sentence.ToString());
+            }
+
+            start = end;
+        }
+
+        var parts = new string[sentences.Count];
+        int pending = 0;
+        for (int i = 0; i < parts.Length; i++)
+        {
+            // The trailing sentence of a live prefix is still being spoken, so it is never served from the cache.
+            string? cached = i < parts.Length - 1 ? FindCachedSentence(sentences[i]) : null;
+            if (cached is null)
+            {
+                pending++;
+            }
+
+            parts[i] = cached!;
+        }
+
+        var batch = new string[pending];
+        for (int i = 0, k = 0; i < parts.Length; i++)
+        {
+            if (parts[i] is null)
+            {
+                batch[k++] = sentences[i];
+            }
+        }
+
+        RouteOutput output = TranslateSegments(route, models, batch, glossary, cancellationToken);
+        if (output.Failed)
+        {
+            return output;
+        }
+
+        for (int i = 0, k = 0; i < parts.Length; i++)
+        {
+            if (parts[i] is not null)
+            {
+                continue;
+            }
+
+            string translated = batch[k++];
+            parts[i] = translated;
+            if (i < parts.Length - 1)
+            {
+                RememberSentence(route, sentences[i], translated);
+            }
+        }
+
+        return output with
+        {
+            Text = OpusMtText.Join(parts, route.TargetLanguage),
+            SingleSegmentRetried = parts.Length == 1 && output.SingleSegmentRetried,
+        };
+    }
+
+    // Caller holds _gate.
+    private void RememberSentence(OpusMtRoute route, string source, string translated)
+    {
+        if (source.Length > MaxCachedSentenceChars || translated.Length > MaxCachedTranslationChars ||
+            !_options.OutputSanitizer.Sanitize(translated, source, route.SourceLanguage, route.TargetLanguage).IsValid)
+        {
+            return;
+        }
+
+        _completedSentences ??= new (string?, string?)[SentenceCacheCapacity];
+        _completedSentences[_nextSentence] = (source, translated);
+        _nextSentence = (_nextSentence + 1) % SentenceCacheCapacity;
+    }
+
+    // Caller holds _gate.
+    private string? FindCachedSentence(string sentence)
+    {
+        if (_completedSentences is not null)
+        {
+            foreach (var (source, target) in _completedSentences)
+            {
+                if (string.Equals(source, sentence, StringComparison.Ordinal))
+                {
+                    return target;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    // Caller holds _gate.
+    private void ClearSentenceCache()
+    {
+        if (_completedSentences is not null)
+        {
+            Array.Clear(_completedSentences);
+        }
+
+        _nextSentence = 0;
+        _cacheSource = null;
+        _cacheTarget = null;
+        _cacheGlossary = null;
+    }
+
+    // Translates current in place through every leg of the route; the returned Text is empty.
+    private RouteOutput TranslateSegments(OpusMtRoute route, IReadOnlyList<OpusMtPackModel> models, string[] current,
+        Glossary? glossary, CancellationToken cancellationToken)
+    {
         bool retriedAny = false;
         string? rejectionReason = null;
         string? retryUnavailableReason = null;
@@ -329,10 +481,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
             }
         }
 
-        string joined = (rejectionReason is not null || retryUnavailableReason is not null)
-            ? string.Empty
-            : OpusMtText.Join(current, route.TargetLanguage);
-        return new RouteOutput(joined, rejectionReason, retryUnavailableReason, SingleSegmentRetried: segmentCount == 1 && retriedAny);
+        return new RouteOutput(string.Empty, rejectionReason, retryUnavailableReason, SingleSegmentRetried: current.Length == 1 && retriedAny);
     }
 
     private void TranslateLegWithDegenerationGuard(
@@ -728,6 +877,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
             return _loaded;
         }
 
+        ClearSentenceCache();
         IOpusMtNative native = GetNative();
         for (int leg = 0; leg < route.PackIds.Count; leg++)
         {
@@ -980,6 +1130,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
     // Caller holds _gate.
     private void UnloadAll()
     {
+        ClearSentenceCache();
         if (_loaded.Count == 0)
         {
             return;

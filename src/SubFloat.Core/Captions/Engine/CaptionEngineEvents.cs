@@ -17,7 +17,7 @@ public sealed record PartialUpdatedEvent(
     string? CommittedPrefix = null,
     bool TailAttached = false);
 
-public sealed record FinalizedEvent(int SegmentId, string Text, TimeSpan Start, TimeSpan End, string? Language);
+public sealed record FinalizedEvent(int SegmentId, string Text, TimeSpan Start, TimeSpan End, string? Language, bool EndsSentence = false);
 
 public enum CaptionEngineState
 {

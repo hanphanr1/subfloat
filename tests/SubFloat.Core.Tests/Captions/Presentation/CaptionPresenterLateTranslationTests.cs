@@ -81,6 +81,26 @@ public sealed class CaptionPresenterLateTranslationTests
         Assert.Equal("Câu một xong.", Text(presenter.CurrentSnapshot.TranslationLines));
     }
 
+    [Fact]
+    public void A_shorter_refinement_keeps_the_first_slot_and_clears_the_second_without_scrolling()
+    {
+        var clock = new ManualTimeProvider();
+        using CaptionPresenter presenter = Create(CaptionMode.Dual, clock, cellsPerLine: 20);
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, "First sentence.", TimeSpan.Zero, TimeSpan.FromSeconds(1), "en"));
+        presenter.UpdateTranslation(new CaptionTranslationUpdate(1, "Chúng tôi đang thử một bản dịch dài.", IsFinal: true));
+        var before = presenter.CurrentSnapshot.TranslationLines;
+        Assert.All(before, line => Assert.False(line.IsEmpty));
+
+        var result = presenter.UpdateTranslation(new CaptionTranslationUpdate(1, "Đang thử bản dịch.", IsFinal: true, IsRefinement: true));
+
+        Assert.Equal(CaptionTranslationDisposition.Displayed, result.Disposition);
+        var after = presenter.CurrentSnapshot;
+        Assert.Equal(before[0].LineId, after.TranslationLines[0].LineId);
+        Assert.Equal("Đang thử bản dịch.", after.TranslationLines[0].Text);
+        Assert.True(after.TranslationLines[1].IsEmpty);
+        Assert.Equal(0, after.TranslationScrollDelta);
+    }
+
     private static CaptionPresenter Create(CaptionMode mode, ManualTimeProvider clock, int cellsPerLine)
     {
         var presenter = new CaptionPresenter(

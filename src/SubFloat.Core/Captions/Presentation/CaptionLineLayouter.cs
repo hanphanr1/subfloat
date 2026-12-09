@@ -324,7 +324,7 @@ internal sealed class CaptionLineLayouter : IDisposable
         }
     }
 
-    /// <summary>Reflows the finalized sentence on the same lines, restoring the checkpoint if its footprint changes.</summary>
+    /// <summary>Reflows the finalized sentence on the existing lines, restoring the checkpoint if it would scroll.</summary>
     internal bool TryReplaceFinalSegmentInPlace(long segmentId, FinalPosition start, string text, string language)
     {
         if (!_activeWasFinal || _lastFinalizedSegmentId != segmentId || _activeSegmentId != segmentId)
@@ -339,7 +339,6 @@ internal sealed class CaptionLineLayouter : IDisposable
         }
 
         int lineCount = _checkpointCount;
-        long tip = WorkingTipLineId;
         long first = WorkingFirstLineId;
 
         // Use the working buffers for the tentative layout while the checkpoint still owns the original text.
@@ -355,10 +354,19 @@ internal sealed class CaptionLineLayouter : IDisposable
         ProcessTokens(nfc, charLanguage, isCommitted: true, segmentId,
             spaceBeforeFirstToken: start.Length > 0 && (!charLanguage || StartsWithTokenSeparator(nfc)), out bool placed);
 
-        if (!placed || _workingCount != lineCount || WorkingFirstLineId != first || WorkingTipLineId != tip)
+        if (!placed || _workingCount > lineCount || WorkingFirstLineId != first)
         {
             CopyBuffers(_checkpoint, _checkpointCount, _working, out _workingCount);
             return false;
+        }
+
+        // Keep the reserved line IDs and slot positions. Future text can fill the cleared trailing slot.
+        while (_workingCount < lineCount)
+        {
+            ref LineBuffer trailing = ref _working[_workingCount];
+            trailing.Clear();
+            trailing.LineId = _checkpoint[_workingCount].LineId;
+            _workingCount++;
         }
 
         PromoteWorkingToCheckpoint(charLanguage);

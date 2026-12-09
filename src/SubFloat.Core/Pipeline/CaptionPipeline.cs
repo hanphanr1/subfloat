@@ -549,7 +549,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
         {
             Interlocked.Increment(ref emittedFinals);
             Post(new Notice(NoticeKind.Final, next, value.SegmentId, value.Text, Language: value.Language,
-                Start: value.Start, End: value.End));
+                Start: value.Start, End: value.End, EndsSentence: value.EndsSentence));
         };
         engine.StateChanged += value => Post(new Notice(NoticeKind.EngineState, next, Code: (int)value.State));
         if (scheduler is not null)
@@ -977,7 +977,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
 
         Presenter.ApplyFinal(new CaptionFinalUpdate(segment, text, notice.Start, notice.End, language));
         current.Scheduler?.OnFinal(segment, text, notice.Start, notice.End, language,
-            endsUtterance: current.Engine is WindowedCaptionEngine && notice.Id >= 0);
+            endsUtterance: notice.EndsSentence || (current.Engine is WindowedCaptionEngine && notice.Id >= 0));
     }
 
     private void ApplyTranslation(Run current, in Notice notice)
@@ -1183,7 +1183,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
         bool HistoryOnly = false,
         bool IsRefinement = false,
         int? RefinementStartSegmentId = null,
-        bool TailAttached = false);
+        bool TailAttached = false,
+        bool EndsSentence = false);
 
     /// <summary>A lifecycle change applied on the notification worker; an empty one is a barrier.</summary>
     private sealed class Transition

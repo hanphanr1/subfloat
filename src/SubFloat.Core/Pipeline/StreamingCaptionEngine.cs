@@ -644,7 +644,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         idUsed = true;
         ResetUtteranceState(continuation);
         ClearFailure();
-        Raise(Finalized, new FinalizedEvent(id, finalText, start, audioEnd, language));
+        Raise(Finalized, new FinalizedEvent(id, finalText, start, audioEnd, language, EndsSentence: !continuation));
 
         // Immediately re-seed the next warm segment with the remaining uncommitted words so there is zero display gap.
         // Carry over half the dwell interval because the remaining tail words were already spoken before the split,
@@ -728,7 +728,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         if (published)
         {
             ClearFailure();
-            Raise(Finalized, new FinalizedEvent(id, text, start, audioEnd, language));
+            Raise(Finalized, new FinalizedEvent(id, text, start, audioEnd, language, EndsSentence: endSentence));
         }
     }
 
@@ -768,7 +768,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         if (published)
         {
             ClearFailure();
-            Raise(Finalized, new FinalizedEvent(id, text, start, audioEnd, language));
+            Raise(Finalized, new FinalizedEvent(id, text, start, audioEnd, language, EndsSentence: true));
         }
     }
 

@@ -93,20 +93,66 @@ public sealed class TranslationRefinementTests
     [Fact]
     public async Task Slow_local_calls_drop_refinement_without_using_the_live_slot()
     {
-        var hold = SchedulerProbe.Gate();
-        await using var probe = new SchedulerProbe(gate: (request, token) =>
-            request.SourceText.EndsWith('.') ? hold.Task.WaitAsync(token) : Task.CompletedTask);
+        // Smoothed call time 0.3 * 1400 + 0.7 * 1500 = 1470 ms is over the local budget while the sentence is still fresh.
+        await using var probe = await TwoTimedLocalFinals(firstMs: 1_500, secondMs: 1_400);
+        Assert.True(SpinWait.SpinUntil(() => !probe.Scheduler.IsDispatching, TimeSpan.FromSeconds(5)));
+        Assert.Equal(1, probe.Scheduler.GetMetrics().DroppedRefinements);
+        Assert.Equal(0, probe.Scheduler.GetMetrics().CompletedRefinements);
+        Assert.Equal(2, probe.Translator.CallCount);
+    }
+
+    [Fact]
+    public async Task Local_refinement_still_runs_when_calls_take_about_a_cpu_second()
+    {
+        await using var probe = await TwoTimedLocalFinals(firstMs: 1_000, secondMs: 1_000);
+        Assert.Equal("[vi] When the GPU is full, the job slows down.", (await probe.Next()).Text);
+        Assert.Equal(1, probe.Scheduler.GetMetrics().CompletedRefinements);
+        Assert.Equal(0, probe.Scheduler.GetMetrics().DroppedRefinements);
+        Assert.Equal(3, probe.Translator.CallCount);
+    }
+
+    [Fact]
+    public async Task Local_provisional_never_shrinks_below_half_of_the_visible_preview_for_the_same_segment()
+    {
+        await using var probe = new SchedulerProbe();
+        probe.Translator
+            .WhenSource("Okay so today we test", "Được rồi, hôm nay chúng ta sẽ thử nghiệm")
+            .WhenSource("Okay so today we test the", "Được")
+            .WhenSource("Okay so today we test the model", "Được rồi, hôm nay chúng ta sẽ thử nghiệm mô hình");
+
+        probe.Partial(1, "Okay so today we test");
+        Assert.Equal("Được rồi, hôm nay chúng ta sẽ thử nghiệm", (await probe.Next()).Text);
+        await probe.Started();
+        probe.Partial(1, "Okay so today we test the");
+        Assert.Equal("Okay so today we test the", (await probe.Started()).SourceText.TrimEnd());
+        Assert.True(SpinWait.SpinUntil(() => !probe.Scheduler.IsDispatching && probe.Translator.CallCount == 2, TimeSpan.FromSeconds(5)));
+        Assert.False(probe.HasNotice);
+
+        probe.Partial(1, "Okay so today we test the model");
+        Assert.Equal("Được rồi, hôm nay chúng ta sẽ thử nghiệm mô hình", (await probe.Next()).Text);
+    }
+
+    private static async Task<SchedulerProbe> TwoTimedLocalFinals(int firstMs, int secondMs)
+    {
+        var first = SchedulerProbe.Gate();
+        var second = SchedulerProbe.Gate();
+        var probe = new SchedulerProbe(gate: (request, token) => request.SourceText switch
+        {
+            "When the GPU is full," => first.Task.WaitAsync(token),
+            "the job slows down." => second.Task.WaitAsync(token),
+            _ => Task.CompletedTask,
+        });
         probe.Final(1, "When the GPU is full,");
+        await probe.Started();
+        probe.Clock.Advance(firstMs);
+        first.SetResult();
         Assert.Equal(1, (await probe.Next()).Id);
         probe.Final(2, "the job slows down.");
         await probe.Started();
-        await probe.Started();
-        probe.Clock.Advance(2_000);
-        hold.SetResult();
-        Assert.Equal(2, (await probe.Next()).Id);
-        Assert.True(SpinWait.SpinUntil(() => !probe.Scheduler.IsDispatching, TimeSpan.FromSeconds(5)));
-        Assert.Equal(1, probe.Scheduler.GetMetrics().DroppedRefinements);
-        Assert.Equal(2, probe.Translator.CallCount);
+        probe.Clock.Advance(secondMs);
+        second.SetResult();
+        Assert.Equal("[vi] the job slows down.", (await probe.Next()).Text);
+        return probe;
     }
 
     [Fact]

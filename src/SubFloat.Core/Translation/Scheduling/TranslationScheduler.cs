@@ -68,7 +68,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
     private const int MaxSentenceChunks = 4;
     private const int MaxSentenceChars = 600;
     private const int MaxLocalRefinementChars = 300;
-    private const int MaxLocalRefinementCallMs = 450;
+    private const int MaxLocalRefinementCallMs = 1_200;
     private const double CallTimeSmoothing = 0.3;
 
     [ThreadStatic]
@@ -1457,6 +1457,14 @@ public sealed class TranslationScheduler : IAsyncDisposable
             {
                 RememberContextPairLocked(notice.SegmentId, source, target);
             }
+        }
+
+        if (_local && !notice.IsFinal && _hasActiveStreamingSegment && notice.SegmentId == _activeStreamingSegment
+            && _activeStreamingPreviewLength >= 18 && notice.Text is { Length: > 0 } provisional
+            && provisional.Length * 100L < _activeStreamingPreviewLength * 55L)
+        {
+            notice = default;
+            return;
         }
 
         if (notice.SegmentId < _highestDisplayedSegmentId)

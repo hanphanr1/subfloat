@@ -169,6 +169,7 @@ public sealed class StreamingCaptionEngineTests
 
         FinalizedEvent final = run.Finals[^1];
         Assert.Equal("w63", final.Text.Split(' ')[^1]);
+        Assert.False(final.EndsSentence, "a rollover mid-speech continues the sentence");
         Assert.Equal(1, recognizer.Resets);
         Assert.True(run.Partials[^1].SegmentId < 0, "the speech continues under a continuation");
     }
@@ -272,6 +273,7 @@ public sealed class StreamingCaptionEngineTests
         FinalizedEvent opening = Assert.Single(run.Finals);
         Assert.Equal("Good evening, everyone.", opening.Text);
         Assert.True(opening.SegmentId > 0);
+        Assert.True(opening.EndsSentence, "a warm sentence split ends the sentence so local refinement can fire");
 
         // No live CommittedPrefix on segment 2 may carry the already-split opening sentence.
         List<PartialUpdatedEvent> seg2Prefixes = run.Partials
@@ -661,6 +663,7 @@ public sealed class StreamingCaptionEngineTests
         FinalizedEvent final = Assert.Single(run.Finals);
         Assert.Equal(1, final.SegmentId);
         Assert.Equal("I think so.", final.Text);
+        Assert.True(final.EndsSentence);
         Assert.Equal(TimeSpan.Zero, final.Start);
 
         run.Play(milliseconds: 320 * 2);
