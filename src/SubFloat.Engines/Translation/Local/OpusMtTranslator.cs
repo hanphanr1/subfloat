@@ -319,6 +319,16 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
             return RunSentences(route, models, text, glossary, cancellationToken);
         }
 
+        // Pre-split long single-sentence/run-on forced segments (> 140 chars) at clause/word boundaries and decode
+        // them in one bounded batch so MarianMT stays inside its fast latency envelope without truncation/timeout.
+        if (text.Length <= OpusMtTranslatorOptions.DefaultMaxSegmentChars
+            && route.SourceLanguage is "en" or "vi"
+            && OpusMtText.TrySplitLongClauses(text) is { } clauses)
+        {
+            RouteOutput clauseOutput = TranslateSegments(route, models, clauses, glossary, cancellationToken);
+            return clauseOutput.Failed ? clauseOutput : clauseOutput with { Text = OpusMtText.Join(clauses, route.TargetLanguage) };
+        }
+
         IReadOnlyList<string> originalSegments = OpusMtText.Segment(text, OpusMtTranslatorOptions.DefaultMaxSegmentChars, OpusMtTranslatorOptions.MaxSegments);
         var current = new string[originalSegments.Count];
         for (int i = 0; i < current.Length; i++)

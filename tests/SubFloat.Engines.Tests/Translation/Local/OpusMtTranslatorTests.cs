@@ -327,6 +327,22 @@ public sealed class OpusMtTranslatorTests : IDisposable
     }
 
     [Fact]
+    public async Task Long_forced_single_clause_over_threshold_pre_splits_into_one_bounded_batch_and_rejoins()
+    {
+        const string longForced = "But if you go back to the eighties and nineties, we had expert systems where you hand coded all of the rules by hand, and let's say the machine or software went outside of those controls";
+        Assert.InRange(longForced.Length, OpusMtText.LongClauseSplitThresholdChars + 1, OpusMtTranslatorOptions.DefaultMaxSegmentChars);
+
+        using OpusMtTranslator translator = Create();
+        TranslationResult result = await translator.TranslateAsync(Request(longForced, "en", "vi"), Ct);
+
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal(1, _native.TranslateCalls);
+        string[] batchLines = _native.Batches.Single().Lines;
+        Assert.Equal(2, batchLines.Length);
+        Assert.All(batchLines, static l => Assert.True(l.Length <= OpusMtText.LongClauseMaxChars + 20));
+    }
+
+    [Fact]
     public async Task Input_over_the_source_limit_fails_validation_without_native_calls()
     {
         using OpusMtTranslator translator = Create(maxSourceChars: 100);

@@ -291,6 +291,136 @@ internal static class OpusMtText
         return span.Length == output.Length ? output : span.ToString();
     }
 
+    /// <summary>Single-clause inputs longer than this are pre-split at clause/word boundaries before local MT decoding.</summary>
+    internal const int LongClauseSplitThresholdChars = 140;
+
+    /// <summary>Maximum target length for each sub-clause emitted by <see cref="TrySplitLongClauses"/>.</summary>
+    internal const int LongClauseMaxChars = 120;
+
+    private const int MinClauseTailChars = 25;
+
+    /// <summary>
+    /// Splits a long single-sentence/run-on Latin-script segment (<c>&gt; thresholdChars</c>) into bounded sub-clauses
+    /// (<c>&lt;= maxClauseChars</c> where whitespace allows), preferring clean clause boundaries (<c>,</c> / <c>;</c>)
+    /// and falling back to balanced word boundaries without ever cutting mid-word. Returns <see langword="null"/> when
+    /// the input is within <paramref name="thresholdChars"/> or cannot be cleanly split.
+    /// </summary>
+    internal static string[]? TrySplitLongClauses(
+        string text,
+        int thresholdChars = LongClauseSplitThresholdChars,
+        int maxClauseChars = LongClauseMaxChars)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length <= thresholdChars)
+        {
+            return null;
+        }
+
+        List<string>? parts = null;
+        int start = 0;
+        while (start < text.Length)
+        {
+            while (start < text.Length && text[start] == ' ')
+            {
+                start++;
+            }
+
+            if (start >= text.Length)
+            {
+                break;
+            }
+
+            int remaining = text.Length - start;
+            if (remaining <= thresholdChars)
+            {
+                if (parts is null)
+                {
+                    return null;
+                }
+
+                parts.Add(text[start..].TrimEnd());
+                break;
+            }
+
+            int limit = Math.Min(start + maxClauseChars, text.Length - 1);
+            int split = FindBestClauseBreak(text, start, limit, remaining);
+            if (split <= start)
+            {
+                // Single unbreakable token exceeds maxClauseChars: advance to its end rather than splitting mid-word.
+                int tokenEnd = start;
+                while (tokenEnd < text.Length && text[tokenEnd] != ' ')
+                {
+                    tokenEnd++;
+                }
+
+                if (tokenEnd >= text.Length)
+                {
+                    if (parts is null)
+                    {
+                        return null;
+                    }
+
+                    parts.Add(text[start..].TrimEnd());
+                    break;
+                }
+
+                split = tokenEnd;
+            }
+
+            parts ??= new List<string>(4);
+            string piece = text[start..split].Trim();
+            if (piece.Length > 0)
+            {
+                parts.Add(piece);
+            }
+
+            start = split;
+        }
+
+        return parts is { Count: > 1 } ? parts.ToArray() : null;
+    }
+
+    private static int FindBestClauseBreak(string text, int start, int limit, int remaining)
+    {
+        int minBreak = start + MinClauseTailChars;
+        int maxAllowed = text.Length - MinClauseTailChars;
+        int searchEnd = Math.Min(limit, maxAllowed);
+        if (searchEnd >= minBreak)
+        {
+            // 1. Prefer the latest clean clause punctuation (',' or ';') followed by a space within [minBreak .. searchEnd].
+            for (int i = searchEnd; i >= minBreak; i--)
+            {
+                if (text[i] == ' ' && i > start && text[i - 1] is ',' or ';')
+                {
+                    return i;
+                }
+            }
+        }
+
+        // 2. Fall back to a balanced word boundary near the midpoint (when remaining <= 2 * maxClauseChars) or limit.
+        int preferredEnd = remaining <= (limit - start) * 2
+            ? Math.Min(limit, start + (remaining / 2) + 12)
+            : limit;
+        int fallbackEnd = Math.Min(preferredEnd, maxAllowed);
+        for (int i = fallbackEnd; i >= minBreak; i--)
+        {
+            if (text[i] == ' ')
+            {
+                return i;
+            }
+        }
+
+        // 3. Last resort: any space up to limit.
+        for (int i = limit; i > start; i--)
+        {
+            if (text[i] == ' ')
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
     /// <summary>
     /// Splits normalised text into sentence-aligned segments of at most <paramref name="maxSegmentChars"/> characters,
     /// packing short sentences together. Throws <see cref="OpusMtException"/> when more than <paramref name="maxSegments"/> are needed.

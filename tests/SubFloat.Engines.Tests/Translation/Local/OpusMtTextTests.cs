@@ -144,4 +144,73 @@ public sealed class OpusMtTextTests
         OpusMtSegmentShape shape = OpusMtText.ShapeSegment(source, "en");
         Assert.Equal(expected, OpusMtText.RestoreShapedOutput(rawOutput, shape));
     }
+
+    [Fact]
+    public void TrySplitLongClauses_leaves_short_text_intact_and_splits_long_run_on_at_clause_or_word_boundaries()
+    {
+        // Under threshold (<= 140 chars): returns null so clean single sentences are untouched.
+        Assert.Null(OpusMtText.TrySplitLongClauses("Look at the profiler trace: ninety percent of the latency spike came from allocating temporary UTF-8 strings inside the hot loop."));
+
+        // Long forced segment (~205 chars) with comma around ~120 chars: prefers clause boundary cleanly.
+        const string nasaSeg10 = "But if you go back to the eighty s and in ninety s, we had expert systems where, like you hand coded all of the rules by hand, and like, let's say the machine or software went outside of those controls,";
+        string[]? commaParts = OpusMtText.TrySplitLongClauses(nasaSeg10);
+        Assert.NotNull(commaParts);
+        Assert.Equal(2, commaParts!.Length);
+        Assert.EndsWith(",", commaParts[0], StringComparison.Ordinal);
+        Assert.All(commaParts, static p => Assert.True(p.Length <= OpusMtText.LongClauseMaxChars + 20, $"Clause too long ({p.Length}): {p}"));
+        Assert.Equal(nasaSeg10, string.Join(' ', commaParts));
+
+        // Long unpunctuated forced segment (~200 chars): splits at balanced word boundary without cutting mid-word.
+        const string unpunctuated = "and there are many different kinds of systems in modern computing that process vast amounts of scientific telemetry data every single day across multiple distributed clusters using advanced artificial intelligence";
+        string[]? wordParts = OpusMtText.TrySplitLongClauses(unpunctuated);
+        Assert.NotNull(wordParts);
+        Assert.Equal(2, wordParts!.Length);
+        Assert.All(wordParts, static p => Assert.InRange(p.Length, 25, OpusMtText.LongClauseMaxChars));
+        Assert.Equal(unpunctuated, string.Join(' ', wordParts));
+
+        // Single unbreakable token > threshold is never cut mid-word.
+        string unbreakable = new('x', 180);
+        Assert.Null(OpusMtText.TrySplitLongClauses(unbreakable));
+    }
+    [Fact]
+    public void TrySplitLongClauses_fixed_seed_sweep_rejoins_losslessly_and_never_cuts_inside_a_word()
+    {
+        string[] vocabulary =
+        [
+            "artificial", "intelligence", "we", "had", "expert", "systems,", "where", "you", "hand", "coded", "rules;",
+            "machine", "learning", "is", "a", "subset", "of", "transformer", "architectures", "NASA", "telemetry,",
+            "and", "the", "software", "went", "outside", "those", "controls", "supercalifragilisticexpialidocious",
+        ];
+        var random = new Random(424);
+        var words = new List<string>(64);
+        for (int run = 0; run < 500; run++)
+        {
+            words.Clear();
+            int targetLength = random.Next(OpusMtText.LongClauseSplitThresholdChars - 20, OpusMtTranslatorOptions.DefaultMaxSegmentChars);
+            int length = 0;
+            while (length < targetLength)
+            {
+                string word = vocabulary[random.Next(vocabulary.Length)];
+                words.Add(word);
+                length += word.Length + 1;
+            }
+
+            string text = string.Join(' ', words);
+            string[]? parts = OpusMtText.TrySplitLongClauses(text);
+            if (text.Length <= OpusMtText.LongClauseSplitThresholdChars)
+            {
+                Assert.Null(parts);
+                continue;
+            }
+
+            Assert.NotNull(parts);
+            Assert.True(parts!.Length >= 2, text);
+            Assert.Equal(text, string.Join(' ', parts));
+            var wordSet = new HashSet<string>(vocabulary, StringComparer.Ordinal);
+            foreach (string part in parts)
+            {
+                Assert.All(part.Split(' '), w => Assert.Contains(w, wordSet));
+            }
+        }
+    }
 }
