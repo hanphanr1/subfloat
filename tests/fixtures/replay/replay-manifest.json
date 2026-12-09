@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "id": "nasa424_music_48k",
+  "description": "Continuous multi-speaker NASA technology podcast excerpt (224.30 s, 598 words) mixed with a looped instrumental music bed 15 dB below speech mean level.",
+  "referenceTranscript": {
+    "file": "nasa424_ref.txt",
+    "wordCount": 598,
+    "bytes": 3465,
+    "sha256": "c8d6902599520c124ee57824cd49da56d0046909d8b3cf84052ab4afed87a5af",
+    "sourceUrl": "https://www.nasa.gov/podcasts/houston-we-have-a-podcast/ai-at-nasa/",
+    "licence": "Public Domain"
+  },
+  "envelopeFile": "nasa424_envelope.json",
+  "envelopeToleranceDb": 0.1,
+  "sources": {
+    "speech": {
+      "title": "Houston We Have a Podcast, Episode 424: AI at NASA",
+      "creator": "NASA Johnson Space Center",
+      "fileName": "hwhap424.mp3",
+      "url": "https://traffic.megaphone.fm/NATIONALAERONAUTICSANDSPACEADMINISTRATION8144252345.mp3",
+      "bytes": 25548784,
+      "sha256": "b01e757dc9e3500c8827b05bd592c1f9d8a975946c0d84dc6907155bdd668b41",
+      "licence": "Public Domain",
+      "startSeconds": 234.60,
+      "durationSeconds": 224.30
+    },
+    "music": {
+      "title": "Wallpaper",
+      "creator": "Kevin MacLeod (incompetech.com)",
+      "fileName": "Wallpaper.mp3",
+      "url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Wallpaper.mp3",
+      "bytes": 8804339,
+      "sha256": "9fa810e5193c88f1b360537366f210f16c2588106d5292f0659e9957fa274f96",
+      "licence": "CC-BY-4.0",
+      "attribution": "\"Wallpaper\" Kevin MacLeod (incompetech.com), Licensed under Creative Commons: By Attribution 4.0 License, http://creativecommons.org/licenses/by/4.0/"
+    }
+  },
+  "render": {
+    "outputFile": "nasa424_music_48k.wav",
+    "sampleRateHz": 48000,
+    "channels": 2,
+    "encoding": "ieee_float32",
+    "frameCount": 10766400,
+    "durationSeconds": 224.30,
+    "speechTargetPeakDbfs": -3.0,
+    "musicRelativeToSpeechMeanDb": -15.0,
+    "measuredSpeechGainDb": -1.2,
+    "measuredMusicGainDb": -20.1,
+    "envelopeBuckets": 225
+  }
+}
