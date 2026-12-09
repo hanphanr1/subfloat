@@ -16,6 +16,10 @@ public readonly record struct LatencyStageSnapshot(
 }
 
 /// <summary>Immutable snapshot of rolling latency metrics across caption pipeline stages.</summary>
+/// <param name="CommitToTranslation">
+/// From the oldest unanswered prefix or final handed to translation for a segment to the next displayed translation
+/// of that segment (refinements excluded).
+/// </param>
 public sealed record LatencySnapshot(
     int WindowSize,
     LatencyStageSnapshot OnsetToFirstPartial,
@@ -24,4 +28,5 @@ public sealed record LatencySnapshot(
     LatencyStageSnapshot OnsetToTranslation,
     int TrackedSegmentCount,
     long EvictedSegmentCount,
-    long IgnoredEventCount);
+    long IgnoredEventCount,
+    LatencyStageSnapshot CommitToTranslation = default);

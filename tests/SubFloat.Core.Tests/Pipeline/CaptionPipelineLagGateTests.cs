@@ -315,6 +315,9 @@ public sealed class CaptionPipelineLagGateTests
         CaptionPipelineMetrics metrics = pipeline.GetMetrics();
         Assert.Equal(0, metrics.DroppedAudioFrames);
         Assert.Equal(1, metrics.CompletedRefinements);
+        Assert.True(metrics.CompletedFinals >= 2, $"completed finals {metrics.CompletedFinals}");
+        Assert.True(metrics.Latency.CommitToTranslation.TotalSampleCount >= 2,
+            $"commit-to-translation samples {metrics.Latency.CommitToTranslation.TotalSampleCount}");
 
         var session = Assert.Single(history.ListSessions());
         string anchorId = replacement.SegmentId.ToString(CultureInfo.InvariantCulture);

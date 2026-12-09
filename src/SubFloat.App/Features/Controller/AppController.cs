@@ -780,7 +780,7 @@ public sealed class AppController : IAsyncDisposable
         pipeline.StateChanged += s.PipelineHandler;
         Publish(st => st with { TranslationIssue = s.TranslationIssue });
         s.Log?.Dispose();
-        s.Log = new CaptionSessionLog(logger, time, pipeline.GetMetrics, options.Translator?.ToString() ?? "none");
+        s.Log = new CaptionSessionLog(logger, time, pipeline.GetMetrics, TranslatorLabel(options));
         logger.LogInformation(
             "Captions starting: source {SourceKind}, mode {Mode}, {SourceLanguage} to {TargetLanguage}, translator {Translator}, {CellsPerLine} cells per line.",
             settings.Audio.Source,
@@ -1830,6 +1830,16 @@ public sealed class AppController : IAsyncDisposable
     private string OfflinePack(AppSettings s, bool standardAvailable = true) =>
         OfflineTranslationModelAdvisor.SelectEnglishToVietnamese(
             s.Translation.OfflineTier, (hardware ?? HardwareProfile.Detect(s.Compute)).TotalMemoryBytes, standardAvailable);
+
+    private string TranslatorLabel(CaptionPipelineOptions options) => options.Translator switch
+    {
+        null => "none",
+        TranslatorKind.Local when string.Equals(options.TargetLanguage, "vi", StringComparison.OrdinalIgnoreCase) =>
+            OfflinePack(settings, IsReady(OfflineTranslationModelAdvisor.StandardPack)) == OfflineTranslationModelAdvisor.StandardPack
+                ? "Local (Standard)"
+                : "Local (Light)",
+        { } kind => kind.ToString(),
+    };
 
     /// <summary>The model of the running session, or the one the next start would load.</summary>
     private string CurrentSpeechModel() => session?.AsrModelId ?? SpeechModel(settings);

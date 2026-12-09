@@ -7,7 +7,8 @@ namespace SubFloat.App.Features.Controller;
 
 /// <summary>
 /// The running captions session in <c>subfloat.log</c>: every <see cref="Interval"/> while captions run, one Information
-/// summary (decodes and real-time factor, audio frames, drops, translation count, latency and failures) and, when
+/// summary (decodes and real-time factor, audio frames, drops, translations by kind with scheduler drops,
+/// commit-to-translation and final-to-translation latency, and failures) and, when
 /// anything was dropped, one Warning; a slow-decoding Warning at most once per <see cref="Interval"/>.
 /// </summary>
 /// <remarks>
@@ -140,11 +141,14 @@ internal sealed class CaptionSessionLog : IDisposable
             }
 
             LatencyStageSnapshot translation = current.Latency.FinalToTranslation;
+            LatencyStageSnapshot commit = current.Latency.CommitToTranslation;
             logger.LogInformation(
                 "Captions health ({Seconds} s): {Decodes} decodes, RTF avg {AverageRtf:0.00} last {LastRtf:0.00}; " +
                 "chunk p95 {ChunkP95Ms:0} ms max {ChunkMaxMs:0} ms; flushes {Flushes}; " +
-                "{AudioFrames} audio frames; translations {Translations} via {Translator}, final-to-translation p50 {TranslationP50Ms} ms " +
-                "last {TranslationLastMs} ms, failures {TranslationFailures}.",
+                "{AudioFrames} audio frames; translations {Translations} via {Translator} " +
+                "(prefix {Prefixes}, final {Finals}, refine {Refinements}; dropStale {DroppedStale}, dropRefine {DroppedRefinements}), " +
+                "commit->tr p50/p95/last {CommitP50Ms}/{CommitP95Ms}/{CommitLastMs} ms, " +
+                "final-to-translation p50 {TranslationP50Ms} ms last {TranslationLastMs} ms, failures {TranslationFailures}.",
                 seconds,
                 delta.Decodes.Decodes,
                 delta.Decodes.AverageRealTimeFactor,
@@ -155,6 +159,14 @@ internal sealed class CaptionSessionLog : IDisposable
                 delta.ProcessedFrames,
                 delta.Translations,
                 translator,
+                delta.Prefixes,
+                delta.Finals,
+                delta.Refinements,
+                delta.DroppedStale,
+                delta.DroppedRefinements,
+                Milliseconds(commit.P50),
+                Milliseconds(commit.P95),
+                Milliseconds(commit.Last),
                 Milliseconds(translation.P50),
                 Milliseconds(translation.Last),
                 delta.TranslationFailures);
@@ -195,11 +207,17 @@ internal sealed class CaptionSessionLog : IDisposable
         long DroppedFrames,
         long DroppedFinals,
         long DroppedNotices,
-        long Translations,
-        long TranslationFailures)
+        long TranslationFailures,
+        long Prefixes,
+        long Finals,
+        long Refinements,
+        long DroppedStale,
+        long DroppedRefinements)
     {
+        public long Translations => Prefixes + Finals + Refinements;
+
         public bool IsQuiet => Decodes.Decodes == 0 && Decodes.Flushes == 0 && Translations == 0 && TranslationFailures == 0
-            && DroppedFrames == 0 && DroppedFinals == 0 && DroppedNotices == 0;
+            && DroppedFrames == 0 && DroppedFinals == 0 && DroppedNotices == 0 && DroppedStale == 0 && DroppedRefinements == 0;
 
         public static Counters From(CaptionPipelineMetrics metrics) => new(
             metrics.Decodes,
@@ -207,8 +225,12 @@ internal sealed class CaptionSessionLog : IDisposable
             metrics.DroppedAudioFrames,
             metrics.DroppedFinalSegments,
             metrics.DroppedNotices,
-            metrics.Latency.FinalToTranslation.TotalSampleCount,
-            metrics.TranslationFailures);
+            metrics.TranslationFailures,
+            metrics.CompletedPrefixes,
+            metrics.CompletedFinals,
+            metrics.CompletedRefinements,
+            metrics.DroppedStaleChunks,
+            metrics.DroppedRefinements);
 
         public static Counters operator -(Counters now, Counters before) => new(
             new CaptionDecodeStats(
@@ -226,8 +248,14 @@ internal sealed class CaptionSessionLog : IDisposable
             now.DroppedFrames - before.DroppedFrames,
             now.DroppedFinals - before.DroppedFinals,
             now.DroppedNotices - before.DroppedNotices,
-            // Latency statistics restart with each pipeline run (pause/resume, source swap): never report a negative count.
-            now.Translations >= before.Translations ? now.Translations - before.Translations : now.Translations,
-            now.TranslationFailures - before.TranslationFailures);
+            now.TranslationFailures - before.TranslationFailures,
+            Since(now.Prefixes, before.Prefixes),
+            Since(now.Finals, before.Finals),
+            Since(now.Refinements, before.Refinements),
+            Since(now.DroppedStale, before.DroppedStale),
+            Since(now.DroppedRefinements, before.DroppedRefinements));
+
+        // A replaced pipeline starts its counters again: never report a negative count.
+        private static long Since(long now, long before) => now >= before ? now - before : now;
     }
 }

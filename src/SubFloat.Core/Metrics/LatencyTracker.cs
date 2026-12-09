@@ -9,9 +9,10 @@ namespace SubFloat.Core.Metrics;
 /// <remarks>
 /// <para>
 /// Memory bounds (allocated once in the constructor; zero growth over unbounded runs):
-/// four fixed-size ring buffers of <see cref="WindowSize"/> <see cref="long"/> ticks (default 256, max 4,096)
-/// and one fixed-size segment tracking ring of <see cref="MaxTrackedSegments"/> entries (default 64, max 1,024).
-/// At default sizes total resident storage is ~12 KB.
+/// five fixed-size ring buffers of <see cref="WindowSize"/> <see cref="long"/> ticks (default 256, max 4,096),
+/// one fixed-size segment tracking ring of <see cref="MaxTrackedSegments"/> entries (default 64, max 1,024)
+/// and a <see cref="MaxPendingCommits"/>-entry ring of commits awaiting translation.
+/// At default sizes total resident storage is ~14 KB.
 /// </para>
 /// <para>
 /// Complexity and allocations: recording methods (<see cref="RecordOnset(long, TimeSpan)"/>,
@@ -47,6 +48,7 @@ public sealed class LatencyTracker
     public const int MaxWindowSize = 4_096;
     public const int DefaultMaxTrackedSegments = 64;
     public const int MaxTrackedSegmentsLimit = 1_024;
+    public const int MaxPendingCommits = 16;
 
     private const byte FlagOccupied = 1 << 0;
     private const byte FlagHasFirstPartial = 1 << 1;
@@ -61,6 +63,9 @@ public sealed class LatencyTracker
     private readonly SampleRingBuffer _onsetToFinal;
     private readonly SampleRingBuffer _finalToTranslation;
     private readonly SampleRingBuffer _onsetToTranslation;
+    private readonly SampleRingBuffer _commitToTranslation;
+    private readonly PendingCommit[] _commits = new PendingCommit[MaxPendingCommits];
+    private int _commitWriteIndex;
 
     private readonly SegmentEntry[] _segments;
     private int _segmentCount;
@@ -102,6 +107,7 @@ public sealed class LatencyTracker
         _onsetToFinal = new SampleRingBuffer(windowSize);
         _finalToTranslation = new SampleRingBuffer(windowSize);
         _onsetToTranslation = new SampleRingBuffer(windowSize);
+        _commitToTranslation = new SampleRingBuffer(windowSize);
         _segments = new SegmentEntry[maxTrackedSegments];
     }
 
@@ -279,6 +285,80 @@ public sealed class LatencyTracker
         }
     }
 
+    /// <summary>Records that text of <paramref name="segmentId"/> was handed to translation, using the injected <see cref="TimeProvider"/>.</summary>
+    public bool RecordCommit(long segmentId) => RecordCommit(segmentId, GetCurrentTimestamp());
+
+    /// <summary>
+    /// Records that text of <paramref name="segmentId"/> was handed to translation at <paramref name="timestamp"/>.
+    /// A segment already awaiting translation keeps its older commit; past <see cref="MaxPendingCommits"/> segments
+    /// the oldest pending commit is overwritten.
+    /// </summary>
+    public bool RecordCommit(long segmentId, TimeSpan timestamp)
+    {
+        lock (_gate)
+        {
+            if (FindCommitIndexLocked(segmentId) >= 0)
+            {
+                return false;
+            }
+
+            _commits[_commitWriteIndex] = new PendingCommit(segmentId, timestamp, Occupied: true);
+            _commitWriteIndex = _commitWriteIndex + 1 == _commits.Length ? 0 : _commitWriteIndex + 1;
+            return true;
+        }
+    }
+
+    /// <summary>Records a displayed translation of <paramref name="segmentId"/>, using the injected <see cref="TimeProvider"/>.</summary>
+    public bool RecordCommitTranslation(long segmentId) => RecordCommitTranslation(segmentId, GetCurrentTimestamp());
+
+    /// <summary>
+    /// Records a displayed translation of <paramref name="segmentId"/> at <paramref name="timestamp"/>, closing its
+    /// pending commit and every pending commit of an older segment (those are superseded on screen).
+    /// </summary>
+    public bool RecordCommitTranslation(long segmentId, TimeSpan timestamp)
+    {
+        lock (_gate)
+        {
+            bool recorded = false;
+            for (int i = 0; i < _commits.Length; i++)
+            {
+                ref PendingCommit commit = ref _commits[i];
+                if (!commit.Occupied || commit.SegmentId > segmentId)
+                {
+                    continue;
+                }
+
+                if (commit.SegmentId == segmentId && TryComputeNonNegativeElapsed(commit.At, timestamp, out long ticks))
+                {
+                    _commitToTranslation.Add(ticks);
+                    recorded = true;
+                }
+
+                commit = default;
+            }
+
+            if (recorded)
+            {
+                InvalidateCacheLocked();
+            }
+
+            return recorded;
+        }
+    }
+
+    private int FindCommitIndexLocked(long segmentId)
+    {
+        for (int i = 0; i < _commits.Length; i++)
+        {
+            if (_commits[i].Occupied && _commits[i].SegmentId == segmentId)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
     /// <summary>Returns an immutable snapshot of the current rolling p50/p95 latencies across all stages.</summary>
     public LatencySnapshot GetSnapshot()
     {
@@ -292,7 +372,8 @@ public sealed class LatencyTracker
             if (_onsetToFirstPartial.Count == 0
                 && _onsetToFinal.Count == 0
                 && _finalToTranslation.Count == 0
-                && _onsetToTranslation.Count == 0)
+                && _onsetToTranslation.Count == 0
+                && _commitToTranslation.Count == 0)
             {
                 var empty = new LatencySnapshot(
                     WindowSize,
@@ -312,17 +393,20 @@ public sealed class LatencyTracker
         long[]? finalBuf = null;
         long[]? finalToTranslationBuf = null;
         long[]? onsetToTranslationBuf = null;
+        long[]? commitToTranslationBuf = null;
         try
         {
             firstPartialBuf = ArrayPool<long>.Shared.Rent(WindowSize);
             finalBuf = ArrayPool<long>.Shared.Rent(WindowSize);
             finalToTranslationBuf = ArrayPool<long>.Shared.Rent(WindowSize);
             onsetToTranslationBuf = ArrayPool<long>.Shared.Rent(WindowSize);
+            commitToTranslationBuf = ArrayPool<long>.Shared.Rent(WindowSize);
 
             StageCopy firstPartialCopy;
             StageCopy finalCopy;
             StageCopy finalToTranslationCopy;
             StageCopy onsetToTranslationCopy;
+            StageCopy commitToTranslationCopy;
             int segmentCount;
             long evictedCount;
             long ignoredCount;
@@ -339,6 +423,7 @@ public sealed class LatencyTracker
                 finalCopy = _onsetToFinal.CopyTo(finalBuf);
                 finalToTranslationCopy = _finalToTranslation.CopyTo(finalToTranslationBuf);
                 onsetToTranslationCopy = _onsetToTranslation.CopyTo(onsetToTranslationBuf);
+                commitToTranslationCopy = _commitToTranslation.CopyTo(commitToTranslationBuf);
                 segmentCount = _segmentCount;
                 evictedCount = _evictedSegmentCount;
                 ignoredCount = _ignoredEventCount;
@@ -353,7 +438,8 @@ public sealed class LatencyTracker
                 SampleRingBuffer.BuildStageSnapshot(onsetToTranslationBuf, onsetToTranslationCopy),
                 segmentCount,
                 evictedCount,
-                ignoredCount);
+                ignoredCount,
+                SampleRingBuffer.BuildStageSnapshot(commitToTranslationBuf, commitToTranslationCopy));
 
             lock (_gate)
             {
@@ -386,6 +472,11 @@ public sealed class LatencyTracker
             {
                 ArrayPool<long>.Shared.Return(onsetToTranslationBuf);
             }
+
+            if (commitToTranslationBuf is not null)
+            {
+                ArrayPool<long>.Shared.Return(commitToTranslationBuf);
+            }
         }
     }
 
@@ -398,6 +489,9 @@ public sealed class LatencyTracker
             _onsetToFinal.Clear();
             _finalToTranslation.Clear();
             _onsetToTranslation.Clear();
+            _commitToTranslation.Clear();
+            Array.Clear(_commits);
+            _commitWriteIndex = 0;
             Array.Clear(_segments);
             _segmentCount = 0;
             _segmentWriteIndex = 0;
@@ -487,6 +581,8 @@ public sealed class LatencyTracker
         public TimeSpan Translation;
         public byte Flags;
     }
+
+    private readonly record struct PendingCommit(long SegmentId, TimeSpan At, bool Occupied);
 
     private readonly record struct StageCopy(int Count, long TotalCount, long LastTicks);
 

@@ -24,11 +24,18 @@ public enum TranslationUnavailableReason
 }
 
 
-/// <summary>Cumulative scheduler outcome counts for one caption run.</summary>
+/// <summary>
+/// Cumulative scheduler outcome counts for one caption run. Completed prefixes and finals count translations
+/// published from a call, the cache or a covering prefix; streamed deltas are not counted.
+/// </summary>
 public readonly record struct TranslationSchedulerMetrics(
-    long DroppedStaleChunks, long MergedStaleChunks, long DroppedRefinements, long CompletedRefinements)
+    long DroppedStaleChunks, long MergedStaleChunks, long DroppedRefinements, long CompletedRefinements,
+    long CompletedPrefixes = 0, long CompletedFinals = 0)
 {
+    public long CompletedTranslations => CompletedPrefixes + CompletedFinals + CompletedRefinements;
+
     public static TranslationSchedulerMetrics operator +(TranslationSchedulerMetrics first, TranslationSchedulerMetrics second) =>
         new(first.DroppedStaleChunks + second.DroppedStaleChunks, first.MergedStaleChunks + second.MergedStaleChunks,
-            first.DroppedRefinements + second.DroppedRefinements, first.CompletedRefinements + second.CompletedRefinements);
+            first.DroppedRefinements + second.DroppedRefinements, first.CompletedRefinements + second.CompletedRefinements,
+            first.CompletedPrefixes + second.CompletedPrefixes, first.CompletedFinals + second.CompletedFinals);
 }

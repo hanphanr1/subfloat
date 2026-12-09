@@ -64,4 +64,9 @@ public sealed record CaptionPipelineMetrics(
     long DroppedStaleChunks = 0,
     long MergedStaleChunks = 0,
     long DroppedRefinements = 0,
-    long CompletedRefinements = 0);
+    long CompletedRefinements = 0,
+    long CompletedPrefixes = 0,
+    long CompletedFinals = 0)
+{
+    public long CompletedTranslations => CompletedPrefixes + CompletedFinals + CompletedRefinements;
+}

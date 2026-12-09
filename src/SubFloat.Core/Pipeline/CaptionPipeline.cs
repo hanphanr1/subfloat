@@ -238,7 +238,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
         return new CaptionPipelineMetrics(latency.GetSnapshot(), processed, dropped, droppedFinals,
             Interlocked.Read(ref droppedNotices), decodes, Interlocked.Read(ref translationFailures),
             translations.DroppedStaleChunks, translations.MergedStaleChunks,
-            translations.DroppedRefinements, translations.CompletedRefinements);
+            translations.DroppedRefinements, translations.CompletedRefinements,
+            translations.CompletedPrefixes, translations.CompletedFinals);
     }
 
     /// <summary>
@@ -951,10 +952,11 @@ public sealed class CaptionPipeline : IAsyncDisposable
 
         ClearError(CaptionPipelineError.TranscriptionFailed);
         var result = Presenter.UpdatePartial(new CaptionPartialUpdate(segment, notice.Text!, notice.Tail!, notice.Language, notice.TailAttached));
-        if (result.RequiresTranslation && notice.Prefix is { Length: > 0 } prefix)
+        if (result.RequiresTranslation && notice.Prefix is { Length: > 0 } prefix && current.Scheduler is { } scheduler)
         {
             // The engine committed a stable prefix: translate it now, so translation never waits for a final.
-            current.Scheduler?.OnPartial(segment, prefix, notice.Language);
+            latency.RecordCommit(segment, Elapsed());
+            scheduler.OnPartial(segment, prefix, notice.Language);
         }
     }
 
@@ -976,8 +978,12 @@ public sealed class CaptionPipeline : IAsyncDisposable
         WriteHistory(writer => writer.Append(start, end, text, language, null, target, Key(segment)));
 
         Presenter.ApplyFinal(new CaptionFinalUpdate(segment, text, notice.Start, notice.End, language));
-        current.Scheduler?.OnFinal(segment, text, notice.Start, notice.End, language,
-            endsUtterance: notice.EndsSentence || (current.Engine is WindowedCaptionEngine && notice.Id >= 0));
+        if (current.Scheduler is { } scheduler)
+        {
+            latency.RecordCommit(segment, Elapsed());
+            scheduler.OnFinal(segment, text, notice.Start, notice.End, language,
+                endsUtterance: notice.EndsSentence || (current.Engine is WindowedCaptionEngine && notice.Id >= 0));
+        }
     }
 
     private void ApplyTranslation(Run current, in Notice notice)
@@ -1006,6 +1012,11 @@ public sealed class CaptionPipeline : IAsyncDisposable
 
         if (!notice.HistoryOnly)
         {
+            if (!notice.IsRefinement && text.Length > 0)
+            {
+                latency.RecordCommitTranslation(notice.Id, Elapsed());
+            }
+
             Presenter.UpdateTranslation(new CaptionTranslationUpdate(notice.Id, text, notice.IsFinal,
                 notice.IsRefinement, notice.RefinementStartSegmentId), replaceOlderProvisional: true);
         }

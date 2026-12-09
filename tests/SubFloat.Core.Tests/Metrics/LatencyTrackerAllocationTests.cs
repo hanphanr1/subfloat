@@ -10,8 +10,9 @@ public sealed class LatencyTrackerAllocationTests
     private const int MeasuredSnapshots = 1_000;
     private const int MeasurementRounds = 5;
 
-    // A single immutable LatencySnapshot object is <= 512 bytes; no scratch arrays, LINQ, or boxing allocations.
-    private const long SnapshotBudgetBytes = MeasuredSnapshots * 512L;
+    // A single immutable LatencySnapshot object (five 96-byte stage snapshots plus counters, ~520 bytes) is <= 640 bytes;
+    // no scratch arrays, LINQ, or boxing allocations.
+    private const long SnapshotBudgetBytes = MeasuredSnapshots * 640L;
 
     [Fact]
     public void Recording_10k_segments_with_ring_wrap_and_eviction_allocates_zero_bytes()

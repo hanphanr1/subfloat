@@ -32,24 +32,56 @@ public sealed class CaptionSessionLogTests
         log.Resume();
         Assert.True(log.IsTimerArmed);
 
-        metrics = Metrics(decodes: 12, frames: 1_500, translations: 5, failures: 1, flushes: 2, chunkMsP95: 58, chunkMsMax: 112);
+        metrics = Metrics(decodes: 12, frames: 1_500, translations: 5, failures: 1, flushes: 2, chunkMsP95: 58, chunkMsMax: 112,
+            prefixes: 7, refinements: 2, droppedStale: 3, droppedRefinements: 1);
         clock.Advance(CaptionSessionLog.Interval);
 
         string line = Assert.Single(sink.Lines);
         Assert.Contains(" INF ", line, StringComparison.Ordinal);
         Assert.Contains("Captions health (30 s): 12 decodes, RTF avg 0.25 last 0.50; chunk p95 58 ms max 112 ms; flushes 2;", line, StringComparison.Ordinal);
         Assert.Contains("1500 audio frames", line, StringComparison.Ordinal);
-        Assert.Contains("translations 5 via Local, final-to-translation p50 400 ms last 900 ms, failures 1", line, StringComparison.Ordinal);
+        Assert.Contains(
+            "translations 14 via Local (prefix 7, final 5, refine 2; dropStale 3, dropRefine 1), " +
+            "commit->tr p50/p95/last 300/700/500 ms, final-to-translation p50 400 ms last 900 ms, failures 1",
+            line, StringComparison.Ordinal);
 
         // The next interval reports only what happened in it.
-        metrics = Metrics(decodes: 15, frames: 2_000, translations: 6, failures: 1, flushes: 3, chunkMsP95: 44, chunkMsMax: 61);
+        metrics = Metrics(decodes: 15, frames: 2_000, translations: 6, failures: 1, flushes: 3, chunkMsP95: 44, chunkMsMax: 61,
+            prefixes: 9, refinements: 2, droppedStale: 3, droppedRefinements: 1);
         clock.Advance(CaptionSessionLog.Interval);
         Assert.Equal(2, sink.Lines.Count);
         Assert.Contains("3 decodes", sink.Lines[1], StringComparison.Ordinal);
         Assert.Contains("chunk p95 44 ms max 61 ms; flushes 1;", sink.Lines[1], StringComparison.Ordinal);
         Assert.Contains("500 audio frames", sink.Lines[1], StringComparison.Ordinal);
-        Assert.Contains("translations 1 via Local", sink.Lines[1], StringComparison.Ordinal);
+        Assert.Contains("translations 3 via Local (prefix 2, final 1, refine 0; dropStale 0, dropRefine 0)", sink.Lines[1], StringComparison.Ordinal);
         Assert.Contains("failures 0", sink.Lines[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Health_summary_is_numbers_only()
+    {
+        using CaptionSessionLog log = Create();
+        log.Resume();
+        metrics = Metrics(decodes: 3, frames: 900, translations: 2, prefixes: 4, refinements: 1, droppedStale: 1);
+        clock.Advance(CaptionSessionLog.Interval);
+
+        Assert.Matches(
+            @"Captions health \(30 s\): \d+ decodes, RTF avg \d+\.\d\d last \d+\.\d\d; chunk p95 \d+ ms max \d+ ms; flushes \d+; " +
+            @"\d+ audio frames; translations \d+ via Local \(prefix \d+, final \d+, refine \d+; dropStale \d+, dropRefine \d+\), " +
+            @"commit->tr p50/p95/last -?\d+/-?\d+/-?\d+ ms, final-to-translation p50 -?\d+ ms last -?\d+ ms, failures \d+\.\s*$",
+            Assert.Single(sink.Lines));
+    }
+
+    [Fact]
+    public void Scheduler_drops_alone_still_write_a_summary()
+    {
+        using CaptionSessionLog log = Create();
+        log.Resume();
+        metrics = Metrics(droppedRefinements: 2);
+        clock.Advance(CaptionSessionLog.Interval);
+
+        Assert.Contains("translations 0 via Local (prefix 0, final 0, refine 0; dropStale 0, dropRefine 2), " +
+            "commit->tr p50/p95/last -1/-1/-1 ms", Assert.Single(sink.Lines), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -147,7 +179,11 @@ public sealed class CaptionSessionLogTests
         long droppedNotices = 0,
         long flushes = 0,
         double chunkMsP95 = 0,
-        double chunkMsMax = 0)
+        double chunkMsMax = 0,
+        long prefixes = 0,
+        long refinements = 0,
+        long droppedStale = 0,
+        long droppedRefinements = 0)
     {
         var translation = new LatencyStageSnapshot(
             (int)Math.Min(translations, 64),
@@ -157,8 +193,13 @@ public sealed class CaptionSessionLogTests
             null,
             null,
             translations > 0 ? TimeSpan.FromMilliseconds(900) : null);
+        long commits = prefixes + translations;
+        var commit = commits == 0
+            ? LatencyStageSnapshot.Empty
+            : new LatencyStageSnapshot((int)Math.Min(commits, 64), commits, TimeSpan.FromMilliseconds(300),
+                TimeSpan.FromMilliseconds(700), TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(900), TimeSpan.FromMilliseconds(500));
         var latency = new LatencySnapshot(
-            64, LatencyStageSnapshot.Empty, LatencyStageSnapshot.Empty, translation, LatencyStageSnapshot.Empty, 0, 0, 0);
+            64, LatencyStageSnapshot.Empty, LatencyStageSnapshot.Empty, translation, LatencyStageSnapshot.Empty, 0, 0, 0, commit);
 
         // Each decode: 250 ms for 1 s of audio (RTF 0.25); the last one 500 ms for 1 s (RTF 0.5).
         var stats = new CaptionDecodeStats(
@@ -172,7 +213,9 @@ public sealed class CaptionSessionLogTests
             FlushTime: TimeSpan.FromMilliseconds(100 * flushes),
             ChunkMsP95: chunkMsP95,
             ChunkMsMax: chunkMsMax);
-        return new CaptionPipelineMetrics(latency, frames, droppedFrames, droppedFinals, droppedNotices, stats, failures);
+        return new CaptionPipelineMetrics(latency, frames, droppedFrames, droppedFinals, droppedNotices, stats, failures,
+            DroppedStaleChunks: droppedStale, DroppedRefinements: droppedRefinements, CompletedRefinements: refinements,
+            CompletedPrefixes: prefixes, CompletedFinals: translations);
     }
 
     /// <summary>Manual time: timestamps follow the clock and periodic timers fire as it is advanced.</summary>

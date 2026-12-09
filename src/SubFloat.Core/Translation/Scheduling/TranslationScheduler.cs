@@ -772,6 +772,11 @@ public sealed class TranslationScheduler : IAsyncDisposable
         (long)work.SegmentId + 1 >= Math.Max(_liveSegment, _latestFinalSegment) &&
         work.SegmentId >= _highestDisplayedSegmentId && _time.GetElapsedTime(work.EnqueuedAt) <= MaxRefinementAge;
 
+    private void CountCompletedLocked(bool isFinal) =>
+        _metrics = isFinal
+            ? _metrics with { CompletedFinals = _metrics.CompletedFinals + 1 }
+            : _metrics with { CompletedPrefixes = _metrics.CompletedPrefixes + 1 };
+
     private void CountDroppedRefinementLocked() =>
         _metrics = _metrics with { DroppedRefinements = _metrics.DroppedRefinements + 1 };
 
@@ -789,6 +794,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
         }
 
         notice = new Notice(final.SegmentId, IsFinal: true, translation, Source: final.Text);
+        CountCompletedLocked(isFinal: true);
         (_cache ??= new TranslationCache()).Set(
             TranslationCacheKey.Create(final.Text, final.SourceLanguage, _target, _glossary), translation);
         return true;
@@ -847,6 +853,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
         if (_cache is not null && _cache.TryGet(key, out string? cached))
         {
             notice = new Notice(work.SegmentId, work.IsFinal, cached, Source: work.IsFinal ? work.Text : null);
+            CountCompletedLocked(work.IsFinal);
             return true;
         }
 
@@ -1312,6 +1319,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             }
 
             RecordCallLocked(flight, result.Text);
+            CountCompletedLocked(work.IsFinal);
             return new Notice(work.SegmentId, work.IsFinal, result.Text, Source: work.IsFinal ? work.Text : null);
         }
 
