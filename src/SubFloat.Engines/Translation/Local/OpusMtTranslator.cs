@@ -325,8 +325,20 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
             && route.SourceLanguage is "en" or "vi"
             && OpusMtText.TrySplitLongClauses(text) is { } clauses)
         {
+            string[] sourceClauses = (string[])clauses.Clone();
             RouteOutput clauseOutput = TranslateSegments(route, models, clauses, glossary, cancellationToken);
-            return clauseOutput.Failed ? clauseOutput : clauseOutput with { Text = OpusMtText.Join(clauses, route.TargetLanguage) };
+            if (clauseOutput.Failed)
+            {
+                return clauseOutput;
+            }
+
+            // Each clause decodes as its own sentence; continuation clauses must not restart one mid-caption.
+            for (int i = 1; i < clauses.Length; i++)
+            {
+                clauses[i] = OpusMtText.LowercaseContinuation(clauses[i], sourceClauses[i]);
+            }
+
+            return clauseOutput with { Text = OpusMtText.Join(clauses, route.TargetLanguage) };
         }
 
         IReadOnlyList<string> originalSegments = OpusMtText.Segment(text, OpusMtTranslatorOptions.DefaultMaxSegmentChars, OpusMtTranslatorOptions.MaxSegments);

@@ -292,6 +292,46 @@ internal static class OpusMtText
         return span.Length == output.Length ? output : span.ToString();
     }
 
+    /// <summary>
+    /// The model capitalises every decoded clause. When <paramref name="sourceClause"/> continues a sentence (starts
+    /// lowercase, or with "I"), lowercases the first word of its <paramref name="output"/> unless that word is an
+    /// acronym or name ("NASA", "AI"), so pre-split clauses join as one sentence. Allocates only when it changes.
+    /// </summary>
+    internal static string LowercaseContinuation(string output, string sourceClause)
+    {
+        int s = 0;
+        while (s < sourceClause.Length && !char.IsLetter(sourceClause[s]))
+        {
+            s++;
+        }
+
+        bool continues = s < sourceClause.Length && (char.IsLower(sourceClause[s])
+            || (sourceClause[s] == 'I' && (s + 1 == sourceClause.Length || !char.IsLetterOrDigit(sourceClause[s + 1]))));
+        int o = 0;
+        while (o < output.Length && !char.IsLetter(output[o]))
+        {
+            o++;
+        }
+
+        if (!continues || o >= output.Length || !char.IsUpper(output[o]))
+        {
+            return output;
+        }
+
+        // "Học" or a one-letter word ("Ở") is lowered; "NASA", "AI", "T3" keep their case.
+        bool nextKeepsWord = o + 1 < output.Length && char.IsLetterOrDigit(output[o + 1]);
+        if (nextKeepsWord && !char.IsLower(output[o + 1]))
+        {
+            return output;
+        }
+
+        return string.Create(output.Length, (output, o), static (span, state) =>
+        {
+            state.output.AsSpan().CopyTo(span);
+            span[state.o] = char.ToLowerInvariant(span[state.o]);
+        });
+    }
+
     /// <summary>Single-clause inputs longer than this are pre-split at clause/word boundaries before local MT decoding.</summary>
     internal const int LongClauseSplitThresholdChars = 140;
 

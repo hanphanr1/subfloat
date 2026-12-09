@@ -145,6 +145,18 @@ public sealed class OpusMtTextTests
         Assert.Equal(expected, OpusMtText.RestoreShapedOutput(rawOutput, shape));
     }
 
+    [Theory]
+    [InlineData("learning things at scale", "Học mọi thứ ở quy mô", "học mọi thứ ở quy mô")] // real NASA replay join
+    [InlineData("went outside of those controls", "Đi bên ngoài", "đi bên ngoài")]
+    [InlineData("in one realm", "Ở một lĩnh vực", "ở một lĩnh vực")]
+    [InlineData("nasa generates data", "NASA tạo ra dữ liệu", "NASA tạo ra dữ liệu")] // acronym kept
+    [InlineData("AI techniques", "Các kỹ thuật AI", "Các kỹ thuật AI")] // source starts with a name
+    [InlineData("I think so", "Tôi nghĩ vậy", "tôi nghĩ vậy")]
+    [InlineData("so you know", "\"Vì vậy\" bạn biết", "\"vì vậy\" bạn biết")]
+    public void Continuation_clause_output_starts_lowercase_only_when_its_source_continued_a_sentence(
+        string sourceClause, string output, string expected) =>
+        Assert.Equal(expected, OpusMtText.LowercaseContinuation(output, sourceClause));
+
     [Fact]
     public void SanitizePunctuation_does_not_double_comma_before_mid_sentence_ellipsis()
     {
