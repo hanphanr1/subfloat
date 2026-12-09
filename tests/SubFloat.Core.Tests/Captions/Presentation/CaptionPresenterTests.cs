@@ -248,7 +248,9 @@ public sealed class CaptionPresenterTests
             new CaptionTranslationUpdate(1, "dòng đầu tiên", IsFinal: true));
 
         Assert.Equal(CaptionTranslationDisposition.Displayed, late.Disposition);
-        Assert.Contains(late.Snapshot.TranslationLines, line => line.Text.Contains("dòng đầu", StringComparison.Ordinal));
+        Assert.Equal(
+            "dòng đầu tiên",
+            string.Join(" ", late.Snapshot.TranslationLines.Where(static line => !line.IsEmpty).Select(static line => line.Text)));
 
         CaptionTranslationResult live = presenter.UpdateTranslation(
             new CaptionTranslationUpdate(3, "dòng thứ ba", IsFinal: true));

@@ -529,6 +529,165 @@ public sealed class CaptionLineLayouterTests
         Assert.Equal(" now", promoted.SourceLines[0].TailText.ToString());
     }
 
+    [Fact]
+    public void Balanced_wrap_eliminates_single_word_orphan_and_evens_line_lengths()
+    {
+        using CaptionPresenter presenter = CreateSourceLayouterPresenter(cellsPerLine: 42);
+
+        // Greedy fill puts "Tomorrow morning brings clear skies across" (42) + orphan "town." (5).
+        CaptionPresentationSnapshot snap = presenter.ApplyFinal(
+            new CaptionFinalUpdate(1, "Tomorrow morning brings clear skies across town.", TimeSpan.Zero, TimeSpan.FromSeconds(2), "en")).Snapshot;
+
+        Assert.Equal("Tomorrow morning brings", snap.SourceLines[0].Text);
+        Assert.Equal("clear skies across town.", snap.SourceLines[1].Text);
+        Assert.True(snap.SourceLines[1].Text.Split(' ').Length >= 2, "Line 2 must never hold a single orphan word.");
+        Assert.True(Math.Abs(snap.SourceLines[0].CellWidth - snap.SourceLines[1].CellWidth) <= 6);
+    }
+
+    [Fact]
+    public void Balanced_wrap_handles_vietnamese_diacritics_and_multi_word_phrases_cleanly()
+    {
+        using CaptionPresenter presenter = CreateSourceLayouterPresenter(cellsPerLine: 42);
+
+        // 78-char Vietnamese sentence with stacked diacritics (ệ, ữ, ộ, ằ, ẩ, Đ, Ư, Ơ).
+        const string vi = "Hôm nay chúng ta sẽ triển khai mô hình xử lý ngôn ngữ trực tiếp trên thiết bị.";
+        CaptionPresentationSnapshot snap = presenter.ApplyFinal(
+            new CaptionFinalUpdate(1, vi, TimeSpan.Zero, TimeSpan.FromSeconds(2), "vi")).Snapshot;
+
+        Assert.False(snap.SourceLines[0].IsEmpty);
+        Assert.False(snap.SourceLines[1].IsEmpty);
+        Assert.True(snap.SourceLines[0].CellWidth <= 42);
+        Assert.True(snap.SourceLines[1].CellWidth <= 42);
+        Assert.Equal("Hôm nay chúng ta sẽ triển khai mô hình", snap.SourceLines[0].Text);
+        Assert.Equal("xử lý ngôn ngữ trực tiếp trên thiết bị.", snap.SourceLines[1].Text);
+
+        // Stacked diacritic stress sentence (ệ, ữ, ộ, ằ, ẩ, Đ, Ư, Ơ) stays balanced with zero orphan.
+        using CaptionPresenter diacriticsPresenter = CreateSourceLayouterPresenter(cellsPerLine: 42);
+        const string viDiacritics = "Đội ngũ kỹ sư giữ vững độ ổn định, Ước mơ lớn Ơn trời ắt thành công.";
+        CaptionPresentationSnapshot diacriticsSnap = diacriticsPresenter.ApplyFinal(
+            new CaptionFinalUpdate(1, viDiacritics, TimeSpan.Zero, TimeSpan.FromSeconds(2), "vi")).Snapshot;
+
+        Assert.True(diacriticsSnap.SourceLines[0].CellWidth <= 42);
+        Assert.True(diacriticsSnap.SourceLines[1].CellWidth <= 42);
+        Assert.True(diacriticsSnap.SourceLines[1].Text.Split(' ').Length >= 2);
+        Assert.Equal(viDiacritics, $"{diacriticsSnap.SourceLines[0].Text} {diacriticsSnap.SourceLines[1].Text}");
+    }
+
+    [Theory]
+    [InlineData(
+        "We deploy new models locally, and keep everything fast.",
+        "We deploy new models locally,",
+        "and keep everything fast.")]
+    [InlineData(
+        "We tune audio capture carefully; it stays crisp everywhere.",
+        "We tune audio capture carefully;",
+        "it stays crisp everywhere.")]
+    [InlineData(
+        "Hôm nay chúng ta học tối ưu, và chạy mượt trên thiết bị.",
+        "Hôm nay chúng ta học tối ưu,",
+        "và chạy mượt trên thiết bị.")]
+    [InlineData(
+        "Mô hình dịch cục bộ rất nhanh nhưng cần chia dòng thật đẹp.",
+        "Mô hình dịch cục bộ rất nhanh",
+        "nhưng cần chia dòng thật đẹp.")]
+    public void Balanced_wrap_prefers_punctuation_and_clause_boundaries_when_balanced(
+        string input,
+        string expectedLine1,
+        string expectedLine2)
+    {
+        using CaptionPresenter presenter = CreateSourceLayouterPresenter(cellsPerLine: 42);
+
+        CaptionPresentationSnapshot snap = presenter.ApplyFinal(
+            new CaptionFinalUpdate(1, input, TimeSpan.Zero, TimeSpan.FromSeconds(2), "vi")).Snapshot;
+
+        Assert.Equal(expectedLine1, snap.SourceLines[0].Text);
+        Assert.Equal(expectedLine2, snap.SourceLines[1].Text);
+    }
+
+    [Fact]
+    public void Short_single_line_text_stays_on_one_line_and_long_text_caps_at_two_balanced_lines()
+    {
+        using CaptionPresenter shortPresenter = CreateSourceLayouterPresenter(cellsPerLine: 42);
+        CaptionPresentationSnapshot shortSnap = shortPresenter.ApplyFinal(
+            new CaptionFinalUpdate(1, "Xin chào các bạn hôm nay.", TimeSpan.Zero, TimeSpan.FromSeconds(1), "vi")).Snapshot;
+        Assert.Equal("Xin chào các bạn hôm nay.", shortSnap.SourceLines[0].Text);
+        Assert.True(shortSnap.SourceLines[1].IsEmpty);
+
+        // 3-line text: visible overlay stays strictly capped at 2 lines and balances the visible trailing pair with zero orphan.
+        using CaptionPresenter longPresenter = CreateSourceLayouterPresenter(cellsPerLine: 42);
+        const string longText =
+            "First sentence fills the entire top line completely while second sentence continues across middle words right before end.";
+        CaptionPresentationSnapshot longSnap = longPresenter.ApplyFinal(
+            new CaptionFinalUpdate(1, longText, TimeSpan.Zero, TimeSpan.FromSeconds(3), "en")).Snapshot;
+
+        Assert.Equal(2, longSnap.SourceLines.Length);
+        Assert.False(longSnap.SourceLines[0].IsEmpty);
+        Assert.False(longSnap.SourceLines[1].IsEmpty);
+        Assert.True(longSnap.SourceLines[0].CellWidth <= 42);
+        Assert.True(longSnap.SourceLines[1].CellWidth <= 42);
+        Assert.True(longSnap.SourceLines[1].Text.Split(' ').Length >= 2, $"Unexpected orphan line: '{longSnap.SourceLines[1].Text}'");
+    }
+
+    [Fact]
+    public void Dual_mode_provisional_and_final_translations_balance_without_orphans()
+    {
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions
+            {
+                Mode = CaptionMode.Dual,
+                CellsPerLine = 42,
+                TargetLanguage = "vi",
+                MinDisplayDuration = TimeSpan.Zero,
+            },
+            clock);
+
+        presenter.ApplyFinal(new CaptionFinalUpdate(
+            1,
+            "Today we will deploy our language processing model directly on the device.",
+            TimeSpan.Zero,
+            TimeSpan.FromSeconds(2),
+            "en"));
+
+        const string viProvisional = "Hôm nay chúng ta sẽ triển khai mô hình xử lý trực tiếp trên máy.";
+        CaptionTranslationResult prov = presenter.UpdateTranslation(new CaptionTranslationUpdate(1, viProvisional, IsFinal: false));
+        Assert.Equal(CaptionTranslationDisposition.Displayed, prov.Disposition);
+        Assert.False(prov.Snapshot.TranslationLines[0].IsEmpty);
+        Assert.False(prov.Snapshot.TranslationLines[1].IsEmpty);
+        Assert.True(prov.Snapshot.TranslationLines[1].Text.Split(' ').Length >= 2);
+
+        const string viFinal = "Hôm nay chúng ta sẽ triển khai mô hình xử lý ngôn ngữ trực tiếp trên thiết bị.";
+        CaptionTranslationResult final = presenter.UpdateTranslation(new CaptionTranslationUpdate(1, viFinal, IsFinal: true));
+        Assert.Equal(CaptionTranslationDisposition.Displayed, final.Disposition);
+        Assert.Equal("Hôm nay chúng ta sẽ triển khai mô hình", final.Snapshot.TranslationLines[0].Text);
+        Assert.Equal("xử lý ngôn ngữ trực tiếp trên thiết bị.", final.Snapshot.TranslationLines[1].Text);
+    }
+
+    [Fact]
+    public void Balanced_wrap_works_with_proportional_glyph_width_measurer()
+    {
+        static double Measure(ReadOnlySpan<char> span) => span.Length * 10.0;
+
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions
+            {
+                Mode = CaptionMode.Source,
+                CellsPerLine = 60,
+                MeasureWidth = Measure,
+                MaxLineWidth = 300.0, // 30 chars worth
+                MinDisplayDuration = TimeSpan.Zero,
+            },
+            clock);
+
+        // Greedy fills 27 chars ("alpha bravo charlie delta e") + orphan "echo." (5 chars).
+        CaptionPresentationSnapshot snap = presenter.ApplyFinal(
+            new CaptionFinalUpdate(1, "alpha bravo charlie delta echo.", TimeSpan.Zero, TimeSpan.FromSeconds(1), "en")).Snapshot;
+
+        Assert.Equal("alpha bravo charlie", snap.SourceLines[0].Text);
+        Assert.Equal("delta echo.", snap.SourceLines[1].Text);
+    }
+
     private static string[] TokenizeLower(string text)
     {
         var sb = new System.Text.StringBuilder(text.Length);

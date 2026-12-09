@@ -7,7 +7,9 @@ using SubFloat.Core.Text;
 namespace SubFloat.Core.Captions.Presentation;
 
 /// <summary>
-/// Cell-based, allocation-light greedy line layouter with bounded buffering for 2 visible caption lines.
+/// Cell- and glyph-width-based, allocation-light line layouter with balanced two-line wrapping and bounded buffering
+/// for 2 visible caption lines. Streaming committed prefixes remain strictly append-only; complete segments and
+/// provisional translations balance across 2 lines to prevent single-word orphans and prefer natural phrase boundaries.
 /// Buffer capacity scales with cell width as <c>max(8, ceil(512 / cellsPerLine) + 2)</c> (hard ceiling 514 at width 1)
 /// to cover segments up to 512 cells; overflow above that bound drops the oldest buffered lines to keep memory bounded.
 /// </summary>
@@ -19,10 +21,12 @@ internal sealed class CaptionLineLayouter : IDisposable
 
     private const int DefaultBufferCapacity = 128;
     private const int MaxRetainedBufferCapacity = 1_024;
+    private const int InitialTokenScratchCapacity = 64;
 
     private LineBuffer[] _checkpoint;
     private LineBuffer[] _working;
     private LineBuffer[] _committedSnapshot;
+    private TokenSpan[]? _tokenScratch;
 
     private int _cellsPerLine;
     private int _maxBufferedLines;
@@ -242,7 +246,7 @@ internal sealed class CaptionLineLayouter : IDisposable
             {
                 bool spaceBeforeCommitted = hadPriorContent
                     && (!isCharLang || !_checkpointEndedInCharLang || committedStartsWithSpace);
-                ProcessTokens(committedNfc, isCharLang, isCommitted: true, segmentId, spaceBeforeCommitted, out hasCommittedTokens);
+                ProcessTokens(committedNfc, isCharLang, isCommitted: true, segmentId, spaceBeforeCommitted, allowBalancedWrap: isFinal, out hasCommittedTokens);
                 placedAny |= hasCommittedTokens;
                 if (!isCharLang && !isFinal && hasCommittedTokens)
                 {
@@ -269,7 +273,7 @@ internal sealed class CaptionLineLayouter : IDisposable
                 && (!isCharLang || (hasCommittedTokens
                     ? committedEndsWithSpace || tailStartsWithSpace
                     : !_checkpointEndedInCharLang || committedStartsWithSpace || committedEndsWithSpace || tailStartsWithSpace));
-            ProcessTokens(tailNfc, isCharLang, isCommitted: false, segmentId, spaceBeforeTail, out bool hasTailTokens);
+            ProcessTokens(tailNfc, isCharLang, isCommitted: false, segmentId, spaceBeforeTail, allowBalancedWrap: true, out bool hasTailTokens);
             placedAny |= hasTailTokens;
         }
 
@@ -352,7 +356,8 @@ internal sealed class CaptionLineLayouter : IDisposable
         string nfc = TextUnits.NormalizeNfc(text);
         bool charLanguage = TextUnits.IsCharacterLanguage(language);
         ProcessTokens(nfc, charLanguage, isCommitted: true, segmentId,
-            spaceBeforeFirstToken: start.Length > 0 && (!charLanguage || StartsWithTokenSeparator(nfc)), out bool placed);
+            spaceBeforeFirstToken: start.Length > 0 && (!charLanguage || StartsWithTokenSeparator(nfc)),
+            allowBalancedWrap: true, out bool placed);
 
         if (!placed || _workingCount > lineCount || WorkingFirstLineId != first)
         {
@@ -619,6 +624,11 @@ internal sealed class CaptionLineLayouter : IDisposable
         }
 
         _checkpointEndedInCharLang = false;
+        if (trimOversized && _tokenScratch is { Length: > InitialTokenScratchCapacity * 4 })
+        {
+            _tokenScratch = null;
+        }
+
         InvalidateDuplicateCache();
     }
 
@@ -642,6 +652,8 @@ internal sealed class CaptionLineLayouter : IDisposable
             _working[i].ReturnBuffer();
             _committedSnapshot[i].ReturnBuffer();
         }
+
+        _tokenScratch = null;
     }
 
     private void ProcessTokens(
@@ -650,6 +662,16 @@ internal sealed class CaptionLineLayouter : IDisposable
         bool isCommitted,
         long segmentId,
         bool spaceBeforeFirstToken,
+        out bool placedAny) =>
+        ProcessTokens(nfc, isCharLang, isCommitted, segmentId, spaceBeforeFirstToken, allowBalancedWrap: false, out placedAny);
+
+    private void ProcessTokens(
+        string nfc,
+        bool isCharLang,
+        bool isCommitted,
+        long segmentId,
+        bool spaceBeforeFirstToken,
+        bool allowBalancedWrap,
         out bool placedAny)
     {
         ReadOnlySpan<char> span = nfc.AsSpan();
@@ -683,6 +705,67 @@ internal sealed class CaptionLineLayouter : IDisposable
             return;
         }
 
+        if (allowBalancedWrap)
+        {
+            ProcessTokensBalanced(span, isCommitted, segmentId, spaceBeforeFirstToken, out placedAny);
+            return;
+        }
+
+        ProcessTokensGreedy(span, isCommitted, segmentId, spaceBeforeFirstToken, out placedAny);
+    }
+
+    private void ProcessTokensBalanced(
+        ReadOnlySpan<char> span,
+        bool isCommitted,
+        long segmentId,
+        bool spaceBeforeFirstToken,
+        out bool placedAny)
+    {
+        // Only apply balanced 2-line wrapping when starting cleanly on an empty line (fresh segment or
+        // provisional/final translation) and the whole segment fits within 2 lines. Continuing a partial
+        // line or flowing a 3+ line block stays greedy so resize and scroll-hold contracts remain exact.
+        bool tipHasContent = _workingCount > 0 && _working[_workingCount - 1].Length > 0;
+        if (tipHasContent)
+        {
+            ProcessTokensGreedy(span, isCommitted, segmentId, spaceBeforeFirstToken, out placedAny);
+            return;
+        }
+
+        int tokenCount = TokenizeIntoScratch(span);
+        if (tokenCount == 0)
+        {
+            placedAny = false;
+            return;
+        }
+
+        placedAny = true;
+        TokenSpan[] tokens = _tokenScratch!;
+        if (FitsOnSingleLine(tokens, 0, tokenCount))
+        {
+            EmitTokenRange(span, tokens, 0, tokenCount, isCommitted, segmentId);
+            return;
+        }
+
+        if (tokenCount >= 2 && TryFindBalancedTwoLineSplit(span, tokens, 0, tokenCount, out int splitOffset))
+        {
+            EmitTokenRange(span, tokens, 0, splitOffset, isCommitted, segmentId);
+            AdvanceWorkingLine(segmentId);
+            EmitTokenRange(span, tokens, splitOffset, tokenCount - splitOffset, isCommitted, segmentId);
+            return;
+        }
+
+        ProcessTokensGreedy(span, isCommitted, segmentId, spaceBeforeFirstToken, out placedAny);
+    }
+
+    private void ProcessTokensGreedy(
+        ReadOnlySpan<char> span,
+        bool isCommitted,
+        long segmentId,
+        bool spaceBeforeFirstToken,
+        out bool placedAny)
+    {
+        int index = 0;
+        placedAny = false;
         int tokenStart = -1;
         int tokenWidth = 0;
         while (index < span.Length)
@@ -717,6 +800,304 @@ internal sealed class CaptionLineLayouter : IDisposable
             placedAny = true;
         }
     }
+
+    private int TokenizeIntoScratch(ReadOnlySpan<char> span)
+    {
+        int count = 0;
+        int index = 0;
+        int tokenStart = -1;
+        int tokenWidth = 0;
+
+        while (index < span.Length)
+        {
+            Rune rune = DecodeRune(span[index..], out int charsConsumed);
+            if (IsTokenSeparator(rune))
+            {
+                if (tokenStart >= 0)
+                {
+                    int len = index - tokenStart;
+                    double measured = _measureWidth is not null ? MeasureSpanWidth(span.Slice(tokenStart, len)) : 0;
+                    AppendScratchToken(ref count, new TokenSpan(tokenStart, len, tokenWidth, measured));
+                    tokenStart = -1;
+                    tokenWidth = 0;
+                }
+            }
+            else
+            {
+                if (tokenStart < 0)
+                {
+                    tokenStart = index;
+                }
+
+                tokenWidth += TextUnits.GetCellWidth(rune);
+            }
+
+            index += charsConsumed;
+        }
+
+        if (tokenStart >= 0)
+        {
+            int len = span.Length - tokenStart;
+            double measured = _measureWidth is not null ? MeasureSpanWidth(span.Slice(tokenStart, len)) : 0;
+            AppendScratchToken(ref count, new TokenSpan(tokenStart, len, tokenWidth, measured));
+        }
+
+        return count;
+    }
+
+    private void AppendScratchToken(ref int count, TokenSpan token)
+    {
+        _tokenScratch ??= new TokenSpan[InitialTokenScratchCapacity];
+        if (count == _tokenScratch.Length)
+        {
+            Array.Resize(ref _tokenScratch, _tokenScratch.Length * 2);
+        }
+
+        _tokenScratch[count++] = token;
+    }
+
+    private bool FitsOnSingleLine(TokenSpan[] tokens, int offset, int count)
+    {
+        if (_measureWidth is not null)
+        {
+            double width = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (i > 0)
+                {
+                    width += _spaceWidth;
+                }
+
+                width += tokens[offset + i].MeasuredWidth;
+                if (width > _maxLineWidth)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        int cells = 0;
+        for (int i = 0; i < count; i++)
+        {
+            if (i > 0)
+            {
+                cells += 1;
+            }
+
+            cells += tokens[offset + i].CellWidth;
+            if (cells > _cellsPerLine)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private bool TryFindBalancedTwoLineSplit(
+        ReadOnlySpan<char> span,
+        TokenSpan[] tokens,
+        int offset,
+        int count,
+        out int bestSplitOffset)
+    {
+        bestSplitOffset = -1;
+        bool useMeasured = _measureWidth is not null;
+        double limit = useMeasured ? _maxLineWidth : _cellsPerLine;
+        if (limit <= 0)
+        {
+            return false;
+        }
+
+        double bestScore = double.PositiveInfinity;
+        double line1Width = 0;
+        int line1Cells = 0;
+
+        for (int k = 1; k < count; k++)
+        {
+            TokenSpan added = tokens[offset + k - 1];
+            if (k > 1)
+            {
+                line1Width += _spaceWidth;
+                line1Cells += 1;
+            }
+
+            line1Width += added.MeasuredWidth;
+            line1Cells += added.CellWidth;
+
+            bool line1Fits = useMeasured ? line1Width <= _maxLineWidth : line1Cells <= _cellsPerLine;
+            if (!line1Fits)
+            {
+                break;
+            }
+
+            // Compute exact line 2 width to avoid floating-point subtraction drift.
+            double line2Width = 0;
+            int line2Cells = 0;
+            bool line2Fits = true;
+            for (int j = k; j < count; j++)
+            {
+                if (j > k)
+                {
+                    line2Width += _spaceWidth;
+                    line2Cells += 1;
+                }
+
+                line2Width += tokens[offset + j].MeasuredWidth;
+                line2Cells += tokens[offset + j].CellWidth;
+                if (useMeasured ? line2Width > _maxLineWidth : line2Cells > _cellsPerLine)
+                {
+                    line2Fits = false;
+                    break;
+                }
+            }
+
+            if (!line2Fits)
+            {
+                continue;
+            }
+
+            double w1 = useMeasured ? line1Width : line1Cells;
+            double w2 = useMeasured ? line2Width : line2Cells;
+            double f1 = w1 / limit;
+            double f2 = w2 / limit;
+            double imbalance = Math.Abs(f1 - f2);
+            double score = imbalance;
+
+            // Strongly penalize leaving a single orphan word on line 2 (and avoid tiny 1-word line 1).
+            int line2Words = count - k;
+            if (line2Words == 1 && count >= 3)
+            {
+                score += 0.60;
+            }
+            else if (k == 1 && count >= 3 && f1 < 0.25)
+            {
+                score += 0.35;
+            }
+
+            // Prefer natural phrase boundaries when the split remains reasonably balanced.
+            if (imbalance <= 0.40)
+            {
+                TokenSpan prevTok = tokens[offset + k - 1];
+                ReadOnlySpan<char> prevWord = span.Slice(prevTok.Start, prevTok.Length);
+                score -= PunctuationSplitBonus(prevWord);
+
+                TokenSpan nextTok = tokens[offset + k];
+                ReadOnlySpan<char> nextWord = span.Slice(nextTok.Start, nextTok.Length);
+                if (IsClauseBreakStarter(nextWord))
+                {
+                    score -= 0.12;
+                }
+            }
+
+            // Slight broadcast-subtitle preference for top-heavier line on near-equal splits.
+            if (f1 < f2)
+            {
+                score += 0.01 * (f2 - f1);
+            }
+
+            if (score < bestScore)
+            {
+                bestScore = score;
+                bestSplitOffset = offset + k;
+            }
+        }
+
+        return bestSplitOffset > offset;
+    }
+
+    private void EmitTokenRange(
+        ReadOnlySpan<char> span,
+        TokenSpan[] tokens,
+        int offset,
+        int count,
+        bool isCommitted,
+        long segmentId)
+    {
+        if (_workingCount == 0)
+        {
+            _workingCount = 1;
+            _working[0].Clear();
+            _working[0].LineId = _baseLineId;
+            _working[0].SegmentId = segmentId;
+        }
+
+        ref LineBuffer tip = ref _working[_workingCount - 1];
+        for (int i = 0; i < count; i++)
+        {
+            TokenSpan tok = tokens[offset + i];
+            ReadOnlySpan<char> word = span.Slice(tok.Start, tok.Length);
+            if (i > 0 && tip.Length > 0)
+            {
+                tip.AppendChar(' ');
+                tip.CellWidth += 1;
+                if (_measureWidth is not null)
+                {
+                    tip.MeasuredWidth += _spaceWidth;
+                }
+            }
+
+            WriteSpan(ref tip, word, tok.CellWidth, tok.MeasuredWidth, isCommitted, segmentId);
+        }
+    }
+
+    private static double PunctuationSplitBonus(ReadOnlySpan<char> word)
+    {
+        if (word.IsEmpty)
+        {
+            return 0;
+        }
+
+        if (word.Length == 1 && word[0] is '-' or '\u2014' or '\u2013')
+        {
+            return 0.15;
+        }
+
+        char last = word[^1];
+        return last switch
+        {
+            '.' or '?' or '!' or ';' or ':' or '\u2014' or '\u2013' => 0.22,
+            ',' => 0.18,
+            _ => 0,
+        };
+    }
+
+    private static bool IsClauseBreakStarter(ReadOnlySpan<char> token)
+    {
+        ReadOnlySpan<char> word = StripPunct(token);
+        return word.Length switch
+        {
+            2 => word.Equals("or", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("và", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("vì", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("mà", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("để", StringComparison.OrdinalIgnoreCase),
+            3 => word.Equals("and", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("but", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("for", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("nên", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("khi", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("với", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("của", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("cho", StringComparison.OrdinalIgnoreCase),
+            4 => word.Equals("that", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("when", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("with", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("from", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("into", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("hoặc", StringComparison.OrdinalIgnoreCase),
+            5 => word.Equals("which", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("while", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("nhưng", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("trong", StringComparison.OrdinalIgnoreCase),
+            7 => word.Equals("because", StringComparison.OrdinalIgnoreCase),
+            _ => false,
+        };
+    }
+
+    private readonly record struct TokenSpan(int Start, int Length, int CellWidth, double MeasuredWidth);
 
     private void EmitToken(
         ReadOnlySpan<char> token,
