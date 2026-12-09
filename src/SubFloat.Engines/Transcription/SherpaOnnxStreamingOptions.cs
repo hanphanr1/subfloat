@@ -33,8 +33,8 @@ public sealed record SherpaOnnxStreamingOptions
     /// <summary>Maximum allowed beam width.</summary>
     public const int MaxAllowedActivePaths = 8;
 
-    /// <summary>Default contextual biasing boost score for hotwords.</summary>
-    public const float DefaultHotwordsScore = 2.5f;
+    /// <summary>Default contextual biasing boost score for hotwords (kept in sync with <see cref="HotwordList.DefaultHotwordsScore"/>).</summary>
+    public const float DefaultHotwordsScore = HotwordList.DefaultHotwordsScore;
 
     /// <summary>Maximum allowed hotwords boost score.</summary>
     public const float MaxHotwordsScore = 10.0f;
@@ -63,7 +63,7 @@ public sealed record SherpaOnnxStreamingOptions
     /// <summary>Optional hotwords passed via in-memory buffer for contextual biasing (at most 200 entries, <= 8 KiB UTF-8).</summary>
     public IReadOnlyList<string>? Hotwords { get; init; }
 
-    /// <summary>Hotwords boost score in [0, 10] (default 2.5).</summary>
+    /// <summary>Hotwords boost score in [0, 10] (default 1.5).</summary>
     public float HotwordsScore { get; init; } = DefaultHotwordsScore;
 
     /// <summary>Optional explicit path to <c>bpe.vocab</c>; when omitted, auto-converted from <c>bpe.model</c> inside <see cref="ModelDirectory"/>.</summary>

@@ -8,7 +8,7 @@ namespace SubFloat.Core.Asr;
 
 /// <summary>
 /// Builds the bounded contextual-biasing hotword list passed to the streaming English recognizer once per session start.
-/// Combines a curated 45-term technical vocabulary with normalised source terms from the user's <see cref="Glossary"/>.
+/// Combines a curated 55-term technical vocabulary with normalised source terms from the user's <see cref="Glossary"/>.
 /// </summary>
 /// <remarks>
 /// Resource bounds: at most <see cref="MaxHotwords"/> (200) entries, each 2–40 ASCII characters and at most 4 words,
@@ -31,20 +31,23 @@ public static class HotwordList
     /// <summary>Maximum number of space-separated words in a single hotword.</summary>
     public const int MaxWordsPerTerm = 4;
 
-    /// <summary>Maximum hotword count that keeps the higher 2.5 biasing score before scaling down to 2.0.</summary>
+    /// <summary>Maximum hotword count that keeps the default 1.5 biasing score before scaling down to 1.25.</summary>
     public const int HighScoreMaxHotwords = 60;
 
-    /// <summary>Biasing score for compact hotword lists (&lt;= 60 terms).</summary>
-    public const float DefaultHotwordsScore = 2.5f;
+    /// <summary>
+    /// Calibrated biasing score for compact hotword lists (&lt;= 60 terms), matching sherpa-onnx's recommended
+    /// per-BPE-token boost so technical terms bias cleanly without crowding out true paths in a 4-path beam.
+    /// </summary>
+    public const float DefaultHotwordsScore = 1.5f;
 
     /// <summary>Conservative biasing score for larger hotword lists (&gt; 60 terms) to limit prefix false positives.</summary>
-    public const float LargeListHotwordsScore = 2.0f;
+    public const float LargeListHotwordsScore = 1.25f;
 
     /// <summary>Exact size in bytes of the embedded Public Domain common-English prefix-collision hash resource.</summary>
     public static int PrefixGuardResourceBytes => CommonEnglishPrefixGuard.ResourceBytes;
 
     /// <summary>
-    /// Resolves the BPE biasing score for a session hotword list: <c>2.5</c> for &lt;= 60 terms and <c>2.0</c> above.
+    /// Resolves the BPE biasing score for a session hotword list: <c>1.5</c> for &lt;= 60 terms and <c>1.25</c> above.
     /// </summary>
     public static float ResolveScore(int hotwordCount) =>
         hotwordCount <= HighScoreMaxHotwords ? DefaultHotwordsScore : LargeListHotwordsScore;
@@ -64,8 +67,9 @@ public static class HotwordList
         CommonEnglishPrefixGuard.LoadFromStream(stream);
 
     /// <summary>
-    /// 45 built-in distinctive technical hotwords in uppercase form for the BPE-500 English streaming transducer.
-    /// Common everyday words are intentionally excluded so biasing does not distort general speech.
+    /// 55 built-in distinctive technical hotwords in uppercase form for the BPE-500 English streaming transducer.
+    /// Common everyday words are intentionally excluded so biasing does not distort general speech; every post-baseline
+    /// addition strictly passes <see cref="PassesPrefixCollisionGuard"/>.
     /// </summary>
     public static IReadOnlyList<string> BuiltInTerms { get; } =
     [
@@ -114,6 +118,16 @@ public static class HotwordList
         "INTERNET",
         "SOFTWARE",
         "DATABASE",
+        "PYTORCH",
+        "TENSORFLOW",
+        "OLLAMA",
+        "VLLM",
+        "LLMS",
+        "FASTAPI",
+        "SQLITE",
+        "GRPC",
+        "GOLANG",
+        "KAFKA",
     ];
 
     /// <summary>

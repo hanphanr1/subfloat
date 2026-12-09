@@ -107,7 +107,7 @@ public sealed class SherpaOnnxStreamingRecognizer : IStreamingRecognizer, ITrans
         }
     }
 
-    /// <summary>A short description for the startup log, for example <c>sherpa-onnx cpu threads=2 spin=off decoding=beam(4) hotwords=45</c>.</summary>
+    /// <summary>A short description for the startup log, for example <c>sherpa-onnx cpu threads=2 spin=off decoding=beam(4) hotwords=55</c>.</summary>
     public string Describe()
     {
         SherpaOnnxDecodingConfig decoding;
