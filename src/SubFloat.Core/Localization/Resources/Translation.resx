@@ -52,13 +52,13 @@
     <value>Offline (Light)</value>
   </data>
   <data name="Provider_LocalDescription" xml:space="preserve">
-    <value>Free and works offline. Nothing leaves this device.</value>
+    <value>Default realtime translator. Fast, free, works offline, and nothing leaves this device.</value>
   </data>
   <data name="Provider_Remote" xml:space="preserve">
-    <value>OpenAI-compatible API</value>
+    <value>OpenAI-compatible API (high quality / not realtime)</value>
   </data>
   <data name="Provider_RemoteDescription" xml:space="preserve">
-    <value>Use your own server or key. Caption text is sent to the address you enter.</value>
+    <value>Secondary option for higher translation quality, but slow and not realtime. Caption text is sent to the address you enter.</value>
   </data>
   <data name="Endpoint_Url" xml:space="preserve">
     <value>Server address</value>
@@ -279,10 +279,16 @@
   <data name="Glossary_ErrorFull" xml:space="preserve">
     <value>The glossary is full ({0} terms). Remove a term to add another.</value>
   </data>
+  <data name="Badge_RecommendedRealtime" xml:space="preserve">
+    <value>Recommended · Realtime</value>
+  </data>
+  <data name="Badge_SlowNotRealtime" xml:space="preserve">
+    <value>Slow, not realtime</value>
+  </data>
   <data name="Preset_MiniMax" xml:space="preserve">
-    <value>MiniMax (Recommended)</value>
+    <value>MiniMax (slow, not realtime)</value>
   </data>
   <data name="Hint_OfflineBasic" xml:space="preserve">
-    <value>Basic offline translation — paste a MiniMax key for higher quality</value>
+    <value>Translating offline on this device</value>
   </data>
 </root>

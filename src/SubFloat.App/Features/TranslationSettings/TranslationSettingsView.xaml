@@ -205,7 +205,14 @@
                          AutomationProperties.Name="{Binding Copy.ProviderLocal}"
                          Margin="{StaticResource Margin.Bottom.8}">
               <StackPanel>
-                <TextBlock Text="{Binding Copy.ProviderLocal}" Style="{StaticResource Text.BodyStrong}" />
+                <WrapPanel>
+                  <TextBlock Text="{Binding Copy.ProviderLocal}" Style="{StaticResource Text.BodyStrong}"
+                             Margin="{StaticResource Margin.Right.8}" />
+                  <Border Style="{StaticResource SubFloat.Border.Chip}">
+                    <TextBlock Text="{Binding Copy.BadgeRecommendedRealtime}" Style="{StaticResource Text.Caption}"
+                               Foreground="{DynamicResource Brush.Accent}" />
+                  </Border>
+                </WrapPanel>
                 <TextBlock Text="{Binding Copy.ProviderLocalDescription}" Style="{StaticResource Text.CaptionMuted}" TextWrapping="Wrap" />
               </StackPanel>
             </RadioButton>
@@ -224,7 +231,14 @@
                          Command="{Binding SelectRemoteCommand}"
                          AutomationProperties.Name="{Binding Copy.ProviderRemote}">
               <StackPanel>
-                <TextBlock Text="{Binding Copy.ProviderRemote}" Style="{StaticResource Text.BodyStrong}" />
+                <WrapPanel>
+                  <TextBlock Text="{Binding Copy.ProviderRemote}" Style="{StaticResource Text.BodyStrong}"
+                             Margin="{StaticResource Margin.Right.8}" />
+                  <Border Style="{StaticResource SubFloat.Border.Chip}">
+                    <TextBlock Text="{Binding Copy.BadgeSlowNotRealtime}" Style="{StaticResource Text.Caption}"
+                               Foreground="{DynamicResource Brush.Warning}" />
+                  </Border>
+                </WrapPanel>
                 <TextBlock Text="{Binding Copy.ProviderRemoteDescription}" Style="{StaticResource Text.CaptionMuted}" TextWrapping="Wrap" />
               </StackPanel>
             </RadioButton>
@@ -250,7 +264,7 @@
                   <StackPanel>
                     <Border Style="{StaticResource SubFloat.Border.Chip}" HorizontalAlignment="Left">
                       <TextBlock Text="{Binding Copy.PresetMiniMax}" Style="{StaticResource Text.BodyStrong}"
-                                 Foreground="{DynamicResource Brush.Accent}" />
+                                 Foreground="{DynamicResource Brush.Warning}" />
                     </Border>
                     <TextBlock Text="{Binding Copy.PresetMiniMaxDescription}" Style="{StaticResource Text.CaptionMuted}" TextWrapping="Wrap" />
                   </StackPanel>

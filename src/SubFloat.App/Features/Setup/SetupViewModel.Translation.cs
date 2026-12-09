@@ -73,7 +73,7 @@ public sealed partial class SetupViewModel
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsOfflineTranslationSelected))]
     [NotifyPropertyChangedFor(nameof(ShowOfflineHint))]
-    private bool _isMiniMaxSelected = true;
+    private bool _isMiniMaxSelected;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowOfflinePackPlan))]
@@ -100,8 +100,8 @@ public sealed partial class SetupViewModel
     public bool CanSelectMiniMaxRegion => !IsTestingMiniMaxKey;
     public bool ShowOfflinePackPlan => PlansOfflinePack || !IsTranslationChoiceAvailable;
 
-    /// <summary>Offline translation is chosen and no MiniMax key is saved: suggest one, without blocking.</summary>
-    public bool ShowOfflineHint => IncludeTranslation && IsTranslationChoiceAvailable && IsOfflineTranslationSelected && !HasMiniMaxKey();
+    /// <summary>Local translation is the default realtime path; do not nudge offline users toward MiniMax.</summary>
+    public bool ShowOfflineHint => false;
 
     private bool UseMiniMaxTranslation => IncludeTranslation && IsTranslationChoiceAvailable &&
         IsMiniMaxSelected && HasMiniMaxKey();
@@ -134,7 +134,7 @@ public sealed partial class SetupViewModel
     }
 
     [RelayCommand]
-    private void SelectMiniMaxTranslation() => IsMiniMaxSelected = true;
+    public void SelectMiniMaxTranslation() => IsMiniMaxSelected = true;
 
     [RelayCommand]
     public void SelectOfflineTranslation() => IsMiniMaxSelected = false;
@@ -409,6 +409,8 @@ public sealed partial class SetupViewModel
         }
     }
 
+    public string RecommendedRealtimeBadgeLabel => _localizer["Translation", "Badge_RecommendedRealtime"];
+    public string MiniMaxSecondaryBadgeLabel => _localizer["Translation", "Badge_SlowNotRealtime"];
     public string MiniMaxCloudLabel => _localizer[ResourceArea, "Models_MiniMaxCloud"];
     public string MiniMaxDescription => _localizer[ResourceArea, "Models_MiniMaxDescription"];
     public string MiniMaxPrivacy => _localizer[ResourceArea, "Models_MiniMaxPrivacy"];
@@ -418,7 +420,8 @@ public sealed partial class SetupViewModel
     public string MiniMaxGetKeyLabel => _localizer[ResourceArea, "Models_MiniMaxGetKey"];
     public string OfflineTranslationLabel => _localizer["Translation", "Provider_Local"];
     public string OfflineDescription => _localizer[ResourceArea, "Models_OfflineDescription"];
-    public string OfflineFallbackLabel => _localizer[ResourceArea, "Models_OfflineFallback"];
+    public string OfflineFallbackLabel => _localizer.Format(ResourceArea, "Models_OfflineFallback",
+        _localizer["Translation", PreferredOfflinePack == OfflineTranslationModelAdvisor.StandardPack ? "Offline_Standard" : "Offline_Light"]);
     public string SkipMiniMaxLabel => _localizer.Format(ResourceArea, "Models_SkipMiniMax",
         _localizer["Translation", PreferredOfflinePack == OfflineTranslationModelAdvisor.StandardPack ? "Offline_Standard" : "Offline_Light"]);
 
@@ -426,6 +429,8 @@ public sealed partial class SetupViewModel
 
     private void RefreshTranslationSetupCopy()
     {
+        OnPropertyChanged(nameof(RecommendedRealtimeBadgeLabel));
+        OnPropertyChanged(nameof(MiniMaxSecondaryBadgeLabel));
         OnPropertyChanged(nameof(MiniMaxCloudLabel));
         OnPropertyChanged(nameof(MiniMaxDescription));
         OnPropertyChanged(nameof(MiniMaxPrivacy));

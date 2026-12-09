@@ -52,13 +52,13 @@
     <value>Ngoại tuyến (Nhẹ)</value>
   </data>
   <data name="Provider_LocalDescription" xml:space="preserve">
-    <value>Miễn phí, dùng được khi không có mạng. Không có gì rời khỏi máy.</value>
+    <value>Bộ dịch thời gian thực mặc định. Nhanh, miễn phí, chạy ngoại tuyến và không gửi dữ liệu ra ngoài.</value>
   </data>
   <data name="Provider_Remote" xml:space="preserve">
-    <value>API tương thích OpenAI</value>
+    <value>API tương thích OpenAI (chất lượng cao / không realtime)</value>
   </data>
   <data name="Provider_RemoteDescription" xml:space="preserve">
-    <value>Dùng máy chủ hoặc khóa của bạn. Nội dung phụ đề được gửi tới địa chỉ bạn nhập.</value>
+    <value>Tùy chọn phụ cho bản dịch chất lượng cao hơn, nhưng chậm và không realtime. Nội dung phụ đề được gửi tới địa chỉ bạn nhập.</value>
   </data>
   <data name="Endpoint_Url" xml:space="preserve">
     <value>Địa chỉ máy chủ</value>
@@ -279,10 +279,16 @@
   <data name="Glossary_ErrorFull" xml:space="preserve">
     <value>Bảng thuật ngữ đã đầy ({0} thuật ngữ). Hãy xóa bớt để thêm mới.</value>
   </data>
+  <data name="Badge_RecommendedRealtime" xml:space="preserve">
+    <value>Khuyên dùng · Thời gian thực</value>
+  </data>
+  <data name="Badge_SlowNotRealtime" xml:space="preserve">
+    <value>Chậm, không realtime</value>
+  </data>
   <data name="Preset_MiniMax" xml:space="preserve">
-    <value>MiniMax (Khuyên dùng)</value>
+    <value>MiniMax (chậm, không realtime)</value>
   </data>
   <data name="Hint_OfflineBasic" xml:space="preserve">
-    <value>Bản dịch offline cơ bản — dán key MiniMax để dịch tốt hơn</value>
+    <value>Đang dịch ngoại tuyến trên máy</value>
   </data>
 </root>

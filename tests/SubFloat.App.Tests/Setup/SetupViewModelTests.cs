@@ -93,6 +93,9 @@ public sealed class SetupViewModelTests
         using var vm = new SetupViewModel(catalog, transfer, controller, new Localizer(), new FakeModelLinkOpener(),
             new InlineUiDispatcher(), new ManualTimeProvider(), secrets: secrets, connectionTester: tester);
         vm.ContinueFromLanguage();
+        Assert.False(vm.IsMiniMaxSelected);
+        Assert.True(vm.IsOfflineTranslationSelected);
+        vm.SelectMiniMaxTranslation();
         Assert.True(vm.IsMiniMaxSelected);
         vm.DownloadOfflineFallback = downloadFallback;
 
@@ -131,6 +134,7 @@ public sealed class SetupViewModelTests
         using var vm = new SetupViewModel(catalog, transfer, controller, localizer, new FakeModelLinkOpener(),
             new InlineUiDispatcher(), new ManualTimeProvider(), secrets: secrets, connectionTester: tester);
         vm.ContinueFromLanguage();
+        vm.SelectMiniMaxTranslation();
 
         Assert.Equal(MiniMaxRegion.Auto, vm.SelectedMiniMaxRegion);
         await vm.TestMiniMaxKeyAsync("setup-china-key");
@@ -168,6 +172,7 @@ public sealed class SetupViewModelTests
         using var vm = new SetupViewModel(catalog, transfer, controller, new Localizer(), new FakeModelLinkOpener(),
             new InlineUiDispatcher(), new ManualTimeProvider(), secrets: secrets, connectionTester: tester);
         vm.ContinueFromLanguage();
+        vm.SelectMiniMaxTranslation();
 
         vm.SelectedMiniMaxRegionCode = nameof(MiniMaxRegion.China);
         await vm.TestMiniMaxKeyAsync("setup-china-key");
@@ -201,6 +206,7 @@ public sealed class SetupViewModelTests
         using var vm = new SetupViewModel(catalog, transfer, controller, new Localizer(), new FakeModelLinkOpener(),
             new InlineUiDispatcher(), new ManualTimeProvider(), secrets: secrets, connectionTester: tester);
         vm.ContinueFromLanguage();
+        vm.SelectMiniMaxTranslation();
 
         // User pastes a China key and clicks Confirm directly without clicking Test first.
         string? boxKey = "setup-direct-china-key";
@@ -241,6 +247,7 @@ public sealed class SetupViewModelTests
         using var vm = new SetupViewModel(catalog, transfer, controller, new Localizer(), new FakeModelLinkOpener(),
             new InlineUiDispatcher(), new ManualTimeProvider(), secrets: secrets, connectionTester: tester);
         vm.ContinueFromLanguage();
+        vm.SelectMiniMaxTranslation();
         vm.TakeMiniMaxKey = () => "setup-offline-key";
         vm.LicencesAccepted = true;
 
@@ -267,6 +274,7 @@ public sealed class SetupViewModelTests
         using var vm = new SetupViewModel(catalog, transfer, controller, new Localizer(), new FakeModelLinkOpener(),
             new InlineUiDispatcher(), new ManualTimeProvider(), secrets: secrets, connectionTester: tester);
         vm.ContinueFromLanguage();
+        vm.SelectMiniMaxTranslation();
 
         Task probeTask = vm.TestMiniMaxKeyAsync("setup-race-key");
         await tester.Started.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
@@ -364,7 +372,7 @@ public sealed class SetupViewModelTests
     }
 
     [Fact]
-    public async Task Offline_choice_shows_the_minimax_hint_until_a_key_is_saved()
+    public async Task Fresh_setup_defaults_to_local_realtime_without_minimax_nudge()
     {
         var localizer = new Localizer();
         var secrets = new InMemorySecretStore();
@@ -372,27 +380,26 @@ public sealed class SetupViewModelTests
             new FakeShellController(), localizer, new FakeModelLinkOpener(), new InlineUiDispatcher(), new ManualTimeProvider(),
             secrets: secrets, connectionTester: new ScriptedConnectionTester());
         vm.ContinueFromLanguage();
-        var changed = new List<string?>();
-        vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
 
+        Assert.True(vm.IsOfflineTranslationSelected);
+        Assert.False(vm.IsMiniMaxSelected);
         Assert.False(vm.ShowOfflineHint);
+        Assert.Equal(localizer["Translation", "Badge_RecommendedRealtime"], vm.RecommendedRealtimeBadgeLabel);
+        Assert.Equal(localizer["Translation", "Badge_SlowNotRealtime"], vm.MiniMaxSecondaryBadgeLabel);
+        Assert.Contains("chậm, không realtime", vm.MiniMaxSecondaryBadgeLabel, StringComparison.OrdinalIgnoreCase);
+
+        await vm.SelectUiLanguageAsync("en");
+        Assert.Contains("slow, not realtime", vm.MiniMaxSecondaryBadgeLabel, StringComparison.OrdinalIgnoreCase);
         Assert.StartsWith(localizer.Format(SetupViewModel.ResourceArea, "Models_SkipMiniMax", string.Empty), vm.SkipMiniMaxLabel, StringComparison.Ordinal);
         Assert.True(vm.SkipMiniMaxLabel.EndsWith(localizer["Translation", "Offline_Standard"], StringComparison.Ordinal)
             || vm.SkipMiniMaxLabel.EndsWith(localizer["Translation", "Offline_Light"], StringComparison.Ordinal));
 
-        vm.SelectOfflineTranslation();
-        Assert.True(vm.ShowOfflineHint);
-        Assert.Contains(nameof(SetupViewModel.ShowOfflineHint), changed);
-        Assert.Equal(localizer["Translation", "Hint_OfflineBasic"], vm.OfflineHintText);
-
-        vm.IncludeTranslation = false;
+        // Even after toggling between MiniMax and Local or saving a key, Local never shows an upgrade nudge.
+        vm.SelectMiniMaxTranslation();
         Assert.False(vm.ShowOfflineHint);
-        vm.IncludeTranslation = true;
-        Assert.True(vm.ShowOfflineHint);
-
-        changed.Clear();
+        vm.SelectOfflineTranslation();
+        Assert.False(vm.ShowOfflineHint);
         Assert.True(await vm.SaveMiniMaxKeyAsync("setup-test-key"));
-        Assert.Contains(nameof(SetupViewModel.ShowOfflineHint), changed);
         Assert.False(vm.ShowOfflineHint);
     }
 
@@ -404,6 +411,7 @@ public sealed class SetupViewModelTests
         using var vm = new SetupViewModel(ModelCatalog.LoadFromJson(SampleCatalogJson), new FakeModelTransferService(),
             new FakeShellController(), new Localizer(), new FakeModelLinkOpener(), new InlineUiDispatcher(), clock,
             secrets: new InMemorySecretStore(), connectionTester: tester);
+        vm.SelectMiniMaxTranslation();
 
         Task test = vm.TestMiniMaxKeyAsync("setup-test-key");
         await tester.Started.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);

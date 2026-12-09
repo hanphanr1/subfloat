@@ -71,7 +71,6 @@ public sealed class AppController : IAsyncDisposable
     private readonly Action<bool>? releaseMemory;
     private readonly HardwareProfile? hardware;
     private readonly IProcessPowerThrottling? powerThrottling;
-    private readonly ISecretStore? secrets;
 
     // Command queue: commands run one after another in arrival order. A stop or dispose bumps `stopEpoch` when it is
     // queued; a command queued before that bump finds its operation cancelled and skips any load or download.
@@ -142,7 +141,7 @@ public sealed class AppController : IAsyncDisposable
         this.releaseMemory = releaseMemory;
         this.hardware = hardware;
         this.powerThrottling = powerThrottling;
-        this.secrets = secrets;
+        _ = secrets;
     }
 
     /// <summary>Raised with every new snapshot. See the class remarks for threading.</summary>
@@ -273,8 +272,8 @@ public sealed class AppController : IAsyncDisposable
     /// </summary>
     public Task RefreshOnlineKeyAsync() => RunAsync(() =>
     {
-        bool offline = session is { Pipeline: not null } s && s.Options.Translator == TranslatorKind.Local && !HasOnlineKey();
-        Publish(st => st with { OfflineTranslation = offline });
+        // Local realtime translation is the primary path; do not show an offline MiniMax upgrade nudge.
+        Publish(st => st with { OfflineTranslation = false });
         return Task.CompletedTask;
     });
 
@@ -701,7 +700,8 @@ public sealed class AppController : IAsyncDisposable
         if (kind == TranslatorKind.Local)
         {
             string? missing = null;
-            string selectedPack = OfflinePack(settings, IsReady(OfflineTranslationModelAdvisor.StandardPack));
+            bool standardAvailable = IsReady(OfflineTranslationModelAdvisor.StandardPack) || !IsReady(OfflineTranslationModelAdvisor.LightPack);
+            string selectedPack = OfflinePack(settings, standardAvailable);
             foreach (string pack in TranslationPacks.Required(
                 settings.Translation.ModelId, options.SourceLanguage, options.TargetLanguage, catalog, selectedPack))
             {
@@ -802,8 +802,7 @@ public sealed class AppController : IAsyncDisposable
         s.Source = source;
         s.PipelineHandler = pipelineState => OnPipelineState(s, current, pipelineState);
         pipeline.StateChanged += s.PipelineHandler;
-        bool offline = options.Translator == TranslatorKind.Local && !HasOnlineKey();
-        Publish(st => st with { TranslationIssue = s.TranslationIssue, OfflineTranslation = offline });
+        Publish(st => st with { TranslationIssue = s.TranslationIssue, OfflineTranslation = false });
         s.Log?.Dispose();
         s.Log = new CaptionSessionLog(logger, time, pipeline.GetMetrics, TranslatorLabel(options));
         logger.LogInformation(
@@ -957,12 +956,11 @@ public sealed class AppController : IAsyncDisposable
         CaptionMode modeBefore = settings.Captions.Mode;
         settings = next;
         Save();
-        bool keySaved = State.OfflineTranslation && HasOnlineKey();
         Publish(s => s with
         {
             Mode = next.Captions.Mode,
             OverlayLocked = next.Overlay.Locked,
-            OfflineTranslation = s.OfflineTranslation && !keySaved,
+            OfflineTranslation = false,
         });
         if (modeBefore != next.Captions.Mode)
         {
@@ -1100,9 +1098,7 @@ public sealed class AppController : IAsyncDisposable
         if (settings.Translation.Provider == TranslationProvider.Local || settings.Translation.DownloadOfflineFallback)
         {
             string? spoken = OptionsFor(settings).SourceLanguage;
-            string downloadPack = settings.Translation.Provider == TranslationProvider.Local
-                ? OfflinePack(settings)
-                : OfflineTranslationModelAdvisor.LightPack;
+            string downloadPack = OfflinePack(settings);
             foreach (string pack in TranslationPacks.Required(
                 settings.Translation.ModelId, spoken, settings.Languages.Target, catalog, downloadPack))
             {
@@ -1906,19 +1902,6 @@ public sealed class AppController : IAsyncDisposable
     private string OfflinePack(AppSettings s, bool standardAvailable = true) =>
         OfflineTranslationModelAdvisor.SelectEnglishToVietnamese(
             s.Translation.OfflineTier, (hardware ?? HardwareProfile.Detect(s.Compute)).TotalMemoryBytes, standardAvailable);
-
-    private bool HasOnlineKey()
-    {
-        try
-        {
-            return secrets is not null &&
-                (secrets.Contains(SecretNames.MiniMaxApiKey) || secrets.Contains(SecretNames.TranslationApiKey));
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            return false;
-        }
-    }
 
     private string TranslatorLabel(CaptionPipelineOptions options) => options.Translator switch
     {

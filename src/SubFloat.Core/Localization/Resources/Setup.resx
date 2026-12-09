@@ -205,10 +205,10 @@
     <value>Close setup</value>
   </data>
   <data name="Models_MiniMaxCloud" xml:space="preserve">
-    <value>MiniMax Cloud</value>
+    <value>MiniMax Cloud (high quality / not realtime)</value>
   </data>
   <data name="Models_MiniMaxDescription" xml:space="preserve">
-    <value>Fastest, most accurate Vietnamese for tech and everyday speech. Streams live with automatic fallback when the offline pack is installed.</value>
+    <value>Secondary option with higher translation quality, but slow and not realtime. Streams over the internet with automatic fallback when an offline pack is installed.</value>
   </data>
   <data name="Models_MiniMaxPrivacy" xml:space="preserve">
     <value>Only recognized caption text is sent to MiniMax (api.minimax.io or api.minimaxi.com). Audio never leaves your PC.</value>
@@ -223,12 +223,12 @@
     <value>Get a MiniMax API key</value>
   </data>
   <data name="Models_OfflineDescription" xml:space="preserve">
-    <value>Works 100% offline on this PC. Basic quality may miss idioms or complex technical phrasing.</value>
+    <value>Recommended realtime translation. Fast, 100% offline on this PC with no account or key required.</value>
   </data>
   <data name="Models_OfflineFallback" xml:space="preserve">
-    <value>Also download Offline (Basic) pack (50 MB) as automatic fallback</value>
+    <value>Also download {0} pack as automatic offline fallback</value>
   </data>
   <data name="Models_SkipMiniMax" xml:space="preserve">
-    <value>Skip — use {0}</value>
+    <value>Use {0} instead</value>
   </data>
 </root>

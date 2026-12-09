@@ -30,6 +30,9 @@ public sealed class EngineTranslatorFactory(
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        bool preferStandard = OfflineTranslationModelAdvisor.SelectEnglishToVietnamese(
+            settings.Translation.OfflineTier, (hardware ?? HardwareProfile.Detect(settings.Compute)).TotalMemoryBytes)
+            == OfflineTranslationModelAdvisor.StandardPack;
         if (kind == TranslatorKind.Remote)
         {
             TranslationEndpoint endpoint = settings.Translation.Endpoint;
@@ -53,7 +56,7 @@ public sealed class EngineTranslatorFactory(
             {
                 // Lazy fallback: OpusMtTranslator loads zero weights until a remote failure or >1.8 s TTFT triggers fallback,
                 // and unloads automatically after consecutive primary successes so RAM returns to baseline.
-                var localFallback = new OpusMtTranslator(new OpusMtTranslatorOptions(store.RootDirectory, preferEnhancedPacks: false));
+                var localFallback = new OpusMtTranslator(new OpusMtTranslatorOptions(store.RootDirectory, preferEnhancedPacks: preferStandard));
                 var wrapped = new FallbackTranslator(
                     remote,
                     localFallback,
@@ -71,9 +74,6 @@ public sealed class EngineTranslatorFactory(
             });
         }
 
-        bool preferStandard = OfflineTranslationModelAdvisor.SelectEnglishToVietnamese(
-            settings.Translation.OfflineTier, (hardware ?? HardwareProfile.Detect(settings.Compute)).TotalMemoryBytes)
-            == OfflineTranslationModelAdvisor.StandardPack;
         var local = new OpusMtTranslator(new OpusMtTranslatorOptions(
             store.RootDirectory, preferEnhancedPacks: preferStandard, log: entry =>
             {

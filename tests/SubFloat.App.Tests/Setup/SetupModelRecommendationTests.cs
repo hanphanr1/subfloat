@@ -115,13 +115,38 @@ public sealed class SetupModelRecommendationTests
         Assert.Equal(AsrModelAdvisor.StreamingEnglish, Assert.Single(vm.SpeechOptions, option => option.IsRecommended).Id);
 
         // The translation pack and online punctuation pack the default path needs are part of the same plan. From 8 GB
-        // (an 8 GB laptop reports a little less) the offline pack is the Standard one.
+        // (an 8 GB laptop reports a little less) the offline pack is the Standard one, and Local is selected by default.
         vm.ContinueFromLanguage();
+        Assert.True(vm.IsOfflineTranslationSelected);
+        Assert.False(vm.IsMiniMaxSelected);
         Assert.Equal(OfflineTranslationModelAdvisor.StandardPack, Assert.Single(vm.RequiredTranslationPacks).Id);
         Assert.Contains(vm.LicenceEntries, entry => entry.ModelId == AsrModelAdvisor.StreamingEnglish);
         Assert.Contains(vm.LicenceEntries, entry => entry.ModelId == AsrModelAdvisor.OnlinePunctuationEnglish);
         Assert.Contains(vm.LicenceEntries, entry => entry.ModelId == OfflineTranslationModelAdvisor.StandardPack);
         Assert.DoesNotContain(vm.LicenceEntries, entry => entry.ModelId == OfflineTranslationModelAdvisor.LightPack);
+    }
+
+    [Fact]
+    public void On_8gb_or_more_even_minimax_offline_fallback_selects_standard_pack()
+    {
+        var secrets = new InMemorySecretStore();
+        secrets.Set(SecretNames.MiniMaxApiKey, new Secret("fallback-test-key"));
+        using var vm = new SetupViewModel(
+            ModelCatalog.LoadDefault(),
+            new FakeModelTransferService(),
+            new FakeShellController(),
+            new Localizer(),
+            new FakeModelLinkOpener(),
+            new InlineUiDispatcher(),
+            new ManualTimeProvider(),
+            hardware: new HardwareProfile(16 * GiB, GpuProbeResult.Unknown),
+            secrets: secrets);
+
+        vm.ContinueFromLanguage();
+        vm.SelectMiniMaxTranslation();
+        vm.DownloadOfflineFallback = true;
+
+        Assert.Equal(OfflineTranslationModelAdvisor.StandardPack, Assert.Single(vm.RequiredTranslationPacks).Id);
     }
 
     [Theory]

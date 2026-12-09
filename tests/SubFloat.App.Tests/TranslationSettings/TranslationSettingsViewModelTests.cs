@@ -69,6 +69,26 @@ public sealed class TranslationSettingsViewModelTests
         return settings;
     }
 
+    // ---------------------------------------------------------------- Default Local realtime & demoted MiniMax copy
+
+    [Fact]
+    public async Task Default_settings_select_local_realtime_and_label_minimax_slow_not_realtime()
+    {
+        using Harness vi = await new Harness(culture: "vi").LoadedAsync();
+        Assert.True(vi.ViewModel.IsLocalSelected);
+        Assert.False(vi.ViewModel.IsRemoteSelected);
+        Assert.Contains("chậm, không realtime", vi.ViewModel.Copy.BadgeSlowNotRealtime, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("chậm, không realtime", vi.ViewModel.Copy.PresetMiniMax, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("không realtime", vi.ViewModel.Copy.ProviderRemote, StringComparison.OrdinalIgnoreCase);
+
+        using Harness en = await new Harness(culture: "en").LoadedAsync();
+        Assert.True(en.ViewModel.IsLocalSelected);
+        Assert.False(en.ViewModel.IsRemoteSelected);
+        Assert.Contains("slow, not realtime", en.ViewModel.Copy.BadgeSlowNotRealtime, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("slow, not realtime", en.ViewModel.Copy.PresetMiniMax, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("not realtime", en.ViewModel.Copy.ProviderRemote, StringComparison.OrdinalIgnoreCase);
+    }
+
     // ---------------------------------------------------------------- API key: never bound back, "saved" state only
 
     [Fact]

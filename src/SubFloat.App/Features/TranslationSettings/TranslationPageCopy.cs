@@ -32,6 +32,10 @@ public sealed record TranslationPageCopy
 
     public required string ProviderRemoteDescription { get; init; }
 
+    public required string BadgeRecommendedRealtime { get; init; }
+
+    public required string BadgeSlowNotRealtime { get; init; }
+
     public required string PresetHeading { get; init; }
 
     public required string PresetMiniMax { get; init; }
@@ -121,11 +125,13 @@ public sealed record TranslationPageCopy
             ProviderLocalDescription = T("Provider_LocalDescription"),
             ProviderRemote = T("Provider_Remote"),
             ProviderRemoteDescription = T("Provider_RemoteDescription"),
+            BadgeRecommendedRealtime = T("Badge_RecommendedRealtime"),
+            BadgeSlowNotRealtime = T("Badge_SlowNotRealtime"),
             PresetHeading = isVi ? "Cấu hình nhà cung cấp" : "Provider preset",
             PresetMiniMax = T("Preset_MiniMax"),
             PresetMiniMaxDescription = isVi
-                ? "Điền sẵn địa chỉ chính thức và mô hình phản hồi nhanh. Tự động chuyển về dịch trên máy nếu quá 1,8 giây (khi đã cài gói ngôn ngữ ngoại tuyến)."
-                : "Pre-filled with the official MiniMax endpoint and lowest-latency model. Falls back offline if slower than 1.8 s (when an offline language pack is installed).",
+                ? "Tùy chọn phụ chất lượng cao nhưng chậm, không realtime. Tự động chuyển về dịch trên máy nếu quá 1,8 giây (khi đã cài gói ngôn ngữ ngoại tuyến)."
+                : "Secondary high-quality option, but slow and not realtime. Falls back offline if slower than 1.8 s (when an offline language pack is installed).",
             PresetCustom = isVi ? "OpenAI-compatible tùy chỉnh" : "Custom OpenAI-compatible",
             PresetCustomDescription = isVi
                 ? "Dùng máy chủ cục bộ (như Ollama, LM Studio) hoặc địa chỉ API tương thích OpenAI khác."

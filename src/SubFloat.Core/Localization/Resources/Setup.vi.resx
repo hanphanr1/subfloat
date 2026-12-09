@@ -205,10 +205,10 @@
     <value>Đóng cài đặt</value>
   </data>
   <data name="Models_MiniMaxCloud" xml:space="preserve">
-    <value>MiniMax trên đám mây</value>
+    <value>MiniMax trên đám mây (chất lượng cao / không realtime)</value>
   </data>
   <data name="Models_MiniMaxDescription" xml:space="preserve">
-    <value>Dịch tiếng Việt nhanh và chính xác nhất cho nội dung kỹ thuật và đời thường. Dịch trực tiếp theo luồng và tự chuyển sang ngoại tuyến nếu đã cài gói.</value>
+    <value>Tùy chọn phụ có chất lượng dịch cao hơn, nhưng chậm và không realtime. Dịch qua mạng và tự chuyển sang ngoại tuyến nếu đã cài gói.</value>
   </data>
   <data name="Models_MiniMaxPrivacy" xml:space="preserve">
     <value>Chỉ nội dung phụ đề nhận dạng được gửi tới MiniMax (api.minimax.io hoặc api.minimaxi.com). Âm thanh luôn ở trên máy.</value>
@@ -223,12 +223,12 @@
     <value>Lấy khóa API MiniMax</value>
   </data>
   <data name="Models_OfflineDescription" xml:space="preserve">
-    <value>Chạy 100% ngoại tuyến trên máy. Chất lượng cơ bản có thể bỏ sót thành ngữ hoặc cách diễn đạt kỹ thuật phức tạp.</value>
+    <value>Khuyên dùng cho phụ đề thời gian thực. Nhanh, chạy 100% ngoại tuyến trên máy, không cần tài khoản hay khóa API.</value>
   </data>
   <data name="Models_OfflineFallback" xml:space="preserve">
-    <value>Tải thêm gói Ngoại tuyến (Cơ bản) (50 MB) để tự động dự phòng</value>
+    <value>Tải thêm gói {0} để tự động dự phòng ngoại tuyến</value>
   </data>
   <data name="Models_SkipMiniMax" xml:space="preserve">
-    <value>Bỏ qua — dùng {0}</value>
+    <value>Chuyển sang dùng {0}</value>
   </data>
 </root>

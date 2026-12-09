@@ -92,6 +92,9 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
         AppSettings initial = _controller.CurrentSettings;
         _latestState = _controller.State;
         InitializeMiniMaxRegion(initial.Translation.Endpoint);
+        _isMiniMaxSelected = initial.Translation.Provider == TranslationProvider.OpenAiCompatible
+            && initial.Translation.Endpoint.Preset == RemoteTranslationPreset.MiniMax
+            && HasMiniMaxKey();
 
         SourceLanguages = [];
         foreach (LanguageInfo lang in LanguageCatalog.SourceLanguages)
@@ -1372,7 +1375,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
                 effectiveSource,
                 SelectedTargetLanguage,
                 _catalog,
-                UseMiniMaxTranslation ? OfflineTranslationModelAdvisor.LightPack : PreferredOfflinePack);
+                PreferredOfflinePack);
 
             foreach (string packId in packIds)
             {

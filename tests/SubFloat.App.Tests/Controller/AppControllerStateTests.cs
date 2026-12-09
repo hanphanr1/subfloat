@@ -15,13 +15,13 @@ public sealed class AppControllerStateTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task Saving_or_removing_an_online_key_alone_updates_the_offline_hint_at_once()
+    public async Task Local_realtime_session_does_not_show_an_offline_minimax_nudge_hint()
     {
         var secrets = new InMemorySecretStore();
         await using var rig = new ControllerRig(secrets: secrets);
         await rig.StartListeningAsync();
-        Assert.True(rig.Controller.State.OfflineTranslation);
-        Assert.True(rig.Controller.State.ShowsOfflineHint);
+        Assert.False(rig.Controller.State.OfflineTranslation);
+        Assert.False(rig.Controller.State.ShowsOfflineHint);
 
         secrets.Set(SecretNames.MiniMaxApiKey, new Secret("online-key"));
         await rig.Controller.RefreshOnlineKeyAsync().WaitAsync(ControllerRig.Bound, Token);
@@ -30,7 +30,7 @@ public sealed class AppControllerStateTests
 
         secrets.Remove(SecretNames.MiniMaxApiKey);
         await rig.Controller.RefreshOnlineKeyAsync().WaitAsync(ControllerRig.Bound, Token);
-        Assert.True(rig.Controller.State.ShowsOfflineHint);
+        Assert.False(rig.Controller.State.ShowsOfflineHint);
 
         await rig.Controller.StopAsync().WaitAsync(ControllerRig.Bound, Token);
         Assert.False(rig.Controller.State.OfflineTranslation);
@@ -39,7 +39,7 @@ public sealed class AppControllerStateTests
     [Theory]
     [InlineData(OfflineTranslationTier.Auto, true, false, null)]
     [InlineData(OfflineTranslationTier.Auto, false, true, null)]
-    [InlineData(OfflineTranslationTier.Auto, false, false, OfflineTranslationModelAdvisor.LightPack)]
+    [InlineData(OfflineTranslationTier.Auto, false, false, OfflineTranslationModelAdvisor.StandardPack)]
     [InlineData(OfflineTranslationTier.Light, true, false, OfflineTranslationModelAdvisor.LightPack)]
     [InlineData(OfflineTranslationTier.Standard, false, true, null)]
     public async Task On_16_gb_the_standard_pack_is_used_when_installed_and_light_otherwise(

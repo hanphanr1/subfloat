@@ -347,6 +347,25 @@
                       Margin="{StaticResource Margin.Bottom.8}">
             <RadioButton GroupName="SetupTranslation"
                          Style="{StaticResource Setup.ChoiceButton}"
+                         IsChecked="{Binding IsOfflineTranslationSelected, Mode=OneWay}"
+                         Command="{Binding SelectOfflineTranslationCommand}"
+                         AutomationProperties.Name="{Binding OfflineTranslationLabel}"
+                         Margin="{StaticResource Margin.Bottom.8}">
+              <StackPanel>
+                <WrapPanel>
+                  <TextBlock Text="{Binding OfflineTranslationLabel}" Style="{StaticResource Text.BodyStrong}"
+                             Margin="{StaticResource Margin.Right.8}" />
+                  <Border Style="{StaticResource SubFloat.Border.Chip}">
+                    <TextBlock Text="{Binding RecommendedRealtimeBadgeLabel}" Style="{StaticResource Text.Caption}"
+                               Foreground="{DynamicResource Brush.Accent}" />
+                  </Border>
+                </WrapPanel>
+                <TextBlock Text="{Binding OfflineDescription}" Style="{StaticResource Text.CaptionMuted}" TextWrapping="Wrap" />
+              </StackPanel>
+            </RadioButton>
+
+            <RadioButton GroupName="SetupTranslation"
+                         Style="{StaticResource Setup.ChoiceButton}"
                          IsChecked="{Binding IsMiniMaxSelected, Mode=OneWay}"
                          Command="{Binding SelectMiniMaxTranslationCommand}"
                          AutomationProperties.Name="{Binding MiniMaxCloudLabel}">
@@ -355,8 +374,8 @@
                   <TextBlock Text="{Binding MiniMaxCloudLabel}" Style="{StaticResource Text.BodyStrong}"
                              Margin="{StaticResource Margin.Right.8}" />
                   <Border Style="{StaticResource SubFloat.Border.Chip}">
-                    <TextBlock Text="{Binding RecommendedBadgeLabel}" Style="{StaticResource Text.Caption}"
-                               Foreground="{DynamicResource Brush.Accent}" />
+                    <TextBlock Text="{Binding MiniMaxSecondaryBadgeLabel}" Style="{StaticResource Text.Caption}"
+                               Foreground="{DynamicResource Brush.Warning}" />
                   </Border>
                 </WrapPanel>
                 <TextBlock Text="{Binding MiniMaxDescription}" Style="{StaticResource Text.CaptionMuted}" TextWrapping="Wrap" />
@@ -364,7 +383,7 @@
             </RadioButton>
 
             <Border Style="{StaticResource SubFloat.Border.Card}"
-                    Margin="{StaticResource Margin.Bottom.8}"
+                    Margin="{StaticResource Margin.Top.8}"
                     Visibility="{Binding IsMiniMaxSelected, Converter={StaticResource BoolToVisibility}}">
               <StackPanel>
                 <TextBlock Text="{Binding MiniMaxPrivacy}" Style="{StaticResource Text.CaptionMuted}" TextWrapping="Wrap"
@@ -410,23 +429,6 @@
                 </WrapPanel>
               </StackPanel>
             </Border>
-
-            <RadioButton GroupName="SetupTranslation"
-                         Style="{StaticResource Setup.ChoiceButton}"
-                         IsChecked="{Binding IsOfflineTranslationSelected, Mode=OneWay}"
-                         Command="{Binding SelectOfflineTranslationCommand}"
-                         AutomationProperties.Name="{Binding OfflineTranslationLabel}">
-              <StackPanel>
-                <TextBlock Text="{Binding OfflineTranslationLabel}" Style="{StaticResource Text.BodyStrong}" />
-                <TextBlock Text="{Binding OfflineDescription}" Style="{StaticResource Text.CaptionMuted}" TextWrapping="Wrap" />
-              </StackPanel>
-            </RadioButton>
-            <TextBlock Text="{Binding OfflineHintText}"
-                       Style="{StaticResource Text.CaptionMuted}"
-                       TextWrapping="Wrap"
-                       Margin="{StaticResource Margin.Bottom.8}"
-                       AutomationProperties.LiveSetting="Polite"
-                       Visibility="{Binding ShowOfflineHint, Converter={StaticResource BoolToVisibility}}" />
           </StackPanel>
 
           <Border Style="{StaticResource SubFloat.Border.Card}"
