@@ -311,6 +311,10 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
     private RouteOutput RunRoute(OpusMtRoute route, string text, Glossary? glossary, CancellationToken cancellationToken)
     {
         IReadOnlyList<OpusMtPackModel> models = EnsureLoaded(route, cancellationToken);
+        if (route.SourceLanguage == "en")
+        {
+            text = OpusMtText.CleanEnglishForTranslation(text);
+        }
 
         // A single-segment input packs every sentence into one decode, where Marian stops at the first sentence's
         // <eos>. Decode such sentences separately instead; longer inputs are already split on sentence ends.
@@ -535,7 +539,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         for (int k = 0; k < segmentCount; k++)
         {
             OpusMtPlaceholderMasker mask = masks?[k] ?? default;
-            string restored = RestoreOutput(initialRawOutputs[k], mask, shapes[k], englishToVietnamese);
+            string restored = RestoreOutput(current[k], initialRawOutputs[k], mask, shapes[k], englishToVietnamese);
             if (IsRejected(current[k], restored, legSourceLanguage, legTargetLanguage, englishToVietnamese, mask, out OpusMtDegenerationReason reason))
             {
                 bool hitCap = HitDecodingCap(initialRawOutputs[k], initialDecodeLimits[k]);
@@ -684,7 +688,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         {
             int segmentIndex = toRetry[r].SegmentIndex;
             OpusMtPlaceholderMasker mask = retryMasks[r];
-            string candidate = RestoreOutput(retryRawOutputs[r], mask, retryShapes[r], englishToVietnamese);
+            string candidate = RestoreOutput(current[segmentIndex], retryRawOutputs[r], mask, retryShapes[r], englishToVietnamese);
             OpusMtDegenerationReason retryReason = OpusMtDegenerationReason.None;
             if (string.IsNullOrWhiteSpace(candidate)
                 || IsRejected(current[segmentIndex], candidate, legSourceLanguage, legTargetLanguage, englishToVietnamese, mask, out retryReason))
@@ -744,10 +748,16 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         return (shape, masks[index].Input);
     }
 
-    private static string RestoreOutput(string raw, OpusMtPlaceholderMasker mask, OpusMtSegmentShape shape, bool englishToVietnamese)
+    private static string RestoreOutput(string source, string raw, OpusMtPlaceholderMasker mask, OpusMtSegmentShape shape, bool englishToVietnamese)
     {
         string restored = OpusMtText.RestoreShapedOutput(mask.Restore(raw), shape);
-        return englishToVietnamese ? OpusMtText.RepairKnownNames(restored) ?? restored : restored;
+        if (!englishToVietnamese)
+        {
+            return restored;
+        }
+
+        restored = OpusMtText.RepairKnownNames(restored) ?? restored;
+        return OpusMtText.RepairLiteralCalques(source, restored);
     }
 
     // Degeneration for every leg; for en->vi also number and unit fidelity, so a caption never shows a changed fact.

@@ -164,6 +164,32 @@ public sealed class OpusMtTextTests
         Assert.Equal("word; next", OpusMtText.SanitizePunctuation("word; ... next"));
     }
 
+    [Theory]
+    [InlineData("machine learning. things at scale.", "machine learning, things at scale.")]
+    [InlineData("artificial intelligence. because people are here", "artificial intelligence, because people are here")]
+    [InlineData("expert logic. if you feed it", "expert logic, if you feed it")]
+    [InlineData("Okay. So today we test.", "Okay. So today we test.")]
+    [InlineData("Use a cache, e.g. redis", "Use a cache, e.g. redis")]
+    [InlineData("we, we need to use those techniques and and more", "we need to use those techniques and more")]
+    [InlineData("back to the eighty s and ninety s", "back to the 80s and 90s")]
+    [InlineData("I think that that is right.", "I think that that is right.")]
+    public void CleanEnglishForTranslation_joins_spurious_lowercase_periods_and_cleans_stutters(string input, string expected)
+    {
+        string cleaned = OpusMtText.CleanEnglishForTranslation(input);
+        Assert.Equal(expected, cleaned);
+        Assert.Same(cleaned, OpusMtText.CleanEnglishForTranslation(cleaned));
+    }
+
+    [Theory]
+    [InlineData("feed data into these neural networks", "cung cấp dữ liệu vào các mạng lưới thần kinh này", "cung cấp dữ liệu vào các mạng nơ-ron này")]
+    [InlineData("feed data into these neural networks", "cung cấp dữ liệu vào các mạng thần kinh này", "cung cấp dữ liệu vào các mạng nơ-ron này")]
+    [InlineData("see you in the next deep dive", "gặp bạn trong lặn sâu tiếp theo", "gặp bạn trong phân tích sâu tiếp theo")]
+    [InlineData("so educate me a little bit", "Hãy dạy con một chút.", "Hãy giải thích cho tôi một chút.")]
+    [InlineData("the human nervous system", "hệ mạng thần kinh con người", "hệ mạng thần kinh con người")] // source lacks "neural network"
+    [InlineData("scuba diving in the ocean", "lặn sâu dưới biển", "lặn sâu dưới biển")] // source lacks "deep dive"
+    public void RepairLiteralCalques_repairs_only_when_both_source_phrase_and_calque_match(string source, string output, string expected) =>
+        Assert.Equal(expected, OpusMtText.RepairLiteralCalques(source, output));
+
     [Fact]
     public void TrySplitLongClauses_leaves_short_text_intact_and_splits_long_run_on_at_clause_or_word_boundaries()
     {

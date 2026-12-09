@@ -319,4 +319,31 @@ public sealed class OpusMtEnhancedPackTests : IDisposable
         Assert.Equal(2, options.IntraThreads);
         Assert.True(options.PreferEnhancedPacks);
     }
+
+    [Theory]
+    [InlineData("AI is a really large umbrella term.", true)]
+    [InlineData("We transitioned into the transformer architecture.", true)]
+    [InlineData("You can use them for downstream tasks.", true)]
+    [InlineData("You need large amounts of training, data sets.", true)]
+    [InlineData("Walk to the store to buy an umbrella.", false)]
+    public void Enhanced_terms_recognizes_ai_ml_technical_sentences_without_false_positives(string sentence, bool expectedTechnical) =>
+        Assert.Equal(expectedTechnical, OpusMtEnhancedTerms.IsTechnical(sentence, user: null));
+
+    [Fact]
+    public async Task Enhanced_pack_masks_eval_proven_ai_idioms_and_repairs_post_decode_calques()
+    {
+        _native.Transform = static (_, line) => line.Contains("neural networks", StringComparison.OrdinalIgnoreCase)
+            ? "Bạn có thể cung cấp thông tin vào các mạng thần kinh này."
+            : "Và khi chúng ta chuyển sang K1.";
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult arch = await translator.TranslateAsync(Request("And we transitioned into the transformer architecture."), Ct);
+        Assert.True(arch.IsSuccess, arch.ToString());
+        Assert.Contains("kiến trúc Transformer", arch.Text, StringComparison.Ordinal);
+
+        TranslationResult nn = await translator.TranslateAsync(Request("You can feed information into these neural networks."), Ct);
+        Assert.True(nn.IsSuccess, nn.ToString());
+        Assert.Contains("mạng nơ-ron", nn.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("mạng thần kinh", nn.Text, StringComparison.Ordinal);
+    }
 }

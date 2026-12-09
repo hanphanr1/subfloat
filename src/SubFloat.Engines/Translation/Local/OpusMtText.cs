@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Globalization;
 using System.Text;
+using SubFloat.Core.Pipeline;
 
 namespace SubFloat.Engines.Translation.Local;
 
@@ -49,6 +50,48 @@ internal static class OpusMtText
 
         string result = sb.ToString();
         return result.IsNormalized(NormalizationForm.FormC) ? result : result.Normalize(NormalizationForm.FormC);
+    }
+
+    /// <summary>
+    /// Cleans spoken-ASR artifacts on English source text before sentence splitting and local MT decoding:
+    /// collapses immediate stutter duplicates (including comma-separated <c>we, we</c> → <c>we</c>) and spoken decades
+    /// (<c>eighty s</c> → <c>80s</c>), and turns spurious mid-sentence periods followed by a lowercase continuation word
+    /// (<c>machine learning. things at scale</c> → <c>machine learning, things at scale</c>) into commas so Marian does
+    /// not split the clause in half. Zero allocation when nothing changes.
+    /// </summary>
+    internal static string CleanEnglishForTranslation(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return text;
+        }
+
+        string cleaned = StreamingCaptionText.NormalizeEnglishStreamingHypothesis(text);
+        return JoinSpuriousLowercasePeriods(cleaned) ?? cleaned;
+    }
+
+    private static string? JoinSpuriousLowercasePeriods(string text)
+    {
+        StringBuilder? sb = null;
+        int copied = 0;
+        for (int i = 1; i < text.Length - 2; i++)
+        {
+            if (text[i] != '.'
+                || text[i + 1] != ' '
+                || !char.IsAsciiLetterLower(text[i + 2])
+                || !char.IsLetter(text[i - 1])
+                || EndsAbbreviation(text, 0, i))
+            {
+                continue;
+            }
+
+            sb ??= new StringBuilder(text.Length);
+            sb.Append(text, copied, i - copied);
+            sb.Append(',');
+            copied = i + 1;
+        }
+
+        return sb?.Append(text, copied, text.Length - copied).ToString();
     }
 
     /// <summary>
@@ -224,6 +267,77 @@ internal static class OpusMtText
         }
 
         return sb?.Append(text, copied, text.Length - copied).ToString();
+    }
+
+    private static readonly (string SourcePhrase, string BadVietnamese, string FixedVietnamese)[] LiteralCalqueRepairs =
+    [
+        ("neural network", "mạng lưới thần kinh", "mạng nơ-ron"),
+        ("neural network", "mạng thần kinh", "mạng nơ-ron"),
+        ("deep dive", "lặn sâu", "phân tích sâu"),
+        ("educate me", "dạy con", "giải thích cho tôi"),
+    ];
+
+    /// <summary>
+    /// Source-conditioned post-decode repair for literal Vietnamese calques that perturb surrounding syntax when masked
+    /// before decoding (<c>neural network(s)</c> → <c>mạng thần kinh</c>, <c>deep dive</c> → <c>lặn sâu</c>,
+    /// <c>educate me</c> → <c>dạy con</c>). Applies only when BOTH the English source contains the trigger phrase and
+    /// the Vietnamese output contains the exact mistranslated calque; zero allocation when nothing matches.
+    /// </summary>
+    internal static string RepairLiteralCalques(string source, string output)
+    {
+        if (string.IsNullOrEmpty(source) || string.IsNullOrEmpty(output))
+        {
+            return output;
+        }
+
+        string result = output;
+        for (int i = 0; i < LiteralCalqueRepairs.Length; i++)
+        {
+            (string sourcePhrase, string badVi, string fixedVi) = LiteralCalqueRepairs[i];
+            if (!source.Contains(sourcePhrase, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            int idx = result.IndexOf(badVi, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0)
+            {
+                continue;
+            }
+
+            var sb = new StringBuilder(result.Length + fixedVi.Length);
+            int copied = 0;
+            while (idx >= 0)
+            {
+                int end = idx + badVi.Length;
+                bool startOk = idx == 0 || !char.IsLetterOrDigit(result[idx - 1]);
+                bool endOk = end == result.Length || !char.IsLetterOrDigit(result[end]);
+                if (startOk && endOk)
+                {
+                    sb.Append(result, copied, idx - copied);
+                    if (char.IsUpper(result[idx]) && fixedVi.Length > 0 && char.IsLower(fixedVi[0]))
+                    {
+                        sb.Append(char.ToUpper(fixedVi[0], CultureInfo.InvariantCulture));
+                        sb.Append(fixedVi, 1, fixedVi.Length - 1);
+                    }
+                    else
+                    {
+                        sb.Append(fixedVi);
+                    }
+
+                    copied = end;
+                }
+
+                idx = result.IndexOf(badVi, end, StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (copied > 0)
+            {
+                result = sb.Append(result, copied, result.Length - copied).ToString();
+            }
+        }
+
+        return result;
     }
 
     private static int EllipsisEnd(string text, int index)
