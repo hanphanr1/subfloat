@@ -510,6 +510,8 @@ public sealed class TranslationSettingsViewModelTests
     [InlineData(ConnectionTestState.EndpointError, "Test_EndpointError")]
     [InlineData(ConnectionTestState.Timeout, "Test_Timeout")]
     [InlineData(ConnectionTestState.ModelNotFound, "Test_ModelNotFound")]
+    [InlineData(ConnectionTestState.InsufficientBalance, "Test_InsufficientBalance")]
+    [InlineData(ConnectionTestState.RateLimited, "Test_RateLimited")]
     public async Task Test_connection_reports_each_outcome_with_its_own_copy(ConnectionTestState outcome, string key)
     {
         using Harness h = await new Harness(RemoteSettings(RemoteUrl, consent: true)).LoadedAsync();
@@ -1160,6 +1162,7 @@ public sealed class TranslationSettingsViewModelTests
         settings.Translation.ConsentGiven = true;
         settings.Translation.Endpoint.Preset = RemoteTranslationPreset.MiniMax;
         settings.Translation.Endpoint.Region = MiniMaxRegion.Auto;
+        settings.Translation.Endpoint.DualRegionConsentGiven = true;
         settings.Translation.Endpoint.BaseUrl = RemoteTranslationPresets.MiniMaxDefaultBaseUrl;
         settings.Translation.Endpoint.Model = RemoteTranslationPresets.MiniMaxDefaultModel;
 
@@ -1213,6 +1216,7 @@ public sealed class TranslationSettingsViewModelTests
 
         Assert.Equal(MiniMaxRegion.China, h.Persisted.Endpoint.Region);
         Assert.Equal(MiniMaxRegion.China, h.Persisted.Endpoint.ResolvedRegion);
+        Assert.False(h.Persisted.Endpoint.DualRegionConsentGiven);
         Assert.Equal(RemoteTranslationPresets.MiniMaxChinaBaseUrl, h.Persisted.Endpoint.BaseUrl);
 
         // Explicit China key rejection suggests checking the key or switching Region to Auto.
@@ -1222,9 +1226,21 @@ public sealed class TranslationSettingsViewModelTests
         Assert.Contains("Trung Quốc", h.ViewModel.ConnectionStatusText, StringComparison.Ordinal);
         Assert.Contains("Auto", h.ViewModel.ConnectionStatusText, StringComparison.Ordinal);
 
-        // Switching back to Auto reports a specific both-regions rejection message when both fail.
+        // Switching from single-host China to dual-host Auto requires explicit dual-host consent naming both origins.
         h.ViewModel.SelectedMiniMaxRegionCode = nameof(MiniMaxRegion.Auto);
         await h.ViewModel.SaveEndpointCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.True(h.ViewModel.IsConsentDialogOpen);
+        Assert.Contains("api.minimax.io", h.ViewModel.ConsentTitle, StringComparison.Ordinal);
+        Assert.Contains("api.minimaxi.com", h.ViewModel.ConsentTitle, StringComparison.Ordinal);
+        Assert.Contains("api.minimax.io", h.ViewModel.ConsentBody, StringComparison.Ordinal);
+        Assert.Contains("api.minimaxi.com", h.ViewModel.ConsentBody, StringComparison.Ordinal);
+        await h.ViewModel.AcceptConsentCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.True(h.Persisted.Endpoint.DualRegionConsentGiven);
+
+        // Confirmed dual key rejection reports both regions rejected.
+        h.Tester.Outcome = ConnectionTestState.KeyRejected;
+        h.Tester.InternationalState = ConnectionTestState.KeyRejected;
+        h.Tester.ChinaState = ConnectionTestState.KeyRejected;
         await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
         Assert.Contains("api.minimax.io", h.ViewModel.ConnectionStatusText, StringComparison.Ordinal);
         Assert.Contains("api.minimaxi.com", h.ViewModel.ConnectionStatusText, StringComparison.Ordinal);
@@ -1232,11 +1248,96 @@ public sealed class TranslationSettingsViewModelTests
         // International success shows International status in both cultures.
         h.Tester.Outcome = ConnectionTestState.Ok;
         h.Tester.ResolvedRegion = MiniMaxRegion.International;
+        h.Tester.InternationalState = null;
+        h.Tester.ChinaState = null;
         await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
         Assert.Equal("Đã kết nối MiniMax (Quốc tế)", h.ViewModel.ConnectionStatusText);
 
         h.Localizer.SetCulture("en");
         Assert.Equal("Connected to MiniMax (International)", h.ViewModel.ConnectionStatusText);
+    }
+
+    [Fact]
+    public async Task Auto_probe_mixed_failures_insufficient_balance_and_rate_limit_show_specific_copy()
+    {
+        var settings = new AppSettings();
+        settings.Translation.Provider = TranslationProvider.OpenAiCompatible;
+        settings.Translation.ConsentGiven = true;
+        settings.Translation.Endpoint.Preset = RemoteTranslationPreset.MiniMax;
+        settings.Translation.Endpoint.Region = MiniMaxRegion.Auto;
+        settings.Translation.Endpoint.DualRegionConsentGiven = true;
+        settings.Translation.Endpoint.BaseUrl = RemoteTranslationPresets.MiniMaxDefaultBaseUrl;
+        settings.Translation.Endpoint.Model = RemoteTranslationPresets.MiniMaxDefaultModel;
+
+        using Harness h = await new Harness(settings, culture: "en").LoadedAsync();
+
+        // Mixed 401 (International) + Timeout (China) must NOT tell the user both regions rejected the key.
+        h.Tester.Outcome = ConnectionTestState.Timeout;
+        h.Tester.InternationalState = ConnectionTestState.KeyRejected;
+        h.Tester.ChinaState = ConnectionTestState.Timeout;
+        await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Equal(ConnectionTestState.Timeout, h.ViewModel.ConnectionState);
+        Assert.Contains("International", h.ViewModel.ConnectionStatusText, StringComparison.Ordinal);
+        Assert.Contains("China", h.ViewModel.ConnectionStatusText, StringComparison.Ordinal);
+        Assert.DoesNotContain("both International", h.ViewModel.ConnectionStatusText, StringComparison.OrdinalIgnoreCase);
+
+        // Mixed 401 (International) + NetworkError (China) reports unreachable China specifically.
+        h.Tester.Outcome = ConnectionTestState.NetworkError;
+        h.Tester.InternationalState = ConnectionTestState.KeyRejected;
+        h.Tester.ChinaState = ConnectionTestState.NetworkError;
+        await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Equal(ConnectionTestState.NetworkError, h.ViewModel.ConnectionState);
+        Assert.Contains("could not be reached", h.ViewModel.ConnectionStatusText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("both International", h.ViewModel.ConnectionStatusText, StringComparison.OrdinalIgnoreCase);
+
+        // 1008 insufficient balance shows billing copy, not key rejection.
+        h.Tester.Outcome = ConnectionTestState.InsufficientBalance;
+        h.Tester.InternationalState = ConnectionTestState.KeyRejected;
+        h.Tester.ChinaState = ConnectionTestState.InsufficientBalance;
+        await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Equal(ConnectionTestState.InsufficientBalance, h.ViewModel.ConnectionState);
+        Assert.Contains("balance", h.ViewModel.ConnectionStatusText, StringComparison.OrdinalIgnoreCase);
+
+        // 429 / 1002 rate limit shows retry copy.
+        h.Tester.Outcome = ConnectionTestState.RateLimited;
+        h.Tester.InternationalState = ConnectionTestState.KeyRejected;
+        h.Tester.ChinaState = ConnectionTestState.RateLimited;
+        await h.ViewModel.TestConnectionCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.Equal(ConnectionTestState.RateLimited, h.ViewModel.ConnectionState);
+        Assert.Contains("rate-limited", h.ViewModel.ConnectionStatusText, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Pre_upgrade_single_host_MiniMax_grant_prompts_for_dual_host_Auto_consent_before_enabling()
+    {
+        var preUpgrade = new AppSettings();
+        preUpgrade.Translation.Provider = TranslationProvider.OpenAiCompatible;
+        preUpgrade.Translation.ConsentGiven = true;
+        preUpgrade.Translation.Endpoint.Preset = RemoteTranslationPreset.MiniMax;
+        preUpgrade.Translation.Endpoint.Region = MiniMaxRegion.Auto;
+        preUpgrade.Translation.Endpoint.DualRegionConsentGiven = false;
+        preUpgrade.Translation.Endpoint.BaseUrl = RemoteTranslationPresets.MiniMaxDefaultBaseUrl;
+        preUpgrade.Translation.Endpoint.Model = RemoteTranslationPresets.MiniMaxDefaultModel;
+
+        using Harness h = await new Harness(preUpgrade, culture: "en").LoadedAsync();
+        Assert.False(h.Persisted.Endpoint.DualRegionConsentGiven);
+
+        // Saving MiniMax Auto with only a pre-upgrade single-host grant opens the explicit dual-host consent dialog.
+        await h.ViewModel.SaveEndpointCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.True(h.ViewModel.IsConsentDialogOpen);
+        Assert.Contains("api.minimax.io", h.ViewModel.ConsentTitle, StringComparison.Ordinal);
+        Assert.Contains("api.minimaxi.com", h.ViewModel.ConsentTitle, StringComparison.Ordinal);
+        Assert.Contains("Auto mode", h.ViewModel.ConsentBody, StringComparison.Ordinal);
+        Assert.False(h.Persisted.Endpoint.DualRegionConsentGiven);
+
+        // Declining leaves dual-region consent disabled.
+        h.ViewModel.DeclineConsentCommand.Execute(null);
+        Assert.False(h.Persisted.Endpoint.DualRegionConsentGiven);
+
+        // Accepting grants dual-region consent.
+        await h.ViewModel.SaveEndpointCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        await h.ViewModel.AcceptConsentCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
+        Assert.True(h.Persisted.Endpoint.DualRegionConsentGiven);
     }
 
     private static void AssertNoExposure(TranslationSettingsViewModel vm, string secret)

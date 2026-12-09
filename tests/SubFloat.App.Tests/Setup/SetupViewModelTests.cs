@@ -182,7 +182,108 @@ public sealed class SetupViewModelTests
         TranslationEndpoint saved = controller.CurrentSettings.Translation.Endpoint;
         Assert.Equal(MiniMaxRegion.China, saved.Region);
         Assert.Equal(MiniMaxRegion.China, saved.ResolvedRegion);
+        Assert.False(saved.DualRegionConsentGiven);
         Assert.Equal(RemoteTranslationPresets.MiniMaxChinaBaseUrl, saved.BaseUrl);
+    }
+
+    [Fact]
+    public async Task Setup_confirm_with_fresh_China_key_runs_Auto_probe_without_clicking_Test_first()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        var secrets = new InMemorySecretStore();
+        var tester = new ScriptedConnectionTester
+        {
+            Outcome = ConnectionTestState.Ok,
+            ResolvedRegion = MiniMaxRegion.China,
+        };
+        using var vm = new SetupViewModel(catalog, transfer, controller, new Localizer(), new FakeModelLinkOpener(),
+            new InlineUiDispatcher(), new ManualTimeProvider(), secrets: secrets, connectionTester: tester);
+        vm.ContinueFromLanguage();
+
+        // User pastes a China key and clicks Confirm directly without clicking Test first.
+        string? boxKey = "setup-direct-china-key";
+        vm.TakeMiniMaxKey = () =>
+        {
+            string? k = boxKey;
+            boxKey = null;
+            return k;
+        };
+        vm.LicencesAccepted = true;
+
+        await vm.ConfirmAndStartDownloadAsync();
+
+        ConnectionTestRequest probed = Assert.Single(tester.Requests);
+        Assert.Equal(MiniMaxRegion.Auto, probed.Region);
+        Assert.True(probed.DualRegionConsentGiven);
+        Assert.Equal("Đã kết nối MiniMax (Trung Quốc)", vm.MiniMaxKeyStatus);
+
+        TranslationEndpoint saved = controller.CurrentSettings.Translation.Endpoint;
+        Assert.Equal(RemoteTranslationPreset.MiniMax, saved.Preset);
+        Assert.Equal(MiniMaxRegion.Auto, saved.Region);
+        Assert.Equal(MiniMaxRegion.China, saved.ResolvedRegion);
+        Assert.True(saved.DualRegionConsentGiven);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxChinaBaseUrl, saved.BaseUrl);
+    }
+
+    [Fact]
+    public async Task Setup_confirm_with_fresh_key_still_finishes_when_offline_probe_fails()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        var secrets = new InMemorySecretStore();
+        var tester = new ScriptedConnectionTester
+        {
+            Outcome = ConnectionTestState.NetworkError,
+        };
+        using var vm = new SetupViewModel(catalog, transfer, controller, new Localizer(), new FakeModelLinkOpener(),
+            new InlineUiDispatcher(), new ManualTimeProvider(), secrets: secrets, connectionTester: tester);
+        vm.ContinueFromLanguage();
+        vm.TakeMiniMaxKey = () => "setup-offline-key";
+        vm.LicencesAccepted = true;
+
+        await vm.ConfirmAndStartDownloadAsync();
+
+        Assert.Single(tester.Requests);
+        Assert.Equal(TranslationProvider.OpenAiCompatible, controller.CurrentSettings.Translation.Provider);
+        Assert.Equal(MiniMaxRegion.Auto, controller.CurrentSettings.Translation.Endpoint.Region);
+        Assert.True(controller.CurrentSettings.Translation.Endpoint.DualRegionConsentGiven);
+    }
+
+    [Fact]
+    public async Task Setup_changing_region_while_probe_is_delayed_discards_stale_China_result()
+    {
+        ModelCatalog catalog = ModelCatalog.LoadFromJson(SampleCatalogJson);
+        var controller = new FakeShellController();
+        var transfer = new FakeModelTransferService();
+        var secrets = new InMemorySecretStore();
+        var releaseDelayed = new TaskCompletionSource<ConnectionTestOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tester = new ScriptedConnectionTester
+        {
+            Handler = (_, _) => releaseDelayed.Task,
+        };
+        using var vm = new SetupViewModel(catalog, transfer, controller, new Localizer(), new FakeModelLinkOpener(),
+            new InlineUiDispatcher(), new ManualTimeProvider(), secrets: secrets, connectionTester: tester);
+        vm.ContinueFromLanguage();
+
+        Task probeTask = vm.TestMiniMaxKeyAsync("setup-race-key");
+        await tester.Started.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        // Region selector is disabled while testing.
+        Assert.False(vm.CanSelectMiniMaxRegion);
+
+        // Even if the selected region is changed programmatically while the old probe is still in flight,
+        // the delayed China 200 result must be discarded and never appear beside International.
+        vm.SelectedMiniMaxRegionCode = nameof(MiniMaxRegion.International);
+        releaseDelayed.TrySetResult(new ConnectionTestOutcome(ConnectionTestState.Ok, MiniMaxRegion.China));
+        await probeTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.True(vm.CanSelectMiniMaxRegion);
+        Assert.Equal(MiniMaxRegion.International, vm.SelectedMiniMaxRegion);
+        Assert.DoesNotContain("Trung Quốc", vm.MiniMaxKeyStatus, StringComparison.Ordinal);
+        Assert.DoesNotContain("China", vm.MiniMaxKeyStatus, StringComparison.Ordinal);
     }
 
     [Theory]

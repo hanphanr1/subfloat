@@ -581,7 +581,7 @@
                      Style="{StaticResource Text.Subtitle}"
                      TextWrapping="Wrap"
                      Margin="{StaticResource Margin.Bottom.12}" />
-          <TextBlock Text="{Binding Copy.ConsentBody}"
+          <TextBlock Text="{Binding ConsentBody}"
                      Style="{StaticResource Text.Body}"
                      TextWrapping="Wrap"
                      Margin="{StaticResource Margin.Bottom.24}" />

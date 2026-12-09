@@ -96,6 +96,8 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
     private RemoteTranslationPreset _connectionPreset = RemoteTranslationPreset.Custom;
     private MiniMaxRegion _connectionConfiguredRegion = MiniMaxRegion.Auto;
     private MiniMaxRegion _connectionResolvedRegion = MiniMaxRegion.Auto;
+    private ConnectionTestState? _connectionInternationalState;
+    private ConnectionTestState? _connectionChinaState;
     private bool _remoteSelectionPending;
     private bool _suppressWrites;
     private bool _disposed;
@@ -225,6 +227,9 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
     private string _consentTitle = string.Empty;
 
     [ObservableProperty]
+    private string _consentBody = string.Empty;
+
+    [ObservableProperty]
     private bool _isRemoteIndicatorVisible;
 
     [ObservableProperty]
@@ -299,6 +304,8 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             ConnectionTestState.EndpointError => "Test_EndpointError",
             ConnectionTestState.Cancelled => "Test_Cancelled",
             ConnectionTestState.ModelNotFound => "Test_ModelNotFound",
+            ConnectionTestState.InsufficientBalance => "Test_InsufficientBalance",
+            ConnectionTestState.RateLimited => "Test_RateLimited",
             _ => null,
         };
 
@@ -307,15 +314,18 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
 
     /// <summary>
     /// Region-aware connection status copy: shows the concrete MiniMax region on success
-    /// (for example "Đã kết nối MiniMax (Trung Quốc)" / "Connected to MiniMax (China)") and specific
-    /// region-aware auth guidance on key rejection.
+    /// (for example "Đã kết nối MiniMax (Trung Quốc)" / "Connected to MiniMax (China)"), preserves mixed
+    /// Auto-probe outcomes (never claiming both hosts rejected a key when one timed out or was unreachable),
+    /// and shows distinct billing/rate-limit/region guidance.
     /// </summary>
     public static string DescribeConnectionState(
         Localizer localizer,
         ConnectionTestState state,
         RemoteTranslationPreset preset,
         MiniMaxRegion configuredRegion,
-        MiniMaxRegion resolvedRegion)
+        MiniMaxRegion resolvedRegion,
+        ConnectionTestState? internationalState = null,
+        ConnectionTestState? chinaState = null)
     {
         ArgumentNullException.ThrowIfNull(localizer);
         if (preset == RemoteTranslationPreset.MiniMax)
@@ -332,11 +342,49 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
                     return localizer[Area, "Test_OkMiniMaxInternational"];
                 }
             }
-            else if (state == ConnectionTestState.KeyRejected)
+
+            if (configuredRegion == MiniMaxRegion.Auto)
             {
+                if (internationalState == ConnectionTestState.KeyRejected
+                    && chinaState is ConnectionTestState.Timeout or ConnectionTestState.NetworkError)
+                {
+                    string mixedKey = chinaState == ConnectionTestState.Timeout
+                        ? "Test_MiniMaxMixedTimeout"
+                        : "Test_MiniMaxMixedNetwork";
+                    return localizer.Format(
+                        Area,
+                        mixedKey,
+                        localizer[Area, "MiniMax_RegionInternational"],
+                        localizer[Area, "MiniMax_RegionChina"]);
+                }
+
+                if (chinaState == ConnectionTestState.KeyRejected
+                    && internationalState is ConnectionTestState.Timeout or ConnectionTestState.NetworkError)
+                {
+                    string mixedKey = internationalState == ConnectionTestState.Timeout
+                        ? "Test_MiniMaxMixedTimeout"
+                        : "Test_MiniMaxMixedNetwork";
+                    return localizer.Format(
+                        Area,
+                        mixedKey,
+                        localizer[Area, "MiniMax_RegionChina"],
+                        localizer[Area, "MiniMax_RegionInternational"]);
+                }
+            }
+
+            if (state == ConnectionTestState.KeyRejected)
+            {
+                if (configuredRegion == MiniMaxRegion.Auto)
+                {
+                    bool bothConfirmedRejected = (internationalState is null && chinaState is null)
+                        || (internationalState == ConnectionTestState.KeyRejected && chinaState == ConnectionTestState.KeyRejected);
+                    return bothConfirmedRejected
+                        ? localizer[Area, "Test_MiniMaxKeyRejectedBoth"]
+                        : localizer[Area, "Test_KeyRejected"];
+                }
+
                 return configuredRegion switch
                 {
-                    MiniMaxRegion.Auto => localizer[Area, "Test_MiniMaxKeyRejectedBoth"],
                     MiniMaxRegion.China => localizer.Format(Area, "Test_MiniMaxKeyRejectedRegion", localizer[Area, "MiniMax_RegionChina"]),
                     MiniMaxRegion.International => localizer.Format(Area, "Test_MiniMaxKeyRejectedRegion", localizer[Area, "MiniMax_RegionInternational"]),
                     _ => localizer[Area, "Test_KeyRejected"],
@@ -513,7 +561,9 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
                 ConnectionState,
                 _connectionPreset,
                 _connectionConfiguredRegion,
-                _connectionResolvedRegion);
+                _connectionResolvedRegion,
+                _connectionInternationalState,
+                _connectionChinaState);
         });
     }
 
@@ -656,8 +706,11 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
 
     private async Task ActivateAsync(ConnectionTestRequest target)
     {
-        bool needsDialog = TranslationInputRules.RequiresConsent(target.BaseUrl)
-            && !(_persisted.ConsentGiven && TranslationInputRules.IsSameOrigin(_persisted.Endpoint.BaseUrl, target.BaseUrl));
+        bool isMiniMaxAuto = IsDualRegionMiniMaxTarget(target);
+        bool alreadyConsented = isMiniMaxAuto
+            ? _persisted.ConsentGiven && _persisted.Endpoint.DualRegionConsentGiven
+            : _persisted.ConsentGiven && TranslationInputRules.IsSameOrigin(_persisted.Endpoint.BaseUrl, target.BaseUrl);
+        bool needsDialog = TranslationInputRules.RequiresConsent(target.BaseUrl) && !alreadyConsented;
         if (!needsDialog)
         {
             await WriteActivationAsync(target).ConfigureAwait(false);
@@ -674,12 +727,33 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             _pendingConsent = target;
         }
 
-        ConsentTitle = _localizer.Format(Area, "Consent_Title", TranslationInputRules.HostOf(target.BaseUrl));
+        UpdateConsentCopy(target);
         IsConsentDialogOpen = true;
+    }
+
+    private static bool IsDualRegionMiniMaxTarget(ConnectionTestRequest target) =>
+        target.Preset == RemoteTranslationPreset.MiniMax
+        && target.Region == MiniMaxRegion.Auto
+        && RemoteTranslationPresets.IsMiniMaxHost(target.BaseUrl);
+
+    private void UpdateConsentCopy(ConnectionTestRequest target)
+    {
+        if (IsDualRegionMiniMaxTarget(target))
+        {
+            ConsentTitle = _localizer[Area, "Consent_TitleMiniMaxAuto"];
+            ConsentBody = _localizer[Area, "Consent_BodyMiniMaxAuto"];
+        }
+        else
+        {
+            ConsentTitle = _localizer.Format(Area, "Consent_Title", TranslationInputRules.HostOf(target.BaseUrl));
+            ConsentBody = _localizer[Area, "Consent_Body"];
+        }
     }
 
     private async Task WriteActivationAsync(ConnectionTestRequest target)
     {
+        bool grantDualRegionConsent = IsDualRegionMiniMaxTarget(target);
+
         // ConsentGiven is also set for loopback hosts: the pipeline only uses a remote translator with it, and saving
         // an address on this PC is the user's explicit choice (no dialog, no remote indicator for loopback).
         bool ok = await WriteAsync(s =>
@@ -697,6 +771,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
                     : previousRegion == MiniMaxRegion.Auto
                         ? s.Translation.Endpoint.ResolvedRegion
                         : MiniMaxRegion.Auto;
+            s.Translation.Endpoint.DualRegionConsentGiven = grantDualRegionConsent;
             s.Translation.Endpoint.BaseUrl = target.BaseUrl;
             s.Translation.Endpoint.Model = target.Model;
             s.Translation.ConsentGiven = true;
@@ -1010,6 +1085,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         RemoteTranslationPreset preset = _persisted.Endpoint.Preset;
         MiniMaxRegion region = _persisted.Endpoint.Region;
         MiniMaxRegion cachedResolved = ignoreCachedRegion ? MiniMaxRegion.Auto : _persisted.Endpoint.ResolvedRegion;
+        bool dualRegionConsent = _persisted.Endpoint.DualRegionConsentGiven;
         bool useMiniMaxKey = _persisted.Endpoint.UseDedicatedMiniMaxAccount;
 
         CancellationTokenSource run;
@@ -1047,7 +1123,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             {
                 outcome = await _tester
                     .TestDetailedAsync(
-                        new ConnectionTestRequest(url, model, preset, useMiniMaxKey, region, cachedResolved),
+                        new ConnectionTestRequest(url, model, preset, useMiniMaxKey, region, cachedResolved, dualRegionConsent),
                         linked.Token)
                     .ConfigureAwait(false);
             }
@@ -1102,7 +1178,13 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
                 }
             }
 
-            SetConnectionState(outcome.State, preset, region, resolvedRegion);
+            SetConnectionState(
+                outcome.State,
+                preset,
+                region,
+                resolvedRegion,
+                outcome.InternationalState,
+                outcome.ChinaState);
         });
 
         if (outcome.State == ConnectionTestState.Ok
@@ -1152,16 +1234,27 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
         ConnectionTestState state,
         RemoteTranslationPreset preset = RemoteTranslationPreset.Custom,
         MiniMaxRegion configuredRegion = MiniMaxRegion.Auto,
-        MiniMaxRegion resolvedRegion = MiniMaxRegion.Auto)
+        MiniMaxRegion resolvedRegion = MiniMaxRegion.Auto,
+        ConnectionTestState? internationalState = null,
+        ConnectionTestState? chinaState = null)
     {
         _connectionPreset = preset;
         _connectionConfiguredRegion = configuredRegion;
         _connectionResolvedRegion = resolvedRegion;
+        _connectionInternationalState = internationalState;
+        _connectionChinaState = chinaState;
         ConnectionState = state;
         IsTesting = state == ConnectionTestState.Testing;
         IsConnectionOk = state == ConnectionTestState.Ok;
         IsConnectionProblem = state is not (ConnectionTestState.Idle or ConnectionTestState.Testing or ConnectionTestState.Ok);
-        ConnectionStatusText = DescribeConnectionState(_localizer, state, preset, configuredRegion, resolvedRegion);
+        ConnectionStatusText = DescribeConnectionState(
+            _localizer,
+            state,
+            preset,
+            configuredRegion,
+            resolvedRegion,
+            internationalState,
+            chinaState);
     }
 
     private void ResetConnectionState()
@@ -1553,6 +1646,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
                 Preset = translation.Endpoint?.Preset ?? RemoteTranslationPreset.Custom,
                 Region = translation.Endpoint?.Region ?? MiniMaxRegion.Auto,
                 ResolvedRegion = translation.Endpoint?.ResolvedRegion ?? MiniMaxRegion.Auto,
+                DualRegionConsentGiven = translation.Endpoint?.DualRegionConsentGiven ?? false,
                 BaseUrl = translation.Endpoint?.BaseUrl ?? string.Empty,
                 Model = translation.Endpoint?.Model ?? string.Empty,
                 UseDedicatedMiniMaxAccount = translation.Endpoint?.UseDedicatedMiniMaxAccount ?? false,
@@ -1647,7 +1741,7 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
 
         if (pending is not null)
         {
-            ConsentTitle = _localizer.Format(Area, "Consent_Title", TranslationInputRules.HostOf(pending.BaseUrl));
+            UpdateConsentCopy(pending);
         }
     }
 

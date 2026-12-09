@@ -551,6 +551,7 @@ public sealed class AppControllerCommandTests
         settings.Translation.ConsentGiven = true;
         settings.Translation.Endpoint.Preset = RemoteTranslationPreset.MiniMax;
         settings.Translation.Endpoint.Region = MiniMaxRegion.Auto;
+        settings.Translation.Endpoint.DualRegionConsentGiven = true;
         settings.Translation.Endpoint.BaseUrl = RemoteTranslationPresets.MiniMaxDefaultBaseUrl;
         settings.Translation.Endpoint.Model = RemoteTranslationPresets.MiniMaxDefaultModel;
         await using var rig = new ControllerRig(settings);
@@ -568,6 +569,27 @@ public sealed class AppControllerCommandTests
         Assert.Equal(RemoteTranslationPresets.MiniMaxChinaBaseUrl, saved.Translation.Endpoint.BaseUrl);
         Assert.Equal(loadsBefore, rig.Translators.Loads.Count);
         Assert.Equal(0, rig.Translators.Releases);
+    }
+
+    [Fact]
+    public async Task Pre_upgrade_single_host_consent_does_not_persist_alternate_MiniMax_region()
+    {
+        var settings = new AppSettings();
+        settings.Translation.Provider = TranslationProvider.OpenAiCompatible;
+        settings.Translation.ConsentGiven = true;
+        settings.Translation.Endpoint.Preset = RemoteTranslationPreset.MiniMax;
+        settings.Translation.Endpoint.Region = MiniMaxRegion.Auto;
+        settings.Translation.Endpoint.DualRegionConsentGiven = false;
+        settings.Translation.Endpoint.BaseUrl = RemoteTranslationPresets.MiniMaxDefaultBaseUrl;
+        settings.Translation.Endpoint.Model = RemoteTranslationPresets.MiniMaxDefaultModel;
+        await using var rig = new ControllerRig(settings);
+        await rig.StartListeningAsync();
+
+        rig.Translators.LastRegionResolvedCallback?.Invoke(MiniMaxRegion.China);
+        AppSettings saved = await rig.Controller.GetSettingsAsync().WaitAsync(ControllerRig.Bound, Token);
+
+        Assert.Equal(MiniMaxRegion.Auto, saved.Translation.Endpoint.ResolvedRegion);
+        Assert.Equal(RemoteTranslationPresets.MiniMaxDefaultBaseUrl, saved.Translation.Endpoint.BaseUrl);
     }
 
     /// <summary>Holds the command queue with a settings edit that waits (bounded) until released.</summary>

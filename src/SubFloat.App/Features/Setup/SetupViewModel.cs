@@ -686,6 +686,18 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
             return;
         }
 
+        // If the user pasted a fresh MiniMax key in Auto mode and clicked Confirm directly without clicking Test,
+        // run the bounded Auto-region probe now so China/International is resolved immediately (without blocking
+        // offline completion if the probe fails).
+        if (UseMiniMaxTranslation && SelectedMiniMaxRegion == MiniMaxRegion.Auto && !_miniMaxProbeCompleted)
+        {
+            await ProbeMiniMaxKeyForConfirmAsync();
+            if (IsDisposed)
+            {
+                return;
+            }
+        }
+
         ModelCatalogEntry? speechEntry = _catalog.FindById(SelectedSpeechModelId);
         if (speechEntry is null || !speechEntry.IsPublished)
         {
@@ -758,6 +770,7 @@ public sealed partial class SetupViewModel : ObservableObject, IDisposable
                     s.Translation.Endpoint.Preset = RemoteTranslationPreset.MiniMax;
                     s.Translation.Endpoint.Region = configuredRegion;
                     s.Translation.Endpoint.ResolvedRegion = resolvedRegion;
+                    s.Translation.Endpoint.DualRegionConsentGiven = configuredRegion == MiniMaxRegion.Auto;
                     s.Translation.Endpoint.BaseUrl = RemoteTranslationPresets.GetMiniMaxBaseUrl(effectiveRegion);
                     s.Translation.Endpoint.Model = RemoteTranslationPresets.MiniMaxDefaultModel;
                     s.Translation.Endpoint.UseDedicatedMiniMaxAccount = useMiniMaxKey;

@@ -19,12 +19,13 @@ public sealed class EngineConnectionTesterTests
     [InlineData(RemoteTranslationErrorKind.RedirectRefused, ConnectionTestState.HttpRefused)]
     [InlineData(RemoteTranslationErrorKind.NetworkError, ConnectionTestState.NetworkError)]
     [InlineData(RemoteTranslationErrorKind.InvalidConfiguration, ConnectionTestState.InvalidEndpoint)]
-    [InlineData(RemoteTranslationErrorKind.RateLimited, ConnectionTestState.EndpointError)]
+    [InlineData(RemoteTranslationErrorKind.RateLimited, ConnectionTestState.RateLimited)]
     [InlineData(RemoteTranslationErrorKind.ServerError, ConnectionTestState.EndpointError)]
     [InlineData(RemoteTranslationErrorKind.ClientError, ConnectionTestState.EndpointError)]
     [InlineData(RemoteTranslationErrorKind.MalformedResponse, ConnectionTestState.EndpointError)]
     [InlineData(RemoteTranslationErrorKind.ResponseTooLarge, ConnectionTestState.EndpointError)]
     [InlineData(RemoteTranslationErrorKind.ModelNotFound, ConnectionTestState.ModelNotFound)]
+    [InlineData(RemoteTranslationErrorKind.InsufficientBalance, ConnectionTestState.InsufficientBalance)]
     public void Engine_error_kinds_map_to_page_states(RemoteTranslationErrorKind kind, ConnectionTestState expected) =>
         Assert.Equal(expected, EngineConnectionTester.Map(kind));
 

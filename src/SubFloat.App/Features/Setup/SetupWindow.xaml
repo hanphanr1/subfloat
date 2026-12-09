@@ -374,6 +374,7 @@
                           SelectedValuePath="Code"
                           SelectedValue="{Binding SelectedMiniMaxRegionCode, Mode=TwoWay}"
                           DisplayMemberPath="Label"
+                          IsEnabled="{Binding CanSelectMiniMaxRegion}"
                           MinHeight="{StaticResource Space.32}"
                           Margin="{StaticResource Margin.Bottom.8}"
                           FocusVisualStyle="{StaticResource FocusVisual.Accent}"

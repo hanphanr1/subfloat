@@ -20,13 +20,17 @@ public enum ConnectionTestState
     EndpointError,
     Cancelled,
     ModelNotFound,
+    InsufficientBalance,
+    RateLimited,
 }
 
-/// <summary>Structured outcome of a connection probe, including the resolved MiniMax region when applicable.</summary>
+/// <summary>Structured outcome of a connection probe, including resolved region and per-region failure states.</summary>
 public sealed record ConnectionTestOutcome(
     ConnectionTestState State,
     MiniMaxRegion ResolvedRegion = MiniMaxRegion.Auto,
-    string? ResolvedModel = null);
+    string? ResolvedModel = null,
+    ConnectionTestState? InternationalState = null,
+    ConnectionTestState? ChinaState = null);
 
 /// <summary>The endpoint to probe. Carries no key: the tester reads it from the secret store at the point of use.</summary>
 public sealed record ConnectionTestRequest(
@@ -35,7 +39,8 @@ public sealed record ConnectionTestRequest(
     RemoteTranslationPreset Preset = RemoteTranslationPreset.Custom,
     bool UseDedicatedMiniMaxAccount = false,
     MiniMaxRegion Region = MiniMaxRegion.Auto,
-    MiniMaxRegion ResolvedRegion = MiniMaxRegion.Auto)
+    MiniMaxRegion ResolvedRegion = MiniMaxRegion.Auto,
+    bool DualRegionConsentGiven = false)
 {
     /// <summary>Scheme and host only (the path may carry account ids).</summary>
     public override string ToString() =>
@@ -78,6 +83,7 @@ public sealed class EngineConnectionTester(ISecretStore? secrets, TimeProvider t
                 Preset = request.Preset,
                 Region = request.Region,
                 ResolvedRegion = request.ResolvedRegion,
+                DualRegionConsentGiven = request.DualRegionConsentGiven,
                 BaseUrl = request.BaseUrl ?? string.Empty,
                 Model = request.Model ?? string.Empty,
                 UseDedicatedMiniMaxAccount = request.UseDedicatedMiniMaxAccount,
@@ -93,9 +99,11 @@ public sealed class EngineConnectionTester(ISecretStore? secrets, TimeProvider t
         try
         {
             RemoteConnectionTestResult result = await translator.TestConnectionAsync(cancellationToken).ConfigureAwait(false);
+            ConnectionTestState? intlState = result.InternationalErrorKind is { } ik ? Map(ik) : null;
+            ConnectionTestState? chinaState = result.ChinaErrorKind is { } ck ? Map(ck) : null;
             return result.IsSuccess
                 ? new ConnectionTestOutcome(ConnectionTestState.Ok, result.ResolvedRegion, result.ResolvedModel)
-                : new ConnectionTestOutcome(Map(result.ErrorKind), result.ResolvedRegion, result.ResolvedModel);
+                : new ConnectionTestOutcome(Map(result.ErrorKind), result.ResolvedRegion, result.ResolvedModel, intlState, chinaState);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or SocketException)
         {
@@ -112,6 +120,8 @@ public sealed class EngineConnectionTester(ISecretStore? secrets, TimeProvider t
         RemoteTranslationErrorKind.NetworkError => ConnectionTestState.NetworkError,
         RemoteTranslationErrorKind.InvalidConfiguration => ConnectionTestState.InvalidEndpoint,
         RemoteTranslationErrorKind.ModelNotFound => ConnectionTestState.ModelNotFound,
+        RemoteTranslationErrorKind.InsufficientBalance => ConnectionTestState.InsufficientBalance,
+        RemoteTranslationErrorKind.RateLimited => ConnectionTestState.RateLimited,
         _ => ConnectionTestState.EndpointError,
     };
 }

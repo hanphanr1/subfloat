@@ -18,6 +18,12 @@ internal sealed class ScriptedConnectionTester : ITranslationConnectionTester
 
     public MiniMaxRegion ResolvedRegion { get; set; } = MiniMaxRegion.Auto;
 
+    public ConnectionTestState? InternationalState { get; set; }
+
+    public ConnectionTestState? ChinaState { get; set; }
+
+    public Func<ConnectionTestRequest, CancellationToken, Task<ConnectionTestOutcome>>? Handler { get; set; }
+
     public bool Hang { get; set; }
 
     public Exception? Throw { get; set; }
@@ -38,6 +44,11 @@ internal sealed class ScriptedConnectionTester : ITranslationConnectionTester
         Requests.Enqueue(request);
         LastToken = cancellationToken;
         _started.TrySetResult(request);
+        if (Handler is { } custom)
+        {
+            return await custom(request, cancellationToken);
+        }
+
         if (Throw is not null)
         {
             throw Throw;
@@ -48,7 +59,7 @@ internal sealed class ScriptedConnectionTester : ITranslationConnectionTester
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
         }
 
-        return new ConnectionTestOutcome(Outcome, ResolvedRegion);
+        return new ConnectionTestOutcome(Outcome, ResolvedRegion, ResolvedModel: null, InternationalState, ChinaState);
     }
 
     private static TaskCompletionSource<ConnectionTestRequest> NewStarted() =>

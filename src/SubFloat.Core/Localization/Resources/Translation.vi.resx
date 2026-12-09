@@ -174,6 +174,12 @@
   <data name="Test_ModelNotFound" xml:space="preserve">
     <value>Máy chủ không nhận dạng được tên mô hình này. Hãy chọn mô hình được hỗ trợ hoặc kiểm tra lại mã mô hình.</value>
   </data>
+  <data name="Test_InsufficientBalance" xml:space="preserve">
+    <value>Tài khoản MiniMax không đủ số dư. Hãy nạp thêm tín dụng và thử lại.</value>
+  </data>
+  <data name="Test_RateLimited" xml:space="preserve">
+    <value>Máy chủ đang giới hạn tần suất yêu cầu. Hãy đợi một lát rồi thử lại.</value>
+  </data>
   <data name="Test_OkMiniMaxChina" xml:space="preserve">
     <value>Đã kết nối MiniMax (Trung Quốc)</value>
   </data>
@@ -185,6 +191,12 @@
   </data>
   <data name="Test_MiniMaxKeyRejectedRegion" xml:space="preserve">
     <value>MiniMax ({0}) từ chối khóa này. Hãy kiểm tra lại khóa hoặc chuyển Khu vực sang Tự động (Auto).</value>
+  </data>
+  <data name="Test_MiniMaxMixedTimeout" xml:space="preserve">
+    <value>MiniMax ({0}) từ chối khóa này, còn MiniMax ({1}) không phản hồi kịp. Hãy kiểm tra mạng, thử lại hoặc chọn trực tiếp {1}.</value>
+  </data>
+  <data name="Test_MiniMaxMixedNetwork" xml:space="preserve">
+    <value>MiniMax ({0}) từ chối khóa này, còn không kết nối được tới MiniMax ({1}). Hãy kiểm tra mạng, thử lại hoặc chọn trực tiếp {1}.</value>
   </data>
   <data name="MiniMax_RegionLabel" xml:space="preserve">
     <value>Khu vực MiniMax</value>
@@ -206,6 +218,12 @@
   </data>
   <data name="Consent_Body" xml:space="preserve">
     <value>Để dịch, SubFloat gửi nội dung từng dòng phụ đề tới máy chủ này. Âm thanh không bao giờ được gửi đi. Khi tính năng này bật, sẽ luôn có thông báo hiển thị, và bạn có thể quay lại dịch trên máy này bất cứ lúc nào.</value>
+  </data>
+  <data name="Consent_TitleMiniMaxAuto" xml:space="preserve">
+    <value>Gửi nội dung phụ đề tới MiniMax (api.minimax.io và api.minimaxi.com)?</value>
+  </data>
+  <data name="Consent_BodyMiniMaxAuto" xml:space="preserve">
+    <value>Để dịch ở chế độ Tự động (Auto), SubFloat gửi từng dòng phụ đề tới MiniMax Quốc tế (api.minimax.io) hoặc MiniMax Trung Quốc (api.minimaxi.com) và có thể tự động chuyển sang máy chủ còn lại nếu xác thực thất bại. Âm thanh không bao giờ được gửi đi. Khi tính năng này bật, sẽ luôn có thông báo hiển thị, và bạn có thể quay lại dịch trên máy này bất cứ lúc nào.</value>
   </data>
   <data name="Consent_Accept" xml:space="preserve">
     <value>Cho phép và dùng</value>

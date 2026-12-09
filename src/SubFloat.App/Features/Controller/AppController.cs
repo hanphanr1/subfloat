@@ -1952,7 +1952,9 @@ public sealed class AppController : IAsyncDisposable
             await UpdateSettingsAsync(s =>
             {
                 TranslationEndpoint endpoint = s.Translation.Endpoint;
-                if (endpoint.Preset != RemoteTranslationPreset.MiniMax || endpoint.Region != MiniMaxRegion.Auto)
+                if (endpoint.Preset != RemoteTranslationPreset.MiniMax
+                    || endpoint.Region != MiniMaxRegion.Auto
+                    || !endpoint.DualRegionConsentGiven)
                 {
                     return;
                 }
@@ -1975,10 +1977,11 @@ public sealed class AppController : IAsyncDisposable
         TranslationSettings t = s.Translation;
         string endpointAddressKey = t.Endpoint.Preset == RemoteTranslationPreset.MiniMax
             && t.Endpoint.Region == MiniMaxRegion.Auto
+            && t.Endpoint.DualRegionConsentGiven
             && (string.IsNullOrWhiteSpace(t.Endpoint.BaseUrl) || RemoteTranslationPresets.IsMiniMaxHost(t.Endpoint.BaseUrl))
             ? "minimax:auto"
             : t.Endpoint.BaseUrl;
-        return $"{t.Provider}|{t.ModelId}|{t.OfflineTier}|{t.ConsentGiven}|{t.Endpoint.Preset}|{t.Endpoint.Region}|{endpointAddressKey}|{t.Endpoint.Model}|{t.Endpoint.UseDedicatedMiniMaxAccount}|{s.Languages.Source}|{s.Languages.Target}";
+        return $"{t.Provider}|{t.ModelId}|{t.OfflineTier}|{t.ConsentGiven}|{t.Endpoint.Preset}|{t.Endpoint.Region}|{t.Endpoint.DualRegionConsentGiven}|{endpointAddressKey}|{t.Endpoint.Model}|{t.Endpoint.UseDedicatedMiniMaxAccount}|{s.Languages.Source}|{s.Languages.Target}";
     }
 
     /// <summary>What identifies the capture: only the fields the chosen source kind uses (see <see cref="AudioRouting"/>).</summary>
