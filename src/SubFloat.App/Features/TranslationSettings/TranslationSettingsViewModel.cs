@@ -379,7 +379,24 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
             RefreshKeyText();
         });
 
+        if (stored)
+        {
+            await NotifyOnlineKeyChangedAsync().ConfigureAwait(false);
+        }
+
         return stored;
+    }
+
+    private async Task NotifyOnlineKeyChangedAsync()
+    {
+        try
+        {
+            await _controller.OnlineKeyChangedAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // The hint refreshes again on the next settings change or captions start.
+        }
     }
 
     public void ApplyCultureChanged(CultureChangedEventArgs e)
@@ -771,6 +788,11 @@ public sealed partial class TranslationSettingsViewModel : ObservableObject, IDi
 
             RefreshKeyText();
         });
+
+        if (removed)
+        {
+            await NotifyOnlineKeyChangedAsync().ConfigureAwait(false);
+        }
     }
 
     /// <summary>Applies a key status read for <paramref name="version"/> unless a newer save or remove has started.</summary>

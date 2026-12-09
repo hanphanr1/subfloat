@@ -462,7 +462,8 @@ internal static class OpusMtText
         for (int i = start; i < text.Length - 1; i++)
         {
             char mark = text[i];
-            if (mark is not ('.' or '?' or '!') || (mark == '.' && i > start && text[i - 1] is '.' or ',' or ';' or ':'))
+            if (mark is not ('.' or '?' or '!') || (mark == '.' && i > start && text[i - 1] is '.' or ',' or ';' or ':')
+                || (mark == '.' && EndsAbbreviation(text, start, i)))
             {
                 continue;
             }
@@ -480,6 +481,52 @@ internal static class OpusMtText
         }
 
         return text.Length;
+    }
+
+    private static readonly string[] Abbreviations = ["Dr", "Mr", "Mrs", "Ms", "Prof", "St", "vs", "Jr", "Sr"];
+
+    // A title ("Dr."), a dotted abbreviation ("U.S.", "e.g.") or a single-letter initial ("J.") does not end a sentence.
+    private static bool EndsAbbreviation(string text, int start, int dot)
+    {
+        int wordStart = dot;
+        while (wordStart > start && text[wordStart - 1] != ' ')
+        {
+            wordStart--;
+        }
+
+        ReadOnlySpan<char> word = text.AsSpan(wordStart, dot - wordStart);
+        if (word.Length == 1)
+        {
+            return char.IsLetter(word[0]);
+        }
+
+        bool dotted = false;
+        foreach (char c in word)
+        {
+            if (c == '.')
+            {
+                dotted = true;
+            }
+            else if (!char.IsLetter(c))
+            {
+                return false;
+            }
+        }
+
+        if (dotted)
+        {
+            return true;
+        }
+
+        foreach (string abbreviation in Abbreviations)
+        {
+            if (word.Equals(abbreviation, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static int FindSentenceEnd(string text, int start)

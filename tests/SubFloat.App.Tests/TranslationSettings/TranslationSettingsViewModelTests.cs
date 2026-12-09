@@ -96,6 +96,7 @@ public sealed class TranslationSettingsViewModelTests
         Assert.True(h.Secrets.TryGet(SecretNames.TranslationApiKey, out Secret? secret));
         Assert.Equal(SampleKey, secret!.Reveal());
         Assert.True(h.ViewModel.IsKeySaved);
+        Assert.Equal(1, h.Controller.OnlineKeyChanges);
         Assert.Equal(string.Empty, h.ViewModel.KeyError);
         AssertNoExposure(h.ViewModel, SampleKey);
         Assert.DoesNotContain(SampleKey, SettingsJson.Serialize(h.Controller.CurrentSettings), StringComparison.Ordinal);
@@ -156,6 +157,7 @@ public sealed class TranslationSettingsViewModelTests
         await h.ViewModel.RemoveKeyCommand.ExecuteAsync(null).WaitAsync(Bound, TestContext.Current.CancellationToken);
 
         Assert.False(File.Exists(file));
+        Assert.Equal(2, h.Controller.OnlineKeyChanges);
         Assert.False(h.ViewModel.IsKeySaved);
         Assert.Equal(h.Localizer["Translation", "Key_StatusNotSet"], h.ViewModel.KeyStatusText);
         Assert.False(h.ViewModel.RemoveKeyCommand.CanExecute(null));

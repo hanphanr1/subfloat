@@ -530,6 +530,16 @@ internal sealed class FakeShellController : IShellController
         return Task.CompletedTask;
     }
 
+    public int OnlineKeyChanges => Volatile.Read(ref _onlineKeyChanges);
+
+    public Task OnlineKeyChangedAsync()
+    {
+        Interlocked.Increment(ref _onlineKeyChanges);
+        return Task.CompletedTask;
+    }
+
+    private int _onlineKeyChanges;
+
     public Task<bool> ExecuteFixAsync(AppFixAction fix)
     {
         ExecutedFixes.Enqueue(fix);

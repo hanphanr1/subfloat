@@ -195,6 +195,9 @@ public interface IShellController
     Task UpdateSettingsAsync(Action<AppSettings> edit);
 
     Task<bool> ExecuteFixAsync(AppFixAction fix);
+
+    /// <summary>An online translation key was saved or removed: refreshes state that depends on it, such as the offline hint.</summary>
+    Task OnlineKeyChangedAsync() => Task.CompletedTask;
 }
 
 /// <summary>

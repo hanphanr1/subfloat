@@ -104,6 +104,8 @@ public sealed class AppControllerAdapter : IShellController, IDisposable
         await RefreshSettingsCoreAsync(notify: true).ConfigureAwait(false);
     }
 
+    public Task OnlineKeyChangedAsync() => _controller.RefreshOnlineKeyAsync();
+
     public async Task<bool> ExecuteFixAsync(AppFixAction fix)
     {
         bool handled = await _controller.ExecuteFixAsync(fix).ConfigureAwait(false);

@@ -13,6 +13,12 @@ public sealed class OpusMtSentenceTests
     [InlineData("Wait... so we go", 16)]
     [InlineData("It costs 3.5 dollars", 20)]
     [InlineData("No inner boundary.", 18)]
+    [InlineData("Dr. Smith said hello", 20)]
+    [InlineData("Mrs. Jones agreed. Then we left", 18)]
+    [InlineData("The U.S. economy grew", 21)]
+    [InlineData("Use a cache, e.g. Redis", 23)]
+    [InlineData("J. Smith wrote it", 17)]
+    [InlineData("We shipped 2.0. Then we rested", 15)]
     public void Inner_sentence_end_splits_only_before_a_following_word(string text, int expected) =>
         Assert.Equal(expected, OpusMtText.FindInnerSentenceEnd(text, 0));
 

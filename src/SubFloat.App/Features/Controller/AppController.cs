@@ -266,6 +266,17 @@ public sealed class AppController : IAsyncDisposable
     public Task DownloadModelsAsync() => RunAsync(DownloadCoreAsync);
 
     /// <summary>
+    /// An online translation key was saved or removed. Recomputes <see cref="AppState.OfflineTranslation"/> for the
+    /// running session at once, without waiting for a settings change.
+    /// </summary>
+    public Task RefreshOnlineKeyAsync() => RunAsync(() =>
+    {
+        bool offline = session is { Pipeline: not null } s && s.Options.Translator == TranslatorKind.Local && !HasOnlineKey();
+        Publish(st => st with { OfflineTranslation = offline });
+        return Task.CompletedTask;
+    });
+
+    /// <summary>
     /// Records that the user accepted the licences of <paramref name="modelIds"/> (shown before download, SPEC §4.5).
     /// Unknown ids are ignored. Downloads only start for accepted models.
     /// </summary>
@@ -535,8 +546,14 @@ public sealed class AppController : IAsyncDisposable
         Publish(s =>
         {
             AppState idle = ready
-                ? s with { Status = AppStatus.Off, Issue = null, TranslationIssue = null }
-                : s with { Status = AppStatus.SetupRequired, Issue = AppIssue.For(AppIssueCode.ModelMissing, asrId), TranslationIssue = null };
+                ? s with { Status = AppStatus.Off, Issue = null, TranslationIssue = null, OfflineTranslation = false }
+                : s with
+                {
+                    Status = AppStatus.SetupRequired,
+                    Issue = AppIssue.For(AppIssueCode.ModelMissing, asrId),
+                    TranslationIssue = null,
+                    OfflineTranslation = false,
+                };
             return clearDownload ? idle with { Download = null } : idle;
         });
     }

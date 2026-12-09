@@ -1471,6 +1471,8 @@ public sealed class TranslationScheduler : IAsyncDisposable
             && _activeStreamingPreviewLength >= 18 && notice.Text is { Length: > 0 } provisional
             && provisional.Length * 100L < _activeStreamingPreviewLength * 55L)
         {
+            // A local provisional always comes from a counted call or cache hit; a held-back one is not delivered.
+            _metrics = _metrics with { CompletedPrefixes = _metrics.CompletedPrefixes - 1 };
             notice = default;
             return;
         }

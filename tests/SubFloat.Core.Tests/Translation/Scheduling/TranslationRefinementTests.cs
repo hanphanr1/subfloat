@@ -127,9 +127,11 @@ public sealed class TranslationRefinementTests
         Assert.Equal("Okay so today we test the", (await probe.Started()).SourceText.TrimEnd());
         Assert.True(SpinWait.SpinUntil(() => !probe.Scheduler.IsDispatching && probe.Translator.CallCount == 2, TimeSpan.FromSeconds(5)));
         Assert.False(probe.HasNotice);
+        Assert.Equal(1, probe.Scheduler.GetMetrics().CompletedPrefixes);
 
         probe.Partial(1, "Okay so today we test the model");
         Assert.Equal("Được rồi, hôm nay chúng ta sẽ thử nghiệm mô hình", (await probe.Next()).Text);
+        Assert.Equal(2, probe.Scheduler.GetMetrics().CompletedPrefixes);
     }
 
     private static async Task<SchedulerProbe> TwoTimedLocalFinals(int firstMs, int secondMs)

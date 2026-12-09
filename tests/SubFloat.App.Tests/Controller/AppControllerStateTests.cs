@@ -15,6 +15,55 @@ public sealed class AppControllerStateTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task Saving_or_removing_an_online_key_alone_updates_the_offline_hint_at_once()
+    {
+        var secrets = new InMemorySecretStore();
+        await using var rig = new ControllerRig(secrets: secrets);
+        await rig.StartListeningAsync();
+        Assert.True(rig.Controller.State.OfflineTranslation);
+        Assert.True(rig.Controller.State.ShowsOfflineHint);
+
+        secrets.Set(SecretNames.MiniMaxApiKey, new Secret("online-key"));
+        await rig.Controller.RefreshOnlineKeyAsync().WaitAsync(ControllerRig.Bound, Token);
+        Assert.False(rig.Controller.State.OfflineTranslation);
+        Assert.False(rig.Controller.State.ShowsOfflineHint);
+
+        secrets.Remove(SecretNames.MiniMaxApiKey);
+        await rig.Controller.RefreshOnlineKeyAsync().WaitAsync(ControllerRig.Bound, Token);
+        Assert.True(rig.Controller.State.ShowsOfflineHint);
+
+        await rig.Controller.StopAsync().WaitAsync(ControllerRig.Bound, Token);
+        Assert.False(rig.Controller.State.OfflineTranslation);
+    }
+
+    [Theory]
+    [InlineData(OfflineTranslationTier.Auto, true, false, null)]
+    [InlineData(OfflineTranslationTier.Auto, false, true, null)]
+    [InlineData(OfflineTranslationTier.Auto, false, false, OfflineTranslationModelAdvisor.LightPack)]
+    [InlineData(OfflineTranslationTier.Light, true, false, OfflineTranslationModelAdvisor.LightPack)]
+    [InlineData(OfflineTranslationTier.Standard, false, true, null)]
+    public async Task On_16_gb_the_standard_pack_is_used_when_installed_and_light_otherwise(
+        OfflineTranslationTier tier, bool standardReady, bool lightReady, string? missingPack)
+    {
+        await using var rig = new ControllerRig(offlineTier: tier);
+        rig.Models.Set(OfflineTranslationModelAdvisor.StandardPack, standardReady ? ModelReadiness.Ready : ModelReadiness.Missing);
+        rig.Models.Set(OfflineTranslationModelAdvisor.LightPack, lightReady ? ModelReadiness.Ready : ModelReadiness.Missing);
+
+        await rig.StartListeningAsync();
+
+        if (missingPack is null)
+        {
+            Assert.Null(rig.Controller.State.TranslationIssue);
+            Assert.Equal(TranslatorKind.Local, rig.Pipeline.Options.Translator);
+        }
+        else
+        {
+            Assert.Equal(AppIssue.For(AppIssueCode.TranslationModelMissing, missingPack), rig.Controller.State.TranslationIssue);
+            Assert.Null(rig.Pipeline.Options.Translator);
+        }
+    }
+
+    [Fact]
     public async Task No_speech_model_means_setup_required_with_the_setup_fix()
     {
         await using var rig = new ControllerRig(modelsReady: false);
