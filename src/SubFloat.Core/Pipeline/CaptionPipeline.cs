@@ -975,8 +975,9 @@ public sealed class CaptionPipeline : IAsyncDisposable
         var start = current.Offset + notice.Start;
         var end = current.Offset + notice.End;
         string? target = current.Scheduler is null ? null : current.Options.TargetLanguage;
-        WriteHistory(writer => writer.Append(start, end, text, language, null, target, Key(segment)));
 
+        // Show and dispatch first: the history write is disk I/O on this worker. Its translation is a later notice, so
+        // the history row still precedes the translation patch.
         Presenter.ApplyFinal(new CaptionFinalUpdate(segment, text, notice.Start, notice.End, language));
         if (current.Scheduler is { } scheduler)
         {
@@ -984,6 +985,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
             scheduler.OnFinal(segment, text, notice.Start, notice.End, language,
                 endsUtterance: notice.EndsSentence || (current.Engine is WindowedCaptionEngine && notice.Id >= 0));
         }
+
+        WriteHistory(writer => writer.Append(start, end, text, language, null, target, Key(segment)));
     }
 
     private void ApplyTranslation(Run current, in Notice notice)
@@ -996,20 +999,18 @@ public sealed class CaptionPipeline : IAsyncDisposable
 
         if (notice.IsFinal)
         {
-            int segment = notice.Id;
-            if (!notice.IsRefinement && current.IsTracked(segment))
+            if (!notice.IsRefinement && current.IsTracked(notice.Id))
             {
-                latency.RecordTranslation(segment, Elapsed());
+                latency.RecordTranslation(notice.Id, Elapsed());
             }
 
-            string target = current.Options.TargetLanguage;
-            WriteHistory(writer => writer.AppendTranslation(Key(segment), text, target));
             if (!notice.HistoryOnly && !notice.IsRefinement)
             {
                 translationIssue = null;
             }
         }
 
+        // Render before the history write so the overlay never waits on disk I/O.
         if (!notice.HistoryOnly)
         {
             if (!notice.IsRefinement && text.Length > 0)
@@ -1019,6 +1020,13 @@ public sealed class CaptionPipeline : IAsyncDisposable
 
             Presenter.UpdateTranslation(new CaptionTranslationUpdate(notice.Id, text, notice.IsFinal,
                 notice.IsRefinement, notice.RefinementStartSegmentId), replaceOlderProvisional: true);
+        }
+
+        if (notice.IsFinal)
+        {
+            int segment = notice.Id;
+            string target = current.Options.TargetLanguage;
+            WriteHistory(writer => writer.AppendTranslation(Key(segment), text, target));
         }
     }
 

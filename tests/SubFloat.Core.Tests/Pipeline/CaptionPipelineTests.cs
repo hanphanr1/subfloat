@@ -69,6 +69,46 @@ public sealed class CaptionPipelineTests
     }
 
     [Fact]
+    public async Task A_slow_history_write_never_delays_the_overlay_translation()
+    {
+        using var folder = new TempDirectory();
+        var clock = new PipelineClock();
+        using var releaseWrite = new ManualResetEventSlim();
+        int patchWritesStarted = 0;
+        int patchWritesFinished = 0;
+        var history = new HistoryStore(folder.Path, clock)
+        {
+            WriterStreamWrapper = inner => new HookStream(inner, bytes =>
+            {
+                if (System.Text.Encoding.UTF8.GetString(bytes).Contains(QuietTranslation, StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref patchWritesStarted);
+                    releaseWrite.Wait(TimeSpan.FromSeconds(30));
+                    Interlocked.Increment(ref patchWritesFinished);
+                }
+            }),
+        };
+        var translator = new FakeTranslator(new(TranslatorKind.Remote, canAffordPartials: false, maxConcurrency: 2), clock);
+        var source = new FakeAudioSource();
+        await using var pipeline = new CaptionPipeline(new ScriptedTranscriber(), clock, localTranslator: translator, history: history);
+        using var probe = new PipelineProbe(pipeline);
+
+        await pipeline.StartAsync(source);
+        Speech.Utterance(source, Speech.Quiet);
+
+        // The overlay shows the translation while its history patch is still blocked on disk.
+        await probe.TranslationAsync(QuietTranslation);
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref patchWritesStarted) == 1, PipelineProbe.Timeout));
+        Assert.Equal(0, Volatile.Read(ref patchWritesFinished));
+
+        releaseWrite.Set();
+        await pipeline.StopAsync();
+        HistoryEntry entry = Assert.Single(history.ReadEntries(Assert.Single(history.ListSessions()).Id));
+        Assert.Equal(ScriptedTranscriber.QuietText, entry.SourceText);
+        Assert.Equal(QuietTranslation, entry.TranslationText);
+    }
+
+    [Fact]
     public async Task History_keeps_segment_start_order_when_translations_finish_out_of_order()
     {
         using var folder = new TempDirectory();
