@@ -138,8 +138,10 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private int unchangedChunks;
     private bool midSentence;
     private bool idUsed;
+    private string lastSessionRaw = string.Empty;
     private string lastRaw = string.Empty;
     private string lastPartial = string.Empty;
+    private string pendingRolloverToken = string.Empty;
     private string recentPunctuationContext = string.Empty;
     private int lastTranslatedSegmentId;
     private int lastTranslatedWordCount;
@@ -374,7 +376,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         if (samplesInSession > 0 && samplesInSession + samples.Length > HardCapSamples)
         {
             // Never let the native state cover more than the hard cap, even between model chunks.
-            EndUtterance(flush: true, endSentence: false, continuation: true, forced: true);
+            EndUtterance(flush: true, endSentence: false, continuation: true, forced: true, holdTrailingWord: true);
             if (session is null)
             {
                 return false;
@@ -413,14 +415,14 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         if (samplesInSession >= HardCapSamples)
         {
             // Also when the text stopped changing (noise the model hears as nothing), so the stream stays bounded.
-            EndUtterance(flush: true, endSentence: false, continuation: true, forced: true);
+            EndUtterance(flush: true, endSentence: false, continuation: true, forced: true, holdTrailingWord: true);
             return;
         }
 
-        string raw;
+        string sessionRaw;
         try
         {
-            raw = session!.ReadText();
+            sessionRaw = session!.ReadText();
         }
         catch (Exception error)
         {
@@ -428,7 +430,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             return;
         }
 
-        if (string.Equals(raw, lastRaw, StringComparison.Ordinal))
+        if (string.Equals(sessionRaw, lastSessionRaw, StringComparison.Ordinal))
         {
             unchangedChunks++;
             if (lastPartial.Length > 0)
@@ -457,6 +459,11 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
                     UpdateAndPublishPartial(lastPartial);
                 }
             }
+            else if (pendingRolloverToken.Length > 0 && unchangedChunks >= EndpointChunks)
+            {
+                // Flush a carried rollover token if speech stopped right after the hard-cap rollover.
+                EndUtterance(flush: false, endSentence: true, continuation: false);
+            }
             else if (unchangedChunks >= ResetChunks)
             {
                 // Music or noise the model hears as nothing: drop its state without publishing anything.
@@ -467,6 +474,8 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         }
 
         unchangedChunks = 0;
+        lastSessionRaw = sessionRaw;
+        string raw = ApplyRolloverCarry(sessionRaw);
         lastRaw = raw;
         string utteranceRaw = ExtractRawAfterPublished(raw);
         string text = StreamingCaptionText.Format(utteranceRaw, 0, sentenceStart: !midSentence, endSentence: false);
@@ -612,14 +621,6 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             return false;
         }
 
-        string rawCommittedToSplit = stabilizer.GetCommittedSlice(0, splitWordCount);
-        string finalCommitted = hideFillers ? StreamingCaptionText.RemoveFillers(rawCommittedToSplit) : rawCommittedToSplit;
-        string finalText = FinalizeEnding(finalCommitted, endSentence: !continuation);
-        if (finalText.Length == 0)
-        {
-            return false;
-        }
-
         int utteranceOffset = FindRawOffsetAfterPublished(lastRaw);
         if (utteranceOffset >= lastRaw.Length)
         {
@@ -627,9 +628,64 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         }
 
         ReadOnlySpan<char> utteranceSpan = lastRaw.AsSpan(utteranceOffset);
-        int relSplitEnd = TryFindSliceStartByCoreChars(rawCommittedToSplit.AsSpan(), utteranceSpan, out int alignedEnd)
-            ? alignedEnd
-            : FindSliceStartByCoreCharCount(utteranceSpan, CountCoreChars(rawCommittedToSplit.AsSpan()));
+        string rawCommittedToSplit = stabilizer.GetCommittedSlice(0, splitWordCount);
+        string finalCommitted = hideFillers ? StreamingCaptionText.RemoveFillers(rawCommittedToSplit) : rawCommittedToSplit;
+        int relSplitEnd;
+        if (TryFindSliceStartByCoreChars(
+                rawCommittedToSplit.AsSpan(),
+                utteranceSpan,
+                out int alignedEnd,
+                out bool endedMidToken,
+                out _,
+                out int midTokenEnd))
+        {
+            if (endedMidToken)
+            {
+                // Never split inside a token (e.g. "artificial Intellig" | "ence").
+                // If the partial trailing word has not yet been published as committed on this segment, snap back to
+                // the previous clean word boundary so the entire word carries seamlessly into the next segment.
+                // Otherwise (already published on this segment, or single unbreakable token), complete the whole token
+                // here to preserve 0 committed-character rewrites and avoid stranding a broken suffix fragment.
+                if (splitWordCount > lastPublishedCommittedWordCount && splitWordCount > 1)
+                {
+                    splitWordCount--;
+                    rawCommittedToSplit = stabilizer.GetCommittedSlice(0, splitWordCount);
+                    finalCommitted = hideFillers ? StreamingCaptionText.RemoveFillers(rawCommittedToSplit) : rawCommittedToSplit;
+                    relSplitEnd = TryFindSliceStartByCoreChars(rawCommittedToSplit.AsSpan(), utteranceSpan, out int snappedEnd)
+                        ? snappedEnd
+                        : FindSliceStartByCoreCharCount(utteranceSpan, CountCoreChars(rawCommittedToSplit.AsSpan()));
+                }
+                else
+                {
+                    int suffixLen = midTokenEnd - alignedEnd;
+                    if (suffixLen > 0 && finalCommitted.Length > 0)
+                    {
+                        finalCommitted = AppendTokenSuffix(finalCommitted, lastRaw, utteranceOffset + alignedEnd, suffixLen, utteranceSpan);
+                    }
+
+                    relSplitEnd = midTokenEnd;
+                    while (relSplitEnd < utteranceSpan.Length && char.IsWhiteSpace(utteranceSpan[relSplitEnd]))
+                    {
+                        relSplitEnd++;
+                    }
+                }
+            }
+            else
+            {
+                relSplitEnd = alignedEnd;
+            }
+        }
+        else
+        {
+            relSplitEnd = FindSliceStartByCoreCharCount(utteranceSpan, CountCoreChars(rawCommittedToSplit.AsSpan()));
+        }
+
+        string finalText = FinalizeEnding(finalCommitted, endSentence: !continuation);
+        if (finalText.Length == 0)
+        {
+            return false;
+        }
+
         int absoluteSplitEnd = utteranceOffset + relSplitEnd;
         if (absoluteSplitEnd <= utteranceOffset)
         {
@@ -690,7 +746,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     /// a final, and resets the session. A continuation keeps the sentence going under a new negative ID; otherwise the
     /// next utterance starts a sentence under the next positive ID.
     /// </summary>
-    private void EndUtterance(bool flush, bool endSentence, bool continuation, bool forced = false)
+    private void EndUtterance(bool flush, bool endSentence, bool continuation, bool forced = false, bool holdTrailingWord = false)
     {
         if (session is null)
         {
@@ -698,7 +754,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             return;
         }
 
-        string raw;
+        string sessionRaw;
         long started = time.GetTimestamp();
         try
         {
@@ -707,7 +763,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
                 session.Flush();
             }
 
-            raw = session.ReadText();
+            sessionRaw = session.ReadText();
             session.Reset();
         }
         catch (Exception error)
@@ -723,7 +779,18 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             RecordDecode(recent: false);
         }
 
+        string raw = ApplyRolloverCarry(sessionRaw);
         string utteranceRaw = ExtractRawAfterPublished(raw);
+        string carriedToken = string.Empty;
+        if (holdTrailingWord
+            && forced
+            && continuation
+            && TrySplitTrailingUncommittedWord(utteranceRaw, stabilizer.CommittedWordCount, out string headRaw, out string trailingToken))
+        {
+            utteranceRaw = headRaw;
+            carriedToken = trailingToken;
+        }
+
         string text = FormatFinalUtterance(utteranceRaw, sentenceStart: !midSentence, endSentence);
         int id = publishId;
         TimeSpan start = utteranceStart;
@@ -735,6 +802,11 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 
         idUsed |= published;
         ResetState(continuation: published && continuation);
+        if (carriedToken.Length > 0)
+        {
+            pendingRolloverToken = carriedToken;
+        }
+
         if (published)
         {
             ClearFailure();
@@ -801,9 +873,11 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private void ResetState(bool continuation, bool keepId = false)
     {
         samplesInSession = 0;
+        lastSessionRaw = string.Empty;
         lastRaw = string.Empty;
         publishedRaw = string.Empty;
         publishedCoreCharCount = 0;
+        pendingRolloverToken = string.Empty;
 
         ResetUtteranceState(continuation, keepId);
     }
@@ -884,11 +958,24 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private static bool TryFindSliceStartByCoreChars(
         ReadOnlySpan<char> published,
         ReadOnlySpan<char> full,
-        out int sliceStart)
+        out int sliceStart) =>
+        TryFindSliceStartByCoreChars(published, full, out sliceStart, out _, out _, out _);
+
+    private static bool TryFindSliceStartByCoreChars(
+        ReadOnlySpan<char> published,
+        ReadOnlySpan<char> full,
+        out int sliceStart,
+        out bool endedMidToken,
+        out int midTokenStart,
+        out int midTokenEnd)
     {
         sliceStart = 0;
+        endedMidToken = false;
+        midTokenStart = 0;
+        midTokenEnd = 0;
         int pPos = 0;
         int fPos = 0;
+        int fTokStart = 0;
         int fCoreEnd = 0;
         int fCur = 0;
 
@@ -931,7 +1018,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
                         return false;
                     }
 
-                    int fTokStart = fPos;
+                    fTokStart = fPos;
                     while (fPos < full.Length && !char.IsWhiteSpace(full[fPos]))
                     {
                         fPos++;
@@ -959,10 +1046,14 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         }
 
         // If alignment stopped mid-token (boundary merge such as "BUZZ" -> "BUZZWORD NEXT"),
-        // slice directly from the first unmatched core character inside that token.
+        // slice directly from the first unmatched core character inside that token and report the token bounds
+        // so warm splits can snap to a clean word boundary instead of splitting mid-word.
         if (fCur < fCoreEnd)
         {
             sliceStart = fCur;
+            endedMidToken = true;
+            midTokenStart = fTokStart;
+            midTokenEnd = fPos;
             return true;
         }
 
@@ -973,6 +1064,219 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 
         sliceStart = fPos;
         return true;
+    }
+
+    private string ApplyRolloverCarry(string sessionRaw)
+    {
+        if (pendingRolloverToken.Length == 0)
+        {
+            return sessionRaw;
+        }
+
+        ReadOnlySpan<char> span = sessionRaw.AsSpan();
+        int firstStart = 0;
+        while (firstStart < span.Length && char.IsWhiteSpace(span[firstStart]))
+        {
+            firstStart++;
+        }
+
+        if (firstStart >= span.Length)
+        {
+            return pendingRolloverToken;
+        }
+
+        int firstEnd = firstStart;
+        while (firstEnd < span.Length && !char.IsWhiteSpace(span[firstEnd]))
+        {
+            firstEnd++;
+        }
+
+        int secondStart = firstEnd;
+        while (secondStart < span.Length && char.IsWhiteSpace(span[secondStart]))
+        {
+            secondStart++;
+        }
+
+        int secondEnd = secondStart;
+        while (secondEnd < span.Length && !char.IsWhiteSpace(span[secondEnd]))
+        {
+            secondEnd++;
+        }
+
+        ReadOnlySpan<char> pendingSpan = pendingRolloverToken.AsSpan();
+        StreamingDisplayStabilizer.GetCoreBounds(pendingSpan, out int pCoreStart, out int pCoreEnd);
+        ReadOnlySpan<char> pendingCore = pendingSpan[pCoreStart..pCoreEnd];
+
+        ReadOnlySpan<char> firstToken = span[firstStart..firstEnd];
+        StreamingDisplayStabilizer.GetCoreBounds(firstToken, out int fCoreStart, out int fCoreEnd);
+        ReadOnlySpan<char> firstCore = firstToken[fCoreStart..fCoreEnd];
+
+        if (secondEnd > secondStart && pendingCore.Length >= 3 && firstCore.Length >= 2)
+        {
+            ReadOnlySpan<char> secondToken = span[secondStart..secondEnd];
+            StreamingDisplayStabilizer.GetCoreBounds(secondToken, out int sCoreStart, out int sCoreEnd);
+            ReadOnlySpan<char> secondCore = secondToken[sCoreStart..sCoreEnd];
+            if (secondCore.Length == pendingCore.Length + firstCore.Length
+                && secondCore.StartsWith(pendingCore, StringComparison.OrdinalIgnoreCase)
+                && secondCore.EndsWith(firstCore, StringComparison.OrdinalIgnoreCase))
+            {
+                // Rollover cut a word in half (e.g. "INTELLIG" + "ENCE") and the fresh session emitted both the broken
+                // tail and the recovered whole word ("ENCE INTELLIGENCE"): keep only the whole word once.
+                return sessionRaw[secondStart..];
+            }
+        }
+
+        if (pendingCore.Length >= 5
+            && firstCore.Length > pendingCore.Length
+            && firstCore.StartsWith(pendingCore, StringComparison.OrdinalIgnoreCase)
+            && IsNonStandaloneSuffix(firstCore[pendingCore.Length..]))
+        {
+            // Fresh session recovered the complete word on its own ("INTELLIG" -> "INTELLIGENCE"): drop partial prefix.
+            return firstStart == 0 ? sessionRaw : sessionRaw[firstStart..];
+        }
+
+        if (pendingCore.Length >= 2 && IsNonStandaloneSuffix(firstCore))
+        {
+            // Fresh session emitted only the trailing syllable ("INTELLIG" + "ENCE"): glue cleanly into one word.
+            return string.Concat(pendingSpan, span[firstStart..]);
+        }
+
+        return string.Concat(pendingSpan, " ", span[firstStart..]);
+    }
+
+    private static bool TrySplitTrailingUncommittedWord(
+        string utteranceRaw,
+        int committedWordCount,
+        out string headRaw,
+        out string trailingToken)
+    {
+        headRaw = string.Empty;
+        trailingToken = string.Empty;
+        if (string.IsNullOrWhiteSpace(utteranceRaw))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> span = utteranceRaw.AsSpan().TrimEnd();
+        int totalWords = 0;
+        int lastWordStart = -1;
+        int pos = 0;
+        while (pos < span.Length)
+        {
+            while (pos < span.Length && char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            if (pos >= span.Length)
+            {
+                break;
+            }
+
+            lastWordStart = pos;
+            while (pos < span.Length && !char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            totalWords++;
+        }
+
+        // Only hold back the trailing word if it is strictly beyond already-committed words (0 committed rewrites)
+        // and leaves at least one word in the finalized segment.
+        if (totalWords < 2 || totalWords <= committedWordCount || lastWordStart <= 0)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> lastWord = span[lastWordStart..];
+        if (!lastWord.IsEmpty && lastWord[^1] is '.' or '?' or '!')
+        {
+            return false;
+        }
+
+        int headEnd = lastWordStart;
+        while (headEnd > 0 && char.IsWhiteSpace(span[headEnd - 1]))
+        {
+            headEnd--;
+        }
+
+        if (headEnd <= 0)
+        {
+            return false;
+        }
+
+        headRaw = span[..headEnd].ToString();
+        trailingToken = lastWord.ToString();
+        return true;
+    }
+
+    private static string AppendTokenSuffix(
+        string committed,
+        string rawSource,
+        int suffixStart,
+        int suffixLength,
+        ReadOnlySpan<char> utteranceSpan)
+    {
+        bool lowerSuffix = !HasAnyLowerCase(utteranceSpan);
+        return string.Create(committed.Length + suffixLength, (committed, rawSource, suffixStart, suffixLength, lowerSuffix), static (dst, state) =>
+        {
+            state.committed.AsSpan().CopyTo(dst);
+            ReadOnlySpan<char> suffix = state.rawSource.AsSpan(state.suffixStart, state.suffixLength);
+            if (state.lowerSuffix)
+            {
+                for (int i = 0; i < suffix.Length; i++)
+                {
+                    dst[state.committed.Length + i] = char.ToLowerInvariant(suffix[i]);
+                }
+            }
+            else
+            {
+                suffix.CopyTo(dst[state.committed.Length..]);
+            }
+        });
+    }
+
+    private static bool HasAnyLowerCase(ReadOnlySpan<char> span)
+    {
+        for (int i = 0; i < span.Length; i++)
+        {
+            if (char.IsLower(span[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static readonly string[] NonStandaloneSuffixes =
+    [
+        "ence", "ences", "ance", "ances", "tion", "tions", "sion", "sions",
+        "ation", "ations", "ition", "itions", "ution", "utions",
+        "ment", "ments", "ness", "nesses", "ity", "ities", "ible", "ibly",
+        "ical", "ically", "ology", "ologies", "ized", "izing", "ised", "ising",
+        "ative", "atively", "ously", "fully", "lessly", "ture", "tures",
+        "eous", "ious", "uous", "ual", "ually", "ial", "ially",
+        "ing", "ings", "ingly", "ified", "ifying",
+    ];
+
+    private static bool IsNonStandaloneSuffix(ReadOnlySpan<char> core)
+    {
+        if (core.Length < 3)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < NonStandaloneSuffixes.Length; i++)
+        {
+            if (core.Equals(NonStandaloneSuffixes[i].AsSpan(), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static int FindSliceStartByCoreCharCount(ReadOnlySpan<char> full, int targetCoreChars)

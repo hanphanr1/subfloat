@@ -1190,6 +1190,307 @@ public sealed class StreamingCaptionEngineTests
         Assert.Equal(Transcript(), Transcript());
     }
 
+    [Theory]
+    [InlineData("ENCE BECAUSE PEOPLE ARE EXPERIENCING IT TODAY")]
+    [InlineData("ENCE INTELLIGENCE BECAUSE PEOPLE ARE EXPERIENCING IT TODAY")]
+    public void Hard_cap_rollover_never_splits_mid_word_and_carries_artificial_intelligence_cleanly(string postRolloverRaw)
+    {
+        // Reproduces NASA Ep. 424 seg 8/9: 24 s hard-cap rollover lands mid-word on "artificial Intellig",
+        // followed by either "ence ..." or "ence intelligence ..." in the fresh session.
+        // Segment N must end cleanly at "artificial", segment N+1 must start cleanly with "intelligence"
+        // (no "Intellig", no "Ence", no duplicate "intelligence"), and committed rewrites must remain 0.
+        var session1Chunks = new List<string>(76);
+        string prefix = string.Empty;
+        for (int i = 0; i < 73; i++)
+        {
+            string word = i == 72 ? "ARTIFICIAL" : "WORD" + i.ToString(CultureInfo.InvariantCulture);
+            prefix = prefix.Length == 0 ? word : string.Concat(prefix, " ", word);
+            session1Chunks.Add(prefix);
+        }
+
+        // Chunk 74 (just before 24 s hard cap) and Flush() end mid-word at "ARTIFICIAL INTELLIG".
+        string midWordRaw = string.Concat(prefix, " INTELLIG");
+        session1Chunks.Add(midWordRaw);
+        session1Chunks.Add(midWordRaw);
+
+        string[] postWords = postRolloverRaw.Split(' ');
+        var session2Chunks = new string[postWords.Length];
+        for (int i = 0; i < postWords.Length; i++)
+        {
+            session2Chunks[i] = string.Join(' ', postWords.Take(i + 1));
+        }
+
+        var recognizer = new MultiSessionScriptedRecognizer([.. session1Chunks], session2Chunks);
+        using var run = new EngineRun(recognizer);
+        var tracker = new SessionSummaryTracker();
+        long tick = 0;
+        run.Engine.PartialUpdated += p =>
+        {
+            tick += 100;
+            tracker.RecordPartial(p.SegmentId, p.Committed, tick, p.CommittedPrefix is not null);
+        };
+        run.Engine.Finalized += f =>
+        {
+            tick += 100;
+            tracker.RecordFinal(f.SegmentId, f.Text, tick, f.Forced, expectsTranslation: false);
+        };
+
+        // 75 chunks = 24,000 ms hits HardCapSamples, then post-rollover chunks run in session 2.
+        run.Play(milliseconds: 24_000 + (320 * (postWords.Length + 2)));
+        run.Engine.EndAudio();
+
+        Assert.True(recognizer.Resets >= 1);
+        Assert.True(run.Finals.Count >= 2, string.Join(" | ", run.Finals.Select(static f => f.Text)));
+
+        int rolloverIdx = run.Finals.FindIndex(static f => f.Text.EndsWith("artificial", StringComparison.OrdinalIgnoreCase));
+        Assert.True(rolloverIdx >= 0 && rolloverIdx + 1 < run.Finals.Count,
+            "Expected segment N to end cleanly at 'artificial': " + string.Join(" | ", run.Finals.Select(static f => f.Text)));
+        Assert.DoesNotContain("intellig", run.Finals[rolloverIdx].Text, StringComparison.OrdinalIgnoreCase);
+
+        string nextText = run.Finals[rolloverIdx + 1].Text;
+        Assert.StartsWith("intelligence because", nextText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("ence", nextText.Split(' ', StringSplitOptions.RemoveEmptyEntries), StringComparer.OrdinalIgnoreCase);
+        Assert.DoesNotContain("intelligence intelligence", nextText, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, tracker.GetSnapshot().CommittedRewrites);
+    }
+
+    [Fact]
+    public void Warm_character_cap_never_splits_mid_word_when_boundary_merges_and_preserves_zero_rewrites()
+    {
+        // Build a long run-on utterance exceeding MaxCommittedSegmentChars (200 chars) where ASR emits a partial
+        // token "INTELLIG" and then merges it into "INTELLIGENCE" right at the character cap.
+        string[] baseWords =
+        [
+            "AND", "THERE", "ARE", "MANY", "DIFFERENT", "KINDS", "OF", "SYSTEMS", "IN", "MODERN",
+            "COMPUTING", "THAT", "PROCESS", "VAST", "AMOUNTS", "OF", "SCIENTIFIC", "TELEMETRY", "DATA", "EVERY",
+            "SINGLE", "DAY", "ACROSS", "MULTIPLE", "DISTRIBUTED", "CLUSTERS", "USING", "ADVANCED", "ARTIFICIAL",
+        ];
+        Assert.True(string.Join(' ', baseWords).Length >= StreamingCaptionEngine.MaxCommittedSegmentChars);
+
+        var chunks = new List<string>();
+        for (int i = 1; i <= baseWords.Length; i++)
+        {
+            chunks.Add(string.Join(' ', baseWords.Take(i)));
+        }
+
+        string basePrefix = string.Join(' ', baseWords);
+        // Partial word "INTELLIG" appears, then merges into "INTELLIGENCE" while pushing past cap + 30.
+        chunks.Add(basePrefix + " INTELLIG");
+        chunks.Add(basePrefix + " INTELLIG MODELS");
+        chunks.Add(basePrefix + " INTELLIG MODELS TODAY");
+        chunks.Add(basePrefix + " INTELLIGENCE MODELS TODAY BECAUSE");
+        chunks.Add(basePrefix + " INTELLIGENCE MODELS TODAY BECAUSE PEOPLE");
+        chunks.Add(basePrefix + " INTELLIGENCE MODELS TODAY BECAUSE PEOPLE USE");
+        chunks.Add(basePrefix + " INTELLIGENCE MODELS TODAY BECAUSE PEOPLE USE THEM");
+
+        var recognizer = new ScriptedRawRecognizer([.. chunks]);
+        using var run = new EngineRun(recognizer);
+        var tracker = new SessionSummaryTracker();
+        long tick = 0;
+        run.Engine.PartialUpdated += p =>
+        {
+            tick += 100;
+            tracker.RecordPartial(p.SegmentId, p.Committed, tick, p.CommittedPrefix is not null);
+        };
+        run.Engine.Finalized += f =>
+        {
+            tick += 100;
+            tracker.RecordFinal(f.SegmentId, f.Text, tick, f.Forced, expectsTranslation: false);
+        };
+
+        for (int i = 0; i < chunks.Count; i++)
+        {
+            run.Play(milliseconds: 320);
+        }
+
+        run.Engine.EndAudio();
+
+        Assert.True(run.Finals.Count >= 2);
+        string[] allEmitted = run.Finals
+            .SelectMany(static f => f.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            .Select(static w => w.TrimEnd('.').ToLowerInvariant())
+            .ToArray();
+        Assert.DoesNotContain("intellig", allEmitted);
+        Assert.DoesNotContain("ence", allEmitted);
+        Assert.Single(allEmitted, static w => w == "intelligence");
+        Assert.Equal(0, tracker.GetSnapshot().CommittedRewrites);
+    }
+
+    [Fact]
+    public void Single_unbreakable_token_exceeding_character_cap_is_emitted_whole_without_mid_word_cut()
+    {
+        string hugeToken = new('A', StreamingCaptionEngine.MaxCommittedSegmentChars + 40);
+        var recognizer = new ScriptedRawRecognizer(
+            hugeToken,
+            hugeToken + " NEXT",
+            hugeToken + " NEXT WORD",
+            hugeToken + " NEXT WORD HERE",
+            hugeToken + " NEXT WORD HERE NOW");
+        using var run = new EngineRun(recognizer);
+
+        for (int i = 0; i < 5; i++)
+        {
+            run.Play(milliseconds: 320);
+        }
+
+        run.Engine.EndAudio();
+
+        string[] emitted = run.Finals
+            .SelectMany(static f => f.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            .Select(static w => w.TrimEnd('.'))
+            .ToArray();
+        Assert.Contains(emitted, w => w.Equals(hugeToken, StringComparison.OrdinalIgnoreCase));
+        Assert.Equal("next", emitted[^4].ToLowerInvariant());
+        Assert.Equal("now", emitted[^1].ToLowerInvariant());
+    }
+
+    [Fact]
+    public void Randomized_boundary_sweep_across_varied_word_lengths_produces_zero_mid_word_cuts_and_zero_rewrites()
+    {
+        // Fixed-seed sweep across varied word lengths, warm character caps, and 24 s hard rollovers.
+        var rng = new Random(42_019);
+        string[] stems = ["intellig", "architec", "comput", "recogni", "transform", "optimiz", "calibra", "communic"];
+        string[] suffixes = ["ence", "ture", "ation", "tion", "ation", "ation", "tion", "ation"];
+
+        for (int trial = 0; trial < 8; trial++)
+        {
+            var words = new List<string>(95);
+            for (int w = 0; w < 95; w++)
+            {
+                if (w % 11 == 5)
+                {
+                    int pick = rng.Next(stems.Length);
+                    words.Add((stems[pick] + suffixes[pick]).ToUpperInvariant());
+                }
+                else
+                {
+                    int len = rng.Next(2, 13);
+                    char c = (char)('A' + rng.Next(26));
+                    words.Add($"{c}{new string((char)('A' + rng.Next(26)), len - 1)}{w}");
+                }
+            }
+
+            // Split around chunk 74 (24 s hard cap) with an intentional mid-word cut on a stem+suffix word.
+            int cutStemIdx = rng.Next(stems.Length);
+            string cutFull = (stems[cutStemIdx] + suffixes[cutStemIdx]).ToUpperInvariant();
+            string cutHead = stems[cutStemIdx].ToUpperInvariant();
+            string cutTail = suffixes[cutStemIdx].ToUpperInvariant();
+            words[74] = cutFull;
+
+            var session1 = new List<string>(75);
+            for (int i = 0; i < 74; i++)
+            {
+                session1.Add(string.Join(' ', words.Take(i + 1)));
+            }
+
+            session1.Add(string.Join(' ', words.Take(74)) + " " + cutHead);
+
+            var session2 = new List<string>(21);
+            bool duplicateWholeWord = trial % 2 == 1;
+            var s2Words = new List<string> { cutTail };
+            if (duplicateWholeWord)
+            {
+                s2Words.Add(cutFull);
+            }
+
+            s2Words.AddRange(words.Skip(75));
+            for (int i = 0; i < s2Words.Count; i++)
+            {
+                session2.Add(string.Join(' ', s2Words.Take(i + 1)));
+            }
+
+            var recognizer = new MultiSessionScriptedRecognizer([.. session1], [.. session2]);
+            using var run = new EngineRun(recognizer);
+            var tracker = new SessionSummaryTracker();
+            long tick = 0;
+            run.Engine.PartialUpdated += p =>
+            {
+                tick += 100;
+                tracker.RecordPartial(p.SegmentId, p.Committed, tick, p.CommittedPrefix is not null);
+            };
+            run.Engine.Finalized += f =>
+            {
+                tick += 100;
+                tracker.RecordFinal(f.SegmentId, f.Text, tick, f.Forced, expectsTranslation: false);
+            };
+
+            run.Play(milliseconds: 24_000 + (320 * (session2.Count + 2)));
+            run.Engine.EndAudio();
+
+            string[] emitted = run.Finals
+                .SelectMany(static f => f.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                .Select(static w => w.TrimEnd('.').ToLowerInvariant())
+                .ToArray();
+            string[] expected = words.Select(static w => w.ToLowerInvariant()).ToArray();
+            Assert.Equal(expected, emitted);
+            Assert.Equal(0, tracker.GetSnapshot().CommittedRewrites);
+        }
+    }
+
+    private sealed class MultiSessionScriptedRecognizer(params string[][] sessions) : IStreamingRecognizer
+    {
+        public string Language => "en";
+
+        public int Resets { get; private set; }
+
+        public IStreamingRecognizerSession CreateSession() => new Session(this, sessions);
+
+        private sealed class Session(MultiSessionScriptedRecognizer owner, string[][] sessions) : IStreamingRecognizerSession
+        {
+            private int sessionIndex;
+            private int chunkIndex;
+            private int buffered;
+
+            public bool Accept(ReadOnlySpan<float> samples)
+            {
+                buffered += samples.Length;
+                if (buffered < Chunk)
+                {
+                    return false;
+                }
+
+                buffered -= Chunk;
+                if (sessionIndex < sessions.Length && chunkIndex < sessions[sessionIndex].Length)
+                {
+                    chunkIndex++;
+                }
+
+                return true;
+            }
+
+            public string ReadText()
+            {
+                if (sessionIndex >= sessions.Length || chunkIndex == 0)
+                {
+                    return string.Empty;
+                }
+
+                string[] chunks = sessions[sessionIndex];
+                return chunks[Math.Min(chunkIndex, chunks.Length) - 1];
+            }
+
+            public void Flush()
+            {
+                if (sessionIndex < sessions.Length && chunkIndex < sessions[sessionIndex].Length)
+                {
+                    chunkIndex = sessions[sessionIndex].Length;
+                }
+            }
+
+            public void Reset()
+            {
+                owner.Resets++;
+                sessionIndex++;
+                chunkIndex = 0;
+                buffered = 0;
+            }
+
+            public void Dispose()
+            {
+            }
+        }
+    }
+
     private static string[] Words(int count) =>
         [.. Enumerable.Range(0, count).Select(static i => "W" + i.ToString(CultureInfo.InvariantCulture))];
 
