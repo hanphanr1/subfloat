@@ -235,8 +235,8 @@ try {
             Invoke-DotNet build SubFloat.slnx
         }
         'Test' {
-            # AudioDevice and OverlayRealtimeGate tests run in their own CI jobs.
-            $filter = 'Category!=LocalLlm&Category!=ModelBase&Category!=AudioDevice&Category!=OverlayRealtimeGate&Category!=Gpu&FullyQualifiedName!~.UiSmoke.'
+            # AudioDevice, OverlayRealtimeGate, and ReplayGate tests run in their own CI jobs.
+            $filter = 'Category!=LocalLlm&Category!=ModelBase&Category!=AudioDevice&Category!=OverlayRealtimeGate&Category!=ReplayGate&Category!=Gpu&FullyQualifiedName!~.UiSmoke.'
             Invoke-DotNet test SubFloat.slnx --filter $filter --logger trx
         }
         'TestUi' {

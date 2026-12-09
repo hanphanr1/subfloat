@@ -61,23 +61,40 @@ public sealed class RealAudioReplayVerificationTests(WhisperModelFixture models,
         });
         await recognizer.LoadAsync(cts.Token);
 
+        bool requireLocalMt = string.Equals(
+            Environment.GetEnvironmentVariable("SUBFLOAT_REQUIRE_LOCAL_MT"),
+            "1",
+            StringComparison.Ordinal);
+
         OpusMtTranslator? translator = null;
         string? modelDir = Environment.GetEnvironmentVariable(ModelStore.ModelDirEnvironmentVariable);
         string? ct2Native = Environment.GetEnvironmentVariable("SUBFLOAT_CT2_NATIVE");
-        if (!string.IsNullOrWhiteSpace(modelDir)
-            && !string.IsNullOrWhiteSpace(ct2Native)
-            && File.Exists(ct2Native))
+        if (!string.IsNullOrWhiteSpace(ct2Native))
         {
-            translator = new OpusMtTranslator(new OpusMtTranslatorOptions(modelDir, preferEnhancedPacks: true));
+            Assert.True(
+                File.Exists(ct2Native),
+                $"SUBFLOAT_CT2_NATIVE was set but the file does not exist: '{ct2Native}'.");
+            Assert.True(
+                !string.IsNullOrWhiteSpace(modelDir) && Directory.Exists(modelDir),
+                $"{ModelStore.ModelDirEnvironmentVariable} must be set and exist when SUBFLOAT_CT2_NATIVE is configured.");
+
+            translator = new OpusMtTranslator(new OpusMtTranslatorOptions(modelDir!, preferEnhancedPacks: true));
             try
             {
                 await translator.LoadAsync("en", "vi", cts.Token);
             }
-            catch (OpusMtException)
+            catch (OpusMtException ex)
             {
                 await translator.DisposeAsync();
                 translator = null;
+                Assert.Fail(
+                    $"Failed to load local Opus-MT translator using SUBFLOAT_CT2_NATIVE='{ct2Native}': {ex.Message}. " +
+                    "Refusing to silently downgrade to ASR-only mode.");
             }
+        }
+        else if (requireLocalMt)
+        {
+            Assert.Fail("SUBFLOAT_REQUIRE_LOCAL_MT=1 is set, but SUBFLOAT_CT2_NATIVE is not configured.");
         }
 
         string tempDir = Path.Combine(Path.GetTempPath(), "subfloat-linux-replay-" + Guid.NewGuid().ToString("N"));
@@ -86,9 +103,10 @@ public sealed class RealAudioReplayVerificationTests(WhisperModelFixture models,
 
         try
         {
-            // Accelerated playback when ASR-only, real-time 1.0x when translating so Opus-MT runs at realistic pace.
-            double speed = translator is not null ? 1.0 : double.PositiveInfinity;
-            await using var source = new FileAudioSource(wavPath, TimeProvider.System, speed);
+            // Always replay at real-time 1.0x so bounded AudioQueueCapacity (100 frames) never overflows and ASR/MT
+            // run at realistic continuous pace in both ASR-only and Dual modes.
+            const double replaySpeed = 1.0;
+            await using var source = new FileAudioSource(wavPath, TimeProvider.System, replaySpeed);
             using var dump = new TranscriptDumpWriter(dumpPath);
 
             var options = new CaptionPipelineOptions
@@ -121,7 +139,9 @@ public sealed class RealAudioReplayVerificationTests(WhisperModelFixture models,
             await ended.Task.WaitAsync(cts.Token);
             if (translator is not null)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(1_500), cts.Token);
+                // Allow the final segment's local translation to settle before StopAsync (unpunctuated 200-char
+                // segments on 2-core Linux can take up to ~3.2 s).
+                await Task.Delay(TimeSpan.FromMilliseconds(4_000), cts.Token);
             }
 
             await pipeline.StopAsync().WaitAsync(TimeSpan.FromSeconds(30), cts.Token);
@@ -155,16 +175,23 @@ public sealed class RealAudioReplayVerificationTests(WhisperModelFixture models,
 
             output.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"Linux NASA+music replay (speed={(double.IsPositiveInfinity(speed) ? "inf" : "1.0x")}, punct={(punctDir is not null ? "on" : "off")}, mt={(translator is not null ? string.Join(',', translator.LoadedPackIds) : "off")}): wall={sw.Elapsed.TotalSeconds:F1}s, finals={summary.Finals} (forced={summary.ForcedFinals}), dumped={records.Count} (translated={translatedCount}, refined={refinedCount}), WER={wer * 100:F2}% ({edits}/{refWords}, hyp={hypWords}), chunkMs p50/p95/max={metrics.Decodes.ChunkMsP50:F1}/{metrics.Decodes.ChunkMsP95:F1}/{metrics.Decodes.ChunkMsMax:F1}, asrRtf p50/p95={metrics.Decodes.RtfP50:F3}/{metrics.Decodes.RtfP95:F3}, flushes={metrics.Decodes.Flushes}, rewrites={summary.CommittedRewrites}, maxChunksBehind={summary.MaxChunksBehind}, commitToTr p50/p95={metrics.Latency.CommitToTranslation.P50?.TotalMilliseconds ?? -1:F0}/{metrics.Latency.CommitToTranslation.P95?.TotalMilliseconds ?? -1:F0}ms, finalToTr p50/p95={summary.FinalToTranslation.P50?.TotalMilliseconds ?? -1:F0}/{summary.FinalToTranslation.P95?.TotalMilliseconds ?? -1:F0}ms (n={summary.FinalToTranslation.TotalSampleCount})"));
+                $"Linux NASA+music replay (speed=1.0x, punct={(punctDir is not null ? "on" : "off")}, mt={(translator is not null ? string.Join(',', translator.LoadedPackIds) : "off")}): wall={sw.Elapsed.TotalSeconds:F1}s, droppedFrames={metrics.DroppedAudioFrames}, finals={summary.Finals} (forced={summary.ForcedFinals}), dumped={records.Count} (translated={translatedCount}, refined={refinedCount}, trFail={metrics.TranslationFailures}, untr={summary.UntranslatedFinals}), WER={wer * 100:F2}% ({edits}/{refWords}, hyp={hypWords}), chunkMs p50/p95/max={metrics.Decodes.SessionChunkMsP50:F1}/{metrics.Decodes.SessionChunkMsP95:F1}/{metrics.Decodes.SessionChunkMsMax:F1}, asrRtf p50/p95={metrics.Decodes.SessionRtfP50:F3}/{metrics.Decodes.SessionRtfP95:F3}, flushes={metrics.Decodes.Flushes}, rewrites={summary.CommittedRewrites}, maxChunksBehind={summary.MaxChunksBehind}, commitToTr p50/p95={metrics.Latency.CommitToTranslation.P50?.TotalMilliseconds ?? -1:F0}/{metrics.Latency.CommitToTranslation.P95?.TotalMilliseconds ?? -1:F0}ms, finalToTr p50/p95={summary.FinalToTranslation.P50?.TotalMilliseconds ?? -1:F0}/{summary.FinalToTranslation.P95?.TotalMilliseconds ?? -1:F0}ms (n={summary.FinalToTranslation.TotalSampleCount})"));
 
-            Assert.True(summary.Finals >= 10, $"Expected >= 10 finals on 224.3 s NASA clip, got {summary.Finals}.");
+            Assert.Equal(0, metrics.DroppedAudioFrames);
+            Assert.True(summary.Finals >= 15, $"Expected >= 15 finals on 224.3 s NASA clip, got {summary.Finals}.");
             Assert.Equal(0, summary.CommittedRewrites);
-            Assert.True(metrics.Decodes.RtfP95 <= 0.50, $"ASR RTF p95 {metrics.Decodes.RtfP95:F3} exceeded 0.50.");
+            Assert.True(metrics.Decodes.SessionRtfP95 <= 0.50, $"Whole-session ASR RTF p95 {metrics.Decodes.SessionRtfP95:F3} exceeded 0.50.");
             Assert.True(wer <= 0.12, $"Continuous EN WER {wer:P2} exceeded 12% sanity bound.");
             if (translator is not null)
             {
                 Assert.True(summary.MaxChunksBehind <= 1, $"maxChunksBehind={summary.MaxChunksBehind} > 1.");
-                Assert.True(translatedCount >= 10, $"Expected >= 10 translated finals, got {translatedCount}.");
+                Assert.True(translatedCount >= 15, $"Expected >= 15 translated finals, got {translatedCount}.");
+                Assert.True(records.Count - translatedCount <= 1, $"dumpedUntranslated={records.Count - translatedCount} > 1.");
+                Assert.True(metrics.TranslationFailures <= 1, $"translationFailures={metrics.TranslationFailures} > 1.");
+                if (punctDir is not null)
+                {
+                    Assert.True(summary.UntranslatedFinals <= 1, $"untranslatedFinals={summary.UntranslatedFinals} > 1.");
+                }
             }
         }
         finally
