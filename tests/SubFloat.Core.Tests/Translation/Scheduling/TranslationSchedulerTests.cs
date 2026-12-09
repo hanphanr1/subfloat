@@ -557,8 +557,11 @@ public sealed class TranslationSchedulerTests
 
     [Theory]
     [InlineData(1_200, false)]
-    [InlineData(1_201, true)]
-    public async Task Only_the_newest_pending_final_survives_and_expires_if_a_newer_segment_exists(int elapsed, bool stale)
+    [InlineData(1_201, false)] // stale, but still inside the one-call rescue window
+    [InlineData(3_000, false)]
+    [InlineData(3_001, true)]
+    public async Task Only_the_newest_pending_final_survives_and_expires_after_the_rescue_window_if_a_newer_segment_exists(
+        int elapsed, bool stale)
     {
         var hold = SchedulerProbe.Gate();
         await using var probe = new SchedulerProbe(gate: (request, token) =>
@@ -1221,6 +1224,81 @@ public sealed class TranslationSchedulerTests
         Assert.Equal(new SchedulerProbe.Notice(2, "[vi] hi there", false, null), await probe.Next());
         Assert.False(probe.HasNotice);
     }
+
+    private const string Seg10Prefix = "but if you go back to the eighties we had expert systems where you hand coded rules";
+
+    // Reproduces NASA seg 10: a long forced final waits behind its own slow prefix call; by the time the slot frees
+    // a newer segment is live and the final is older than MaxFreshnessAge.
+    private static async Task<SchedulerProbe> StaleSeg10Async(string finalText, int ageMs)
+    {
+        var holdPrefix = SchedulerProbe.Gate();
+        var probe = new SchedulerProbe(
+            TranslatorKind.Local,
+            partials: true,
+            gate: (request, token) => request.IsPartial && request.SourceText == Seg10Prefix
+                ? holdPrefix.Task.WaitAsync(token)
+                : Task.CompletedTask);
+        probe.Partial(1, Seg10Prefix);
+        await probe.Started();
+        probe.Final(1, finalText);
+        probe.Partial(2, "it would sometimes misbehave");
+        probe.Clock.Advance(ageMs);
+        holdPrefix.SetResult();
+
+        // The held live prefix of segment 1 still publishes as a live (non-final) translation first.
+        Assert.Equal(new SchedulerProbe.Notice(1, $"[vi] {Seg10Prefix}", false, null), await probe.Next());
+        return probe;
+    }
+
+    [Fact]
+    public async Task Stale_final_inside_the_rescue_window_gets_one_real_call_instead_of_being_dropped()
+    {
+        const string finalText = Seg10Prefix + " by hand and the software went outside those controls";
+        await using SchedulerProbe probe = await StaleSeg10Async(
+            finalText, (int)TranslationScheduler.MaxFreshnessAge.TotalMilliseconds + 250);
+
+        SchedulerProbe.Notice final = await probe.Next();
+        Assert.Equal(new SchedulerProbe.Notice(1, $"[vi] {finalText}", true, null), final);
+        Assert.Equal(0, probe.Scheduler.GetMetrics().DroppedStaleChunks);
+        Assert.Equal(1, probe.Scheduler.GetMetrics().CompletedFinals);
+
+        // The live segment's prefix still runs right after the single rescue call.
+        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] it would sometimes misbehave", false, null), await probe.Next());
+        Assert.Equal(3, probe.Translator.CallCount);
+    }
+
+    [Theory]
+    [InlineData(Seg10Prefix + ".", true)] // same words: the covering prefix is reused (was dropped before)
+    [InlineData(Seg10Prefix + " by hand", true)] // word prefix covering most of the final
+    [InlineData(Seg10Prefix + " by hand and then the software went outside of all of those controls entirely", false)] // < 60 %
+    [InlineData("so if you go back to the eighties we had expert systems where you hand coded rules by hand", false)] // not a prefix
+    public async Task Stale_final_past_the_rescue_window_retains_a_covering_prefix_translation_or_is_dropped(
+        string finalText, bool retained)
+    {
+        await using SchedulerProbe probe = await StaleSeg10Async(
+            finalText, (int)TranslationScheduler.MaxStaleFinalRescueAge.TotalMilliseconds + 1);
+
+        if (retained)
+        {
+            Assert.Equal(new SchedulerProbe.Notice(1, $"[vi] {Seg10Prefix}", true, null), await probe.Next());
+        }
+
+        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] it would sometimes misbehave", false, null), await probe.Next());
+        Assert.Equal(retained ? 0 : 1, probe.Scheduler.GetMetrics().DroppedStaleChunks);
+        Assert.Equal(retained ? 1 : 0, probe.Scheduler.GetMetrics().CompletedFinals);
+        Assert.Equal(2, probe.Translator.CallCount); // the held prefix + the live prefix: no call for the stale final
+    }
+
+    [Theory]
+    [InlineData("hand coded", "Hand coded rules.", 0.6, true)]
+    [InlineData("hand coded rules", "hand-coded rules!", 1.0, true)]
+    [InlineData("hand cod", "hand coded rules", 0.1, false)] // ends inside a word of the final
+    [InlineData("hand coded", "hand made rules", 0.1, false)]
+    [InlineData("", "anything", 0.0, false)]
+    [InlineData("a b", "a b c d e f g h", 0.6, false)]
+    public void IsCoveringWordPrefix_matches_letters_and_digits_on_word_boundaries(
+        string prefix, string final, double minCoverage, bool expected) =>
+        Assert.Equal(expected, TranslationScheduler.IsCoveringWordPrefix(prefix, final, minCoverage));
 
     private static void WaitSynchronously(Task task) => task.GetAwaiter().GetResult();
 

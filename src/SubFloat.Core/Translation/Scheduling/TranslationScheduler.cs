@@ -61,6 +61,15 @@ public sealed class TranslationScheduler : IAsyncDisposable
 
     private static readonly TimeSpan MaxMergeAge = TimeSpan.FromMilliseconds(800);
     public static readonly TimeSpan MaxFreshnessAge = TimeSpan.FromMilliseconds(1_200);
+
+    /// <summary>
+    /// A stale final younger than this still gets one provider call instead of being dropped, so a long forced final
+    /// that waited behind its own slow prefix call is translated rather than left without Vietnamese.
+    /// </summary>
+    public static readonly TimeSpan MaxStaleFinalRescueAge = TimeSpan.FromMilliseconds(3_000);
+
+    /// <summary>A retained prefix translation stands in for a stale final only when its source covers this share of it.</summary>
+    private const double MinStaleFinalPrefixCoverage = 0.6;
     private const int DefaultMaxContextFinals = 2;
     private const int MaxSupportedContextFinals = 3;
     private const double LocalIntervalFactor = 1.0;
@@ -570,8 +579,20 @@ public sealed class TranslationScheduler : IAsyncDisposable
         bool slotAvailable = activeFlights + _abandonedFlights < _flights.Length;
         if (_pendingFinal is { } final)
         {
-            if (IsStaleLocked(final))
+            // A final is what history keeps, so a stale one is never dropped while a cheap answer exists: the
+            // covering prefix or the cache (0 calls), then one bounded rescue call while it is still young enough,
+            // then the retained translation of a word prefix covering most of it. Only the newest final can be
+            // pending, so at most one rescue call is ever owed.
+            if (IsStaleLocked(final) && !CanRescueStaleFinalLocked(final))
             {
+                if (TryCoveredByPrefixLocked(final, out notice) ||
+                    TryCachedFinalLocked(final, out notice) ||
+                    TryStaleFinalPrefixFallbackLocked(final, out notice))
+                {
+                    _pendingFinal = null;
+                    return true;
+                }
+
                 _pendingFinal = null;
                 DropStaleLocked();
                 return true;
@@ -798,6 +819,114 @@ public sealed class TranslationScheduler : IAsyncDisposable
         (_cache ??= new TranslationCache()).Set(
             TranslationCacheKey.Create(final.Text, final.SourceLanguage, _target, _glossary), translation);
         return true;
+    }
+
+    private bool TryCachedFinalLocked(Work final, out Notice notice)
+    {
+        notice = default;
+        if (_cache is null)
+        {
+            return false;
+        }
+
+        var key = TranslationCacheKey.Create(final.Text, final.SourceLanguage, _target, _glossary);
+        if (!_cache.TryGet(key, out string? cached))
+        {
+            return false;
+        }
+
+        notice = new Notice(final.SegmentId, IsFinal: true, cached, Source: final.Text);
+        CountCompletedLocked(isFinal: true);
+        return true;
+    }
+
+    /// <summary>
+    /// A stale final is still owed one call while it is young, nothing failed recently and no call has timed out.
+    /// Only the newest final is ever pending (<see cref="OnFinal"/> replaces or merges older ones), so the rescue
+    /// debt is bounded to a single call.
+    /// </summary>
+    private bool CanRescueStaleFinalLocked(in Work final) =>
+        _failures == 0 && _abandonedFlights == 0 && _time.GetElapsedTime(final.EnqueuedAt) <= MaxStaleFinalRescueAge;
+
+    /// <summary>
+    /// Last resort for a stale final past its rescue window: publish the retained translation of this segment's
+    /// latest prefix when that prefix's words open the final and cover most of it, so a finalized caption is not
+    /// left without Vietnamese. Makes no call and never writes the cache under the final's full text.
+    /// </summary>
+    private bool TryStaleFinalPrefixFallbackLocked(in Work final, out Notice notice)
+    {
+        notice = default;
+        if (_lastPrefixTranslation is not { Length: > 0 } translation ||
+            _lastPrefixSource is not { Length: > 0 } source ||
+            final.SegmentId != _lastPrefixSegment ||
+            !IsCoveringWordPrefix(source, final.Text, MinStaleFinalPrefixCoverage))
+        {
+            return false;
+        }
+
+        notice = new Notice(final.SegmentId, IsFinal: true, translation, Source: final.Text);
+        CountCompletedLocked(isFinal: true);
+        return true;
+    }
+
+    /// <summary>
+    /// True when the letters and digits of <paramref name="prefix"/> open those of <paramref name="final"/>
+    /// (ignoring case, spacing and punctuation the final pass may add) and cover at least
+    /// <paramref name="minCoverage"/> of them. Allocation-free.
+    /// </summary>
+    internal static bool IsCoveringWordPrefix(string prefix, string final, double minCoverage)
+    {
+        int p = 0;
+        int f = 0;
+        int matched = 0;
+        while (true)
+        {
+            while (p < prefix.Length && !char.IsLetterOrDigit(prefix[p]))
+            {
+                p++;
+            }
+
+            while (f < final.Length && !char.IsLetterOrDigit(final[f]))
+            {
+                f++;
+            }
+
+            if (p == prefix.Length)
+            {
+                break;
+            }
+
+            if (f == final.Length || char.ToLowerInvariant(prefix[p]) != char.ToLowerInvariant(final[f]))
+            {
+                return false;
+            }
+
+            matched++;
+            p++;
+            f++;
+        }
+
+        if (matched == 0)
+        {
+            return false;
+        }
+
+        // The prefix must end on a word boundary of the final, never inside one of its words.
+        if (f < final.Length && char.IsLetterOrDigit(final[f]) && f > 0 && char.IsLetterOrDigit(final[f - 1]))
+        {
+            return false;
+        }
+
+        int total = matched;
+        for (; f < final.Length; f++)
+        {
+            if (char.IsLetterOrDigit(final[f]))
+            {
+                total++;
+            }
+        }
+
+        return matched >= minCoverage * total;
     }
 
     private static bool SameWords(string final, string prefix)
