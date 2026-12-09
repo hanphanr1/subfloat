@@ -657,6 +657,61 @@ public sealed class HotkeySettingsViewModelTests
         Assert.Equal(4, backend.ActiveCount);
     }
 
+    [Fact]
+    public async Task Startup_four_conflicts_surface_affected_shortcuts_in_en_and_vi_and_retry_clears_banner()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var (vm, _, service, backend, localizer) = CreateFixture(
+            culture: "en",
+            configureBackend: b =>
+            {
+                b.BlockGesture(HotkeyDefaults.ShowHideCaptions, HotkeyWin32Constants.ErrorHotkeyAlreadyRegistered);
+                b.BlockGesture(HotkeyDefaults.ToggleLock, HotkeyWin32Constants.ErrorHotkeyAlreadyRegistered);
+                b.BlockGesture(HotkeyDefaults.CycleMode, HotkeyWin32Constants.ErrorHotkeyAlreadyRegistered);
+                b.BlockGesture(HotkeyDefaults.PauseResume, HotkeyWin32Constants.ErrorHotkeyAlreadyRegistered);
+            });
+        using (service)
+        using (vm)
+        {
+            Assert.True(vm.HasAnyConflict);
+            Assert.True(vm.HasConflictDetail);
+            Assert.Contains("4", vm.ConflictSummaryText, StringComparison.Ordinal);
+            Assert.Contains("Ctrl+Alt+C", vm.ConflictDetailText, StringComparison.Ordinal);
+            Assert.Contains("Ctrl+Alt+L", vm.ConflictDetailText, StringComparison.Ordinal);
+            Assert.Contains("Ctrl+Alt+M", vm.ConflictDetailText, StringComparison.Ordinal);
+            Assert.Contains("Ctrl+Alt+P", vm.ConflictDetailText, StringComparison.Ordinal);
+            Assert.Contains("SubFloat", vm.ConflictDetailText, StringComparison.Ordinal);
+            Assert.Equal("Retry registration", vm.RetryRegistrationLabel);
+
+            // Live culture switch to Vietnamese updates summary, detail, retry label, and every row's conflict text.
+            localizer.SetCulture("vi");
+            Assert.Contains("4", vm.ConflictSummaryText, StringComparison.Ordinal);
+            Assert.Contains("SubFloat", vm.ConflictDetailText, StringComparison.Ordinal);
+            Assert.Contains("Ctrl+Alt+C", vm.ConflictDetailText, StringComparison.Ordinal);
+            Assert.Equal("Thử đăng ký lại", vm.RetryRegistrationLabel);
+            Assert.All(vm.Rows, row =>
+            {
+                Assert.True(row.HasConflict);
+                Assert.Contains("SubFloat", row.ConflictMessage, StringComparison.Ordinal);
+            });
+
+            // Once the conflicting app or second SubFloat window closes, Retry registration clears every conflict.
+            backend.UnblockAll();
+            await vm.RetryRegistrationAsync().WaitAsync(Bound, ct);
+
+            Assert.False(vm.HasAnyConflict);
+            Assert.False(vm.HasConflictDetail);
+            Assert.Equal(string.Empty, vm.ConflictSummaryText);
+            Assert.Equal(string.Empty, vm.ConflictDetailText);
+            Assert.Equal(4, backend.ActiveCount);
+            Assert.All(vm.Rows, row =>
+            {
+                Assert.True(row.IsRequestedActive);
+                Assert.False(row.HasConflict);
+            });
+        }
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference CreateAndDisposeViewModel(IServiceProvider provider)
     {

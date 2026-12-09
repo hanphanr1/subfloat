@@ -21,26 +21,43 @@
                  TextWrapping="Wrap"
                  Margin="{StaticResource Margin.Bottom.24}" />
 
-      <!-- Top Conflict Summary Banner (icon + text, never colour alone) -->
+      <!-- Top Conflict Summary Banner (icon + text + affected list + retry, never colour alone) -->
       <Border x:Name="ConflictSummaryBanner"
               Style="{StaticResource SubFloat.Border.Card}"
               BorderBrush="{DynamicResource Brush.Warning}"
               Margin="{StaticResource Margin.Bottom.24}"
-              Visibility="{Binding HasAnyConflict, Converter={StaticResource BoolToVisibility}}">
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-          <Path Data="{StaticResource Geometry.State.Warning}"
+              Visibility="{Binding HasAnyConflict, Converter={StaticResource BoolToVisibility}}"
+              AutomationProperties.LiveSetting="Polite"
+              AutomationProperties.Name="{Binding ConflictSummaryText}">
+        <DockPanel>
+          <Path DockPanel.Dock="Left"
+                Data="{StaticResource Geometry.State.Warning}"
                 Stroke="{DynamicResource Brush.Warning}"
                 StrokeThickness="{StaticResource Layout.FocusRingThickness}"
                 Width="{StaticResource Layout.IconSize.Md}"
                 Height="{StaticResource Layout.IconSize.Md}"
                 Stretch="Uniform"
+                VerticalAlignment="Top"
                 Margin="{StaticResource Margin.Right.12}" />
-          <TextBlock Text="{Binding ConflictSummaryText}"
-                     Style="{StaticResource Text.BodyStrong}"
-                     Foreground="{DynamicResource Brush.Warning}"
-                     TextWrapping="Wrap"
-                     VerticalAlignment="Center" />
-        </StackPanel>
+          <StackPanel>
+            <TextBlock Text="{Binding ConflictSummaryText}"
+                       Style="{StaticResource Text.BodyStrong}"
+                       Foreground="{DynamicResource Brush.Warning}"
+                       TextWrapping="Wrap" />
+            <TextBlock x:Name="ConflictDetailNotice"
+                       Text="{Binding ConflictDetailText}"
+                       Style="{StaticResource Text.CaptionMuted}"
+                       TextWrapping="Wrap"
+                       Margin="{StaticResource Margin.Top.8}"
+                       Visibility="{Binding HasConflictDetail, Converter={StaticResource BoolToVisibility}}" />
+            <Button x:Name="RetryRegistrationButton"
+                    Content="{Binding RetryRegistrationLabel}"
+                    Command="{Binding RetryRegistrationCommand}"
+                    Style="{StaticResource SubFloat.Button.Secondary}"
+                    HorizontalAlignment="Left"
+                    Margin="{StaticResource Margin.Top.12}" />
+          </StackPanel>
+        </DockPanel>
       </Border>
 
       <!-- Global Shortcuts Card -->

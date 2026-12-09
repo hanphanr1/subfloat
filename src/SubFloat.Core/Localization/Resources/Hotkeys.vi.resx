@@ -25,10 +25,16 @@
     <value>Phím tắt toàn cục</value>
   </data>
   <data name="ConflictBanner_Single" xml:space="preserve">
-    <value>Có 1 phím tắt bị xung đột và cần chọn tổ hợp khác.</value>
+    <value>Không thể đăng ký 1 phím tắt toàn cục do bị xung đột.</value>
   </data>
   <data name="ConflictBanner_Multiple" xml:space="preserve">
-    <value>Có {0} phím tắt bị xung đột và cần chọn tổ hợp khác.</value>
+    <value>Không thể đăng ký {0} phím tắt toàn cục do bị xung đột.</value>
+  </data>
+  <data name="ConflictBanner_TakenDetail" xml:space="preserve">
+    <value>Phím bị ảnh hưởng: {0}. Một ứng dụng khác hoặc một cửa sổ SubFloat khác đang mở có thể đang giữ các phím tắt này — hãy đóng nó rồi nhấn Thử đăng ký lại, hoặc chọn tổ hợp phím khác bên dưới.</value>
+  </data>
+  <data name="ConflictBanner_GeneralDetail" xml:space="preserve">
+    <value>Phím bị ảnh hưởng: {0}. Hãy chọn tổ hợp phím khác bên dưới hoặc nhấn Thử đăng ký lại.</value>
   </data>
   <data name="Action_ShowHideCaptions_Name" xml:space="preserve">
     <value>Hiện hoặc ẩn phụ đề</value>
@@ -87,6 +93,9 @@
   <data name="Button_RestoreDefaults" xml:space="preserve">
     <value>Khôi phục mặc định</value>
   </data>
+  <data name="Button_RetryRegistration" xml:space="preserve">
+    <value>Thử đăng ký lại</value>
+  </data>
   <data name="RestoredActiveNotice" xml:space="preserve">
     <value>Phím tắt cũ {0} vẫn đang hoạt động cho đến khi bạn chọn phím khác.</value>
   </data>
@@ -103,7 +112,7 @@
     <value>Phím này không được hỗ trợ làm phím tắt toàn cục. Hãy chọn phím khác.</value>
   </data>
   <data name="Conflict_Taken" xml:space="preserve">
-    <value>Phím tắt {0} đang được một ứng dụng khác sử dụng.</value>
+    <value>Phím tắt {0} đang được ứng dụng khác hoặc một cửa sổ SubFloat khác sử dụng.</value>
   </data>
   <data name="Conflict_Duplicate" xml:space="preserve">
     <value>Phím tắt {0} đã được gán cho {1}.</value>

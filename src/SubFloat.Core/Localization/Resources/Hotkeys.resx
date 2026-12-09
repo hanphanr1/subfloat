@@ -25,10 +25,16 @@
     <value>Global shortcuts</value>
   </data>
   <data name="ConflictBanner_Single" xml:space="preserve">
-    <value>1 shortcut has a conflict and needs a different combination.</value>
+    <value>1 global hotkey could not be registered because of a conflict.</value>
   </data>
   <data name="ConflictBanner_Multiple" xml:space="preserve">
-    <value>{0} shortcuts have conflicts and need different combinations.</value>
+    <value>{0} global hotkeys could not be registered because of conflicts.</value>
+  </data>
+  <data name="ConflictBanner_TakenDetail" xml:space="preserve">
+    <value>Affected: {0}. Another app or another SubFloat window may already be holding these shortcuts — close it and click Retry registration, or choose different shortcuts below.</value>
+  </data>
+  <data name="ConflictBanner_GeneralDetail" xml:space="preserve">
+    <value>Affected: {0}. Choose different shortcuts below or click Retry registration.</value>
   </data>
   <data name="Action_ShowHideCaptions_Name" xml:space="preserve">
     <value>Show or hide captions</value>
@@ -87,6 +93,9 @@
   <data name="Button_RestoreDefaults" xml:space="preserve">
     <value>Restore defaults</value>
   </data>
+  <data name="Button_RetryRegistration" xml:space="preserve">
+    <value>Retry registration</value>
+  </data>
   <data name="RestoredActiveNotice" xml:space="preserve">
     <value>Previous shortcut {0} is still active until you pick another one.</value>
   </data>
@@ -103,7 +112,7 @@
     <value>This key is not supported as a global hotkey. Choose another key.</value>
   </data>
   <data name="Conflict_Taken" xml:space="preserve">
-    <value>Hotkey {0} is already used by another app.</value>
+    <value>Hotkey {0} is already used by another app or another SubFloat window.</value>
   </data>
   <data name="Conflict_Duplicate" xml:space="preserve">
     <value>Hotkey {0} is already assigned to {1}.</value>

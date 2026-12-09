@@ -74,7 +74,11 @@ internal sealed class HotkeysHostedService : IHostedService, IDisposable
         HotkeyRegistrationSnapshot snapshot = hotkeys.ApplySettings(settings.Hotkeys);
         if (snapshot.HasConflicts)
         {
-            logger.LogWarning("Global hotkey startup reported {Count} conflict(s).", snapshot.Conflicts.Length);
+            string details = string.Join(", ", snapshot.Conflicts.Select(c => $"{c.Action} ({c.DisplayGesture}: {c.Status})"));
+            logger.LogWarning(
+                "Global hotkey startup reported {Count} conflict(s): {Conflicts}. Open Hotkey Settings to retry or rebind.",
+                snapshot.Conflicts.Length,
+                details);
         }
     }
 

@@ -154,6 +154,7 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
         ToggleCaptureCommand = new RelayCommand<HotkeyAction>(ToggleCapture);
         ClearHotkeyCommand = new AsyncRelayCommand<HotkeyAction>(ClearHotkeyAsync);
         RestoreDefaultsCommand = new AsyncRelayCommand(RestoreDefaultsAsync);
+        RetryRegistrationCommand = new AsyncRelayCommand(RetryRegistrationAsync);
 
         _appliedSettingsVersion = _controller.SettingsVersion;
         HotkeyRegistrationSnapshot initialHotkeys = _hotkeyService.Snapshot;
@@ -175,6 +176,8 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
     public IAsyncRelayCommand<HotkeyAction> ClearHotkeyCommand { get; }
 
     public IAsyncRelayCommand RestoreDefaultsCommand { get; }
+
+    public IAsyncRelayCommand RetryRegistrationCommand { get; }
 
     public long AppliedHotkeyVersion
     {
@@ -208,6 +211,15 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
 
     [ObservableProperty]
     private string _conflictSummaryText = string.Empty;
+
+    [ObservableProperty]
+    private string _conflictDetailText = string.Empty;
+
+    [ObservableProperty]
+    private bool _hasConflictDetail;
+
+    [ObservableProperty]
+    private string _retryRegistrationLabel = string.Empty;
 
     [ObservableProperty]
     private bool _canRestoreDefaults;
@@ -272,7 +284,7 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
                     ApplySettingsToRows(snapshot.Settings.Hotkeys);
                 }
 
-                if (!_hotkeysSuspended && hotkeySnap.Version > _appliedHotkeyVersion)
+                if (!_hotkeysSuspended && hotkeySnap.Version >= _appliedHotkeyVersion)
                 {
                     _appliedHotkeyVersion = hotkeySnap.Version;
                     ApplySnapshotToRows(hotkeySnap);
@@ -691,6 +703,47 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
     }
 
     /// <summary>
+    /// Re-attempts global hotkey registration for the currently saved shortcuts (for example after the user closes a
+    /// conflicting app or another SubFloat window). Explicit user action only; never polls.
+    /// </summary>
+    public async Task RetryRegistrationAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        await _operationGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            ClearRecordingFlagsOnUi();
+            _ = ConsumeSuspendedFlag();
+            for (int i = 0; i < Rows.Count; i++)
+            {
+                Rows[i].InlineError = null;
+            }
+
+            HotkeySettingsModel current = _controller.CurrentSettings.Hotkeys;
+            HotkeyRegistrationSnapshot? snap = TryApplyHotkeySettings(current);
+            if (snap is not null)
+            {
+                ApplyHotkeySnapshot(snap);
+            }
+
+            SyncSettingsAndRefreshOnUi(current);
+        }
+        finally
+        {
+            _operationGate.Release();
+        }
+    }
+
+    /// <summary>
     /// Applies a hotkey registration snapshot with strict monotonic <see cref="HotkeyRegistrationSnapshot.Version"/>
     /// guarding (LC-33 r3 NIT-3) so stale out-of-order deliveries never overwrite newer status.
     /// While capture is temporarily suspending global hotkeys, the transient Unbound snapshot advances the version
@@ -1053,6 +1106,7 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
         ShortcutsSectionHeading = _localizer[ResourceArea, "Section_Shortcuts"];
         CaptureHint = _localizer[ResourceArea, "Capture_Hint"];
         RestoreDefaultsLabel = _localizer[ResourceArea, "Button_RestoreDefaults"];
+        RetryRegistrationLabel = _localizer[ResourceArea, "Button_RetryRegistration"];
 
         for (int i = 0; i < Rows.Count; i++)
         {
@@ -1080,6 +1134,8 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
     private void RefreshRowPresentation()
     {
         int conflictCount = 0;
+        bool hasTakenConflict = false;
+        var conflictedItems = new List<string>(Rows.Count);
         bool allDefaults = true;
 
         for (int i = 0; i < Rows.Count; i++)
@@ -1108,6 +1164,7 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
                     ? _localizer.Format(ResourceArea, "RestoredActiveNotice", row.ConfiguredGesture.ToString())
                     : string.Empty;
                 conflictCount++;
+                conflictedItems.Add(FormatConflictItem(row.ActionName, inlineError.AttemptedGesture));
                 continue;
             }
 
@@ -1125,6 +1182,8 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
                     ? _localizer.Format(ResourceArea, "RestoredActiveNotice", restored.ToString())
                     : string.Empty;
                 conflictCount++;
+                hasTakenConflict |= entry.Status == HotkeyRegistrationStatus.ConflictTaken;
+                conflictedItems.Add(FormatConflictItem(row.ActionName, entry.DisplayGesture));
             }
             else if (entry is { Status: HotkeyRegistrationStatus.Registered })
             {
@@ -1155,8 +1214,18 @@ public sealed partial class HotkeySettingsViewModel : ObservableObject, IDisposa
             1 => _localizer[ResourceArea, "ConflictBanner_Single"],
             _ => _localizer.Format(ResourceArea, "ConflictBanner_Multiple", conflictCount),
         };
+        ConflictDetailText = conflictedItems.Count == 0
+            ? string.Empty
+            : _localizer.Format(
+                ResourceArea,
+                hasTakenConflict ? "ConflictBanner_TakenDetail" : "ConflictBanner_GeneralDetail",
+                string.Join(", ", conflictedItems));
+        HasConflictDetail = ConflictDetailText.Length > 0;
         CanRestoreDefaults = !allDefaults || HasAnyConflict;
     }
+
+    private static string FormatConflictItem(string actionName, string gesture) =>
+        string.IsNullOrWhiteSpace(gesture) ? actionName : $"{actionName} ({gesture})";
 
     private void UpdateRowGestureDisplay(HotkeyRowViewModel row)
     {
