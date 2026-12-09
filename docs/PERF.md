@@ -594,7 +594,7 @@ Measured on the same Linux VPS with the static oneDNN CTranslate2 native library
 
 The local refinement budget is a smoothed call time of `1.2 s`; the earlier `450 ms` budget skipped every refinement on typical laptop CPUs. Skipped refinements are counted as dropped refinements and appear in the 30 s `Captions health` log line, which now reports translations by kind (prefix, final, refine), stale and refinement drops, and commit-to-translation `p50 / p95 / last` next to final-to-translation, with the translator label naming the offline tier (`Local (Standard)` or `Local (Light)`).
 
-RAM policy: Dual + Light stays under the Windows CI gate of `<= 550 MB` private. Dual + Standard targets `<= 650 MB` private on PCs with 8 GB or more. That target is not yet a CI gate, because the Windows runners do not install the Standard pack. Both tiers unload on stop.
+RAM policy: Dual + Light must stay `<= 550 MB` private and Dual + Standard `<= 650 MB` private on PCs with 8 GB or more (a machine reporting up to 512 MiB under 8 GiB counts as 8 GB). The Windows CI overlay gate installs both packs, runs the 4-minute Dual pass on the pack the runner's RAM selects (Standard on the 16 GB runners) and enforces that pack's ceiling. Both tiers unload on stop.
 
 ### 8.2 Windows CI Overlay Proof Gate (`windows-latest`, 4 vCPU, Release)
 
