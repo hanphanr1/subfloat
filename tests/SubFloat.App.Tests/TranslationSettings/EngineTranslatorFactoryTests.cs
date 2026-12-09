@@ -41,6 +41,7 @@ public sealed class EngineTranslatorFactoryTests
         AppSettings settings = MiniMaxSettings();
         settings.Translation.Endpoint.Region = MiniMaxRegion.Auto;
         settings.Translation.Endpoint.ResolvedRegion = MiniMaxRegion.China;
+        settings.Translation.Endpoint.DualRegionConsentGiven = true;
 
         await using LoadedTranslator loaded = await factory
             .LoadAsync(TranslatorKind.Remote, settings, "en", _ => { }, TestContext.Current.CancellationToken)
@@ -48,6 +49,25 @@ public sealed class EngineTranslatorFactoryTests
 
         OpenAiCompatibleTranslator remote = Assert.IsType<OpenAiCompatibleTranslator>(loaded.Translator);
         Assert.Equal(MiniMaxRegion.China, remote.ActiveRegion);
+    }
+
+    [Fact]
+    public async Task Remote_load_single_host_grant_keeps_saved_origin_and_ignores_alternate_resolved_region()
+    {
+        using var dir = new TestTempDirectory();
+        var store = new ModelStore(dir.Path);
+        var factory = new EngineTranslatorFactory(store, new InMemorySecretStore(), TimeProvider.System);
+        AppSettings settings = MiniMaxSettings();
+        settings.Translation.Endpoint.Region = MiniMaxRegion.Auto;
+        settings.Translation.Endpoint.ResolvedRegion = MiniMaxRegion.China;
+        settings.Translation.Endpoint.DualRegionConsentGiven = false;
+
+        await using LoadedTranslator loaded = await factory
+            .LoadAsync(TranslatorKind.Remote, settings, "en", _ => { }, TestContext.Current.CancellationToken)
+            .WaitAsync(Bound, TestContext.Current.CancellationToken);
+
+        OpenAiCompatibleTranslator remote = Assert.IsType<OpenAiCompatibleTranslator>(loaded.Translator);
+        Assert.Equal(MiniMaxRegion.International, remote.ActiveRegion);
     }
 
     [Fact]
