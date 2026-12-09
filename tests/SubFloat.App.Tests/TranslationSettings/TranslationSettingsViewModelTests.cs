@@ -1164,12 +1164,12 @@ public sealed class TranslationSettingsViewModelTests
     {
         using Harness h = await new Harness(culture: "vi").LoadedAsync();
         Assert.Contains("MiniMax", h.ViewModel.Copy.PresetMiniMax, StringComparison.Ordinal);
-        Assert.Contains("Khuyên dùng", h.ViewModel.Copy.PresetMiniMax, StringComparison.Ordinal);
+        Assert.Contains("chậm, không realtime", h.ViewModel.Copy.PresetMiniMax, StringComparison.OrdinalIgnoreCase);
         string viCustomOption = h.ViewModel.MiniMaxModelOptions.Last().Label;
         Assert.Contains("tùy chỉnh", viCustomOption, StringComparison.OrdinalIgnoreCase);
 
         h.Localizer.SetCulture("en");
-        Assert.Contains("Recommended", h.ViewModel.Copy.PresetMiniMax, StringComparison.Ordinal);
+        Assert.Contains("slow, not realtime", h.ViewModel.Copy.PresetMiniMax, StringComparison.OrdinalIgnoreCase);
         string enCustomOption = h.ViewModel.MiniMaxModelOptions.Last().Label;
         Assert.Contains("Custom", enCustomOption, StringComparison.Ordinal);
     }

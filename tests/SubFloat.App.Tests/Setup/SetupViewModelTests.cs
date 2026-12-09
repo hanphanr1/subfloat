@@ -390,9 +390,12 @@ public sealed class SetupViewModelTests
 
         await vm.SelectUiLanguageAsync("en");
         Assert.Contains("slow, not realtime", vm.MiniMaxSecondaryBadgeLabel, StringComparison.OrdinalIgnoreCase);
-        Assert.StartsWith(localizer.Format(SetupViewModel.ResourceArea, "Models_SkipMiniMax", string.Empty), vm.SkipMiniMaxLabel, StringComparison.Ordinal);
-        Assert.True(vm.SkipMiniMaxLabel.EndsWith(localizer["Translation", "Offline_Standard"], StringComparison.Ordinal)
-            || vm.SkipMiniMaxLabel.EndsWith(localizer["Translation", "Offline_Light"], StringComparison.Ordinal));
+        string expectedStandardSkip = localizer.Format(SetupViewModel.ResourceArea, "Models_SkipMiniMax", localizer["Translation", "Offline_Standard"]);
+        string expectedLightSkip = localizer.Format(SetupViewModel.ResourceArea, "Models_SkipMiniMax", localizer["Translation", "Offline_Light"]);
+        Assert.True(
+            string.Equals(vm.SkipMiniMaxLabel, expectedStandardSkip, StringComparison.Ordinal)
+            || string.Equals(vm.SkipMiniMaxLabel, expectedLightSkip, StringComparison.Ordinal),
+            $"Unexpected SkipMiniMaxLabel: '{vm.SkipMiniMaxLabel}'.");
 
         // Even after toggling between MiniMax and Local or saving a key, Local never shows an upgrade nudge.
         vm.SelectMiniMaxTranslation();
