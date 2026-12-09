@@ -303,6 +303,12 @@ public sealed class TranslationEvalHarnessTests
         await using var translator = new OpusMtTranslator(new OpusMtTranslatorOptions(root));
         EvalRunResult result = await TranslationEvalHarness.EvaluateAsync("Opus-MT CTranslate2 int8 (real)", translator, dataset, TestContext.Current.CancellationToken);
 
+        // The default prefers the Standard pack whenever it is installed, as the app does on 8 GB or more.
+        if (Directory.Exists(Path.Combine(root, "opus-mt-tc-big-en-vi")))
+        {
+            Assert.Contains("opus-mt-tc-big-en-vi", translator.LoadedPackIds);
+        }
+
         string detailedReport = TranslationEvalHarness.FormatDetailedEvalReport(dataset, result);
         WriteOptionalArtifact(Environment.GetEnvironmentVariable(TranslationEvalHarness.ReportOutEnvVar), detailedReport);
         WriteOptionalArtifact(

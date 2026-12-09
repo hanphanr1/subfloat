@@ -83,8 +83,16 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         });
         await recognizer.LoadAsync(cts.Token);
 
-        await using var translator = new OpusMtTranslator(new OpusMtTranslatorOptions(modelDir));
+        // The offline tier the app would pick on this machine: Standard on 8 GB or more, Light below.
+        bool preferStandard = OfflineTranslationModelAdvisor.SelectEnglishToVietnamese(
+            OfflineTranslationTier.Auto, HardwareProfile.Detect(null).TotalMemoryBytes) == OfflineTranslationModelAdvisor.StandardPack;
+        await using var translator = new OpusMtTranslator(new OpusMtTranslatorOptions(modelDir, preferEnhancedPacks: preferStandard));
         await translator.LoadAsync("en", "vi", cts.Token);
+        bool standardPack = translator.LoadedPackIds.Contains(OfflineTranslationModelAdvisor.StandardPack);
+        (double wsCeilingMb, double privateCeilingMb) = OverlayRealtimeGateFixture.DualRamCeilingsMb(standardPack);
+        output.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"Offline pack for the Dual passes: {string.Join(", ", translator.LoadedPackIds)} (RAM ceiling WS/Private {wsCeilingMb:F0}/{privateCeilingMb:F0} MB)."));
 
         // Warm up translator once so cold-start paging does not skew the first live caption lag.
         TranslationResult warm = await translator.TranslateAsync(new TranslationRequest("Hello everyone.", "en", "vi"), cts.Token);
@@ -107,8 +115,8 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         NativeHeap.ReleaseAfterUnload();
         (double postWsMb, double postPrivMb) = SampleMemoryMb();
 
-        bool peakRamOk = bedReport.ActivePeakWorkingSetMb <= OverlayRealtimeGateFixture.MaxActivePeakWorkingSetMb
-            && bedReport.ActivePeakPrivateMb <= OverlayRealtimeGateFixture.MaxDualPrivateMb;
+        bool peakRamOk = bedReport.ActivePeakWorkingSetMb <= wsCeilingMb
+            && bedReport.ActivePeakPrivateMb <= privateCeilingMb;
         double privateReleaseMb = bedReport.ActivePeakPrivateMb - postPrivMb;
         bool postRamOk = postPrivMb <= OverlayRealtimeGateFixture.MaxPostUnloadPrivateMb
             && privateReleaseMb >= OverlayRealtimeGateFixture.MinUnloadPrivateReleaseMb;
@@ -118,6 +126,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             PostUnloadWorkingSetMb = postWsMb,
             PostUnloadPrivateMb = postPrivMb,
             Passed = bedReport.Passed && peakRamOk && postRamOk,
+            StandardOfflinePack = standardPack,
         };
         reportFixture.RecordFourMinuteMusicBed(bedReport);
 
@@ -163,7 +172,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
         Assert.True(bedReport.TranslationOverlayUpdates >= 40, $"Expected continuous Vietnamese overlay updates across 4 minutes, got {bedReport.TranslationOverlayUpdates}.");
         Assert.True(
             peakRamOk,
-            $"Dual+Opus-MT RAM peak WS={bedReport.ActivePeakWorkingSetMb:F1} MB (limit {OverlayRealtimeGateFixture.MaxActivePeakWorkingSetMb:F0} MB), Private={bedReport.ActivePeakPrivateMb:F1} MB (limit {OverlayRealtimeGateFixture.MaxDualPrivateMb:F0} MB).");
+            $"Dual+Opus-MT ({(standardPack ? "Standard" : "Light")}) RAM peak WS={bedReport.ActivePeakWorkingSetMb:F1} MB (limit {wsCeilingMb:F0} MB), Private={bedReport.ActivePeakPrivateMb:F1} MB (limit {privateCeilingMb:F0} MB).");
         Assert.True(
             postRamOk,
             $"PostUnloadPrivateMb={bedReport.PostUnloadPrivateMb:F1} MB (peak={bedReport.ActivePeakPrivateMb:F1} MB, release={privateReleaseMb:F1} MB) failed private memory release gate (<= {OverlayRealtimeGateFixture.MaxPostUnloadPrivateMb:F0} MB and release >= {OverlayRealtimeGateFixture.MinUnloadPrivateReleaseMb:F0} MB).");
@@ -652,7 +661,7 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
 
         Assert.Equal("en", setupSource);
         Assert.Equal(AsrModelAdvisor.StreamingEnglish, setupSpeechId);
-        Assert.True(setupHasOpus, "Fresh-install Setup must include opus-mt-en-vi.");
+        Assert.True(setupHasOpus, "Fresh-install Setup must include the offline pack for this machine (Standard on 8 GB or more, Light below).");
         Assert.True(setupExplicit, "Fresh-install Setup must persist SourceExplicit = true.");
         Assert.Equal(expectedStreamingLog, setupEngineLog);
         Assert.True(setupSrcUpdates >= 5, $"Expected >= 5 live English overlay updates after Setup, got {setupSrcUpdates}.");
@@ -1851,9 +1860,12 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             paths.HistoryDirectory,
             punctuatorFactory: () => new SherpaOnnxPunctuator(punctDir));
         var logger = new CapturingLogger<AppController>();
+        HardwareProfile hardware = HardwareProfile.Detect(null);
+        string offlinePack = OfflineTranslationModelAdvisor.SelectEnglishToVietnamese(OfflineTranslationTier.Auto, hardware.TotalMemoryBytes);
 
         await using var controller = new AppController(
-            settingsAdapter, inventory, catalog, transcriberFactory, translatorFactory, sourceFactory, pipelineFactory, logger, TimeProvider.System);
+            settingsAdapter, inventory, catalog, transcriberFactory, translatorFactory, sourceFactory, pipelineFactory, logger, TimeProvider.System,
+            hardware: hardware);
         using var shell = new AppControllerAdapter(controller);
         await shell.InitializeAsync().WaitAsync(LifecycleTimeout, ct);
 
@@ -1867,12 +1879,13 @@ public sealed class OverlayRealtimeProofGateTests(OverlayRealtimeGateFixture rep
             new NoOpLinkOpener(),
             new InlineDispatcher(),
             TimeProvider.System,
-            hardware: HardwareProfile.Detect(shell.CurrentSettings.Compute));
+            hardware: hardware);
 
+        // The fresh-install plan uses the offline pack for this machine's RAM: Standard on 8 GB or more, Light below.
         string selectedSource = setupVm.SelectedSourceLanguage;
         string selectedSpeechId = setupVm.SelectedSpeechModelId;
         bool hasOpus = setupVm.IncludeTranslation
-            && setupVm.RequiredTranslationPacks.Any(static p => string.Equals(p.Entry.Id, "opus-mt-en-vi", StringComparison.Ordinal));
+            && setupVm.RequiredTranslationPacks.Any(p => string.Equals(p.Entry.Id, offlinePack, StringComparison.Ordinal));
 
         var overlayVm = new CaptionOverlayViewModel(localizer);
         var vmGate = new Lock();

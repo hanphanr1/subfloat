@@ -79,7 +79,8 @@ public sealed record FourMinuteMusicBedReport(
     double ActivePeakPrivateMb,
     double PostUnloadWorkingSetMb,
     double PostUnloadPrivateMb,
-    bool Passed);
+    bool Passed,
+    bool StandardOfflinePack = false);
 
 public sealed record TranslationModePassReport(
     double SpeechDurationSec,
@@ -208,6 +209,10 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
     public const string OutputDirectoryEnvVar = "SUBFLOAT_OVERLAY_GATE_OUT";
     public const double MaxActivePeakWorkingSetMb = 550.0;
     public const double MaxDualPrivateMb = 550.0;
+
+    // Dual with the Standard offline pack, the default on 8 GB or more.
+    public const double MaxStandardActivePeakWorkingSetMb = 650.0;
+    public const double MaxStandardDualPrivateMb = 650.0;
     public const double MaxSourceModePrivateMb = 400.0;
     public const double MaxFleursCleanWer = 0.12;
     public const double MaxFleursMusicBedWer = 0.18;
@@ -229,6 +234,11 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
 
     // WindowedWhisper waits ~5-6 s for consecutive confident English windows + decode, then cold-loads Zipformer ONNX (~9.9 s measured on 4-vCPU Windows CI).
     public const double MaxAutoLockLatencyMs = 15_000.0;
+
+    /// <summary>Peak working set and private ceilings for Dual with local translation, by offline pack.</summary>
+    public static (double WorkingSetMb, double PrivateMb) DualRamCeilingsMb(bool standardOfflinePack) => standardOfflinePack
+        ? (MaxStandardActivePeakWorkingSetMb, MaxStandardDualPrivateMb)
+        : (MaxActivePeakWorkingSetMb, MaxDualPrivateMb);
 
     private static readonly HashSet<string> ConversationalFillers = new(StringComparer.Ordinal)
     {
@@ -381,8 +391,9 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
             bool coverageOk = bed.SpeechCoverageRatio >= 0.95 && bed.OverlayWordRecall >= 0.90 && bed.OverlayWer <= 0.25;
             bool rewritesOk = bed.CommittedTextRewrites == 0;
             bool updatesOk = bed.TranslationOverlayUpdates >= 40;
-            bool peakRamOk = bed.ActivePeakWorkingSetMb <= MaxActivePeakWorkingSetMb
-                && bed.ActivePeakPrivateMb <= MaxDualPrivateMb;
+            (double wsCeilingMb, double privateCeilingMb) = DualRamCeilingsMb(bed.StandardOfflinePack);
+            bool peakRamOk = bed.ActivePeakWorkingSetMb <= wsCeilingMb
+                && bed.ActivePeakPrivateMb <= privateCeilingMb;
             double privateReleaseMb = bed.ActivePeakPrivateMb - bed.PostUnloadPrivateMb;
             bool postRamOk = bed.PostUnloadPrivateMb <= MaxPostUnloadPrivateMb
                 && privateReleaseMb >= MinUnloadPrivateReleaseMb;
@@ -432,7 +443,7 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
                 $"| Overlay updates (src / vi / finals / drops) | {bed.SourceOverlayUpdates} / {bed.TranslationOverlayUpdates} / {bed.FinalsCount} / {bed.DroppedAudioFrames} | vi >= 40 | {(updatesOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| RAM active peak (Dual+Opus-MT WS / Private) | {bed.ActivePeakWorkingSetMb:F1} / {bed.ActivePeakPrivateMb:F1} MB | WS <= {MaxActivePeakWorkingSetMb:F0} MB, Private <= {MaxDualPrivateMb:F0} MB | {(peakRamOk ? "PASS" : "FAIL")} |"));
+                $"| RAM active peak (Dual+Opus-MT WS / Private) | {bed.ActivePeakWorkingSetMb:F1} / {bed.ActivePeakPrivateMb:F1} MB | WS <= {wsCeilingMb:F0} MB, Private <= {privateCeilingMb:F0} MB ({(bed.StandardOfflinePack ? "Standard" : "Light")} offline pack) | {(peakRamOk ? "PASS" : "FAIL")} |"));
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
                 $"| RAM post-unload (WS / Private) | {bed.PostUnloadWorkingSetMb:F1} / {bed.PostUnloadPrivateMb:F1} MB (release {privateReleaseMb:F1} MB) | Private <= {MaxPostUnloadPrivateMb:F0} MB & release >= {MinUnloadPrivateReleaseMb:F0} MB | {(postRamOk ? "PASS" : "FAIL")} |"));
@@ -595,7 +606,7 @@ public sealed class OverlayRealtimeGateFixture : IDisposable
 
             sb.AppendLine("## 3. Fresh-Install Proof (`Settings Missing` -> Setup Defaults & `source=auto`)");
             sb.AppendLine();
-            sb.AppendLine($"- **Setup defaults:** source=`{fresh.SetupSelectedSourceLanguage}`, speech=`{fresh.SetupSelectedSpeechModelId}`, opus-mt-en-vi=`{fresh.SetupIncludedOpusMtEnVi}`, SourceExplicit=`{fresh.SetupSavedSourceExplicit}`");
+            sb.AppendLine($"- **Setup defaults:** source=`{fresh.SetupSelectedSourceLanguage}`, speech=`{fresh.SetupSelectedSpeechModelId}`, offline pack=`{fresh.SetupIncludedOpusMtEnVi}`, SourceExplicit=`{fresh.SetupSavedSourceExplicit}`");
             sb.AppendLine($"- **Setup active engine log:** `{fresh.SetupActiveEngineLogLine}` (overlay updates: src=`{fresh.SetupOverlaySourceUpdates}`, vi=`{fresh.SetupOverlayTranslationUpdates}`)");
             sb.AppendLine($"- **Auto-detect initial log:** `{fresh.AutoInitialEngineLogLine}`");
             sb.AppendLine(string.Create(

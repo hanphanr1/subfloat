@@ -706,7 +706,7 @@ jobs:
           key: subfloat-models-overlay-gate-${{ hashFiles('src/SubFloat.Core/Catalog/catalog.json') }}
           restore-keys: subfloat-models-overlay-gate-
 
-      - name: Ensure verified models (sherpa-zipformer-en-giga-int8, sherpa-online-punct-en, opus-mt-en-vi, whisper-base)
+      - name: Ensure verified models (sherpa-zipformer-en-giga-int8, sherpa-online-punct-en, opus-mt-en-vi, opus-mt-tc-big-en-vi, whisper-base)
         shell: pwsh
         env:
           SUBFLOAT_MODEL_DIR: ${{ runner.temp }}/subfloat-models
@@ -714,7 +714,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
           $catalog = Get-Content -LiteralPath 'src/SubFloat.Core/Catalog/catalog.json' -Raw | ConvertFrom-Json
-          $requiredIds = @('sherpa-zipformer-en-giga-int8', 'sherpa-online-punct-en', 'opus-mt-en-vi', 'whisper-base')
+          $requiredIds = @('sherpa-zipformer-en-giga-int8', 'sherpa-online-punct-en', 'opus-mt-en-vi', 'opus-mt-tc-big-en-vi', 'whisper-base')
 
           function Test-VerifiedFile([string]$path, [long]$expectedBytes, [string]$expectedSha) {
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
