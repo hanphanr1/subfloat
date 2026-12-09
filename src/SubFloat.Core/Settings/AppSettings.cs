@@ -188,6 +188,16 @@ public sealed class TranslationEndpoint
     /// <summary>Built-in remote endpoint preset (Custom or MiniMax).</summary>
     public RemoteTranslationPreset Preset { get; set; } = RemoteTranslationPreset.Custom;
 
+    /// <summary>MiniMax endpoint region preference (<see cref="MiniMaxRegion.Auto"/> probes International and China).</summary>
+    public MiniMaxRegion Region { get; set; } = MiniMaxRegion.Auto;
+
+    /// <summary>
+    /// Cached concrete MiniMax region (<see cref="MiniMaxRegion.International"/> or <see cref="MiniMaxRegion.China"/>)
+    /// resolved when <see cref="Region"/> is <see cref="MiniMaxRegion.Auto"/>. <see cref="MiniMaxRegion.Auto"/> means
+    /// not yet resolved.
+    /// </summary>
+    public MiniMaxRegion ResolvedRegion { get; set; } = MiniMaxRegion.Auto;
+
     /// <summary>Plain <c>http</c>/<c>https</c> URL without user-info, query or fragment (see <see cref="SettingsUrl"/>); empty = unset.</summary>
     public string BaseUrl { get; set; } = "";
 

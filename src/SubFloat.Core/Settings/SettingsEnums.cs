@@ -75,6 +75,15 @@ public enum RemoteTranslationPreset
     MiniMax,
 }
 
+/// <summary>Endpoint region preference for the built-in MiniMax preset.</summary>
+[JsonConverter(typeof(TolerantEnumConverter<MiniMaxRegion>))]
+public enum MiniMaxRegion
+{
+    Auto,
+    International,
+    China,
+}
+
 [JsonConverter(typeof(TolerantEnumConverter<ComputeMode>))]
 public enum ComputeMode
 {
