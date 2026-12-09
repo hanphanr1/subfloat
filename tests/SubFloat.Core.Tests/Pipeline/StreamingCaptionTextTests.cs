@@ -76,4 +76,44 @@ public sealed class StreamingCaptionTextTests
         string clean = "Take an umbrella to avoid an error.";
         Assert.Same(clean, StreamingCaptionText.RemoveFillers(clean));
     }
+
+    [Theory]
+    [InlineData("BACK TO THE EIGHTY S AND IN NINETY S", "BACK TO THE 80S AND IN 90S")]
+    [InlineData("back to the twenty s, thirty s, and seventy s.", "back to the 20s, 30s, and 70s.")]
+    [InlineData("BUT AT AT ITS BASIS", "BUT AT ITS BASIS")]
+    [InlineData("YOU, YOU GIVE IT TEXT OF OF WHAT WE, WE NEED", "YOU GIVE IT TEXT OF WHAT WE NEED")]
+    [InlineData("LARGE LARGE LANGUAGE MODELS AND AND FINALLY", "LARGE LANGUAGE MODELS AND FINALLY")]
+    [InlineData("KIND KIND OF TRANSITIONED OR OR SOFTWARE", "KIND OF TRANSITIONED OR SOFTWARE")]
+    [InlineData("WAIT. WAIT A MOMENT", "WAIT. WAIT A MOMENT")]
+    [InlineData("I THINK THAT THAT IS RIGHT", "I THINK THAT THAT IS RIGHT")]
+    [InlineData("ALL THE FAITH HE HAD HAD WAS REAL", "ALL THE FAITH HE HAD HAD WAS REAL")]
+    [InlineData("VERY VERY GOOD AND REALLY REALLY FAST", "VERY VERY GOOD AND REALLY REALLY FAST")]
+    [InlineData("CALL FIVE FIVE FIVE ONE ONE ZERO ZERO", "CALL FIVE FIVE FIVE ONE ONE ZERO ZERO")]
+    [InlineData("EIGHTY SECONDS LATER", "EIGHTY SECONDS LATER")]
+    [InlineData("IT WAS SO SO", "IT WAS SO SO")]
+    public void NormalizeEnglishStreamingHypothesis_normalizes_decades_and_stutters_without_corrupting_valid_english(
+        string input,
+        string expected)
+    {
+        string normalized = StreamingCaptionText.NormalizeEnglishStreamingHypothesis(input);
+        Assert.Equal(expected, normalized);
+        // Must be idempotent and return same reference when already normalized.
+        Assert.Same(normalized, StreamingCaptionText.NormalizeEnglishStreamingHypothesis(normalized));
+    }
+
+    [Fact]
+    public void NormalizeEnglishStreamingHypothesis_preserves_all_caps_so_Format_lowercases_decades_cleanly()
+    {
+        string raw = "BACK TO THE EIGHTY S AND NINETY S";
+        string normalized = StreamingCaptionText.NormalizeEnglishStreamingHypothesis(raw);
+        Assert.Equal("BACK TO THE 80S AND 90S", normalized);
+        Assert.Equal("Back to the 80s and 90s.", StreamingCaptionText.Format(normalized, sentenceStart: true, endSentence: true));
+    }
+
+    [Fact]
+    public void NormalizeEnglishStreamingHypothesis_returns_original_instance_when_clean()
+    {
+        string clean = "ARTIFICIAL INTELLIGENCE IS SOFTWARE THAT LEARNS PATTERNS";
+        Assert.Same(clean, StreamingCaptionText.NormalizeEnglishStreamingHypothesis(clean));
+    }
 }

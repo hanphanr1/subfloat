@@ -1606,6 +1606,107 @@ public sealed class StreamingCaptionEngineTests
     }
 
     [Fact]
+    public void Streaming_engine_normalizes_spoken_decades_and_stutters_with_zero_committed_rewrites()
+    {
+        string[] chunks =
+        [
+            "BUT AT",
+            "BUT AT AT",
+            "BUT AT AT ITS BASIS",
+            "BUT AT AT ITS BASIS BACK",
+            "BUT AT AT ITS BASIS BACK TO THE EIGHTY",
+            "BUT AT AT ITS BASIS BACK TO THE EIGHTY S",
+            "BUT AT AT ITS BASIS BACK TO THE EIGHTY S AND",
+            "BUT AT AT ITS BASIS BACK TO THE EIGHTY S AND NINETY",
+            "BUT AT AT ITS BASIS BACK TO THE EIGHTY S AND NINETY S",
+            "BUT AT AT ITS BASIS BACK TO THE EIGHTY S AND NINETY S WE",
+            "BUT AT AT ITS BASIS BACK TO THE EIGHTY S AND NINETY S WE WE",
+            "BUT AT AT ITS BASIS BACK TO THE EIGHTY S AND NINETY S WE WE HAD",
+            "BUT AT AT ITS BASIS BACK TO THE EIGHTY S AND NINETY S WE WE HAD SYSTEMS",
+        ];
+
+        var recognizer = new ScriptedRawRecognizer(chunks);
+        using var run = new EngineRun(recognizer);
+        var tracker = new SessionSummaryTracker();
+        long tick = 0;
+        run.Engine.PartialUpdated += p =>
+        {
+            tick += 100;
+            tracker.RecordPartial(p.SegmentId, p.Committed, tick, p.CommittedPrefix is not null);
+        };
+        run.Engine.Finalized += f =>
+        {
+            tick += 100;
+            tracker.RecordFinal(f.SegmentId, f.Text, tick, f.Forced, expectsTranslation: false);
+        };
+
+        for (int i = 0; i < chunks.Length; i++)
+        {
+            run.Play(milliseconds: 320);
+        }
+
+        run.Engine.EndAudio();
+
+        string finalText = Assert.Single(run.Finals).Text;
+        Assert.Equal("But at its basis back to the 80s and 90s we had systems.", finalText);
+        Assert.Equal(0, tracker.GetSnapshot().CommittedRewrites);
+    }
+
+    [Fact]
+    public void Forced_word_gap_rollover_deduplicates_repeated_boundary_word_with_zero_rewrites()
+    {
+        // 63 chunks (~20.16 s) hit MaxUtteranceSamples, then 1 unchanged chunk triggers a forced word-gap rollover
+        // ending with "TODAY"; the fresh session re-hears "TODAY AND MORE".
+        var session1 = new List<string>(64);
+        var words = new List<string>(63);
+        for (int i = 0; i < 62; i++)
+        {
+            words.Add($"WORD{i}");
+            session1.Add(string.Join(' ', words));
+        }
+
+        words.Add("TODAY");
+        string finalS1 = string.Join(' ', words);
+        session1.Add(finalS1);
+        session1.Add(finalS1); // unchanged chunk at >= 20 s -> forced word-gap rollover
+
+        string[] session2 =
+        [
+            "TODAY",
+            "TODAY AND",
+            "TODAY AND MORE",
+            "TODAY AND MORE WORDS",
+        ];
+
+        var recognizer = new MultiSessionScriptedRecognizer([.. session1], session2);
+        using var run = new EngineRun(recognizer);
+        var tracker = new SessionSummaryTracker();
+        long tick = 0;
+        run.Engine.PartialUpdated += p =>
+        {
+            tick += 100;
+            tracker.RecordPartial(p.SegmentId, p.Committed, tick, p.CommittedPrefix is not null);
+        };
+        run.Engine.Finalized += f =>
+        {
+            tick += 100;
+            tracker.RecordFinal(f.SegmentId, f.Text, tick, f.Forced, expectsTranslation: false);
+        };
+
+        for (int i = 0; i < session1.Count + session2.Length; i++)
+        {
+            run.Play(milliseconds: 320);
+        }
+
+        run.Engine.EndAudio();
+
+        string combined = string.Join(' ', run.Finals.Select(static f => f.Text));
+        Assert.DoesNotContain("today today", combined, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("today and more words", combined, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, tracker.GetSnapshot().CommittedRewrites);
+    }
+
+    [Fact]
     public void Sentence_punctuation_takes_priority_over_clause_boundary_in_warm_splits()
     {
         string text = "THE EARLY EXPERT SYSTEMS REQUIRED ENGINEERS TO HAND CODE EVERY SINGLE RULE CAREFULLY BY HAND "

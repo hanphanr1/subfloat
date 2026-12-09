@@ -57,6 +57,278 @@ public static class StreamingCaptionText
     /// <summary>Formats the whole of <paramref name="raw"/>.</summary>
     public static string Format(string raw, bool sentenceStart, bool endSentence) => Format(raw, 0, sentenceStart, endSentence);
 
+    private static readonly HashSet<string> PreservedEnglishDuplicates = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // Grammatical consecutive duplicates in English
+        "had", "that", "is", "was", "do", "can", "will",
+        // Intensifiers, reduplicatives, and interjections
+        "very", "really", "many", "much", "far", "long", "more", "so",
+        "bye", "no", "yes", "yeah", "okay", "ok", "ha", "ho", "blah", "boo", "go", "yo",
+        // Spoken digits / numbers (never collapse spoken phone numbers or codes)
+        "zero", "oh", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    };
+
+    /// <summary>
+    /// Normalises general English streaming-ASR artifacts on raw hypotheses before display stabilisation:
+    /// <list type="bullet">
+    /// <item>Spoken decades from all-alpha BPE models (<c>eighty s</c> → <c>80s</c>, <c>ninety s</c> → <c>90s</c>,
+    /// preserving all-uppercase casing so <see cref="Format(string, int, bool, bool)"/> lowers the rest of the line).</item>
+    /// <item>Immediate ASR stutter duplicates (<c>at at</c> → <c>at</c>, <c>we, we</c> → <c>we</c>), excluding valid
+    /// English duplicates (<c>that that</c>, <c>had had</c>, <c>very very</c>) and spoken digits.</item>
+    /// </list>
+    /// Zero allocation when nothing changes; single-pass, regex-free, and strictly idempotent.
+    /// </summary>
+    public static string NormalizeEnglishStreamingHypothesis(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return raw ?? string.Empty;
+        }
+
+        ReadOnlySpan<char> span = raw.AsSpan();
+        if (!NeedsEnglishHypothesisNormalization(span))
+        {
+            return raw;
+        }
+
+        bool allUpper = !HasLowerCase(span);
+        var builder = new System.Text.StringBuilder(raw.Length);
+        int pos = 0;
+        int prevTokenStart = -1;
+        int prevTokenEnd = -1;
+        int prevBuilderStart = -1;
+        bool prevHasSentenceTerminal = false;
+        bool prevHasAnyTrailingPunct = false;
+
+        while (pos < span.Length)
+        {
+            while (pos < span.Length && char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            if (pos >= span.Length)
+            {
+                break;
+            }
+
+            int tokStart = pos;
+            while (pos < span.Length && !char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            int tokEnd = pos;
+            ReadOnlySpan<char> token = span[tokStart..tokEnd];
+            ReadOnlySpan<char> core = ExtractPunctuation(token, out ReadOnlySpan<char> lead, out ReadOnlySpan<char> trail);
+
+            if (prevTokenStart >= 0 && lead.IsEmpty)
+            {
+                ReadOnlySpan<char> prevToken = span[prevTokenStart..prevTokenEnd];
+                ReadOnlySpan<char> prevCore = ExtractPunctuation(prevToken, out ReadOnlySpan<char> prevLead, out _);
+
+                // 1. Spoken English decade ("eighty s" -> "80s" / "80S").
+                if (!prevHasAnyTrailingPunct
+                    && core.Length == 1 && (core[0] == 's' || core[0] == 'S')
+                    && TryMapEnglishDecadePrefix(prevCore, out string? decadeDigits))
+                {
+                    builder.Length = prevBuilderStart;
+                    if (!prevLead.IsEmpty)
+                    {
+                        builder.Append(prevLead);
+                    }
+
+                    builder.Append(decadeDigits);
+                    builder.Append(allUpper ? 'S' : 's');
+                    if (!trail.IsEmpty)
+                    {
+                        builder.Append(trail);
+                    }
+
+                    prevTokenStart = -1;
+                    prevTokenEnd = -1;
+                    prevBuilderStart = -1;
+                    prevHasSentenceTerminal = false;
+                    prevHasAnyTrailingPunct = false;
+                    continue;
+                }
+
+                // 2. Immediate ASR stutter duplicate ("at at" -> "at", "we, we" -> "we").
+                if (!prevHasSentenceTerminal
+                    && IsCollapsibleStutterWord(prevCore)
+                    && prevCore.Equals(core, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Replace the trailing punctuation on the first copy with the second copy's trailing punctuation
+                    // so "we, we" -> "we" and "we, we." -> "we.".
+                    builder.Length = prevBuilderStart;
+                    if (!prevLead.IsEmpty)
+                    {
+                        builder.Append(prevLead);
+                    }
+
+                    builder.Append(prevCore);
+                    if (!trail.IsEmpty)
+                    {
+                        builder.Append(trail);
+                    }
+
+                    prevHasSentenceTerminal = FindSentenceTerminal(trail) != '\0';
+                    prevHasAnyTrailingPunct = !trail.IsEmpty;
+                    continue;
+                }
+            }
+
+            if (builder.Length > 0)
+            {
+                builder.Append(' ');
+            }
+
+            prevBuilderStart = builder.Length;
+            builder.Append(token);
+            prevTokenStart = tokStart;
+            prevTokenEnd = tokEnd;
+            prevHasSentenceTerminal = FindSentenceTerminal(trail) != '\0';
+            prevHasAnyTrailingPunct = !trail.IsEmpty;
+        }
+
+        return builder.ToString();
+    }
+
+    private static bool NeedsEnglishHypothesisNormalization(ReadOnlySpan<char> span)
+    {
+        int pos = 0;
+        int prevStart = -1;
+        int prevEnd = -1;
+        bool prevHasSentenceTerminal = false;
+        bool prevHasAnyTrailingPunct = false;
+
+        while (pos < span.Length)
+        {
+            while (pos < span.Length && char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            if (pos >= span.Length)
+            {
+                break;
+            }
+
+            int start = pos;
+            while (pos < span.Length && !char.IsWhiteSpace(span[pos]))
+            {
+                pos++;
+            }
+
+            int end = pos;
+            ReadOnlySpan<char> token = span[start..end];
+            ReadOnlySpan<char> core = ExtractPunctuation(token, out ReadOnlySpan<char> lead, out ReadOnlySpan<char> trail);
+
+            if (prevStart >= 0 && lead.IsEmpty)
+            {
+                ReadOnlySpan<char> prevCore = ExtractPunctuation(span[prevStart..prevEnd], out _, out _);
+                if (!prevHasAnyTrailingPunct
+                    && core.Length == 1 && (core[0] == 's' || core[0] == 'S')
+                    && TryMapEnglishDecadePrefix(prevCore, out _))
+                {
+                    return true;
+                }
+
+                if (!prevHasSentenceTerminal
+                    && IsCollapsibleStutterWord(prevCore)
+                    && prevCore.Equals(core, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            prevStart = start;
+            prevEnd = end;
+            prevHasSentenceTerminal = FindSentenceTerminal(trail) != '\0';
+            prevHasAnyTrailingPunct = !trail.IsEmpty;
+        }
+
+        return false;
+    }
+
+    private static bool TryMapEnglishDecadePrefix(ReadOnlySpan<char> core, out string? digits)
+    {
+        if (core.Equals("twenty", StringComparison.OrdinalIgnoreCase))
+        {
+            digits = "20";
+            return true;
+        }
+
+        if (core.Equals("thirty", StringComparison.OrdinalIgnoreCase))
+        {
+            digits = "30";
+            return true;
+        }
+
+        if (core.Equals("forty", StringComparison.OrdinalIgnoreCase))
+        {
+            digits = "40";
+            return true;
+        }
+
+        if (core.Equals("fifty", StringComparison.OrdinalIgnoreCase))
+        {
+            digits = "50";
+            return true;
+        }
+
+        if (core.Equals("sixty", StringComparison.OrdinalIgnoreCase))
+        {
+            digits = "60";
+            return true;
+        }
+
+        if (core.Equals("seventy", StringComparison.OrdinalIgnoreCase))
+        {
+            digits = "70";
+            return true;
+        }
+
+        if (core.Equals("eighty", StringComparison.OrdinalIgnoreCase))
+        {
+            digits = "80";
+            return true;
+        }
+
+        if (core.Equals("ninety", StringComparison.OrdinalIgnoreCase))
+        {
+            digits = "90";
+            return true;
+        }
+
+        digits = null;
+        return false;
+    }
+
+    internal static bool IsCollapsibleStutterWord(ReadOnlySpan<char> core)
+    {
+        if (core.IsEmpty)
+        {
+            return false;
+        }
+
+        bool hasLetter = false;
+        for (int i = 0; i < core.Length; i++)
+        {
+            char c = core[i];
+            if (char.IsAsciiLetter(c))
+            {
+                hasLetter = true;
+            }
+            else if (c is not ('\'' or '\u2019'))
+            {
+                return false;
+            }
+        }
+
+        return hasLetter && !PreservedEnglishDuplicates.GetAlternateLookup<ReadOnlySpan<char>>().Contains(core);
+    }
+
     /// <summary>Splits formatted partial text into its stable words and the last word, which may still grow.</summary>
     public static (string Committed, string Tail) SplitPartial(string formatted)
     {

@@ -148,6 +148,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private string lastRaw = string.Empty;
     private string lastPartial = string.Empty;
     private string pendingRolloverToken = string.Empty;
+    private string rolloverStripLeadingWord = string.Empty;
     private string recentPunctuationContext = string.Empty;
     private int lastTranslatedSegmentId;
     private int lastTranslatedWordCount;
@@ -481,7 +482,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 
         unchangedChunks = 0;
         lastSessionRaw = sessionRaw;
-        string raw = ApplyRolloverCarry(sessionRaw);
+        string raw = NormalizeSessionRaw(ApplyRolloverCarry(sessionRaw));
         lastRaw = raw;
         string utteranceRaw = ExtractRawAfterPublished(raw);
         string text = StreamingCaptionText.Format(utteranceRaw, 0, sentenceStart: !midSentence, endSentence: false);
@@ -835,7 +836,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             RecordDecode(recent: false);
         }
 
-        string raw = ApplyRolloverCarry(sessionRaw);
+        string raw = NormalizeSessionRaw(ApplyRolloverCarry(sessionRaw));
         string utteranceRaw = ExtractRawAfterPublished(raw);
         string carriedToken = string.Empty;
         if (holdTrailingWord
@@ -856,11 +857,25 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             UpdatePunctuationContext(text);
         }
 
+        string stripWord = string.Empty;
+        if (published
+            && forced
+            && continuation
+            && carriedToken.Length == 0
+            && CaptionPipeline.SameLanguage(language, "en"))
+        {
+            stripWord = ExtractTrailingRolloverDedupWord(utteranceRaw);
+        }
+
         idUsed |= published;
         ResetState(continuation: published && continuation);
         if (carriedToken.Length > 0)
         {
             pendingRolloverToken = carriedToken;
+        }
+        else if (stripWord.Length > 0)
+        {
+            rolloverStripLeadingWord = stripWord;
         }
 
         if (published)
@@ -934,6 +949,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         publishedRaw = string.Empty;
         publishedCoreCharCount = 0;
         pendingRolloverToken = string.Empty;
+        rolloverStripLeadingWord = string.Empty;
 
         ResetUtteranceState(continuation, keepId);
     }
@@ -1122,10 +1138,83 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         return true;
     }
 
+    private string NormalizeSessionRaw(string raw) =>
+        CaptionPipeline.SameLanguage(language, "en")
+            ? StreamingCaptionText.NormalizeEnglishStreamingHypothesis(raw)
+            : raw;
+
+    private static string ExtractTrailingRolloverDedupWord(string utteranceRaw)
+    {
+        ReadOnlySpan<char> span = utteranceRaw.AsSpan().TrimEnd();
+        if (span.IsEmpty)
+        {
+            return string.Empty;
+        }
+
+        int start = span.Length;
+        while (start > 0 && !char.IsWhiteSpace(span[start - 1]))
+        {
+            start--;
+        }
+
+        ReadOnlySpan<char> lastToken = span[start..];
+        StreamingDisplayStabilizer.GetCoreBounds(lastToken, out int coreStart, out int coreEnd);
+        ReadOnlySpan<char> core = lastToken[coreStart..coreEnd];
+        if (core.IsEmpty)
+        {
+            return string.Empty;
+        }
+
+        for (int i = 0; i < core.Length; i++)
+        {
+            if (!char.IsAsciiLetter(core[i]) && core[i] is not ('\'' or '\u2019'))
+            {
+                return string.Empty;
+            }
+        }
+
+        return core.ToString();
+    }
+
     private string ApplyRolloverCarry(string sessionRaw)
     {
         if (pendingRolloverToken.Length == 0)
         {
+            if (rolloverStripLeadingWord.Length == 0 || string.IsNullOrWhiteSpace(sessionRaw))
+            {
+                return sessionRaw;
+            }
+
+            ReadOnlySpan<char> rawSpan = sessionRaw.AsSpan();
+            int leadStart = 0;
+            while (leadStart < rawSpan.Length && char.IsWhiteSpace(rawSpan[leadStart]))
+            {
+                leadStart++;
+            }
+
+            int leadEnd = leadStart;
+            while (leadEnd < rawSpan.Length && !char.IsWhiteSpace(rawSpan[leadEnd]))
+            {
+                leadEnd++;
+            }
+
+            if (leadEnd > leadStart)
+            {
+                ReadOnlySpan<char> leadToken = rawSpan[leadStart..leadEnd];
+                StreamingDisplayStabilizer.GetCoreBounds(leadToken, out int leadCoreStart, out int leadCoreEnd);
+                ReadOnlySpan<char> leadCore = leadToken[leadCoreStart..leadCoreEnd];
+                if (!leadCore.IsEmpty && leadCore.Equals(rolloverStripLeadingWord.AsSpan(), StringComparison.OrdinalIgnoreCase))
+                {
+                    int next = leadEnd;
+                    while (next < rawSpan.Length && char.IsWhiteSpace(rawSpan[next]))
+                    {
+                        next++;
+                    }
+
+                    return next < rawSpan.Length ? sessionRaw[next..] : string.Empty;
+                }
+            }
+
             return sessionRaw;
         }
 
