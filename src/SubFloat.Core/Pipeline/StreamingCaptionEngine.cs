@@ -153,8 +153,9 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private readonly long[] recentSamples = new long[RecentDecodes];
     private readonly long[] chunkTicksRing = new long[ChunkStatsWindow];
     private readonly long[] chunkTicksScratch = new long[ChunkStatsWindow];
-    private readonly double[] chunkRtfRing = new double[ChunkStatsWindow];
-    private readonly double[] chunkRtfScratch = new double[ChunkStatsWindow];
+    // Whole-session fixed-bin histograms (zero heap allocations per chunk, 2 * 2,804 B = 5,608 B fixed per engine).
+    private readonly FixedHistogram sessionChunkMsHistogram = FixedHistogram.CreateChunkMs();
+    private readonly FixedHistogram sessionRtfHistogram = FixedHistogram.CreateRtf();
     private int recentCount;
     private int recentNext;
     private int chunkCount;
@@ -205,7 +206,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         {
             lock (statsGate)
             {
-                ComputeChunkPercentilesLocked(out double chunkMsP50, out double chunkMsP95, out double chunkMsMax, out double rtfP50, out double rtfP95);
+                ComputeChunkPercentilesLocked(out double chunkMsP95, out double chunkMsMax);
                 return new CaptionDecodeStats(
                     decodes,
                     TimeSpan.FromTicks(decodeTicks),
@@ -217,9 +218,11 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
                     TimeSpan.FromTicks(flushTicks),
                     chunkMsP95,
                     chunkMsMax,
-                    chunkMsP50,
-                    rtfP50,
-                    rtfP95);
+                    sessionChunkMsHistogram.Quantile(0.50),
+                    sessionChunkMsHistogram.Quantile(0.95),
+                    sessionChunkMsHistogram.Max,
+                    sessionRtfHistogram.Quantile(0.50),
+                    sessionRtfHistogram.Quantile(0.95));
             }
         }
     }
@@ -1160,13 +1163,17 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             lastSamples = samples;
 
             chunkTicksRing[chunkNext] = ticks;
-            long audioTicks = SampleTime(samples).Ticks;
-            chunkRtfRing[chunkNext] = audioTicks > 0 ? (double)ticks / audioTicks : 0;
             chunkNext = (chunkNext + 1) % ChunkStatsWindow;
             if (chunkCount < ChunkStatsWindow)
             {
                 chunkCount++;
             }
+
+            double chunkMs = ticks * 1_000.0 / TimeSpan.TicksPerSecond;
+            long audioTicks = SampleTime(samples).Ticks;
+            double chunkRtf = audioTicks > 0 ? (double)ticks / audioTicks : 0;
+            sessionChunkMsHistogram.Add(chunkMs);
+            sessionRtfHistogram.Add(chunkRtf);
 
             if (!warmedUp)
             {
@@ -1372,36 +1379,159 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         recentPunctuationContext = PunctuationGuard.BoundLeftContext(combined);
     }
 
-    private void ComputeChunkPercentilesLocked(
-        out double p50Ms,
-        out double p95Ms,
-        out double maxMs,
-        out double rtfP50,
-        out double rtfP95)
+    private void ComputeChunkPercentilesLocked(out double p95Ms, out double maxMs)
     {
         int count = chunkCount;
         if (count == 0)
         {
-            p50Ms = 0;
             p95Ms = 0;
             maxMs = 0;
-            rtfP50 = 0;
-            rtfP95 = 0;
             return;
         }
 
         Array.Copy(chunkTicksRing, chunkTicksScratch, count);
         Array.Sort(chunkTicksScratch, 0, count);
-        int p50Index = Math.Clamp((int)Math.Ceiling(count * 0.50) - 1, 0, count - 1);
         int p95Index = Math.Clamp((int)Math.Ceiling(count * 0.95) - 1, 0, count - 1);
-        p50Ms = chunkTicksScratch[p50Index] * 1_000.0 / TimeSpan.TicksPerSecond;
         p95Ms = chunkTicksScratch[p95Index] * 1_000.0 / TimeSpan.TicksPerSecond;
         maxMs = chunkTicksScratch[count - 1] * 1_000.0 / TimeSpan.TicksPerSecond;
+    }
 
-        Array.Copy(chunkRtfRing, chunkRtfScratch, count);
-        Array.Sort(chunkRtfScratch, 0, count);
-        rtfP50 = chunkRtfScratch[p50Index];
-        rtfP95 = chunkRtfScratch[p95Index];
+    /// <summary>
+    /// Fixed-size, zero-allocation piecewise-linear histogram for whole-session percentile reporting across multi-hour
+    /// runs. Each instance holds a single <c>int[701]</c> array (2,804 bytes) plus exact <see cref="Max"/> and
+    /// <see cref="Count"/>; never allocates after construction.
+    /// </summary>
+    private sealed class FixedHistogram
+    {
+        private const int TotalBins = 701;
+        private readonly int[] bins = new int[TotalBins];
+        private readonly double tier1Limit;
+        private readonly double tier1Step;
+        private readonly int tier1Bins;
+        private readonly double tier2Limit;
+        private readonly double tier2Step;
+        private readonly int tier2Bins;
+        private readonly double tier3Step;
+        private readonly int tier3Bins;
+        private long count;
+        private double max;
+
+        private FixedHistogram(
+            double tier1Limit, double tier1Step, int tier1Bins,
+            double tier2Limit, double tier2Step, int tier2Bins,
+            double tier3Step, int tier3Bins)
+        {
+            this.tier1Limit = tier1Limit;
+            this.tier1Step = tier1Step;
+            this.tier1Bins = tier1Bins;
+            this.tier2Limit = tier2Limit;
+            this.tier2Step = tier2Step;
+            this.tier2Bins = tier2Bins;
+            this.tier3Step = tier3Step;
+            this.tier3Bins = tier3Bins;
+        }
+
+        public double Max => max;
+
+        /// <summary>
+        /// Chunk decode duration in ms: 0..250 ms at 0.5 ms (500 bins), 250..1,000 ms at 5 ms (150 bins),
+        /// 1,000..3,500 ms at 50 ms (50 bins), &gt;= 3,500 ms overflow (1 bin).
+        /// </summary>
+        public static FixedHistogram CreateChunkMs() => new(
+            tier1Limit: 250.0, tier1Step: 0.5, tier1Bins: 500,
+            tier2Limit: 1_000.0, tier2Step: 5.0, tier2Bins: 150,
+            tier3Step: 50.0, tier3Bins: 50);
+
+        /// <summary>
+        /// Chunk RTF (decode/audio): 0..1.0 at 0.002 (500 bins), 1.0..5.0 at 0.02 (200 bins), &gt;= 5.0 overflow (1 bin).
+        /// </summary>
+        public static FixedHistogram CreateRtf() => new(
+            tier1Limit: 1.0, tier1Step: 0.002, tier1Bins: 500,
+            tier2Limit: 5.0, tier2Step: 0.02, tier2Bins: 200,
+            tier3Step: 1.0, tier3Bins: 0);
+
+        public void Add(double value)
+        {
+            if (double.IsNaN(value) || value < 0)
+            {
+                value = 0;
+            }
+
+            count++;
+            if (value > max)
+            {
+                max = value;
+            }
+
+            bins[BinIndex(value)]++;
+        }
+
+        public double Quantile(double q)
+        {
+            if (count == 0)
+            {
+                return 0;
+            }
+
+            long target = Math.Max(1, (long)Math.Ceiling(count * q));
+            long acc = 0;
+            for (int i = 0; i < bins.Length; i++)
+            {
+                acc += bins[i];
+                if (acc >= target)
+                {
+                    return Math.Min(BinUpperBound(i), max);
+                }
+            }
+
+            return max;
+        }
+
+        private int BinIndex(double value)
+        {
+            if (value < tier1Limit)
+            {
+                return Math.Clamp((int)(value / tier1Step), 0, tier1Bins - 1);
+            }
+
+            if (value < tier2Limit)
+            {
+                return tier1Bins + Math.Clamp((int)((value - tier1Limit) / tier2Step), 0, tier2Bins - 1);
+            }
+
+            if (tier3Bins > 0)
+            {
+                double tier3Limit = tier2Limit + tier3Bins * tier3Step;
+                if (value < tier3Limit)
+                {
+                    return tier1Bins + tier2Bins + Math.Clamp((int)((value - tier2Limit) / tier3Step), 0, tier3Bins - 1);
+                }
+            }
+
+            return TotalBins - 1;
+        }
+
+        private double BinUpperBound(int index)
+        {
+            if (index < tier1Bins)
+            {
+                return (index + 1) * tier1Step;
+            }
+
+            int idx2 = index - tier1Bins;
+            if (idx2 < tier2Bins)
+            {
+                return tier1Limit + (idx2 + 1) * tier2Step;
+            }
+
+            int idx3 = idx2 - tier2Bins;
+            if (idx3 < tier3Bins)
+            {
+                return tier2Limit + (idx3 + 1) * tier3Step;
+            }
+
+            return max;
+        }
     }
 
     private static TimeSpan SampleTime(long samples) =>

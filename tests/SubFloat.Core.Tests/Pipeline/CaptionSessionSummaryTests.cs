@@ -55,6 +55,7 @@ public sealed class CaptionSessionSummaryTests
         Assert.Equal(400, (long)summary.FirstPartialAfterFinal.P50!.Value.TotalMilliseconds);
         Assert.Equal(0, summary.CommittedRewrites);
         Assert.Equal(1, summary.MaxChunksBehind);
+        Assert.Equal(1, summary.UntranslatedFinals);
     }
 
     [Fact]
@@ -100,13 +101,15 @@ public sealed class CaptionSessionSummaryTests
             using (var writer = new TranscriptDumpWriter(dumpPath, warnings.Add))
             {
                 writer.RecordCommit(1, TimeSpan.FromSeconds(1.0).Ticks);
-                writer.RecordFinal(1, TimeSpan.FromSeconds(0.5), TimeSpan.FromSeconds(3.2), "AI learns patterns.", forced: false, TimeSpan.FromSeconds(3.2).Ticks);
-                writer.RecordTranslation(1, "AI học các mẫu.", isFinal: true, isRefinement: false, TimeSpan.FromSeconds(3.6).Ticks, finalToTranslationMs: 400.0);
-                writer.RecordTranslation(1, "Trí tuệ nhân tạo học các mẫu dữ liệu.", isFinal: true, isRefinement: true, TimeSpan.FromSeconds(4.1).Ticks, finalToTranslationMs: null);
+                writer.RecordFinal(1, TimeSpan.FromSeconds(0.5), TimeSpan.FromSeconds(3.2), "AI learns", forced: true, TimeSpan.FromSeconds(3.2).Ticks);
+                writer.RecordTranslation(1, "AI học", isFinal: true, isRefinement: false, TimeSpan.FromSeconds(3.6).Ticks, finalToTranslationMs: 400.0);
+                writer.RecordFinal(2, TimeSpan.FromSeconds(3.2), TimeSpan.FromSeconds(5.4), "patterns at scale.", forced: false, TimeSpan.FromSeconds(5.4).Ticks);
+                writer.RecordTranslation(2, "mẫu ở quy mô lớn.", isFinal: true, isRefinement: false, TimeSpan.FromSeconds(5.7).Ticks, finalToTranslationMs: 300.0);
+                writer.RecordTranslation(2, "Trí tuệ nhân tạo học các mẫu ở quy mô lớn.", isFinal: true, isRefinement: true, TimeSpan.FromSeconds(6.1).Ticks, finalToTranslationMs: null, refinementStartSegmentId: 1);
 
                 // Past the 10-minute safety cap: must be dropped with one warning.
-                writer.RecordFinal(2, TimeSpan.FromMinutes(10.1), TimeSpan.FromMinutes(10.2), "Should not record.", forced: true, TimeSpan.FromMinutes(10.2).Ticks);
-                writer.RecordFinal(3, TimeSpan.FromMinutes(10.3), TimeSpan.FromMinutes(10.4), "Also skipped.", forced: true, TimeSpan.FromMinutes(10.4).Ticks);
+                writer.RecordFinal(3, TimeSpan.FromMinutes(10.1), TimeSpan.FromMinutes(10.2), "Should not record.", forced: true, TimeSpan.FromMinutes(10.2).Ticks);
+                writer.RecordFinal(4, TimeSpan.FromMinutes(10.3), TimeSpan.FromMinutes(10.4), "Also skipped.", forced: true, TimeSpan.FromMinutes(10.4).Ticks);
                 writer.Flush();
             }
 
@@ -114,17 +117,28 @@ public sealed class CaptionSessionSummaryTests
             Assert.Contains("10 min", warning, StringComparison.Ordinal);
 
             string[] lines = File.ReadAllLines(dumpPath);
-            string line = Assert.Single(lines);
-            TranscriptDumpRecord? record = JsonSerializer.Deserialize<TranscriptDumpRecord>(line);
-            Assert.NotNull(record);
-            Assert.Equal(1, record!.SegmentId);
-            Assert.Equal(500, record.AudioStartMs);
-            Assert.Equal(3200, record.AudioEndMs);
-            Assert.Equal("AI learns patterns.", record.SourceText);
-            Assert.Equal("Trí tuệ nhân tạo học các mẫu dữ liệu.", record.TranslationText);
-            Assert.False(record.Forced);
-            Assert.True(record.Refined);
-            Assert.Equal(400.0, record.FinalToTranslationMs);
+            Assert.Equal(2, lines.Length);
+            TranscriptDumpRecord? first = JsonSerializer.Deserialize<TranscriptDumpRecord>(lines[0]);
+            TranscriptDumpRecord? second = JsonSerializer.Deserialize<TranscriptDumpRecord>(lines[1]);
+            Assert.NotNull(first);
+            Assert.NotNull(second);
+            Assert.Equal(1, first!.SegmentId);
+            Assert.Equal(500, first.AudioStartMs);
+            Assert.Equal(3200, first.AudioEndMs);
+            Assert.Equal("AI learns", first.SourceText);
+            Assert.Equal("AI học", first.TranslationText);
+            Assert.True(first.Forced);
+            Assert.False(first.Refined);
+            Assert.Null(first.RefinementStartSegmentId);
+            Assert.Equal(400.0, first.FinalToTranslationMs);
+
+            Assert.Equal(2, second!.SegmentId);
+            Assert.Equal("patterns at scale.", second.SourceText);
+            Assert.Equal("Trí tuệ nhân tạo học các mẫu ở quy mô lớn.", second.TranslationText);
+            Assert.False(second.Forced);
+            Assert.True(second.Refined);
+            Assert.Equal(1, second.RefinementStartSegmentId);
+            Assert.Equal(300.0, second.FinalToTranslationMs);
         }
         finally
         {

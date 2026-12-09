@@ -177,6 +177,7 @@ public sealed class CaptionSessionLogTests
             decodes: 42,
             frames: 3_000,
             translations: 8,
+            failures: 1,
             flushes: 3,
             chunkMsP50: 46.5,
             chunkMsP95: 58.2,
@@ -188,11 +189,12 @@ public sealed class CaptionSessionLogTests
             sessionSummary: new CaptionSessionSummary(
                 Finals: 10,
                 ForcedFinals: 1,
-                FinalToTranslation: new LatencyStageSnapshot(10, 10, TimeSpan.FromMilliseconds(310), TimeSpan.FromMilliseconds(640), TimeSpan.FromMilliseconds(120), TimeSpan.FromMilliseconds(890), TimeSpan.FromMilliseconds(400)),
+                FinalToTranslation: new LatencyStageSnapshot(9, 9, TimeSpan.FromMilliseconds(310), TimeSpan.FromMilliseconds(640), TimeSpan.FromMilliseconds(120), TimeSpan.FromMilliseconds(890), TimeSpan.FromMilliseconds(400)),
                 PartialInterval: new LatencyStageSnapshot(100, 100, TimeSpan.FromMilliseconds(320), TimeSpan.FromMilliseconds(640), TimeSpan.FromMilliseconds(160), TimeSpan.FromMilliseconds(960), TimeSpan.FromMilliseconds(320)),
                 FirstPartialAfterFinal: new LatencyStageSnapshot(9, 9, TimeSpan.FromMilliseconds(350), TimeSpan.FromMilliseconds(720), TimeSpan.FromMilliseconds(120), TimeSpan.FromMilliseconds(810), TimeSpan.FromMilliseconds(350)),
                 CommittedRewrites: 0,
-                MaxChunksBehind: 1));
+                MaxChunksBehind: 1,
+                UntranslatedFinals: 1));
 
         log.ReportSlow();
         log.WriteSessionSummary();
@@ -204,13 +206,13 @@ public sealed class CaptionSessionLogTests
         Assert.Contains(" INF ", summaryLine, StringComparison.Ordinal);
         Assert.Contains("Session summary: finals=10 (forced=1),", summaryLine, StringComparison.Ordinal);
         Assert.Contains("commitToTrMs=300/700/900 (n=22),", summaryLine, StringComparison.Ordinal);
-        Assert.Contains("finalToTrMs=310/640/890 (n=10),", summaryLine, StringComparison.Ordinal);
+        Assert.Contains("finalToTrMs=310/640/890 (n=9),", summaryLine, StringComparison.Ordinal);
         Assert.Contains("partialIntervalMs=320/640/960,", summaryLine, StringComparison.Ordinal);
         Assert.Contains("firstPartialAfterFinalMs=350/810,", summaryLine, StringComparison.Ordinal);
         Assert.Contains("chunkDecodeMs=46.5/58.2/112.4,", summaryLine, StringComparison.Ordinal);
         Assert.Contains("asrRtf=0.145/0.182,", summaryLine, StringComparison.Ordinal);
         Assert.Contains("flushes=3, committedRewrites=0, maxChunksBehind=1,", summaryLine, StringComparison.Ordinal);
-        Assert.Contains("translations=24 (prefix=14, final=8, refine=2), slowWarnings=1.", summaryLine, StringComparison.Ordinal);
+        Assert.Contains("translations=24 (prefix=14, final=8, refine=2), translationFailures=1, untranslatedFinals=1, slowWarnings=1.", summaryLine, StringComparison.Ordinal);
     }
 
     private static CaptionPipelineMetrics Metrics(
@@ -261,9 +263,11 @@ public sealed class CaptionSessionLogTests
             FlushTime: TimeSpan.FromMilliseconds(100 * flushes),
             ChunkMsP95: chunkMsP95,
             ChunkMsMax: chunkMsMax,
-            ChunkMsP50: chunkMsP50,
-            RtfP50: rtfP50,
-            RtfP95: rtfP95);
+            SessionChunkMsP50: chunkMsP50,
+            SessionChunkMsP95: chunkMsP95,
+            SessionChunkMsMax: chunkMsMax,
+            SessionRtfP50: rtfP50,
+            SessionRtfP95: rtfP95);
         return new CaptionPipelineMetrics(latency, frames, droppedFrames, droppedFinals, droppedNotices, stats, failures,
             DroppedStaleChunks: droppedStale, DroppedRefinements: droppedRefinements, CompletedRefinements: refinements,
             CompletedPrefixes: prefixes, CompletedFinals: translations, SessionSummary: sessionSummary);

@@ -17,7 +17,8 @@ public sealed record CaptionSessionSummary(
     LatencyStageSnapshot PartialInterval,
     LatencyStageSnapshot FirstPartialAfterFinal,
     long CommittedRewrites,
-    int MaxChunksBehind)
+    int MaxChunksBehind,
+    long UntranslatedFinals = 0)
 {
     public static CaptionSessionSummary Empty { get; } = new(
         Finals: 0,
@@ -26,7 +27,8 @@ public sealed record CaptionSessionSummary(
         PartialInterval: LatencyStageSnapshot.Empty,
         FirstPartialAfterFinal: LatencyStageSnapshot.Empty,
         CommittedRewrites: 0,
-        MaxChunksBehind: 0);
+        MaxChunksBehind: 0,
+        UntranslatedFinals: 0);
 }
 
 /// <summary>
@@ -61,6 +63,8 @@ internal sealed class SessionSummaryTracker
     private long finals;
     private long forcedFinals;
     private long committedRewrites;
+    private long expectedTranslationFinals;
+    private long translatedFinals;
 
     private bool hasLastPartial;
     private long lastPartialTicks;
@@ -151,6 +155,7 @@ internal sealed class SessionSummaryTracker
 
             if (expectsTranslation)
             {
+                expectedTranslationFinals++;
                 pendingFinals[pendingFinalNext] = new PendingFinal(segmentId, timestampTicks, Occupied: true);
                 pendingFinalNext = (pendingFinalNext + 1) % PendingFinalSlots;
                 TrackCommittedSegmentLocked(segmentId);
@@ -172,6 +177,8 @@ internal sealed class SessionSummaryTracker
     {
         lock (gate)
         {
+            // Per-segment freshness frontier (matching P0-D): any non-refinement translation for segment N clears N
+            // and earlier committed segments from the pending-segment backlog.
             if (!historyOnly && !isRefinement && hasText)
             {
                 if (segmentId > highestTranslatedSegment)
@@ -196,6 +203,7 @@ internal sealed class SessionSummaryTracker
                     continue;
                 }
 
+                translatedFinals++;
                 if (timestampTicks >= slot.AtTicks)
                 {
                     long deltaTicks = timestampTicks - slot.AtTicks;
@@ -229,6 +237,7 @@ internal sealed class SessionSummaryTracker
             long totalForced;
             long totalRewrites;
             int maxBehind;
+            long untranslatedFinals;
 
             lock (gate)
             {
@@ -239,6 +248,7 @@ internal sealed class SessionSummaryTracker
                 totalForced = forcedFinals;
                 totalRewrites = committedRewrites;
                 maxBehind = maxChunksBehind;
+                untranslatedFinals = Math.Max(0, expectedTranslationFinals - translatedFinals);
             }
 
             return new CaptionSessionSummary(
@@ -248,7 +258,8 @@ internal sealed class SessionSummaryTracker
                 PartialInterval: SampleRing.BuildSnapshot(partialBuf, partialCopy),
                 FirstPartialAfterFinal: SampleRing.BuildSnapshot(afterFinalBuf, afterFinalCopy),
                 CommittedRewrites: totalRewrites,
-                MaxChunksBehind: maxBehind);
+                MaxChunksBehind: maxBehind,
+                UntranslatedFinals: untranslatedFinals);
         }
         finally
         {
@@ -447,7 +458,8 @@ public sealed record TranscriptDumpRecord(
     [property: JsonPropertyName("forced")] bool Forced,
     [property: JsonPropertyName("refined")] bool Refined,
     [property: JsonPropertyName("commitToTranslationMs")] double? CommitToTranslationMs,
-    [property: JsonPropertyName("finalToTranslationMs")] double? FinalToTranslationMs);
+    [property: JsonPropertyName("finalToTranslationMs")] double? FinalToTranslationMs,
+    [property: JsonPropertyName("refinementStartSegmentId")] int? RefinementStartSegmentId = null);
 
 /// <summary>
 /// Strictly opt-in diagnostic JSONL transcript dumper (<c>--dump-transcript &lt;file&gt;</c>).
@@ -529,7 +541,11 @@ public sealed class TranscriptDumpWriter : IDisposable
                 return;
             }
 
-            firstCommitTicksBySegment.TryAdd(segmentId, timestampTicks);
+            if (firstCommitTicksBySegment.Count < MaxEntries * 2)
+            {
+                firstCommitTicksBySegment.TryAdd(segmentId, timestampTicks);
+            }
+
             long startMs = Math.Max(0, (long)Math.Round(audioStart.TotalMilliseconds));
             long endMs = Math.Max(startMs, (long)Math.Round(audioEnd.TotalMilliseconds));
             if (indexBySegment.TryGetValue(segmentId, out int existingIndex))
@@ -553,7 +569,8 @@ public sealed class TranscriptDumpWriter : IDisposable
         bool isFinal,
         bool isRefinement,
         long timestampTicks,
-        double? finalToTranslationMs)
+        double? finalToTranslationMs,
+        int? refinementStartSegmentId = null)
     {
         lock (gate)
         {
@@ -582,6 +599,7 @@ public sealed class TranscriptDumpWriter : IDisposable
             if (isRefinement)
             {
                 entry.Refined = true;
+                entry.RefinementStartSegmentId = refinementStartSegmentId ?? segmentId;
             }
             else
             {
@@ -598,7 +616,11 @@ public sealed class TranscriptDumpWriter : IDisposable
         }
     }
 
-    /// <summary>Writes all recorded entries as UTF-8 JSONL (idempotent; catches I/O faults cleanly).</summary>
+    /// <summary>
+    /// Writes all recorded entries as UTF-8 JSONL (idempotent; catches I/O faults cleanly). Runs synchronously once
+    /// at session stop on the pipeline notification worker and is strictly bounded to <see cref="MaxEntries"/>
+    /// (1,024 lines, opt-in only).
+    /// </summary>
     public void Flush()
     {
         TranscriptDumpRecord[] snapshot;
@@ -622,7 +644,8 @@ public sealed class TranscriptDumpWriter : IDisposable
                     e.Forced,
                     e.Refined,
                     e.CommitToTranslationMs,
-                    e.FinalToTranslationMs);
+                    e.FinalToTranslationMs,
+                    e.RefinementStartSegmentId);
             }
 
             flushed = true;
@@ -685,5 +708,6 @@ public sealed class TranscriptDumpWriter : IDisposable
         public bool Refined { get; set; }
         public double? CommitToTranslationMs { get; set; }
         public double? FinalToTranslationMs { get; set; }
+        public int? RefinementStartSegmentId { get; set; }
     }
 }

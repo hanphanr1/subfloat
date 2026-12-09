@@ -1028,7 +1028,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
             notice.IsFinal,
             notice.IsRefinement,
             now.Ticks,
-            finalToTrMs);
+            finalToTrMs,
+            notice.RefinementStartSegmentId);
 
         if (notice.IsFinal)
         {

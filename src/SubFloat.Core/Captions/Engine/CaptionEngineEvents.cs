@@ -31,7 +31,10 @@ public sealed record CaptionEngineStateChange(CaptionEngineState State, int? Seg
 
 /// <summary>
 /// Cumulative decode statistics: completed live-chunk decodes, their wall time and the audio they covered, plus the last
-/// live chunk, separate flush totals, and bounded last-64 live chunk latency (p50/p95/max ms) and RTF (p50/p95).
+/// live chunk, separate flush totals, bounded rolling last-64 live chunk latency (<see cref="ChunkMsP95"/>,
+/// <see cref="ChunkMsMax"/>) for periodic health logs, and whole-session fixed-histogram live chunk latency
+/// (<see cref="SessionChunkMsP50"/>, <see cref="SessionChunkMsP95"/>, <see cref="SessionChunkMsMax"/>) and RTF
+/// (<see cref="SessionRtfP50"/>, <see cref="SessionRtfP95"/>) for end-of-session summaries.
 /// Real-time factor is decode time / audio duration (below 1 keeps up with live audio) and covers live chunks only.
 /// <see cref="RecentRealTimeFactor"/> covers the last <c>RecentDecodes</c> live decodes of the newest run (0 until warmup completes).
 /// </summary>
@@ -46,9 +49,11 @@ public readonly record struct CaptionDecodeStats(
     TimeSpan FlushTime = default,
     double ChunkMsP95 = 0,
     double ChunkMsMax = 0,
-    double ChunkMsP50 = 0,
-    double RtfP50 = 0,
-    double RtfP95 = 0)
+    double SessionChunkMsP50 = 0,
+    double SessionChunkMsP95 = 0,
+    double SessionChunkMsMax = 0,
+    double SessionRtfP50 = 0,
+    double SessionRtfP95 = 0)
 {
     public double AverageRealTimeFactor => Audio > TimeSpan.Zero ? DecodeTime / Audio : 0;
 
@@ -65,7 +70,9 @@ public readonly record struct CaptionDecodeStats(
         left.FlushTime + right.FlushTime,
         right.Decodes > 0 ? right.ChunkMsP95 : left.ChunkMsP95,
         right.Decodes > 0 ? right.ChunkMsMax : left.ChunkMsMax,
-        right.Decodes > 0 ? right.ChunkMsP50 : left.ChunkMsP50,
-        right.Decodes > 0 ? right.RtfP50 : left.RtfP50,
-        right.Decodes > 0 ? right.RtfP95 : left.RtfP95);
+        right.Decodes > 0 ? right.SessionChunkMsP50 : left.SessionChunkMsP50,
+        right.Decodes > 0 ? right.SessionChunkMsP95 : left.SessionChunkMsP95,
+        Math.Max(left.SessionChunkMsMax, right.SessionChunkMsMax),
+        right.Decodes > 0 ? right.SessionRtfP50 : left.SessionRtfP50,
+        right.Decodes > 0 ? right.SessionRtfP95 : left.SessionRtfP95);
 }

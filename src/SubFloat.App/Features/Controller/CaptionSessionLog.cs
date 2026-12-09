@@ -160,6 +160,7 @@ internal sealed class CaptionSessionLog : IDisposable
                 "asrRtf={RtfP50:0.000}/{RtfP95:0.000}, " +
                 "flushes={Flushes}, committedRewrites={CommittedRewrites}, maxChunksBehind={MaxChunksBehind}, " +
                 "translations={Translations} (prefix={Prefixes}, final={FinalTranslations}, refine={Refinements}), " +
+                "translationFailures={TranslationFailures}, untranslatedFinals={UntranslatedFinals}, " +
                 "slowWarnings={SlowWarnings}.",
                 summary.Finals,
                 summary.ForcedFinals,
@@ -176,11 +177,11 @@ internal sealed class CaptionSessionLog : IDisposable
                 Milliseconds(partial.Max),
                 Milliseconds(firstPartialAfterFinal.P50),
                 Milliseconds(firstPartialAfterFinal.Max),
-                decodes.ChunkMsP50,
-                decodes.ChunkMsP95,
-                decodes.ChunkMsMax,
-                decodes.RtfP50,
-                decodes.RtfP95,
+                decodes.SessionChunkMsP50,
+                decodes.SessionChunkMsP95,
+                decodes.SessionChunkMsMax,
+                decodes.SessionRtfP50,
+                decodes.SessionRtfP95,
                 decodes.Flushes,
                 summary.CommittedRewrites,
                 summary.MaxChunksBehind,
@@ -188,6 +189,8 @@ internal sealed class CaptionSessionLog : IDisposable
                 current.CompletedPrefixes,
                 current.CompletedFinals,
                 current.CompletedRefinements,
+                current.TranslationFailures,
+                summary.UntranslatedFinals,
                 totalSlowWarnings);
         }
         catch (Exception)
@@ -327,9 +330,11 @@ internal sealed class CaptionSessionLog : IDisposable
                 now.Decodes.FlushTime - before.Decodes.FlushTime,
                 now.Decodes.ChunkMsP95,
                 now.Decodes.ChunkMsMax,
-                now.Decodes.ChunkMsP50,
-                now.Decodes.RtfP50,
-                now.Decodes.RtfP95),
+                now.Decodes.SessionChunkMsP50,
+                now.Decodes.SessionChunkMsP95,
+                now.Decodes.SessionChunkMsMax,
+                now.Decodes.SessionRtfP50,
+                now.Decodes.SessionRtfP95),
             now.ProcessedFrames - before.ProcessedFrames,
             now.DroppedFrames - before.DroppedFrames,
             now.DroppedFinals - before.DroppedFinals,

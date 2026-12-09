@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using SubFloat.Core.Asr;
@@ -1635,7 +1636,7 @@ public sealed class AppController : IAsyncDisposable
                 using Process current = Process.GetCurrentProcess();
                 double wsMb = current.WorkingSet64 / (1024.0 * 1024.0);
                 double privateMb = current.PrivateMemorySize64 / (1024.0 * 1024.0);
-                logger.LogInformation("Process memory after release: ws={WorkingSetMb:0.1} MB, private={PrivateMb:0.1} MB.", wsMb, privateMb);
+                logger.LogInformation("{PostReleaseMemory}", FormatPostReleaseMemoryMessage(wsMb, privateMb));
             }
             catch (Exception)
             {
@@ -1643,6 +1644,11 @@ public sealed class AppController : IAsyncDisposable
             }
         }
     }
+
+    internal static string FormatPostReleaseMemoryMessage(double workingSetMb, double privateMb) =>
+        string.Create(
+            CultureInfo.InvariantCulture,
+            $"Process memory after release: ws={workingSetMb:0.0} MB, private={privateMb:0.0} MB.");
 
     private async Task ReleaseAsync(IAsyncDisposable?[] engines)
     {

@@ -1091,6 +1091,34 @@ public sealed class StreamingCaptionEngineTests
     }
 
     [Fact]
+    public void Whole_session_histograms_retain_early_spikes_after_more_than_64_quiet_chunks()
+    {
+        var clock = new PipelineClock();
+        // First 6 chunks are 240 ms spikes (RTF 0.75 on 320 ms audio); next 94 chunks are 40 ms (RTF 0.125).
+        // Total 100 chunks: 6% are spikes -> whole-session p95 must still reflect the 240 ms / 0.75 RTF spike
+        // even though the 64-slot rolling ring has completely evicted chunks 0..5.
+        var recognizer = new FakeStreamingRecognizer(Words(200))
+        {
+            Clock = clock,
+            ChunkDecodeDuration = static idx => TimeSpan.FromMilliseconds(idx < 6 ? 240 : 40),
+        };
+        using var run = new EngineRun(recognizer, clock);
+
+        run.Play(milliseconds: 320 * 100);
+        CaptionDecodeStats stats = run.Engine.DecodeStats;
+        Assert.True(stats.Decodes >= 100);
+        // Rolling 64-chunk window dropped early spikes.
+        Assert.Equal(40.0, stats.ChunkMsMax, precision: 2);
+        Assert.Equal(40.0, stats.ChunkMsP95, precision: 2);
+        // Whole-session fixed-bin histograms retain the early spike in both max and p95.
+        Assert.Equal(240.0, stats.SessionChunkMsMax, precision: 2);
+        Assert.InRange(stats.SessionChunkMsP50, 39.5, 41.0);
+        Assert.InRange(stats.SessionChunkMsP95, 239.0, 240.5);
+        Assert.InRange(stats.SessionRtfP50, 0.120, 0.130);
+        Assert.InRange(stats.SessionRtfP95, 0.745, 0.755);
+    }
+
+    [Fact]
     public void No_session_is_opened_before_sound_and_dispose_closes_it()
     {
         var recognizer = new FakeStreamingRecognizer("A");
