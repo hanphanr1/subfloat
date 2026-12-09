@@ -26,11 +26,20 @@ internal static class OpusMtEnhancedTerms
         "producer", "producers", "checkpoint", "checkpoints", "spans",
     ];
 
+    // Idioms it renders literally in any sentence ("under the hood" → "dưới mui xe", a car bonnet). Each entry was kept
+    // only because the 30-segment eval got strictly better with no other output changed (LC-P0F-3); "locally" → "ngay
+    // trên máy" was rejected because masking it turned "main" into "chính".
+    private static readonly GlossaryTerm[] AlwaysSubstituted = [new("under the hood", "bên trong")];
+
+    // Developer verbs it renders literally, substituted in technical sentences only ("spin up" → "quay lên").
+    private static readonly GlossaryTerm[] DeveloperSubstituted = [new("spin up", "khởi chạy")];
+
     // Everyday words in the default tech glossary that must not make a sentence technical on their own.
     private static readonly string[] AmbiguousAnchors = ["commit", "branch", "merge", "build", "deploy", "pull request"];
 
-    private static readonly Glossary Always = Create(AlwaysKept);
-    private static readonly Glossary Developer = Create([.. AlwaysKept, .. DeveloperWords]);
+    private static readonly Glossary AlwaysNames = Create(AlwaysKept);
+    private static readonly Glossary Always = Create(AlwaysKept, AlwaysSubstituted);
+    private static readonly Glossary Developer = Create([.. AlwaysKept, .. DeveloperWords], [.. AlwaysSubstituted, .. DeveloperSubstituted]);
     private static readonly Glossary DeveloperOnly = Create(DeveloperWords);
     private static readonly Glossary Anchors = Glossary.Create(DefaultTechGlossary.Terms.Entries
         .Where(static t => !AmbiguousAnchors.Contains(t.Source, StringComparer.OrdinalIgnoreCase)));
@@ -79,7 +88,7 @@ internal static class OpusMtEnhancedTerms
                 continue;
             }
 
-            if (Anchors.TryMatchAt(sentence, index, out _) || Always.TryMatchAt(sentence, index, out _)
+            if (Anchors.TryMatchAt(sentence, index, out _) || AlwaysNames.TryMatchAt(sentence, index, out _)
                 || (user is not null && user.TryMatchAt(sentence, index, out _)))
             {
                 return true;
@@ -132,8 +141,8 @@ internal static class OpusMtEnhancedTerms
         return false;
     }
 
-    private static Glossary Create(IEnumerable<string> terms) =>
-        Glossary.Create(terms.Select(static term => new GlossaryTerm(term, term)));
+    private static Glossary Create(IEnumerable<string> kept, IEnumerable<GlossaryTerm>? substituted = null) =>
+        Glossary.Create(kept.Select(static term => new GlossaryTerm(term, term)).Concat(substituted ?? []));
 
     // Runs once per user glossary (cached by Select), never per sentence.
     private static Glossary Merge(Glossary user, Glossary basis) =>

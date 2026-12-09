@@ -118,6 +118,28 @@ public sealed class OpusMtSentenceGuardTests
             mask.Restore("Nhóm K1 đã chuyển các công cụ K2 sang TypeScript."));
     }
 
+    [Theory]
+    [InlineData("Let's take a look under the hood at how it schedules jobs.", "Cùng xem K1 cách nó lên lịch.", "Cùng xem bên trong cách nó lên lịch.")]
+    [InlineData("First, spin up PostgreSQL and Redis.", "Đầu tiên, K1 PostgreSQL và Redis.", "Đầu tiên, khởi chạy PostgreSQL và Redis.")]
+    public void Enhanced_masking_substitutes_eval_proven_idioms(string sentence, string model, string expected)
+    {
+        OpusMtPlaceholderMasker mask = OpusMtPlaceholderMasker.Mask(sentence, OpusMtEnhancedTerms.Select(sentence, null));
+
+        Assert.Equal(expected, mask.Restore(model));
+    }
+
+    [Fact]
+    public void Developer_idioms_are_substituted_only_in_technical_sentences_and_never_make_one_technical()
+    {
+        const string everyday = "The kids spin up the top under the hood of the old car.";
+
+        OpusMtPlaceholderMasker mask = OpusMtPlaceholderMasker.Mask(everyday, OpusMtEnhancedTerms.Select(everyday, null));
+
+        Assert.False(OpusMtEnhancedTerms.IsTechnical(everyday, null));
+        Assert.Contains("spin up", mask.Input, StringComparison.Ordinal);
+        Assert.DoesNotContain("under the hood", mask.Input, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Enhanced_masking_leaves_everyday_sentences_alone()
     {
