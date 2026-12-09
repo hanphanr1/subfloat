@@ -36,6 +36,8 @@ public sealed record P0ESessionSummaryMetrics(
     long TranslationsPrefix,
     long TranslationsFinal,
     long TranslationsRefine,
+    long TranslationFailures,
+    long UntranslatedFinals,
     long SlowWarnings);
 
 /// <summary>Parsed process CPU affinity line from <c>subfloat.log</c>.</summary>
@@ -43,6 +45,29 @@ public sealed record P0EProcessAffinityInfo(string AffinityMaskHex, int Processo
 
 /// <summary>Parsed post-stop process memory line from <c>subfloat.log</c>.</summary>
 public sealed record P0EPostReleaseMemoryInfo(double WorkingSetMb, double PrivateMb);
+
+/// <summary>
+/// Span-paired EN/VI entry for human and cross-family quality review. When a sentence refinement covers multiple
+/// raw final segments (<c>RefinementStartSegmentId .. SegmentId</c>), those segments are coalesced into one entry so
+/// the combined English span pairs 1-to-1 with the refined Vietnamese sentence with zero duplicated Vietnamese.
+/// </summary>
+public sealed record P0EDisplaySegmentPair(
+    int StartSegmentId,
+    int EndSegmentId,
+    long AudioStartMs,
+    long AudioEndMs,
+    string SourceText,
+    string? TranslationText,
+    bool Forced,
+    bool Refined,
+    double? CommitToTranslationMs,
+    double? FinalToTranslationMs)
+{
+    public string SegmentLabel =>
+        StartSegmentId == EndSegmentId
+            ? StartSegmentId.ToString(CultureInfo.InvariantCulture)
+            : string.Create(CultureInfo.InvariantCulture, $"{StartSegmentId}-{EndSegmentId}");
+}
 
 /// <summary>Result of one full continuous real-audio replay pass (idle or CPU-contended).</summary>
 public sealed record P0EReplayPassReport(
@@ -65,7 +90,10 @@ public sealed record P0EReplayPassReport(
     int DumpedFinalsCount,
     int TranslatedFinalsCount,
     int RefinedFinalsCount,
+    IReadOnlyList<int> UntranslatedFinalSegmentIds,
     int SlowerThanRealTimeLogWarnings,
+    double? ContentionHelperCpuSeconds,
+    bool? ContentionHelperAliveAtEnd,
     bool Passed,
     IReadOnlyList<string> Failures);
 
@@ -83,8 +111,8 @@ public sealed record P0EReplayReport(
     bool OverallPassed);
 
 /// <summary>
-/// Pure parsers, filler-stripped WER scorer, gate evaluator, and report/30-segment Markdown formatters for the
-/// real-audio continuous replay proof gate.
+/// Pure parsers, filler-stripped WER scorer, privacy leak scanner, gate evaluator, and report/30-segment Markdown
+/// formatters for the real-audio continuous replay proof gate.
 /// </summary>
 public static partial class P0EReplayReportCodec
 {
@@ -98,7 +126,17 @@ public static partial class P0EReplayReportCodec
     public const double MinPostStopPrivateReleaseMb = 150.0;
     public const double MaxSanityEnglishWer = 0.12;
     public const double TargetEnglishWer = 0.065;
-    public const int MinTranslatedFinals = 15;
+    public const int MinTranslatedFinals = 30;
+    public const long MaxAllowedTranslationFailures = 1;
+    public const long MaxAllowedUntranslatedFinals = 1;
+    public const double MinContentionCpuRatio = 0.70;
+
+    private static readonly string[] SentinelTranscriptPhrases =
+    [
+        "artificial intelligence",
+        "burn scars",
+        "transformer architectures",
+    ];
 
     private static readonly HashSet<string> DisfluencyFillers = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -120,6 +158,7 @@ public static partial class P0EReplayReportCodec
         @"asrRtf=(?<rtfp50>\d+(?:\.\d+)?)/(?<rtfp95>\d+(?:\.\d+)?),\s*" +
         @"flushes=(?<flushes>\d+),\s*committedRewrites=(?<rewrites>\d+),\s*maxChunksBehind=(?<behind>\d+),\s*" +
         @"translations=(?<trTotal>\d+)\s*\(prefix=(?<trPrefix>\d+),\s*final=(?<trFinal>\d+),\s*refine=(?<trRefine>\d+)\),\s*" +
+        @"translationFailures=(?<trFail>\d+),\s*untranslatedFinals=(?<untrFinals>\d+),\s*" +
         @"slowWarnings=(?<slow>\d+)\.",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex SessionSummaryRegex();
@@ -176,6 +215,8 @@ public static partial class P0EReplayReportCodec
             TranslationsPrefix: ParseLong(m, "trPrefix"),
             TranslationsFinal: ParseLong(m, "trFinal"),
             TranslationsRefine: ParseLong(m, "trRefine"),
+            TranslationFailures: ParseLong(m, "trFail"),
+            UntranslatedFinals: ParseLong(m, "untrFinals"),
             SlowWarnings: ParseLong(m, "slow"));
     }
 
@@ -235,6 +276,43 @@ public static partial class P0EReplayReportCodec
         return count;
     }
 
+    /// <summary>
+    /// Scans <paramref name="logText"/> for both known fixture phrases and every unique 4-gram (&gt;= 16 chars)
+    /// extracted from both <c>SourceText</c> (English) and <c>TranslationText</c> (Vietnamese) in
+    /// <paramref name="records"/>. Returns the first leaked phrase if found, or <see langword="null"/> when clean.
+    /// </summary>
+    public static string? FindTranscriptLeak(string logText, IReadOnlyList<TranscriptDumpRecord> records)
+    {
+        if (string.IsNullOrEmpty(logText))
+        {
+            return null;
+        }
+
+        foreach (string phrase in SentinelTranscriptPhrases)
+        {
+            if (logText.IndexOf(phrase, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return phrase;
+            }
+        }
+
+        HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
+        foreach (TranscriptDumpRecord record in records)
+        {
+            if (FindLeakInText(logText, record.SourceText, seen) is { } enLeak)
+            {
+                return enLeak;
+            }
+
+            if (FindLeakInText(logText, record.TranslationText, seen) is { } viLeak)
+            {
+                return viLeak;
+            }
+        }
+
+        return null;
+    }
+
     public static IReadOnlyList<TranscriptDumpRecord> ParseTranscriptDump(string jsonlText)
     {
         List<TranscriptDumpRecord> records = [];
@@ -260,6 +338,103 @@ public static partial class P0EReplayReportCodec
         }
 
         return records;
+    }
+
+    /// <summary>
+    /// Coalesces multi-segment sentence refinements (<c>RefinementStartSegmentId .. SegmentId</c>) into single
+    /// span-paired EN/VI entries so adjacent rows never duplicate Vietnamese, while preserving untranslated segments
+    /// honestly in sequence.
+    /// </summary>
+    public static IReadOnlyList<P0EDisplaySegmentPair> BuildDisplayPairs(IReadOnlyList<TranscriptDumpRecord> records)
+    {
+        if (records.Count == 0)
+        {
+            return [];
+        }
+
+        var spanEndByStart = new Dictionary<int, int>();
+        int earliestClaimed = records.Count;
+        for (int endIdx = records.Count - 1; endIdx >= 0; endIdx--)
+        {
+            TranscriptDumpRecord endRec = records[endIdx];
+            if (!endRec.Refined
+                || endRec.RefinementStartSegmentId is not { } startSegId
+                || startSegId >= endRec.SegmentId
+                || endIdx >= earliestClaimed)
+            {
+                continue;
+            }
+
+            int startIdx = endIdx;
+            for (int k = endIdx - 1; k >= 0; k--)
+            {
+                if (records[k].SegmentId >= startSegId)
+                {
+                    startIdx = k;
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            if (startIdx < endIdx)
+            {
+                spanEndByStart[startIdx] = endIdx;
+                earliestClaimed = startIdx;
+            }
+        }
+
+        List<P0EDisplaySegmentPair> pairs = new(records.Count);
+        for (int i = 0; i < records.Count; i++)
+        {
+            if (spanEndByStart.TryGetValue(i, out int endIdx))
+            {
+                TranscriptDumpRecord first = records[i];
+                TranscriptDumpRecord last = records[endIdx];
+                string combinedSource = string.Join(
+                    " ",
+                    records.Skip(i).Take(endIdx - i + 1)
+                        .Select(static r => r.SourceText.Trim())
+                        .Where(static s => s.Length > 0));
+                bool anyForced = false;
+                double? commitMs = null;
+                for (int k = i; k <= endIdx; k++)
+                {
+                    anyForced |= records[k].Forced;
+                    commitMs ??= records[k].CommitToTranslationMs;
+                }
+
+                pairs.Add(new P0EDisplaySegmentPair(
+                    StartSegmentId: first.SegmentId,
+                    EndSegmentId: last.SegmentId,
+                    AudioStartMs: first.AudioStartMs,
+                    AudioEndMs: last.AudioEndMs,
+                    SourceText: combinedSource,
+                    TranslationText: last.TranslationText,
+                    Forced: anyForced,
+                    Refined: true,
+                    CommitToTranslationMs: commitMs,
+                    FinalToTranslationMs: last.FinalToTranslationMs));
+                i = endIdx;
+                continue;
+            }
+
+            TranscriptDumpRecord r = records[i];
+            pairs.Add(new P0EDisplaySegmentPair(
+                StartSegmentId: r.SegmentId,
+                EndSegmentId: r.SegmentId,
+                AudioStartMs: r.AudioStartMs,
+                AudioEndMs: r.AudioEndMs,
+                SourceText: r.SourceText,
+                TranslationText: r.TranslationText,
+                Forced: r.Forced,
+                Refined: r.Refined,
+                CommitToTranslationMs: r.CommitToTranslationMs,
+                FinalToTranslationMs: r.FinalToTranslationMs));
+        }
+
+        return pairs;
     }
 
     /// <summary>
@@ -347,7 +522,7 @@ public static partial class P0EReplayReportCodec
         List<string> failures = [];
         if (pass.ExitCode != 0)
         {
-            failures.Add($"exitCode={pass.ExitCode} (expected 0)");
+            failures.Add(string.Create(CultureInfo.InvariantCulture, $"exitCode={pass.ExitCode} (expected 0)"));
         }
 
         if (!string.Equals(pass.ObservedAffinityMaskHex, pass.RequestedAffinityMaskHex, StringComparison.OrdinalIgnoreCase))
@@ -357,7 +532,7 @@ public static partial class P0EReplayReportCodec
 
         if (pass.ObservedProcessorCount <= 0 || pass.ObservedProcessorCount > 4)
         {
-            failures.Add($"processorCount={pass.ObservedProcessorCount} (expected 1..4)");
+            failures.Add(string.Create(CultureInfo.InvariantCulture, $"processorCount={pass.ObservedProcessorCount} (expected 1..4)"));
         }
 
         if (pass.SessionSummary is not { } s)
@@ -368,82 +543,117 @@ public static partial class P0EReplayReportCodec
         {
             if (s.Finals < MinTranslatedFinals)
             {
-                failures.Add($"finals={s.Finals} (< {MinTranslatedFinals})");
+                failures.Add(string.Create(CultureInfo.InvariantCulture, $"finals={s.Finals} (< {MinTranslatedFinals})"));
             }
 
             if (s.CommitToTrCount <= 0 || s.CommitToTrP95Ms < 0 || s.CommitToTrP95Ms > MaxCommitToTrP95Ms)
             {
-                failures.Add($"commitToTrMs p95={s.CommitToTrP95Ms} ms (n={s.CommitToTrCount}, ceiling <= {MaxCommitToTrP95Ms:0} ms)");
+                failures.Add(string.Create(CultureInfo.InvariantCulture, $"commitToTrMs p95={s.CommitToTrP95Ms} ms (n={s.CommitToTrCount}, ceiling <= {MaxCommitToTrP95Ms:0} ms)"));
             }
 
             if (s.FinalToTrCount <= 0 || s.FinalToTrP95Ms < 0 || s.FinalToTrP95Ms > MaxFinalToTrP95Ms)
             {
-                failures.Add($"finalToTrMs p95={s.FinalToTrP95Ms} ms (n={s.FinalToTrCount}, ceiling <= {MaxFinalToTrP95Ms:0} ms)");
+                failures.Add(string.Create(CultureInfo.InvariantCulture, $"finalToTrMs p95={s.FinalToTrP95Ms} ms (n={s.FinalToTrCount}, ceiling <= {MaxFinalToTrP95Ms:0} ms)"));
             }
 
+            // Per-segment freshness frontier (matching P0-D): a prefix or final translation of segment N clears N and
+            // earlier committed segments, bounding simultaneous untranslated segments to <= 1.
             if (s.MaxChunksBehind > MaxAllowedChunksBehind)
             {
-                failures.Add($"maxChunksBehind={s.MaxChunksBehind} (ceiling <= {MaxAllowedChunksBehind})");
+                failures.Add(string.Create(CultureInfo.InvariantCulture, $"maxChunksBehind={s.MaxChunksBehind} (ceiling <= {MaxAllowedChunksBehind})"));
             }
 
             if (s.AsrRtfP95 <= 0 || s.AsrRtfP95 > MaxAsrRtfP95)
             {
-                failures.Add($"asrRtf p95={s.AsrRtfP95:0.000} (ceiling <= {MaxAsrRtfP95:0.00})");
+                failures.Add(string.Create(CultureInfo.InvariantCulture, $"asrRtf p95={s.AsrRtfP95:0.000} (ceiling <= {MaxAsrRtfP95:0.00})"));
             }
 
             if (s.CommittedRewrites != 0)
             {
-                failures.Add($"committedRewrites={s.CommittedRewrites} (expected 0)");
+                failures.Add(string.Create(CultureInfo.InvariantCulture, $"committedRewrites={s.CommittedRewrites} (expected 0)"));
             }
 
             if (s.FirstPartialAfterFinalP50Ms < 0 || s.FirstPartialAfterFinalP50Ms > MaxFirstPartialAfterFinalP50Ms)
             {
-                failures.Add($"firstPartialAfterFinalMs p50={s.FirstPartialAfterFinalP50Ms} ms (ceiling <= {MaxFirstPartialAfterFinalP50Ms:0} ms)");
+                failures.Add(string.Create(CultureInfo.InvariantCulture, $"firstPartialAfterFinalMs p50={s.FirstPartialAfterFinalP50Ms} ms (ceiling <= {MaxFirstPartialAfterFinalP50Ms:0} ms)"));
+            }
+
+            if (s.TranslationFailures > MaxAllowedTranslationFailures)
+            {
+                failures.Add(string.Create(CultureInfo.InvariantCulture, $"translationFailures={s.TranslationFailures} (ceiling <= {MaxAllowedTranslationFailures})"));
+            }
+
+            if (s.UntranslatedFinals > MaxAllowedUntranslatedFinals)
+            {
+                failures.Add(string.Create(CultureInfo.InvariantCulture, $"untranslatedFinals={s.UntranslatedFinals} (ceiling <= {MaxAllowedUntranslatedFinals})"));
             }
 
             if (s.SlowWarnings != 0)
             {
-                failures.Add($"slowWarnings={s.SlowWarnings} (expected 0)");
+                failures.Add(string.Create(CultureInfo.InvariantCulture, $"slowWarnings={s.SlowWarnings} (expected 0)"));
             }
         }
 
         if (pass.SlowerThanRealTimeLogWarnings != 0)
         {
-            failures.Add($"log 'slower than real time' warnings={pass.SlowerThanRealTimeLogWarnings} (expected 0)");
+            failures.Add(string.Create(CultureInfo.InvariantCulture, $"log 'slower than real time' warnings={pass.SlowerThanRealTimeLogWarnings} (expected 0)"));
         }
 
         if (pass.PeakPrivateMb <= 0 || pass.PeakPrivateMb > privateRamCeilingMb)
         {
-            failures.Add($"peakPrivateMb={pass.PeakPrivateMb:0.1} MB (ceiling <= {privateRamCeilingMb:0} MB)");
+            failures.Add(string.Create(CultureInfo.InvariantCulture, $"peakPrivateMb={pass.PeakPrivateMb:0.0} MB (ceiling <= {privateRamCeilingMb:0} MB)"));
         }
 
         if (pass.PostStopPrivateReleaseMb < MinPostStopPrivateReleaseMb)
         {
-            failures.Add($"postStopPrivateReleaseMb={pass.PostStopPrivateReleaseMb:0.1} MB (minimum >= {MinPostStopPrivateReleaseMb:0} MB)");
+            failures.Add(string.Create(CultureInfo.InvariantCulture, $"postStopPrivateReleaseMb={pass.PostStopPrivateReleaseMb:0.0} MB (minimum >= {MinPostStopPrivateReleaseMb:0} MB)"));
         }
 
         if (pass.EnglishWer > MaxSanityEnglishWer)
         {
-            failures.Add($"englishWer={pass.EnglishWer * 100:0.2}% (sanity ceiling <= {MaxSanityEnglishWer * 100:0.1}%)");
+            failures.Add(string.Create(CultureInfo.InvariantCulture, $"englishWer={pass.EnglishWer * 100:0.00}% (sanity ceiling <= {MaxSanityEnglishWer * 100:0.0}%)"));
         }
 
         if (pass.TranslatedFinalsCount < MinTranslatedFinals)
         {
-            failures.Add($"translatedFinals={pass.TranslatedFinalsCount} (< {MinTranslatedFinals})");
+            failures.Add(string.Create(CultureInfo.InvariantCulture, $"translatedFinals={pass.TranslatedFinalsCount} (< {MinTranslatedFinals})"));
+        }
+
+        if (pass.UntranslatedFinalSegmentIds.Count > MaxAllowedUntranslatedFinals)
+        {
+            string segList = string.Join(",", pass.UntranslatedFinalSegmentIds);
+            failures.Add(string.Create(CultureInfo.InvariantCulture, $"dumpedUntranslatedFinals={pass.UntranslatedFinalSegmentIds.Count} [segs {segList}] (ceiling <= {MaxAllowedUntranslatedFinals})"));
+        }
+
+        if (pass.ContentionHelperCpuSeconds is not null || pass.ContentionHelperAliveAtEnd is not null)
+        {
+            if (pass.ContentionHelperAliveAtEnd != true)
+            {
+                failures.Add("contentionHelper exited prematurely before pass completion");
+            }
+
+            double minRequiredCpuSec = MinContentionCpuRatio * pass.WallDurationSec;
+            double actualCpuSec = pass.ContentionHelperCpuSeconds ?? 0;
+            if (actualCpuSec < minRequiredCpuSec)
+            {
+                failures.Add(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"contentionHelperCpuSeconds={actualCpuSec:0.0} s (< {minRequiredCpuSec:0.0} s = {MinContentionCpuRatio:0.00}x of {pass.WallDurationSec:0.0} s wall)"));
+            }
         }
 
         return (failures.Count == 0, failures);
     }
 
     /// <summary>
-    /// Selects up to <paramref name="count"/> evenly spaced, diverse translated finals across the recording
-    /// (preferring multi-word segments) so reviewers see representative samples from both speakers and topics.
+    /// Selects up to <paramref name="count"/> evenly spaced, diverse translated span-paired segments across the
+    /// recording (preferring complete non-forced multi-word segments) so reviewers see representative samples.
     /// </summary>
-    public static IReadOnlyList<TranscriptDumpRecord> SelectDiverseSamplePairs(
-        IReadOnlyList<TranscriptDumpRecord> records,
+    public static IReadOnlyList<P0EDisplaySegmentPair> SelectDiverseSamplePairs(
+        IReadOnlyList<P0EDisplaySegmentPair> pairs,
         int count = 10)
     {
-        List<TranscriptDumpRecord> translated = records
+        List<P0EDisplaySegmentPair> translated = pairs
             .Where(static r => !string.IsNullOrWhiteSpace(r.SourceText) && !string.IsNullOrWhiteSpace(r.TranslationText))
             .ToList();
         if (translated.Count <= count)
@@ -451,12 +661,17 @@ public static partial class P0EReplayReportCodec
             return translated;
         }
 
-        List<TranscriptDumpRecord> substantial = translated
+        List<P0EDisplaySegmentPair> completeSubstantial = translated
+            .Where(static r => !r.Forced && TokenizeForWer(r.SourceText).Length >= 4)
+            .ToList();
+        List<P0EDisplaySegmentPair> substantial = translated
             .Where(static r => TokenizeForWer(r.SourceText).Length >= 4)
             .ToList();
-        List<TranscriptDumpRecord> pool = substantial.Count >= count ? substantial : translated;
+        List<P0EDisplaySegmentPair> pool = completeSubstantial.Count >= count
+            ? completeSubstantial
+            : substantial.Count >= count ? substantial : translated;
 
-        List<TranscriptDumpRecord> selected = new(count);
+        List<P0EDisplaySegmentPair> selected = new(count);
         for (int i = 0; i < count; i++)
         {
             int idx = (int)Math.Round(i * (pool.Count - 1) / (double)(count - 1), MidpointRounding.AwayFromZero);
@@ -477,7 +692,7 @@ public static partial class P0EReplayReportCodec
         sb.AppendLine();
         sb.AppendLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"- **Fixture:** `{report.FixtureId}` ({report.FixtureDurationSec:0.2} s continuous multi-speaker talk + -15 dB music bed)"));
+            $"- **Fixture:** `{report.FixtureId}` ({report.FixtureDurationSec:0.00} s continuous multi-speaker talk + -15 dB music bed)"));
         sb.AppendLine(string.Create(
             CultureInfo.InvariantCulture,
             $"- **Host:** `{report.RuntimeOs}` ({report.HostProcessorCount} logical CPUs; child app clamped to 4-core Job Object affinity)"));
@@ -495,19 +710,21 @@ public static partial class P0EReplayReportCodec
         P0ESessionSummaryMetrics? sCont = cont.SessionSummary;
 
         sb.AppendLine($"| Exit code / CPU affinity | `{idle.ExitCode}` / `{idle.ObservedAffinityMaskHex}` (`{idle.ObservedProcessorCount}` CPUs) | `{cont.ExitCode}` / `{cont.ObservedAffinityMaskHex}` (`{cont.ObservedProcessorCount}` CPUs) | `0` / `{idle.RequestedAffinityMaskHex}` |");
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| Wall duration / burner CPU | `{idle.WallDurationSec:0.0} s` / `n/a` | `{cont.WallDurationSec:0.0} s` / `{FormatBurnerCpu(cont)}` | Burner alive & `>= {MinContentionCpuRatio:0.00}x` wall |"));
         sb.AppendLine($"| Finals (forced) | `{sIdle?.Finals ?? -1}` (`{sIdle?.ForcedFinals ?? -1}`) | `{sCont?.Finals ?? -1}` (`{sCont?.ForcedFinals ?? -1}`) | `>= {MinTranslatedFinals}` |");
         sb.AppendLine($"| `commitToTrMs` p50 / p95 / max (n) | `{FormatTriple(sIdle?.CommitToTrP50Ms, sIdle?.CommitToTrP95Ms, sIdle?.CommitToTrMaxMs)}` (`{sIdle?.CommitToTrCount ?? 0}`) | `{FormatTriple(sCont?.CommitToTrP50Ms, sCont?.CommitToTrP95Ms, sCont?.CommitToTrMaxMs)}` (`{sCont?.CommitToTrCount ?? 0}`) | `p95 <= 1,500 ms` |");
         sb.AppendLine($"| `finalToTrMs` p50 / p95 / max (n) | `{FormatTriple(sIdle?.FinalToTrP50Ms, sIdle?.FinalToTrP95Ms, sIdle?.FinalToTrMaxMs)}` (`{sIdle?.FinalToTrCount ?? 0}`) | `{FormatTriple(sCont?.FinalToTrP50Ms, sCont?.FinalToTrP95Ms, sCont?.FinalToTrMaxMs)}` (`{sCont?.FinalToTrCount ?? 0}`) | `p95 <= 1,500 ms` |");
         sb.AppendLine($"| `maxChunksBehind` | `{sIdle?.MaxChunksBehind ?? -1}` | `{sCont?.MaxChunksBehind ?? -1}` | `<= {MaxAllowedChunksBehind}` |");
-        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| `asrRtf` p50 / p95 | `{sIdle?.AsrRtfP50 ?? -1:0.000} / {sIdle?.AsrRtfP95 ?? -1:0.000}` | `{sCont?.AsrRtfP50 ?? -1:0.000} / {sCont?.AsrRtfP95 ?? -1:0.000}` | `p95 <= {MaxAsrRtfP95:0.00}` |"));
-        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| `chunkDecodeMs` p50 / p95 / max | `{sIdle?.ChunkDecodeP50Ms ?? -1:0.1} / {sIdle?.ChunkDecodeP95Ms ?? -1:0.1} / {sIdle?.ChunkDecodeMaxMs ?? -1:0.1}` | `{sCont?.ChunkDecodeP50Ms ?? -1:0.1} / {sCont?.ChunkDecodeP95Ms ?? -1:0.1} / {sCont?.ChunkDecodeMaxMs ?? -1:0.1}` | Reported |"));
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| `asrRtf` whole-session p50 / p95 | `{sIdle?.AsrRtfP50 ?? -1:0.000} / {sIdle?.AsrRtfP95 ?? -1:0.000}` | `{sCont?.AsrRtfP50 ?? -1:0.000} / {sCont?.AsrRtfP95 ?? -1:0.000}` | `p95 <= {MaxAsrRtfP95:0.00}` |"));
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| `chunkDecodeMs` whole-session p50 / p95 / max | `{sIdle?.ChunkDecodeP50Ms ?? -1:0.0} / {sIdle?.ChunkDecodeP95Ms ?? -1:0.0} / {sIdle?.ChunkDecodeMaxMs ?? -1:0.0}` | `{sCont?.ChunkDecodeP50Ms ?? -1:0.0} / {sCont?.ChunkDecodeP95Ms ?? -1:0.0} / {sCont?.ChunkDecodeMaxMs ?? -1:0.0}` | Reported |"));
         sb.AppendLine($"| `partialIntervalMs` p50 / p95 / max | `{FormatTriple(sIdle?.PartialIntervalP50Ms, sIdle?.PartialIntervalP95Ms, sIdle?.PartialIntervalMaxMs)}` | `{FormatTriple(sCont?.PartialIntervalP50Ms, sCont?.PartialIntervalP95Ms, sCont?.PartialIntervalMaxMs)}` | Reported |");
         sb.AppendLine($"| `firstPartialAfterFinalMs` p50 / max | `{FormatPair(sIdle?.FirstPartialAfterFinalP50Ms, sIdle?.FirstPartialAfterFinalMaxMs)}` | `{FormatPair(sCont?.FirstPartialAfterFinalP50Ms, sCont?.FirstPartialAfterFinalMaxMs)}` | `p50 <= 1,000 ms` |");
         sb.AppendLine($"| `committedRewrites` / `slowWarnings` | `{sIdle?.CommittedRewrites ?? -1}` / `{sIdle?.SlowWarnings ?? -1}` (`log={idle.SlowerThanRealTimeLogWarnings}`) | `{sCont?.CommittedRewrites ?? -1}` / `{sCont?.SlowWarnings ?? -1}` (`log={cont.SlowerThanRealTimeLogWarnings}`) | `0` / `0` |");
         sb.AppendLine($"| Translations total (prefix / final / refine) | `{sIdle?.TranslationsTotal ?? 0}` (`{sIdle?.TranslationsPrefix ?? 0}/{sIdle?.TranslationsFinal ?? 0}/{sIdle?.TranslationsRefine ?? 0}`) | `{sCont?.TranslationsTotal ?? 0}` (`{sCont?.TranslationsPrefix ?? 0}/{sCont?.TranslationsFinal ?? 0}/{sCont?.TranslationsRefine ?? 0}`) | Reported |");
-        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| Peak RAM WS / Private | `{idle.PeakWorkingSetMb:0.1} / {idle.PeakPrivateMb:0.1} MB` | `{cont.PeakWorkingSetMb:0.1} / {cont.PeakPrivateMb:0.1} MB` | `Private <= {report.PrivateRamCeilingMb:0} MB` |"));
-        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| Post-stop RAM Private (release) | `{idle.PostStopPrivateMb:0.1} MB` (`-{idle.PostStopPrivateReleaseMb:0.1} MB`) | `{cont.PostStopPrivateMb:0.1} MB` (`-{cont.PostStopPrivateReleaseMb:0.1} MB`) | `release >= {MinPostStopPrivateReleaseMb:0} MB` |"));
-        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| Continuous EN WER (filler-stripped) | `{idle.EnglishWer * 100:0.2}%` (`{idle.WordEdits}/{idle.RefWords}`) | `{cont.EnglishWer * 100:0.2}%` (`{cont.WordEdits}/{cont.RefWords}`) | Reported (target `<= {TargetEnglishWer * 100:0.1}%`, sanity `<= {MaxSanityEnglishWer * 100:0.0}%`) |"));
+        sb.AppendLine($"| `translationFailures` / `untranslatedFinals` | `{sIdle?.TranslationFailures ?? -1}` / `{sIdle?.UntranslatedFinals ?? -1}`{FormatUntranslatedNote(idle.UntranslatedFinalSegmentIds)} | `{sCont?.TranslationFailures ?? -1}` / `{sCont?.UntranslatedFinals ?? -1}`{FormatUntranslatedNote(cont.UntranslatedFinalSegmentIds)} | `<= {MaxAllowedTranslationFailures}` / `<= {MaxAllowedUntranslatedFinals}` |");
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| Peak RAM WS / Private | `{idle.PeakWorkingSetMb:0.0} / {idle.PeakPrivateMb:0.0} MB` | `{cont.PeakWorkingSetMb:0.0} / {cont.PeakPrivateMb:0.0} MB` | `Private <= {report.PrivateRamCeilingMb:0} MB` |"));
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| Post-stop RAM Private (release) | `{idle.PostStopPrivateMb:0.0} MB` (`-{idle.PostStopPrivateReleaseMb:0.0} MB`) | `{cont.PostStopPrivateMb:0.0} MB` (`-{cont.PostStopPrivateReleaseMb:0.0} MB`) | `release >= {MinPostStopPrivateReleaseMb:0} MB` |"));
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| Continuous EN WER (filler-stripped) | `{idle.EnglishWer * 100:0.00}%` (`{idle.WordEdits}/{idle.RefWords}`) | `{cont.EnglishWer * 100:0.00}%` (`{cont.WordEdits}/{cont.RefWords}`) | Reported (target `<= {TargetEnglishWer * 100:0.0}%`, sanity `<= {MaxSanityEnglishWer * 100:0.0}%`) |"));
         sb.AppendLine($"| Translated / refined dumped finals | `{idle.TranslatedFinalsCount}/{idle.DumpedFinalsCount}` (`refined={idle.RefinedFinalsCount}`) | `{cont.TranslatedFinalsCount}/{cont.DumpedFinalsCount}` (`refined={cont.RefinedFinalsCount}`) | `>= {MinTranslatedFinals}` |");
         sb.AppendLine($"| Pass verdict | **{(idle.Passed ? "PASS" : "FAIL")}** | **{(cont.Passed ? "PASS" : "FAIL")}** | Both PASS |");
 
@@ -533,54 +750,118 @@ public static partial class P0EReplayReportCodec
         IReadOnlyList<TranscriptDumpRecord> idleRecords,
         P0EReplayReport report)
     {
-        List<TranscriptDumpRecord> translated = idleRecords
-            .Where(static r => !string.IsNullOrWhiteSpace(r.SourceText) && !string.IsNullOrWhiteSpace(r.TranslationText))
-            .ToList();
-        IReadOnlyList<TranscriptDumpRecord> sampleTen = SelectDiverseSamplePairs(translated, 10);
-        List<TranscriptDumpRecord> judgeSet = translated.Take(30).ToList();
+        IReadOnlyList<P0EDisplaySegmentPair> displayPairs = BuildDisplayPairs(idleRecords);
+        IReadOnlyList<P0EDisplaySegmentPair> sampleTen = SelectDiverseSamplePairs(displayPairs, 10);
+        List<P0EDisplaySegmentPair> judgeSet = displayPairs.Take(30).ToList();
+        int translatedRawFinals = idleRecords.Count(static r => !string.IsNullOrWhiteSpace(r.SourceText) && !string.IsNullOrWhiteSpace(r.TranslationText));
+        int untranslatedInJudgeSet = judgeSet.Count(static r => string.IsNullOrWhiteSpace(r.TranslationText));
 
         var sb = new StringBuilder();
         sb.AppendLine("# Real-Audio Continuous Replay — EN/VI Translation Outputs");
         sb.AppendLine();
         sb.AppendLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"- **Fixture:** `{report.FixtureId}` ({report.FixtureDurationSec:0.2} s NASA Ep. 424 + -15 dB music bed, idle 4-core pass)"));
+            $"- **Fixture:** `{report.FixtureId}` ({report.FixtureDurationSec:0.00} s NASA Ep. 424 + -15 dB music bed, idle 4-core pass)"));
         sb.AppendLine($"- **Offline Translator:** `{(report.StandardOfflinePack ? "Offline (Standard)" : "Offline (Light)")}`");
         sb.AppendLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"- **Continuous EN WER:** `{report.IdlePass.EnglishWer * 100:0.2}%` (`{report.IdlePass.WordEdits}/{report.IdlePass.RefWords}` words)"));
-        sb.AppendLine($"- **Translated Finals Available:** `{translated.Count}` (showing `{sampleTen.Count}` diverse sample pairs + `{judgeSet.Count}` continuous segments for quality judging)");
+            $"- **Continuous EN WER:** `{report.IdlePass.EnglishWer * 100:0.00}%` (`{report.IdlePass.WordEdits}/{report.IdlePass.RefWords}` words)"));
+        sb.AppendLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"- **Coverage:** `{translatedRawFinals}/{idleRecords.Count}` raw finals translated -> `{displayPairs.Count}` span-paired segments (`{untranslatedInJudgeSet}` untranslated in judge table{FormatUntranslatedNote(report.IdlePass.UntranslatedFinalSegmentIds)})"));
         sb.AppendLine();
 
         sb.AppendLine("## 10 Diverse Representative EN/VI Pairs (For Human Review)");
         sb.AppendLine();
         for (int i = 0; i < sampleTen.Count; i++)
         {
-            TranscriptDumpRecord r = sampleTen[i];
+            P0EDisplaySegmentPair r = sampleTen[i];
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"### Sample {i + 1} (`{FormatTimestamp(r.AudioStartMs)}–{FormatTimestamp(r.AudioEndMs)}`, seg `{r.SegmentId}`, refined=`{r.Refined}`, forced=`{r.Forced}`)"));
+                $"### Sample {i + 1} (`{FormatTimestamp(r.AudioStartMs)}–{FormatTimestamp(r.AudioEndMs)}`, seg `{r.SegmentLabel}`, refined=`{r.Refined}`, forced=`{r.Forced}`)"));
             sb.AppendLine($"- **EN:** {r.SourceText}");
             sb.AppendLine($"- **VI:** {r.TranslationText}");
             sb.AppendLine();
         }
 
-        sb.AppendLine($"## Continuous Real-Audio Segments for Cross-Family Quality Judge ({judgeSet.Count} Segments)");
+        sb.AppendLine($"## Continuous Real-Audio Segments for Cross-Family Quality Judge ({judgeSet.Count} Span-Paired Segments)");
         sb.AppendLine();
         sb.AppendLine("| # | Time | Seg | Forced | Refined | Commit->Tr (ms) | Final->Tr (ms) | English (ASR) | Vietnamese (Offline) |");
-        sb.AppendLine("|---:|---|---:|:---:|:---:|---:|---:|---|---|");
+        sb.AppendLine("|---:|---|---|---:|:---:|---:|---:|---|---|");
         for (int i = 0; i < judgeSet.Count; i++)
         {
-            TranscriptDumpRecord r = judgeSet[i];
+            P0EDisplaySegmentPair r = judgeSet[i];
             string cMs = r.CommitToTranslationMs is { } c ? c.ToString("0.0", CultureInfo.InvariantCulture) : "-";
             string fMs = r.FinalToTranslationMs is { } f ? f.ToString("0.0", CultureInfo.InvariantCulture) : "-";
+            string vi = string.IsNullOrWhiteSpace(r.TranslationText) ? "[untranslated]" : r.TranslationText;
             sb.AppendLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"| {i + 1} | `{FormatTimestamp(r.AudioStartMs)}–{FormatTimestamp(r.AudioEndMs)}` | {r.SegmentId} | {(r.Forced ? "yes" : "no")} | {(r.Refined ? "yes" : "no")} | {cMs} | {fMs} | {EscapeTable(r.SourceText)} | {EscapeTable(r.TranslationText ?? string.Empty)} |"));
+                $"| {i + 1} | `{FormatTimestamp(r.AudioStartMs)}–{FormatTimestamp(r.AudioEndMs)}` | {r.SegmentLabel} | {(r.Forced ? "yes" : "no")} | {(r.Refined ? "yes" : "no")} | {cMs} | {fMs} | {EscapeTable(r.SourceText)} | {EscapeTable(vi)} |"));
         }
 
         return sb.ToString();
     }
+
+    private static string? FindLeakInText(string logText, string? text, HashSet<string> seen)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        string[] words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i <= words.Length - 4; i++)
+        {
+            string ngram = string.Concat(
+                TrimWordPunctuation(words[i]), " ",
+                TrimWordPunctuation(words[i + 1]), " ",
+                TrimWordPunctuation(words[i + 2]), " ",
+                TrimWordPunctuation(words[i + 3])).Trim();
+            if (ngram.Length < 16 || !seen.Add(ngram))
+            {
+                continue;
+            }
+
+            if (logText.IndexOf(ngram, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ngram;
+            }
+        }
+
+        return null;
+    }
+
+    private static string TrimWordPunctuation(string word)
+    {
+        int start = 0;
+        int end = word.Length;
+        while (start < end && !char.IsLetterOrDigit(word[start]))
+        {
+            start++;
+        }
+
+        while (end > start && !char.IsLetterOrDigit(word[end - 1]))
+        {
+            end--;
+        }
+
+        return end > start ? word[start..end] : string.Empty;
+    }
+
+    private static string FormatBurnerCpu(P0EReplayPassReport pass)
+    {
+        if (pass.ContentionHelperCpuSeconds is not { } cpuSec)
+        {
+            return "n/a";
+        }
+
+        double ratio = pass.WallDurationSec > 0 ? cpuSec / pass.WallDurationSec : 0;
+        string state = pass.ContentionHelperAliveAtEnd == true ? "alive" : "exited";
+        return string.Create(CultureInfo.InvariantCulture, $"{cpuSec:0.0} s ({ratio:0.00}x, {state})");
+    }
+
+    private static string FormatUntranslatedNote(IReadOnlyList<int> segIds) =>
+        segIds.Count == 0 ? string.Empty : $" (segs {string.Join(",", segIds)})";
 
     private static string FormatTimestamp(long ms)
     {

@@ -12,6 +12,7 @@
     <ProjectReference Include="../../src/SubFloat.Audio.Windows/SubFloat.Audio.Windows.csproj" />
     <ProjectReference Include="../../src/SubFloat.Core/SubFloat.Core.csproj" />
     <ProjectReference Include="../../src/SubFloat.Engines/SubFloat.Engines.csproj" />
+    <ProjectReference Include="../SubFloat.ReplayBurner/SubFloat.ReplayBurner.csproj" ReferenceOutputAssembly="false" />
     <PackageReference Include="FlaUI.UIA3" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit.v3" />

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using SubFloat.App.Features.Controller;
 using SubFloat.Core.Pipeline;
 using Xunit;
 
@@ -7,12 +8,29 @@ namespace SubFloat.App.Tests.Replay;
 public sealed class P0EReplayReportTests
 {
     [Fact]
+    public void Post_release_memory_producer_and_parser_round_trip_exact_values()
+    {
+        // Exercises AppController's actual production formatter so custom numeric format bugs (like :0.1 -> 1061)
+        // can never slip past tests again.
+        string formatted = AppController.FormatPostReleaseMemoryMessage(workingSetMb: 4.2, privateMb: 106.1);
+        Assert.Equal("Process memory after release: ws=4.2 MB, private=106.1 MB.", formatted);
+        Assert.DoesNotContain("41 MB", formatted, StringComparison.Ordinal);
+        Assert.DoesNotContain("1061 MB", formatted, StringComparison.Ordinal);
+
+        P0EPostReleaseMemoryInfo? parsed = P0EReplayReportCodec.ParsePostReleaseMemory(
+            "2026-12-09T04:15:50.437Z INF SubFloat.App.Features.Controller.AppController: " + formatted + "\n");
+        Assert.NotNull(parsed);
+        Assert.Equal(4.2, parsed!.WorkingSetMb, precision: 2);
+        Assert.Equal(106.1, parsed.PrivateMb, precision: 2);
+    }
+
+    [Fact]
     public void Session_summary_affinity_and_memory_log_parsers_extract_exact_fields()
     {
-        const string sampleLog =
+        string sampleLog =
             "2026-12-09 03:00:01.000 +00:00 INF Captions starting: source System, mode Dual, en to vi, translator Local, 54 cells per line, cpuAffinity=0xF, processorCount=4.\n" +
-            "2026-12-09 03:03:45.000 +00:00 INF Session summary: finals=34 (forced=2), commitToTrMs=240/890/1310 (n=88), finalToTrMs=310/980/1410 (n=34), partialIntervalMs=320/640/1280, firstPartialAfterFinalMs=280/920, chunkDecodeMs=48.5/61.2/115.0, asrRtf=0.152/0.191, flushes=4, committedRewrites=0, maxChunksBehind=1, translations=92 (prefix=54, final=34, refine=4), slowWarnings=0.\n" +
-            "2026-12-09 03:03:46.000 +00:00 INF Process memory after release: ws=92.4 MB, private=68.2 MB.\n";
+            "2026-12-09 03:03:45.000 +00:00 INF Session summary: finals=34 (forced=2), commitToTrMs=240/890/1310 (n=88), finalToTrMs=310/980/1410 (n=33), partialIntervalMs=320/640/1280, firstPartialAfterFinalMs=280/920, chunkDecodeMs=48.5/61.2/115.0, asrRtf=0.152/0.191, flushes=4, committedRewrites=0, maxChunksBehind=1, translations=92 (prefix=54, final=34, refine=4), translationFailures=1, untranslatedFinals=1, slowWarnings=0.\n" +
+            "2026-12-09 03:03:46.000 +00:00 INF " + AppController.FormatPostReleaseMemoryMessage(92.4, 68.2) + "\n";
 
         P0EProcessAffinityInfo? affinity = P0EReplayReportCodec.ParseProcessAffinity(sampleLog);
         Assert.NotNull(affinity);
@@ -30,7 +48,7 @@ public sealed class P0EReplayReportTests
         Assert.Equal(310, summary.FinalToTrP50Ms);
         Assert.Equal(980, summary.FinalToTrP95Ms);
         Assert.Equal(1410, summary.FinalToTrMaxMs);
-        Assert.Equal(34, summary.FinalToTrCount);
+        Assert.Equal(33, summary.FinalToTrCount);
         Assert.Equal(320, summary.PartialIntervalP50Ms);
         Assert.Equal(640, summary.PartialIntervalP95Ms);
         Assert.Equal(1280, summary.PartialIntervalMaxMs);
@@ -48,6 +66,8 @@ public sealed class P0EReplayReportTests
         Assert.Equal(54, summary.TranslationsPrefix);
         Assert.Equal(34, summary.TranslationsFinal);
         Assert.Equal(4, summary.TranslationsRefine);
+        Assert.Equal(1, summary.TranslationFailures);
+        Assert.Equal(1, summary.UntranslatedFinals);
         Assert.Equal(0, summary.SlowWarnings);
         Assert.Equal(0, P0EReplayReportCodec.CountSlowWarningsInLog(sampleLog));
 
@@ -75,10 +95,10 @@ public sealed class P0EReplayReportTests
     }
 
     [Fact]
-    public void Evaluate_pass_flags_every_threshold_violation_and_passes_clean_run()
+    public void Evaluate_pass_flags_every_threshold_violation_including_lost_translations_and_contention()
     {
         P0ESessionSummaryMetrics cleanSummary = new(
-            Finals: 32,
+            Finals: 35,
             ForcedFinals: 1,
             CommitToTrP50Ms: 250,
             CommitToTrP95Ms: 880,
@@ -87,7 +107,7 @@ public sealed class P0EReplayReportTests
             FinalToTrP50Ms: 300,
             FinalToTrP95Ms: 950,
             FinalToTrMaxMs: 1300,
-            FinalToTrCount: 32,
+            FinalToTrCount: 34,
             PartialIntervalP50Ms: 320,
             PartialIntervalP95Ms: 640,
             PartialIntervalMaxMs: 960,
@@ -103,31 +123,36 @@ public sealed class P0EReplayReportTests
             MaxChunksBehind: 1,
             TranslationsTotal: 75,
             TranslationsPrefix: 40,
-            TranslationsFinal: 32,
+            TranslationsFinal: 34,
             TranslationsRefine: 3,
+            TranslationFailures: 1,
+            UntranslatedFinals: 1,
             SlowWarnings: 0);
 
         P0EReplayPassReport cleanPass = new(
-            PassName: "idle-4core",
+            PassName: "contended-4core",
             ExitCode: 0,
             WallDurationSec: 226.1,
             RequestedAffinityMaskHex: "0xF",
             ObservedAffinityMaskHex: "0xF",
             ObservedProcessorCount: 4,
             SessionSummary: cleanSummary,
-            PeakWorkingSetMb: 580.0,
-            PeakPrivateMb: 605.0,
-            PostStopWorkingSetMb: 90.0,
-            PostStopPrivateMb: 85.0,
-            PostStopPrivateReleaseMb: 520.0,
-            EnglishWer: 0.052,
-            WordEdits: 31,
+            PeakWorkingSetMb: 580.4,
+            PeakPrivateMb: 610.6,
+            PostStopWorkingSetMb: 4.2,
+            PostStopPrivateMb: 106.1,
+            PostStopPrivateReleaseMb: 504.5,
+            EnglishWer: 0.0619,
+            WordEdits: 37,
             RefWords: 598,
-            HypWords: 595,
-            DumpedFinalsCount: 32,
-            TranslatedFinalsCount: 32,
-            RefinedFinalsCount: 3,
+            HypWords: 617,
+            DumpedFinalsCount: 35,
+            TranslatedFinalsCount: 34,
+            RefinedFinalsCount: 18,
+            UntranslatedFinalSegmentIds: [10],
             SlowerThanRealTimeLogWarnings: 0,
+            ContentionHelperCpuSeconds: 205.0,
+            ContentionHelperAliveAtEnd: true,
             Passed: true,
             Failures: []);
 
@@ -136,27 +161,82 @@ public sealed class P0EReplayReportTests
 
         P0EReplayPassReport badPass = cleanPass with
         {
-            PeakPrivateMb = 680.0,
+            PeakPrivateMb = 680.4,
+            PostStopPrivateReleaseMb = 100.5,
+            EnglishWer = 0.1525,
+            TranslatedFinalsCount = 28,
+            UntranslatedFinalSegmentIds = [10, 14],
+            ContentionHelperCpuSeconds = 40.0,
+            ContentionHelperAliveAtEnd = false,
             SessionSummary = cleanSummary with
             {
                 CommitToTrP95Ms = 1_650,
                 AsrRtfP95 = 0.62,
                 MaxChunksBehind = 2,
                 CommittedRewrites = 1,
+                TranslationFailures = 2,
+                UntranslatedFinals = 2,
             },
         };
 
         (bool badOk, IReadOnlyList<string> badFailures) = P0EReplayReportCodec.EvaluatePass(badPass, P0EReplayReportCodec.MaxDualStandardPrivateRamMb);
         Assert.False(badOk);
-        Assert.Contains(badFailures, static f => f.Contains("peakPrivateMb", StringComparison.Ordinal));
+        Assert.Contains(badFailures, static f => f.Contains("peakPrivateMb=680.4 MB", StringComparison.Ordinal));
+        Assert.Contains(badFailures, static f => f.Contains("postStopPrivateReleaseMb=100.5 MB", StringComparison.Ordinal));
+        Assert.Contains(badFailures, static f => f.Contains("englishWer=15.25% (sanity ceiling <= 12.0%)", StringComparison.Ordinal));
         Assert.Contains(badFailures, static f => f.Contains("commitToTrMs", StringComparison.Ordinal));
         Assert.Contains(badFailures, static f => f.Contains("asrRtf", StringComparison.Ordinal));
         Assert.Contains(badFailures, static f => f.Contains("maxChunksBehind", StringComparison.Ordinal));
         Assert.Contains(badFailures, static f => f.Contains("committedRewrites", StringComparison.Ordinal));
+        Assert.Contains(badFailures, static f => f.Contains("translationFailures=2", StringComparison.Ordinal));
+        Assert.Contains(badFailures, static f => f.Contains("untranslatedFinals=2", StringComparison.Ordinal));
+        Assert.Contains(badFailures, static f => f.Contains("dumpedUntranslatedFinals=2 [segs 10,14]", StringComparison.Ordinal));
+        Assert.Contains(badFailures, static f => f.Contains("translatedFinals=28 (< 30)", StringComparison.Ordinal));
+        Assert.Contains(badFailures, static f => f.Contains("contentionHelper exited prematurely", StringComparison.Ordinal));
+        Assert.Contains(badFailures, static f => f.Contains("contentionHelperCpuSeconds=40.0 s", StringComparison.Ordinal));
     }
 
     [Fact]
-    public void Thirty_segments_and_diverse_ten_pair_formatters_render_clean_markdown()
+    public void Multi_segment_refinement_pairs_combined_english_span_with_single_vietnamese_without_duplication()
+    {
+        List<TranscriptDumpRecord> records =
+        [
+            new(1, 0, 4_000, "We start with artificial intelligence.", "Chúng ta bắt đầu với trí tuệ nhân tạo.", false, false, 180, 220),
+            new(2, 4_000, 8_000, "It learns patterns from", "Nó học các mẫu từ", true, false, 190, 240),
+            new(3, 8_000, 12_000, "large amounts of data.", "Nó học các mẫu từ lượng dữ liệu khổng lồ.", false, true, 210, 260, RefinementStartSegmentId: 2),
+            new(4, 12_000, 16_000, "This segment missed translation.", null, false, false, null, null),
+        ];
+
+        IReadOnlyList<P0EDisplaySegmentPair> pairs = P0EReplayReportCodec.BuildDisplayPairs(records);
+        Assert.Equal(3, pairs.Count);
+
+        Assert.Equal("1", pairs[0].SegmentLabel);
+        Assert.Equal("Chúng ta bắt đầu với trí tuệ nhân tạo.", pairs[0].TranslationText);
+
+        Assert.Equal("2-3", pairs[1].SegmentLabel);
+        Assert.Equal(4_000, pairs[1].AudioStartMs);
+        Assert.Equal(12_000, pairs[1].AudioEndMs);
+        Assert.Equal("It learns patterns from large amounts of data.", pairs[1].SourceText);
+        Assert.Equal("Nó học các mẫu từ lượng dữ liệu khổng lồ.", pairs[1].TranslationText);
+        Assert.True(pairs[1].Refined);
+        Assert.True(pairs[1].Forced);
+
+        // Untranslated segment is preserved honestly, never silently omitted.
+        Assert.Equal("4", pairs[2].SegmentLabel);
+        Assert.Null(pairs[2].TranslationText);
+
+        P0EReplayPassReport pass = new("idle-4core", 0, 229.3, "0xF", "0xF", 4, null, 679.9, 610.6, 4.2, 106.1, 504.5, 0.0619, 37, 598, 617, 4, 3, 1, [4], 0, null, null, true, []);
+        P0EReplayReport report = new(DateTimeOffset.UtcNow, "Windows", 4, "nasa424_music_48k", 224.30, 650, true, pass, pass with { PassName = "contended-4core" }, true);
+        string thirtyMd = P0EReplayReportCodec.BuildThirtySegmentsMarkdown(records, report);
+        Assert.Contains("| 2-3 |", thirtyMd, StringComparison.Ordinal);
+        Assert.Contains("It learns patterns from large amounts of data.", thirtyMd, StringComparison.Ordinal);
+        Assert.Contains("[untranslated]", thirtyMd, StringComparison.Ordinal);
+        // Zero duplicated Vietnamese from the pre-refinement fragment of seg 2.
+        Assert.DoesNotContain("| Nó học các mẫu từ |", thirtyMd, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Report_and_thirty_segment_markdown_render_accurate_decimal_numbers()
     {
         List<TranscriptDumpRecord> records = [];
         for (int i = 1; i <= 35; i++)
@@ -169,31 +249,71 @@ public sealed class P0EReplayReportTests
                 TranslationText: $"Đoạn {i} thảo luận về các mô hình trí tuệ nhân tạo tại NASA.",
                 Forced: i % 10 == 0,
                 Refined: i % 4 == 0,
-                CommitToTranslationMs: 250 + i,
-                FinalToTranslationMs: 310 + i));
+                CommitToTranslationMs: 250.5 + i,
+                FinalToTranslationMs: 310.2 + i,
+                RefinementStartSegmentId: i % 4 == 0 ? i : null));
         }
 
         string jsonl = string.Join('\n', records.Select(static r => JsonSerializer.Serialize(r)));
         IReadOnlyList<TranscriptDumpRecord> parsed = P0EReplayReportCodec.ParseTranscriptDump(jsonl);
         Assert.Equal(35, parsed.Count);
 
-        IReadOnlyList<TranscriptDumpRecord> sampleTen = P0EReplayReportCodec.SelectDiverseSamplePairs(parsed, 10);
+        IReadOnlyList<P0EDisplaySegmentPair> displayPairs = P0EReplayReportCodec.BuildDisplayPairs(parsed);
+        IReadOnlyList<P0EDisplaySegmentPair> sampleTen = P0EReplayReportCodec.SelectDiverseSamplePairs(displayPairs, 10);
         Assert.Equal(10, sampleTen.Count);
-        Assert.Equal(1, sampleTen[0].SegmentId);
-        Assert.Equal(35, sampleTen[^1].SegmentId);
+        Assert.Equal(1, sampleTen[0].StartSegmentId);
+        Assert.Equal(35, sampleTen[^1].EndSegmentId);
 
-        P0EReplayPassReport pass = new("idle-4core", 0, 225.0, "0xF", "0xF", 4, null, 580, 600, 90, 85, 515, 0.05, 30, 598, 598, 35, 35, 8, 0, true, []);
-        P0EReplayReport report = new(DateTimeOffset.UtcNow, "Windows", 4, "nasa424_music_48k", 224.3, 650, true, pass, pass with { PassName = "contended-4core" }, true);
+        P0ESessionSummaryMetrics summary = new(
+            35, 12, 230, 522, 767, 148, 305, 625, 686, 34, 305, 894, 2593, 5, 1845,
+            24.1, 27.9, 52.4, 0.075, 0.090, 11, 0, 1, 167, 115, 34, 18, 0, 0, 0);
+        P0EReplayPassReport idle = new("idle-4core", 0, 229.3, "0xF", "0xF", 4, summary, 679.9, 610.6, 4.2, 106.1, 504.5, 0.0619, 37, 598, 617, 35, 35, 8, [], 0, null, null, true, []);
+        P0EReplayPassReport cont = idle with { PassName = "contended-4core", ContentionHelperCpuSeconds = 212.4, ContentionHelperAliveAtEnd = true };
+        P0EReplayReport report = new(DateTimeOffset.UtcNow, "Windows", 4, "nasa424_music_48k", 224.30, 650, true, idle, cont, true);
 
         string md = P0EReplayReportCodec.BuildThirtySegmentsMarkdown(parsed, report);
+        Assert.Contains("224.30 s", md, StringComparison.Ordinal);
+        Assert.Contains("6.19%", md, StringComparison.Ordinal);
+        Assert.DoesNotContain("2242 s", md, StringComparison.Ordinal);
+        Assert.DoesNotContain("62%", md, StringComparison.Ordinal);
         Assert.Contains("## 10 Diverse Representative EN/VI Pairs", md, StringComparison.Ordinal);
         Assert.Contains("### Sample 10", md, StringComparison.Ordinal);
-        Assert.Contains("30 Segments", md, StringComparison.Ordinal);
+        Assert.Contains("30 Span-Paired Segments", md, StringComparison.Ordinal);
         Assert.Contains("| 30 |", md, StringComparison.Ordinal);
         Assert.DoesNotContain("| 31 |", md, StringComparison.Ordinal);
 
         string summaryMd = P0EReplayReportCodec.BuildReportMarkdown(report);
         Assert.Contains("Real-Audio Continuous Replay Proof Gate", summaryMd, StringComparison.Ordinal);
+        Assert.Contains("224.30 s", summaryMd, StringComparison.Ordinal);
+        Assert.Contains("679.9 / 610.6 MB", summaryMd, StringComparison.Ordinal);
+        Assert.Contains("106.1 MB` (`-504.5 MB`)", summaryMd, StringComparison.Ordinal);
+        Assert.Contains("24.1 / 27.9 / 52.4", summaryMd, StringComparison.Ordinal);
+        Assert.Contains("6.19%", summaryMd, StringComparison.Ordinal);
+        Assert.Contains("212.4 s", summaryMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("6111", summaryMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("2242", summaryMd, StringComparison.Ordinal);
+        Assert.DoesNotContain("62%", summaryMd, StringComparison.Ordinal);
         Assert.Contains("**PASS**", summaryMd, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Privacy_leak_scanner_catches_both_english_and_vietnamese_4grams()
+    {
+        TranscriptDumpRecord[] records =
+        [
+            new(1, 0, 5_000,
+                "NASA scientists evaluate spacecraft telemetry carefully.",
+                "Các nhà khoa học đánh giá dữ liệu tàu vũ trụ cẩn thận.",
+                false, false, 150, 200),
+        ];
+
+        string cleanLog = "INF Session summary: finals=1 (forced=0), translations=1 (prefix=0, final=1, refine=0).";
+        Assert.Null(P0EReplayReportCodec.FindTranscriptLeak(cleanLog, records));
+
+        string enLeakLog = cleanLog + "\nINF debug: NASA scientists evaluate spacecraft!";
+        Assert.NotNull(P0EReplayReportCodec.FindTranscriptLeak(enLeakLog, records));
+
+        string viLeakLog = cleanLog + "\nINF debug: đánh giá dữ liệu tàu vũ trụ";
+        Assert.NotNull(P0EReplayReportCodec.FindTranscriptLeak(viLeakLog, records));
     }
 }

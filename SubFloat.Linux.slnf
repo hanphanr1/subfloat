@@ -6,6 +6,7 @@
       "src\\SubFloat.Engines\\SubFloat.Engines.csproj",
       "tests\\SubFloat.Core.Tests\\SubFloat.Core.Tests.csproj",
       "tests\\SubFloat.Engines.Tests\\SubFloat.Engines.Tests.csproj",
+      "tests\\SubFloat.ReplayBurner\\SubFloat.ReplayBurner.csproj",
       "tools\\SubFloat.Bench\\SubFloat.Bench.csproj"
     ]
   }
