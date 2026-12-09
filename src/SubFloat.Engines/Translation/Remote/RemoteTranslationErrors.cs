@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using SubFloat.Core.Settings;
 
 namespace SubFloat.Engines.Translation.Remote;
 
@@ -21,6 +22,9 @@ public enum RemoteTranslationErrorKind
 
     /// <summary>HTTP 403: the key or account is not allowed to use this endpoint or model (not retried).</summary>
     AccessDenied,
+
+    /// <summary>The requested model ID is unknown, retired, or unsupported by this endpoint.</summary>
+    ModelNotFound,
 }
 
 /// <summary>
@@ -62,7 +66,9 @@ public sealed record RemoteConnectionTestResult
         RemoteTranslationErrorKind errorKind,
         HttpStatusCode? statusCode,
         TimeSpan latency,
-        string message)
+        string message,
+        MiniMaxRegion resolvedRegion = MiniMaxRegion.Auto,
+        string? resolvedModel = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
         IsSuccess = isSuccess;
@@ -70,6 +76,8 @@ public sealed record RemoteConnectionTestResult
         StatusCode = statusCode;
         Latency = latency < TimeSpan.Zero ? TimeSpan.Zero : latency;
         Message = message;
+        ResolvedRegion = resolvedRegion;
+        ResolvedModel = string.IsNullOrWhiteSpace(resolvedModel) ? null : resolvedModel.Trim();
     }
 
     public bool IsSuccess { get; }
@@ -82,22 +90,35 @@ public sealed record RemoteConnectionTestResult
 
     public string Message { get; }
 
-    public static RemoteConnectionTestResult Succeeded(TimeSpan latency) =>
-        new(true, RemoteTranslationErrorKind.None, HttpStatusCode.OK, latency, "Connection to translation endpoint succeeded.");
+    /// <summary>
+    /// Concrete MiniMax region (<see cref="MiniMaxRegion.International"/> or <see cref="MiniMaxRegion.China"/>)
+    /// that answered the probe, or <see cref="MiniMaxRegion.Auto"/> when not applicable.
+    /// </summary>
+    public MiniMaxRegion ResolvedRegion { get; }
+
+    /// <summary>Model identifier that succeeded during the probe (may differ after model fallback).</summary>
+    public string? ResolvedModel { get; }
+
+    public static RemoteConnectionTestResult Succeeded(
+        TimeSpan latency,
+        MiniMaxRegion resolvedRegion = MiniMaxRegion.Auto,
+        string? resolvedModel = null) =>
+        new(true, RemoteTranslationErrorKind.None, HttpStatusCode.OK, latency, "Connection to translation endpoint succeeded.", resolvedRegion, resolvedModel);
 
     public static RemoteConnectionTestResult Failed(
         RemoteTranslationErrorKind errorKind,
         string message,
         TimeSpan latency,
-        HttpStatusCode? statusCode = null) =>
-        new(false, errorKind, statusCode, latency, message);
+        HttpStatusCode? statusCode = null,
+        MiniMaxRegion resolvedRegion = MiniMaxRegion.Auto) =>
+        new(false, errorKind, statusCode, latency, message, resolvedRegion);
 
     public override string ToString()
     {
         string status = StatusCode is { } code ? ((int)code).ToString(CultureInfo.InvariantCulture) : "none";
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"RemoteConnectionTestResult(IsSuccess={IsSuccess}, ErrorKind={ErrorKind}, StatusCode={status}, LatencyMs={Latency.TotalMilliseconds:F0})");
+            $"RemoteConnectionTestResult(IsSuccess={IsSuccess}, ErrorKind={ErrorKind}, StatusCode={status}, Region={ResolvedRegion}, LatencyMs={Latency.TotalMilliseconds:F0})");
     }
 }
 

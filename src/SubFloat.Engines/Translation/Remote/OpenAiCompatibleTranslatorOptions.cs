@@ -77,15 +77,51 @@ public sealed class OpenAiCompatibleTranslatorOptions
         int? maxTokens = null,
         string? reasoningEffort = null,
         bool? enableStreaming = null,
-        int maxConcurrency = 3)
+        int maxConcurrency = 3,
+        MiniMaxRegion region = MiniMaxRegion.Auto,
+        MiniMaxRegion resolvedRegion = MiniMaxRegion.Auto,
+        Action<MiniMaxRegion>? onRegionResolved = null)
     {
         if (!Enum.IsDefined(preset))
         {
             throw new ArgumentOutOfRangeException(nameof(preset), preset, "Unsupported remote translation preset.");
         }
 
-        EndpointUri = EndpointAddressPolicy.BuildChatCompletionsUri(baseUrl);
-        BaseUrl = baseUrl.Trim();
+        if (!Enum.IsDefined(region))
+        {
+            throw new ArgumentOutOfRangeException(nameof(region), region, "Unsupported MiniMax region.");
+        }
+
+        if (!Enum.IsDefined(resolvedRegion))
+        {
+            throw new ArgumentOutOfRangeException(nameof(resolvedRegion), resolvedRegion, "Unsupported resolved MiniMax region.");
+        }
+
+        Uri parsedEndpoint = EndpointAddressPolicy.BuildChatCompletionsUri(baseUrl);
+        string trimmedBaseUrl = baseUrl.Trim();
+        bool isOfficialMiniMax = preset == RemoteTranslationPreset.MiniMax
+            && RemoteTranslationPresets.IsMiniMaxHost(trimmedBaseUrl);
+
+        if (isOfficialMiniMax)
+        {
+            InternationalEndpointUri = EndpointAddressPolicy.BuildChatCompletionsUri(RemoteTranslationPresets.MiniMaxDefaultBaseUrl);
+            ChinaEndpointUri = EndpointAddressPolicy.BuildChatCompletionsUri(RemoteTranslationPresets.MiniMaxChinaBaseUrl);
+            InitialRegion = RemoteTranslationPresets.GetInitialMiniMaxRegion(region, resolvedRegion, trimmedBaseUrl);
+            EndpointUri = InitialRegion == MiniMaxRegion.China ? ChinaEndpointUri : InternationalEndpointUri;
+            BaseUrl = RemoteTranslationPresets.GetMiniMaxBaseUrl(InitialRegion);
+            SupportsRegionFallback = region == MiniMaxRegion.Auto;
+            HasConcreteMiniMaxRegion = true;
+        }
+        else
+        {
+            EndpointUri = parsedEndpoint;
+            BaseUrl = trimmedBaseUrl;
+            InternationalEndpointUri = parsedEndpoint;
+            ChinaEndpointUri = parsedEndpoint;
+            InitialRegion = MiniMaxRegion.Auto;
+            SupportsRegionFallback = false;
+            HasConcreteMiniMaxRegion = false;
+        }
 
         string trimmedModel = (model ?? string.Empty).Trim();
         if (trimmedModel.Length == 0 || HasControlChars(trimmedModel))
@@ -177,6 +213,9 @@ public sealed class OpenAiCompatibleTranslatorOptions
         }
 
         Preset = preset;
+        Region = region;
+        ResolvedRegion = resolvedRegion;
+        OnRegionResolved = onRegionResolved;
         IsMiniMaxProfile = isMiniMax;
         Model = trimmedModel;
         SecretName = secretName.Trim();
@@ -210,9 +249,14 @@ public sealed class OpenAiCompatibleTranslatorOptions
         IEndpointAddressResolver? addressResolver = null,
         Func<double>? jitterSample = null,
         Action<RemoteTranslatorLogEntry>? log = null,
-        int maxConcurrency = 3) =>
+        int maxConcurrency = 3,
+        MiniMaxRegion region = MiniMaxRegion.Auto,
+        MiniMaxRegion resolvedRegion = MiniMaxRegion.Auto,
+        Action<MiniMaxRegion>? onRegionResolved = null) =>
         new(
-            baseUrl: string.IsNullOrWhiteSpace(baseUrl) ? RemoteTranslationPresets.MiniMaxDefaultBaseUrl : baseUrl,
+            baseUrl: string.IsNullOrWhiteSpace(baseUrl)
+                ? RemoteTranslationPresets.GetMiniMaxBaseUrl(RemoteTranslationPresets.GetInitialMiniMaxRegion(region, resolvedRegion))
+                : baseUrl,
             model: string.IsNullOrWhiteSpace(model) ? RemoteTranslationPresets.MiniMaxDefaultModel : model,
             secretName: secretName,
             requestTimeout: requestTimeout,
@@ -227,14 +271,18 @@ public sealed class OpenAiCompatibleTranslatorOptions
             maxTokens: maxTokens ?? RemoteTranslationPresets.MiniMaxDefaultMaxTokens,
             reasoningEffort: RemoteTranslationPresets.MiniMaxReasoningEffort,
             enableStreaming: enableStreaming,
-            maxConcurrency: maxConcurrency);
+            maxConcurrency: maxConcurrency,
+            region: region,
+            resolvedRegion: resolvedRegion,
+            onRegionResolved: onRegionResolved);
 
     public static OpenAiCompatibleTranslatorOptions FromEndpoint(
         TranslationEndpoint endpoint,
         string secretName = SecretNames.TranslationApiKey,
         TimeSpan? requestTimeout = null,
         int maxRetries = DefaultMaxRetries,
-        Action<RemoteTranslatorLogEntry>? log = null)
+        Action<RemoteTranslatorLogEntry>? log = null,
+        Action<MiniMaxRegion>? onRegionResolved = null)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         if (endpoint.Preset == RemoteTranslationPreset.MiniMax)
@@ -245,7 +293,10 @@ public sealed class OpenAiCompatibleTranslatorOptions
                 secretName: secretName,
                 requestTimeout: requestTimeout,
                 maxRetries: maxRetries,
-                log: log);
+                log: log,
+                region: endpoint.Region,
+                resolvedRegion: endpoint.ResolvedRegion,
+                onRegionResolved: onRegionResolved);
         }
 
         return new OpenAiCompatibleTranslatorOptions(
@@ -259,6 +310,18 @@ public sealed class OpenAiCompatibleTranslatorOptions
     }
 
     public RemoteTranslationPreset Preset { get; }
+
+    public MiniMaxRegion Region { get; }
+
+    public MiniMaxRegion ResolvedRegion { get; }
+
+    public MiniMaxRegion InitialRegion { get; private init; }
+
+    public bool SupportsRegionFallback { get; private init; }
+
+    internal bool HasConcreteMiniMaxRegion { get; private init; }
+
+    public Action<MiniMaxRegion>? OnRegionResolved { get; }
 
     public bool IsMiniMaxProfile { get; }
 
@@ -298,12 +361,63 @@ public sealed class OpenAiCompatibleTranslatorOptions
 
     public Action<RemoteTranslatorLogEntry>? Log { get; }
 
-    internal Uri EndpointUri { get; }
+    internal Uri EndpointUri { get; private init; }
+
+    internal Uri InternationalEndpointUri { get; private init; }
+
+    internal Uri ChinaEndpointUri { get; private init; }
+
+    /// <summary>
+    /// Test-only helper that binds International and China region endpoints to local loopback test servers
+    /// while still enforcing <see cref="EndpointAddressPolicy"/> and the translator's hardened transport.
+    /// </summary>
+    internal OpenAiCompatibleTranslatorOptions WithMiniMaxRegionEndpointsForTesting(
+        string internationalBaseUrl,
+        string chinaBaseUrl)
+    {
+        Uri intlUri = EndpointAddressPolicy.BuildChatCompletionsUri(internationalBaseUrl);
+        Uri chinaUri = EndpointAddressPolicy.BuildChatCompletionsUri(chinaBaseUrl);
+        MiniMaxRegion initial = RemoteTranslationPresets.GetInitialMiniMaxRegion(Region, ResolvedRegion);
+        Uri primaryUri = initial == MiniMaxRegion.China ? chinaUri : intlUri;
+        string primaryBase = initial == MiniMaxRegion.China ? chinaBaseUrl : internationalBaseUrl;
+
+        return new OpenAiCompatibleTranslatorOptions(
+            baseUrl: primaryBase,
+            model: Model,
+            secretName: SecretName,
+            requestTimeout: RequestTimeout,
+            maxRetries: MaxRetries,
+            baseRetryDelay: BaseRetryDelay,
+            maxRetryAfterDelay: MaxRetryAfterDelay,
+            maxResponseBytes: MaxResponseBytes,
+            promptBuilder: PromptBuilder,
+            outputSanitizer: OutputSanitizer,
+            addressResolver: AddressResolver,
+            jitterSample: JitterSample,
+            log: Log,
+            preset: RemoteTranslationPreset.MiniMax,
+            temperature: Temperature,
+            maxTokens: MaxTokens,
+            reasoningEffort: ReasoningEffort,
+            enableStreaming: EnableStreaming,
+            maxConcurrency: MaxConcurrency,
+            region: Region,
+            resolvedRegion: ResolvedRegion,
+            onRegionResolved: OnRegionResolved)
+        {
+            InternationalEndpointUri = intlUri,
+            ChinaEndpointUri = chinaUri,
+            EndpointUri = primaryUri,
+            InitialRegion = initial,
+            SupportsRegionFallback = Region == MiniMaxRegion.Auto,
+            HasConcreteMiniMaxRegion = true,
+        };
+    }
 
     public override string ToString() =>
         string.Create(
             CultureInfo.InvariantCulture,
-            $"OpenAiCompatibleTranslatorOptions(Scheme={EndpointUri.Scheme}, Model={Model}, TimeoutMs={RequestTimeout.TotalMilliseconds:F0}, MaxRetries={MaxRetries}, MaxResponseBytes={MaxResponseBytes})");
+            $"OpenAiCompatibleTranslatorOptions(Scheme={EndpointUri.Scheme}, Model={Model}, Region={Region}, TimeoutMs={RequestTimeout.TotalMilliseconds:F0}, MaxRetries={MaxRetries}, MaxResponseBytes={MaxResponseBytes})");
 
     private static bool HasControlChars(string value)
     {

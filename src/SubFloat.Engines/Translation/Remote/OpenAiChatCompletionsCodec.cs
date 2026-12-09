@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Net;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -285,6 +286,14 @@ internal static class OpenAiChatCompletionsCodec
 
         if (!rawLine.StartsWith("data:"u8))
         {
+            // MiniMax gateways may emit a bare JSON error body (e.g. {"base_resp":{"status_code":2049,...}})
+            // even with a text/event-stream Content-Type. Surface typed API errors instead of MalformedResponse.
+            if (!sawChunk && rawLine[0] == (byte)'{'
+                && TryClassifyApiError(rawLine, HttpStatusCode.OK) is { } bareError)
+            {
+                throw bareError;
+            }
+
             return false;
         }
 
@@ -351,6 +360,7 @@ internal static class OpenAiChatCompletionsCodec
             string? deltaContent = null;
             string? finishReason = null;
             bool foundChoices = false;
+            RemoteTranslationException? apiError = null;
 
             while (reader.Read())
             {
@@ -365,6 +375,8 @@ internal static class OpenAiChatCompletionsCodec
                 }
 
                 bool isChoices = reader.ValueTextEquals("choices"u8);
+                bool isBaseResp = !isChoices && reader.ValueTextEquals("base_resp"u8);
+                bool isError = !isChoices && !isBaseResp && reader.ValueTextEquals("error"u8);
                 if (!reader.Read())
                 {
                     throw Malformed();
@@ -375,6 +387,14 @@ internal static class OpenAiChatCompletionsCodec
                     foundChoices = true;
                     (deltaContent, finishReason) = ReadFirstChoiceDelta(ref reader);
                 }
+                else if (isBaseResp && reader.TokenType == JsonTokenType.StartObject)
+                {
+                    apiError ??= ReadBaseRespError(ref reader, HttpStatusCode.OK);
+                }
+                else if (isError && reader.TokenType == JsonTokenType.StartObject)
+                {
+                    apiError ??= ReadOpenAiError(ref reader, HttpStatusCode.OK);
+                }
                 else
                 {
                     reader.Skip();
@@ -384,6 +404,11 @@ internal static class OpenAiChatCompletionsCodec
             if (reader.Read())
             {
                 throw Malformed();
+            }
+
+            if (apiError is not null)
+            {
+                throw apiError;
             }
 
             // Some OpenAI-compatible streams emit a final usage-only chunk with choices: [].
@@ -640,6 +665,7 @@ internal static class OpenAiChatCompletionsCodec
             string? assistantContent = null;
             string? finishReason = null;
             bool foundChoices = false;
+            RemoteTranslationException? apiError = null;
 
             while (reader.Read())
             {
@@ -654,6 +680,8 @@ internal static class OpenAiChatCompletionsCodec
                 }
 
                 bool isChoices = reader.ValueTextEquals("choices"u8);
+                bool isBaseResp = !isChoices && reader.ValueTextEquals("base_resp"u8);
+                bool isError = !isChoices && !isBaseResp && reader.ValueTextEquals("error"u8);
                 if (!reader.Read())
                 {
                     throw Malformed();
@@ -663,6 +691,14 @@ internal static class OpenAiChatCompletionsCodec
                 {
                     foundChoices = true;
                     (assistantContent, finishReason) = ReadFirstChoicePayload(ref reader);
+                }
+                else if (isBaseResp && reader.TokenType == JsonTokenType.StartObject)
+                {
+                    apiError ??= ReadBaseRespError(ref reader, HttpStatusCode.OK);
+                }
+                else if (isError && reader.TokenType == JsonTokenType.StartObject)
+                {
+                    apiError ??= ReadOpenAiError(ref reader, HttpStatusCode.OK);
                 }
                 else
                 {
@@ -674,6 +710,11 @@ internal static class OpenAiChatCompletionsCodec
             if (reader.Read())
             {
                 throw Malformed();
+            }
+
+            if (apiError is not null)
+            {
+                throw apiError;
             }
 
             if (!foundChoices || assistantContent is null)
@@ -819,6 +860,343 @@ internal static class OpenAiChatCompletionsCodec
 
     private static RemoteTranslationException Malformed() =>
         new(RemoteTranslationErrorKind.MalformedResponse, "The translation endpoint returned malformed JSON.");
+
+    /// <summary>
+    /// Reads a bounded error response body (never more than <paramref name="maxErrorBytes"/>) and classifies
+    /// MiniMax <c>base_resp</c> or OpenAI-style <c>error</c> JSON payloads into a typed
+    /// <see cref="RemoteTranslationException"/>. Never copies raw server text into exceptions.
+    /// </summary>
+    public static async ValueTask<RemoteTranslationException?> TryReadAndClassifyErrorAsync(
+        HttpContent content,
+        HttpStatusCode statusCode,
+        int maxErrorBytes,
+        CancellationToken cancellationToken)
+    {
+        int cap = Math.Clamp(maxErrorBytes, 512, 16_384);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(cap);
+        int totalRead = 0;
+        try
+        {
+            await using Stream stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            while (totalRead < cap)
+            {
+                int read = await stream
+                    .ReadAsync(buffer.AsMemory(totalRead, cap - totalRead), cancellationToken)
+                    .ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                totalRead += read;
+            }
+
+            return totalRead > 0 ? TryClassifyApiError(buffer.AsSpan(0, totalRead), statusCode) : null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // Non-JSON or unreadable error bodies simply fall back to the HTTP status classification.
+            return null;
+        }
+        finally
+        {
+            Array.Clear(buffer, 0, Math.Min(buffer.Length, cap));
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    internal static RemoteTranslationException? TryClassifyApiError(ReadOnlySpan<byte> utf8Payload, HttpStatusCode statusCode)
+    {
+        if (utf8Payload.Length >= 3 && utf8Payload[0] == 0xEF && utf8Payload[1] == 0xBB && utf8Payload[2] == 0xBF)
+        {
+            utf8Payload = utf8Payload[3..];
+        }
+
+        if (utf8Payload.IsEmpty)
+        {
+            return null;
+        }
+
+        try
+        {
+            var reader = new Utf8JsonReader(utf8Payload, ReaderOptions);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                return null;
+            }
+
+            RemoteTranslationException? detected = null;
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndObject)
+                {
+                    break;
+                }
+
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                {
+                    return null;
+                }
+
+                bool isBaseResp = reader.ValueTextEquals("base_resp"u8);
+                bool isError = !isBaseResp && reader.ValueTextEquals("error"u8);
+                if (!reader.Read())
+                {
+                    return null;
+                }
+
+                if (isBaseResp && reader.TokenType == JsonTokenType.StartObject)
+                {
+                    detected ??= ReadBaseRespError(ref reader, statusCode);
+                }
+                else if (isError && reader.TokenType == JsonTokenType.StartObject)
+                {
+                    detected ??= ReadOpenAiError(ref reader, statusCode);
+                }
+                else
+                {
+                    reader.Skip();
+                }
+            }
+
+            return detected;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static RemoteTranslationException? ReadBaseRespError(ref Utf8JsonReader reader, HttpStatusCode httpStatus)
+    {
+        int? statusCode = null;
+        string? statusMsg = null;
+
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
+            {
+                break;
+            }
+
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                throw Malformed();
+            }
+
+            bool isCode = reader.ValueTextEquals("status_code"u8);
+            bool isMsg = !isCode && reader.ValueTextEquals("status_msg"u8);
+            if (!reader.Read())
+            {
+                throw Malformed();
+            }
+
+            if (isCode && reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int numeric))
+            {
+                statusCode = numeric;
+            }
+            else if (isMsg && reader.TokenType == JsonTokenType.String)
+            {
+                statusMsg = reader.GetString();
+            }
+            else
+            {
+                reader.Skip();
+            }
+        }
+
+        if (statusCode is null or 0)
+        {
+            return null;
+        }
+
+        // Known MiniMax base_resp status codes:
+        // 1004 (login fail / missing or invalid auth), 2049 (invalid api key) -> KeyRejected.
+        // 1002 / 1039 -> RateLimited.
+        // 1008 (insufficient balance) -> AccessDenied.
+        // 2013 / 2047 with model wording (or any non-zero code with model-not-found wording) -> ModelNotFound.
+        if (statusCode is 1004 or 2049 || IsAuthErrorMessage(statusMsg))
+        {
+            return new RemoteTranslationException(
+                RemoteTranslationErrorKind.KeyRejected,
+                "API key was rejected by MiniMax.",
+                httpStatus);
+        }
+
+        if (statusCode is 1002 or 1039)
+        {
+            return new RemoteTranslationException(
+                RemoteTranslationErrorKind.RateLimited,
+                "The translation endpoint rate-limited the request.",
+                httpStatus);
+        }
+
+        if (statusCode is 1008)
+        {
+            return new RemoteTranslationException(
+                RemoteTranslationErrorKind.AccessDenied,
+                "The translation endpoint denied access for this API key or account.",
+                httpStatus);
+        }
+
+        if (IsModelNotFoundMessage(statusMsg))
+        {
+            return new RemoteTranslationException(
+                RemoteTranslationErrorKind.ModelNotFound,
+                "The requested translation model is not supported by this endpoint.",
+                httpStatus);
+        }
+
+        return new RemoteTranslationException(
+            RemoteTranslationErrorKind.ClientError,
+            "The translation endpoint returned an API error.",
+            httpStatus);
+    }
+
+    private static RemoteTranslationException? ReadOpenAiError(ref Utf8JsonReader reader, HttpStatusCode httpStatus)
+    {
+        string? code = null;
+        string? type = null;
+        string? message = null;
+
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
+            {
+                break;
+            }
+
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                throw Malformed();
+            }
+
+            bool isCode = reader.ValueTextEquals("code"u8);
+            bool isType = !isCode && reader.ValueTextEquals("type"u8);
+            bool isMessage = !isCode && !isType && reader.ValueTextEquals("message"u8);
+            if (!reader.Read())
+            {
+                throw Malformed();
+            }
+
+            if (isCode && reader.TokenType == JsonTokenType.String)
+            {
+                code = reader.GetString();
+            }
+            else if (isCode && reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int numCode))
+            {
+                code = numCode.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+            else if (isType && reader.TokenType == JsonTokenType.String)
+            {
+                type = reader.GetString();
+            }
+            else if (isMessage && reader.TokenType == JsonTokenType.String)
+            {
+                message = reader.GetString();
+            }
+            else
+            {
+                reader.Skip();
+            }
+        }
+
+        if (string.Equals(code, "invalid_api_key", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(code, "authentication_error", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(code, "unauthorized", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(code, "1004", StringComparison.Ordinal)
+            || string.Equals(code, "2049", StringComparison.Ordinal)
+            || string.Equals(type, "authentication_error", StringComparison.OrdinalIgnoreCase)
+            || IsAuthErrorMessage(message))
+        {
+            return new RemoteTranslationException(
+                RemoteTranslationErrorKind.KeyRejected,
+                "API key was rejected by the translation endpoint.",
+                httpStatus);
+        }
+
+        if (string.Equals(code, "model_not_found", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(code, "invalid_model", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(code, "model_deprecated", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(code, "unsupported_model", StringComparison.OrdinalIgnoreCase)
+            || IsModelNotFoundMessage(message))
+        {
+            return new RemoteTranslationException(
+                RemoteTranslationErrorKind.ModelNotFound,
+                "The requested translation model is not supported by this endpoint.",
+                httpStatus);
+        }
+
+        if (string.Equals(code, "rate_limit_exceeded", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(type, "rate_limit_error", StringComparison.OrdinalIgnoreCase))
+        {
+            return new RemoteTranslationException(
+                RemoteTranslationErrorKind.RateLimited,
+                "The translation endpoint rate-limited the request.",
+                httpStatus);
+        }
+
+        if (code is not null || type is not null || message is not null)
+        {
+            return new RemoteTranslationException(
+                RemoteTranslationErrorKind.ClientError,
+                "The translation endpoint rejected the request.",
+                httpStatus);
+        }
+
+        return null;
+    }
+
+    private static bool IsAuthErrorMessage(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return false;
+        }
+
+        return message.Contains("invalid api key", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("invalid_api_key", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("incorrect api key", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("login fail", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("unauthorized", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("authentication fail", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("api secret key", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("invalid key", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsModelNotFoundMessage(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return false;
+        }
+
+        bool mentionsModel = message.Contains("model", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("模型", StringComparison.Ordinal);
+        if (!mentionsModel)
+        {
+            return false;
+        }
+
+        return message.Contains("not found", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("does not exist", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("no such", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("unknown", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("unsupported", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("not supported", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("invalid", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("retired", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("deprecated", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("unavailable", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("not available", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("不存在", StringComparison.Ordinal)
+            || message.Contains("不支持", StringComparison.Ordinal)
+            || message.Contains("无效", StringComparison.Ordinal);
+    }
 
     /// <summary>
     /// Bounded <see cref="IBufferWriter{T}"/> backed by <see cref="ArrayPool{T}"/> that clears written bytes on disposal.

@@ -40,6 +40,9 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
     private readonly OpenAiCompatibleTranslatorOptions _options;
     private readonly ISecretStore? _secretStore;
     private readonly TimeProvider _timeProvider;
+    private int _activeRegion;
+    private int _notifiedRegion;
+    private string _activeModel;
     private int _disposed;
 
     /// <summary>
@@ -56,6 +59,9 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
         _options = options;
         _secretStore = secretStore;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _activeRegion = (int)options.InitialRegion;
+        _notifiedRegion = (int)options.ResolvedRegion;
+        _activeModel = options.Model;
 
         // HttpClient.Timeout stays infinite: the per-attempt timeout runs on the injected TimeProvider instead,
         // which keeps tests on fake time and avoids a second real-clock timer per request.
@@ -71,6 +77,12 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
     }
 
     public TranslatorCapabilities Capabilities { get; }
+
+    /// <summary>Currently active MiniMax region for this translator instance.</summary>
+    public MiniMaxRegion ActiveRegion => (MiniMaxRegion)Volatile.Read(ref _activeRegion);
+
+    /// <summary>Currently active model ID for this translator instance (updates if model fallback succeeds).</summary>
+    public string ActiveModel => Volatile.Read(ref _activeModel);
 
     /// <summary>
     /// Creates the hardened <see cref="SocketsHttpHandler"/> the translator owns: no automatic redirects, no cookies,
@@ -88,7 +100,10 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
         ArgumentNullException.ThrowIfNull(options);
         IEndpointAddressResolver resolver = options.AddressResolver;
         Func<AddressFamily, Socket> createSocket = socketFactory ?? CreateTcpSocket;
-        bool isHttpsEndpoint = string.Equals(options.EndpointUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+        bool isHttpsEndpoint = string.Equals(options.EndpointUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            && (!options.SupportsRegionFallback
+                || (string.Equals(options.InternationalEndpointUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(options.ChinaEndpointUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)));
 
         return new SocketsHttpHandler
         {
@@ -174,7 +189,9 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
 
     /// <summary>
     /// Verifies endpoint policy, authentication, reachability, and JSON response shape with a minimal chat completion
-    /// probe. Returns a typed <see cref="RemoteConnectionTestResult"/> on protocol/network failures and rethrows
+    /// probe. For MiniMax with <see cref="MiniMaxRegion.Auto"/>, probes both International and China endpoints and
+    /// reports the winning <see cref="RemoteConnectionTestResult.ResolvedRegion"/>. Returns a typed
+    /// <see cref="RemoteConnectionTestResult"/> on protocol/network failures and rethrows
     /// <see cref="OperationCanceledException"/> if <paramref name="cancellationToken"/> is cancelled.
     /// </summary>
     public async Task<RemoteConnectionTestResult> TestConnectionAsync(CancellationToken cancellationToken = default)
@@ -183,10 +200,17 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
         cancellationToken.ThrowIfCancellationRequested();
 
         long started = _timeProvider.GetTimestamp();
+        if (_options.SupportsRegionFallback)
+        {
+            return await ProbeBothMiniMaxRegionsAsync(started, cancellationToken).ConfigureAwait(false);
+        }
+
         try
         {
+            MiniMaxRegion targetRegion = ActiveRegion;
             // A UI probe makes exactly one attempt: retries would stretch a failing probe to ~34 s.
-            await SendChatCompletionsAsync(
+            (ChatCompletionPayload _, string resolvedModel) = await SendWithModelFallbackAsync(
+                targetRegion,
                 ProbeSystemMessage,
                 ProbeUserMessage,
                 isProbe: true,
@@ -195,11 +219,12 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
                 maxRetries: 0,
                 cancellationToken).ConfigureAwait(false);
             TimeSpan elapsed = _timeProvider.GetElapsedTime(started);
+            MiniMaxRegion concreteRegion = _options.HasConcreteMiniMaxRegion ? targetRegion : MiniMaxRegion.Auto;
             EmitLog(
                 RemoteTranslatorLogLevel.Information,
                 "connection.test.succeeded",
-                string.Create(CultureInfo.InvariantCulture, $"Connection test succeeded in {elapsed.TotalMilliseconds:F0} ms."));
-            return RemoteConnectionTestResult.Succeeded(elapsed);
+                string.Create(CultureInfo.InvariantCulture, $"Connection test succeeded in {elapsed.TotalMilliseconds:F0} ms (region={concreteRegion})."));
+            return RemoteConnectionTestResult.Succeeded(elapsed, concreteRegion, resolvedModel);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -215,6 +240,175 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
             return RemoteConnectionTestResult.Failed(ex.ErrorKind, ex.Message, elapsed, ex.StatusCode);
         }
     }
+
+    private readonly record struct RegionProbeOutcome(
+        MiniMaxRegion Region,
+        bool IsSuccess,
+        string? Model,
+        RemoteTranslationException? Error);
+
+    private async Task<RemoteConnectionTestResult> ProbeBothMiniMaxRegionsAsync(
+        long startedTimestamp,
+        CancellationToken cancellationToken)
+    {
+        MiniMaxRegion primaryRegion = ActiveRegion is MiniMaxRegion.International or MiniMaxRegion.China
+            ? ActiveRegion
+            : MiniMaxRegion.International;
+        MiniMaxRegion secondaryRegion = RemoteTranslationPresets.GetAlternateMiniMaxRegion(primaryRegion);
+
+        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task<RegionProbeOutcome> primaryTask = ProbeSingleRegionAsync(primaryRegion, probeCts.Token);
+        Task<RegionProbeOutcome> secondaryTask = ProbeSingleRegionAsync(secondaryRegion, probeCts.Token);
+
+        Task<RegionProbeOutcome> firstCompleted = await Task.WhenAny(primaryTask, secondaryTask).ConfigureAwait(false);
+        Task<RegionProbeOutcome> remainingTask = ReferenceEquals(firstCompleted, primaryTask) ? secondaryTask : primaryTask;
+
+        RegionProbeOutcome firstOutcome;
+        try
+        {
+            firstOutcome = await firstCompleted.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await probeCts.CancelAsync().ConfigureAwait(false);
+            await DrainProbeTaskAsync(remainingTask).ConfigureAwait(false);
+            throw;
+        }
+        catch (ObjectDisposedException)
+        {
+            await probeCts.CancelAsync().ConfigureAwait(false);
+            await DrainProbeTaskAsync(remainingTask).ConfigureAwait(false);
+            throw;
+        }
+
+        if (firstOutcome.IsSuccess)
+        {
+            await probeCts.CancelAsync().ConfigureAwait(false);
+            await DrainProbeTaskAsync(remainingTask).ConfigureAwait(false);
+            return CompleteMiniMaxProbeSuccess(firstOutcome.Region, firstOutcome.Model, startedTimestamp);
+        }
+
+        RegionProbeOutcome secondOutcome;
+        try
+        {
+            secondOutcome = await remainingTask.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+
+        if (secondOutcome.IsSuccess)
+        {
+            return CompleteMiniMaxProbeSuccess(secondOutcome.Region, secondOutcome.Model, startedTimestamp);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfDisposed();
+
+        RemoteTranslationException combined = SelectCombinedMiniMaxProbeError(firstOutcome.Error, secondOutcome.Error);
+        TimeSpan elapsed = _timeProvider.GetElapsedTime(startedTimestamp);
+        EmitLog(
+            RemoteTranslatorLogLevel.Warning,
+            "connection.test.failed",
+            string.Create(CultureInfo.InvariantCulture, $"MiniMax Auto probe failed ({combined.ErrorKind}) in {elapsed.TotalMilliseconds:F0} ms."));
+        return RemoteConnectionTestResult.Failed(combined.ErrorKind, combined.Message, elapsed, combined.StatusCode);
+    }
+
+    private RemoteConnectionTestResult CompleteMiniMaxProbeSuccess(
+        MiniMaxRegion resolvedRegion,
+        string? resolvedModel,
+        long startedTimestamp)
+    {
+        RecordResolvedRegion(resolvedRegion);
+        TimeSpan elapsed = _timeProvider.GetElapsedTime(startedTimestamp);
+        EmitLog(
+            RemoteTranslatorLogLevel.Information,
+            "connection.test.succeeded",
+            string.Create(CultureInfo.InvariantCulture, $"MiniMax Auto probe succeeded on {resolvedRegion} in {elapsed.TotalMilliseconds:F0} ms."));
+        return RemoteConnectionTestResult.Succeeded(elapsed, resolvedRegion, resolvedModel);
+    }
+
+    private async Task<RegionProbeOutcome> ProbeSingleRegionAsync(
+        MiniMaxRegion region,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            (ChatCompletionPayload _, string resolvedModel) = await SendWithModelFallbackAsync(
+                region,
+                ProbeSystemMessage,
+                ProbeUserMessage,
+                isProbe: true,
+                stream: false,
+                onDelta: null,
+                maxRetries: 0,
+                cancellationToken).ConfigureAwait(false);
+            return new RegionProbeOutcome(region, IsSuccess: true, resolvedModel, Error: null);
+        }
+        catch (RemoteTranslationException ex)
+        {
+            return new RegionProbeOutcome(region, IsSuccess: false, Model: null, Error: ex);
+        }
+    }
+
+    private static async Task DrainProbeTaskAsync(Task<RegionProbeOutcome> task)
+    {
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Expected when the losing probe is cancelled as soon as the winning region answers.
+        }
+    }
+
+    private static RemoteTranslationException SelectCombinedMiniMaxProbeError(
+        RemoteTranslationException? first,
+        RemoteTranslationException? second)
+    {
+        if (first is null && second is null)
+        {
+            return new RemoteTranslationException(
+                RemoteTranslationErrorKind.NetworkError,
+                "Could not reach MiniMax International or China endpoints.");
+        }
+
+        if (first is null)
+        {
+            return second!;
+        }
+
+        if (second is null)
+        {
+            return first;
+        }
+
+        bool firstAuth = first.ErrorKind is RemoteTranslationErrorKind.KeyRejected or RemoteTranslationErrorKind.AccessDenied;
+        bool secondAuth = second.ErrorKind is RemoteTranslationErrorKind.KeyRejected or RemoteTranslationErrorKind.AccessDenied;
+        if (firstAuth && secondAuth)
+        {
+            return new RemoteTranslationException(
+                RemoteTranslationErrorKind.KeyRejected,
+                "API key was rejected by both MiniMax International and China endpoints.",
+                first.StatusCode ?? second.StatusCode);
+        }
+
+        return ErrorPriority(first.ErrorKind) >= ErrorPriority(second.ErrorKind) ? first : second;
+    }
+
+    private static int ErrorPriority(RemoteTranslationErrorKind kind) => kind switch
+    {
+        RemoteTranslationErrorKind.ModelNotFound => 7,
+        RemoteTranslationErrorKind.KeyRejected => 6,
+        RemoteTranslationErrorKind.AccessDenied => 5,
+        RemoteTranslationErrorKind.RateLimited => 4,
+        RemoteTranslationErrorKind.Timeout => 3,
+        RemoteTranslationErrorKind.NetworkError => 2,
+        RemoteTranslationErrorKind.InvalidConfiguration => 1,
+        _ => 0,
+    };
 
     public void Dispose()
     {
@@ -253,14 +447,46 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
         CancellationToken cancellationToken)
     {
         TranslationPrompt prompt = _options.PromptBuilder.Build(request);
-        ChatCompletionPayload payload = await SendChatCompletionsAsync(
-            prompt.SystemMessage,
-            prompt.UserMessage,
-            isProbe: false,
-            stream,
-            onDelta,
-            _options.MaxRetries,
-            cancellationToken).ConfigureAwait(false);
+        MiniMaxRegion currentRegion = ActiveRegion;
+        ChatCompletionPayload payload;
+
+        try
+        {
+            (payload, _) = await SendWithModelFallbackAsync(
+                currentRegion,
+                prompt.SystemMessage,
+                prompt.UserMessage,
+                isProbe: false,
+                stream,
+                onDelta,
+                _options.MaxRetries,
+                cancellationToken).ConfigureAwait(false);
+            if (_options.SupportsRegionFallback)
+            {
+                RecordResolvedRegion(currentRegion);
+            }
+        }
+        catch (RemoteTranslationException ex) when (_options.SupportsRegionFallback
+            && ex.ErrorKind is RemoteTranslationErrorKind.KeyRejected or RemoteTranslationErrorKind.AccessDenied)
+        {
+            // Strictly bounded: on auth failure in Auto mode, try the alternate MiniMax host at most once.
+            MiniMaxRegion alternateRegion = RemoteTranslationPresets.GetAlternateMiniMaxRegion(currentRegion);
+            EmitLog(
+                RemoteTranslatorLogLevel.Information,
+                "minimax.region_fallback",
+                $"Authentication rejected on {currentRegion}; trying alternate MiniMax region {alternateRegion} once.");
+
+            (payload, _) = await SendWithModelFallbackAsync(
+                alternateRegion,
+                prompt.SystemMessage,
+                prompt.UserMessage,
+                isProbe: false,
+                stream,
+                onDelta,
+                _options.MaxRetries,
+                cancellationToken).ConfigureAwait(false);
+            RecordResolvedRegion(alternateRegion);
+        }
 
         if (string.Equals(payload.FinishReason, "length", StringComparison.OrdinalIgnoreCase))
         {
@@ -285,7 +511,73 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
         return sanitized.ToTranslationResult();
     }
 
+    private async Task<(ChatCompletionPayload Payload, string ModelUsed)> SendWithModelFallbackAsync(
+        MiniMaxRegion region,
+        string systemMessage,
+        string userMessage,
+        bool isProbe,
+        bool stream,
+        Action<TranslationStreamChunk>? onDelta,
+        int maxRetries,
+        CancellationToken cancellationToken)
+    {
+        Uri targetUri = GetEndpointUri(region);
+        string initialModel = Volatile.Read(ref _activeModel);
+
+        try
+        {
+            ChatCompletionPayload payload = await SendChatCompletionsAsync(
+                targetUri,
+                initialModel,
+                systemMessage,
+                userMessage,
+                isProbe,
+                stream,
+                onDelta,
+                maxRetries,
+                cancellationToken).ConfigureAwait(false);
+            return (payload, initialModel);
+        }
+        catch (RemoteTranslationException ex) when (_options.IsMiniMaxProfile && ex.ErrorKind == RemoteTranslationErrorKind.ModelNotFound)
+        {
+            IReadOnlyList<string> fallbacks = RemoteTranslationPresets.GetMiniMaxModelFallbacks(initialModel);
+            RemoteTranslationException lastError = ex;
+            for (int i = 0; i < fallbacks.Count; i++)
+            {
+                string candidate = fallbacks[i];
+                EmitLog(
+                    RemoteTranslatorLogLevel.Information,
+                    "minimax.model_fallback",
+                    $"Model '{initialModel}' was rejected; falling back to '{candidate}'.");
+                try
+                {
+                    ChatCompletionPayload payload = await SendChatCompletionsAsync(
+                        targetUri,
+                        candidate,
+                        systemMessage,
+                        userMessage,
+                        isProbe,
+                        stream,
+                        onDelta,
+                        isProbe ? 0 : Math.Min(maxRetries, 1),
+                        cancellationToken).ConfigureAwait(false);
+                    Volatile.Write(ref _activeModel, candidate);
+                    return (payload, candidate);
+                }
+                catch (RemoteTranslationException nextEx) when (nextEx.ErrorKind == RemoteTranslationErrorKind.ModelNotFound)
+                {
+                    lastError = nextEx;
+                }
+            }
+
+            ExceptionDispatchInfo.Throw(lastError);
+            throw;
+        }
+    }
+
     private async Task<ChatCompletionPayload> SendChatCompletionsAsync(
+        Uri targetUri,
+        string model,
         string systemMessage,
         string userMessage,
         bool isProbe,
@@ -299,7 +591,7 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
             ? Math.Min(configuredMax, _options.IsMiniMaxProfile ? 128 : 32)
             : _options.MaxTokens;
         byte[] payloadBytes = OpenAiChatCompletionsCodec.SerializeChatCompletionRequest(
-            _options.Model,
+            model,
             systemMessage,
             userMessage,
             temperature: _options.Temperature,
@@ -323,7 +615,7 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
             TimeSpan? retryDelay = null;
             using (var timeoutCts = new CancellationTokenSource(_options.RequestTimeout, _timeProvider))
             using (CancellationTokenSource attemptCts = CreateLinkedCts(cancellationToken, timeoutCts.Token))
-            using (HttpRequestMessage httpRequest = CreateHttpRequest(payloadBytes, authorization))
+            using (HttpRequestMessage httpRequest = CreateHttpRequest(targetUri, payloadBytes, authorization))
             {
                 HttpResponseMessage response;
                 try
@@ -373,7 +665,7 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
                     HttpStatusCode statusCode = response.StatusCode;
                     int numericStatus = (int)statusCode;
 
-                    if (numericStatus is >= 300 and <= 399 || WasRedirectedAcrossOrigins(response))
+                    if (numericStatus is >= 300 and <= 399 || WasRedirectedAcrossOrigins(response, targetUri))
                     {
                         EmitLog(
                             RemoteTranslatorLogLevel.Warning,
@@ -430,6 +722,32 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
                     }
                     else if (!response.IsSuccessStatusCode)
                     {
+                        RemoteTranslationException? classified;
+                        try
+                        {
+                            classified = await OpenAiChatCompletionsCodec
+                                .TryReadAndClassifyErrorAsync(response.Content, statusCode, _options.MaxResponseBytes, attemptCts.Token)
+                                .ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            ThrowIfDisposed();
+                            classified = null;
+                        }
+
+                        if (classified is not null)
+                        {
+                            EmitLog(
+                                RemoteTranslatorLogLevel.Warning,
+                                "translate.client_error",
+                                string.Create(CultureInfo.InvariantCulture, $"Endpoint returned HTTP {numericStatus} ({classified.ErrorKind})."));
+                            throw classified;
+                        }
+
                         EmitLog(
                             RemoteTranslatorLogLevel.Warning,
                             "translate.client_error",
@@ -499,11 +817,52 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
             "The translation request failed after retries.");
     }
 
-    private HttpRequestMessage CreateHttpRequest(
+    private Uri GetEndpointUri(MiniMaxRegion region)
+    {
+        if (!_options.HasConcreteMiniMaxRegion)
+        {
+            return _options.EndpointUri;
+        }
+
+        return region == MiniMaxRegion.China ? _options.ChinaEndpointUri : _options.InternationalEndpointUri;
+    }
+
+    private void RecordResolvedRegion(MiniMaxRegion region)
+    {
+        if (region is not (MiniMaxRegion.International or MiniMaxRegion.China))
+        {
+            return;
+        }
+
+        int previousActive = Interlocked.Exchange(ref _activeRegion, (int)region);
+        if (previousActive != (int)region)
+        {
+            EmitLog(
+                RemoteTranslatorLogLevel.Information,
+                "minimax.region_resolved",
+                $"Cached active MiniMax region as {region}.");
+        }
+
+        int previousNotified = Interlocked.Exchange(ref _notifiedRegion, (int)region);
+        if (previousNotified != (int)region && _options.OnRegionResolved is { } callback)
+        {
+            try
+            {
+                callback(region);
+            }
+            catch (Exception)
+            {
+                // Persistence callback failures must never break translation or probing.
+            }
+        }
+    }
+
+    private static HttpRequestMessage CreateHttpRequest(
+        Uri targetUri,
         ReadOnlyMemory<byte> payload,
         AuthenticationHeaderValue? authorization)
     {
-        var request = new HttpRequestMessage(HttpMethod.Post, _options.EndpointUri)
+        var request = new HttpRequestMessage(HttpMethod.Post, targetUri)
         {
             Content = new ReadOnlyMemoryContent(payload),
         };
@@ -600,7 +959,7 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
         return TimeSpan.FromTicks(Math.Max(0, boundedTicks));
     }
 
-    private bool WasRedirectedAcrossOrigins(HttpResponseMessage response)
+    private static bool WasRedirectedAcrossOrigins(HttpResponseMessage response, Uri expectedUri)
     {
         Uri? finalUri = response.RequestMessage?.RequestUri;
         if (finalUri is null)
@@ -610,7 +969,7 @@ public sealed class OpenAiCompatibleTranslator : IStreamingTranslator, IDisposab
 
         return Uri.Compare(
             finalUri,
-            _options.EndpointUri,
+            expectedUri,
             UriComponents.SchemeAndServer,
             UriFormat.Unescaped,
             StringComparison.OrdinalIgnoreCase) != 0;
