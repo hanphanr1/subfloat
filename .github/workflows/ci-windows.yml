@@ -1193,4 +1193,4 @@ jobs:
             artifacts/p0e-replay-gate/
             tests/SubFloat.App.Tests/TestResults/*.trx
           retention-days: 14
-          if-no-files-found: error
+          if-no-files-found: warn

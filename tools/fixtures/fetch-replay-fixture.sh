@@ -84,10 +84,11 @@ for cmd in curl sha256sum; do
     fi
 done
 
+OUT_DIR="${OUT_DIR//\\//}"
 mkdir -p -- "$OUT_DIR"
 
 # Read pinned values from replay-manifest.json so manifest and script never drift.
-eval "$("$PYTHON_BIN" - "$MANIFEST_PATH" <<'PY'
+eval "$("$PYTHON_BIN" - "$MANIFEST_PATH" <<'PY' | tr -d '\r'
 import json, shlex, sys
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
     m = json.load(fh)
@@ -122,6 +123,11 @@ for k, v in vals.items():
 PY
 )"
 
+hash_file_sha256() {
+    # Read via stdin redirection so GNU sha256sum never emits a leading '\' escape on Windows paths.
+    sha256sum < "$1" | awk '{print $1}' | tr -d '\\\r'
+}
+
 verify_file() {
     local path="$1"
     local expected_bytes="$2"
@@ -134,7 +140,7 @@ verify_file() {
     if [[ "$actual_bytes" != "$expected_bytes" ]]; then
         return 1
     fi
-    actual_sha="$(sha256sum -- "$path" | awk '{print $1}')"
+    actual_sha="$(hash_file_sha256 "$path")"
     [[ "$actual_sha" == "$expected_sha" ]]
 }
 
@@ -156,7 +162,7 @@ download_verified() {
 
     local actual_bytes actual_sha
     actual_bytes="$(wc -c < "$part" | tr -d '[:space:]')"
-    actual_sha="$(sha256sum -- "$part" | awk '{print $1}')"
+    actual_sha="$(hash_file_sha256 "$part")"
     if [[ "$actual_bytes" != "$expected_bytes" || "$actual_sha" != "$expected_sha" ]]; then
         rm -f -- "$part"
         printf 'Verification failed for %s:\n  expected: %s bytes / %s\n  actual:   %s bytes / %s\n' \
@@ -320,14 +326,14 @@ if (( NEED_RENDER == 1 )); then
     printf 'Extracting speech excerpt (%s s + %s s) -> temporary clip...\n' "$SPEECH_START" "$SPEECH_DUR"
     ffmpeg -hide_banner -loglevel error -y -ss "$SPEECH_START" -t "$SPEECH_DUR" -i "$SPEECH_MP3" -c:a pcm_f32le "$TMP_CLIP"
 
-    SPEECH_VOL="$(ffmpeg -hide_banner -i "$TMP_CLIP" -af volumedetect -f null - 2>&1)"
+    SPEECH_VOL="$(ffmpeg -hide_banner -i "$TMP_CLIP" -af volumedetect -f null - 2>&1 | tr -d '\r')"
     SPEECH_MAX="$(printf '%s\n' "$SPEECH_VOL" | awk '/max_volume:/ {print $(NF-1)}')"
     SPEECH_MEAN="$(printf '%s\n' "$SPEECH_VOL" | awk '/mean_volume:/ {print $(NF-1)}')"
 
-    MUSIC_VOL="$(ffmpeg -hide_banner -i "$MUSIC_MP3" -af volumedetect -f null - 2>&1)"
+    MUSIC_VOL="$(ffmpeg -hide_banner -i "$MUSIC_MP3" -af volumedetect -f null - 2>&1 | tr -d '\r')"
     MUSIC_MEAN="$(printf '%s\n' "$MUSIC_VOL" | awk '/mean_volume:/ {print $(NF-1)}')"
 
-    read -r SGAIN MGAIN <<< "$("$PYTHON_BIN" - "$SPEECH_MAX" "$SPEECH_MEAN" "$MUSIC_MEAN" "$SPEECH_TARGET_PEAK" "$MUSIC_REL_DB" <<'PY'
+    read -r SGAIN MGAIN <<< "$("$PYTHON_BIN" - "$SPEECH_MAX" "$SPEECH_MEAN" "$MUSIC_MEAN" "$SPEECH_TARGET_PEAK" "$MUSIC_REL_DB" <<'PY' | tr -d '\r'
 import sys
 smax, smean, mmean, target_peak, music_rel = map(float, sys.argv[1:6])
 sgain = target_peak - smax

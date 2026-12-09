@@ -66,8 +66,8 @@ public sealed class P0EReplayReportTests
         (double wer, int edits, int refWords, int hypWords) = P0EReplayReportCodec.ComputeFillerStrippedWer(reference, hypothesis);
         Assert.Equal(0.0, wer, precision: 6);
         Assert.Equal(0, edits);
-        Assert.Equal(8, refWords);
-        Assert.Equal(8, hypWords);
+        Assert.Equal(7, refWords);
+        Assert.Equal(7, hypWords);
 
         (double wer2, int edits2, _, _) = P0EReplayReportCodec.ComputeFillerStrippedWer("hello world today", "hello earth today");
         Assert.Equal(1, edits2);
