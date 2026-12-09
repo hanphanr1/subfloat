@@ -24,7 +24,7 @@
 
   <!-- SPEC §5.2 / P0-G Overlay readability tokens remain dark pill + light text in all chrome themes. -->
   <Color x:Key="Color.Overlay.Translation">#FFFFFF</Color>
-  <Color x:Key="Color.Overlay.Source">#D4D8E0</Color>
+  <Color x:Key="Color.Overlay.Source">#CBD0DA</Color>
   <Color x:Key="Color.Overlay.Plate">#0E0E11</Color>
   <Color x:Key="Color.Overlay.Outline">#E6000000</Color>
   <Color x:Key="Color.Overlay.PlateBorder">#22FFFFFF</Color>

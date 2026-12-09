@@ -286,6 +286,62 @@ public sealed class CaptionRenderingWindowsTests
     }
 
     [Fact]
+    public void Frosted_glass_highlight_traces_outer_plate_edge_and_never_insets_into_caption_slots()
+    {
+        RunOnSta(() =>
+        {
+            (OverlayWindow window, CaptionOverlayView view) = ShowCaptionOverlay();
+            CaptionOverlayViewModel vm = view.ViewModel;
+            vm.AttachPresenter();
+
+            view.Render(vm.ApplySettings(new CaptionSettings
+            {
+                BackgroundMode = OverlayBackgroundMode.FrostedGlass,
+                ReducedMotion = true,
+            }));
+
+            CaptionPresentationSnapshot snap = CaptionOverlayViewModelTests.Snapshot(
+                0,
+                CaptionMode.Dual,
+                source: ["Today we deploy real-time language models."],
+                translation: ["Hôm nay chúng ta triển khai mô hình trực tiếp — ệ ữ ộ."]);
+            view.Render(vm.ApplySnapshot(snap));
+            Pump();
+
+            // FrostedHighlight must not be nested inside Plate (whose style applies Padding="24,12").
+            Assert.Null(view.Plate.Child);
+            Assert.Equal(Visibility.Visible, view.FrostedHighlight.Visibility);
+
+            Rect plateRect = view.Plate.TransformToAncestor(window).TransformBounds(new Rect(view.Plate.RenderSize));
+            Rect highlightRect = view.FrostedHighlight.TransformToAncestor(window).TransformBounds(new Rect(view.FrostedHighlight.RenderSize));
+            Rect slotsRect = view.Slots.TransformToAncestor(window).TransformBounds(new Rect(view.Slots.RenderSize));
+
+            // Outer highlight bounds must match Plate's outer rounded pill edge (<= 2 px tolerance).
+            Assert.InRange(Math.Abs(highlightRect.Left - plateRect.Left), 0, 2.0);
+            Assert.InRange(Math.Abs(highlightRect.Top - plateRect.Top), 0, 2.0);
+            Assert.InRange(Math.Abs(highlightRect.Width - plateRect.Width), 0, 2.0);
+            Assert.InRange(Math.Abs(highlightRect.Height - plateRect.Height), 0, 2.0);
+
+            // Highlight must strictly surround the padded caption Slots and never collide with text lines.
+            Assert.True(
+                highlightRect.Left <= slotsRect.Left - 20.0 && highlightRect.Right >= slotsRect.Right + 20.0,
+                $"FrostedHighlight horizontal bounds ({highlightRect}) must enclose Slots ({slotsRect}) with ~24 px padding.");
+            Assert.True(
+                highlightRect.Top <= slotsRect.Top - 8.0 && highlightRect.Bottom >= slotsRect.Bottom + 8.0,
+                $"FrostedHighlight vertical bounds ({highlightRect}) must enclose Slots ({slotsRect}) with ~12 px padding.");
+
+            // Lifecycle opacity stays synchronized with Plate on silence auto-hide (no ghost border).
+            Assert.True(view.Plate.Opacity > 0.5);
+            Assert.Equal(view.Plate.Opacity, view.FrostedHighlightLayer.Opacity, 3);
+
+            view.Render(vm.ApplySilenceAutoHide(SilenceAutoHideStage.PlateHidden));
+            Pump();
+            Assert.Equal(0.0, view.Plate.Opacity, 3);
+            Assert.Equal(0.0, view.FrostedHighlightLayer.Opacity, 3);
+        });
+    }
+
+    [Fact]
     public void Outline_is_forced_on_when_the_plate_is_below_seventy_percent()
     {
         RunOnSta(() =>

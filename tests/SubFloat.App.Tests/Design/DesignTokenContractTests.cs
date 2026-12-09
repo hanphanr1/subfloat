@@ -338,6 +338,23 @@ public sealed class DesignTokenContractTests
         }
     }
 
+    [Fact]
+    public void Frosted_highlight_is_never_nested_inside_padded_caption_plate()
+    {
+        string overlayXamlPath = Path.Combine(
+            DesignTestPaths.AppRoot, "Features", "Overlay", "Captions", "CaptionOverlayView.xaml");
+        XDocument overlayDoc = XDocument.Load(overlayXamlPath);
+
+        XElement? plate = overlayDoc.Descendants()
+            .FirstOrDefault(e => string.Equals(e.Attribute(Xaml + "Name")?.Value, "Plate", StringComparison.Ordinal));
+        XElement? highlight = overlayDoc.Descendants()
+            .FirstOrDefault(e => string.Equals(e.Attribute(Xaml + "Name")?.Value, "FrostedHighlight", StringComparison.Ordinal));
+
+        Assert.NotNull(plate);
+        Assert.NotNull(highlight);
+        Assert.DoesNotContain(highlight!, plate!.Descendants());
+    }
+
     private static Dictionary<string, SrgbColor> LoadColorTokens(string path)
     {
         XDocument doc = XDocument.Load(path);

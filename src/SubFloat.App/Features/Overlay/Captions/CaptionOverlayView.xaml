@@ -26,8 +26,12 @@
             VerticalAlignment="Bottom">
         <Border x:Name="Plate"
                 Style="{DynamicResource SubFloat.Border.CaptionPlate}"
-                Opacity="0">
-          <!-- Subtle inner glass rim highlight shown only in FrostedGlass mode (zero raw literals). -->
+                Opacity="0" />
+
+        <!-- Outer frosted glass rim highlight shown only in FrostedGlass mode; sibling of Plate so it traces the outer 12 px edge and never insets into text padding. -->
+        <Grid x:Name="FrostedHighlightLayer"
+              Opacity="{Binding Opacity, ElementName=Plate}"
+              IsHitTestVisible="False">
           <Border x:Name="FrostedHighlight"
                   Visibility="Collapsed"
                   BorderBrush="{DynamicResource Brush.Overlay.FrostedHighlight}"
@@ -35,7 +39,7 @@
                   CornerRadius="{DynamicResource Radius.OverlayPlate}"
                   Opacity="0.65"
                   IsHitTestVisible="False" />
-        </Border>
+        </Grid>
 
         <Grid x:Name="Slots"
               Margin="{DynamicResource Padding.OverlayPlate}"
