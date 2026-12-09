@@ -40,6 +40,7 @@
     "sampleRateHz": 48000,
     "channels": 2,
     "encoding": "ieee_float32",
+    "resampler": "swr",
     "frameCount": 10766400,
     "durationSeconds": 224.30,
     "speechTargetPeakDbfs": -3.0,

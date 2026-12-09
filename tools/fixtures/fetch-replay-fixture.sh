@@ -288,15 +288,20 @@ if len(rms_db) != len(expected):
 
 max_diff = 0.0
 worst_sec = 0
+diffs = []
 for i, (a, e) in enumerate(zip(rms_db, expected)):
-    diff = abs(a - e)
+    diff = round(abs(a - e), 6)
+    diffs.append((diff, i, a, e))
     if diff > max_diff:
         max_diff = diff
         worst_sec = i
-    if diff > tol_db:
-        raise RuntimeError(
-            f"Envelope RMS mismatch at second {i}: actual={a:.3f} dBFS, expected={e:.3f} dBFS (diff={diff:.3f} dB > {tol_db} dB)"
-        )
+
+if max_diff > tol_db:
+    top = sorted(diffs, reverse=True)[:5]
+    detail = "; ".join(f"s={i}: actual={a:.3f} expected={e:.3f} diff={d:.3f}" for d, i, a, e in top)
+    raise RuntimeError(
+        f"Envelope RMS mismatch (max diff {max_diff:.3f} dB > {tol_db} dB): {detail}"
+    )
 
 print(
     f"Verified WAV: {actual_frames} frames ({actual_frames / target_sr:.2f} s, {target_sr} Hz, {target_ch} ch float32); "
@@ -323,8 +328,19 @@ if (( NEED_RENDER == 1 )); then
         exit 1
     fi
 
-    printf 'Extracting speech excerpt (%s s + %s s) -> temporary clip...\n' "$SPEECH_START" "$SPEECH_DUR"
-    ffmpeg -hide_banner -loglevel error -y -ss "$SPEECH_START" -t "$SPEECH_DUR" -i "$SPEECH_MP3" -c:a pcm_f32le "$TMP_CLIP"
+    read -r START_SAMPLE END_SAMPLE <<< "$("$PYTHON_BIN" - "$SPEECH_START" "$SPEECH_DUR" <<'PY' | tr -d '\r'
+import sys
+s0, dur = map(float, sys.argv[1:3])
+start = int(round(s0 * 44100))
+end = start + int(round(dur * 44100))
+print(f"{start} {end}")
+PY
+)"
+    printf 'Extracting speech excerpt (%s s + %s s, samples %s..%s) -> temporary clip...\n' \
+        "$SPEECH_START" "$SPEECH_DUR" "$START_SAMPLE" "$END_SAMPLE"
+    ffmpeg -hide_banner -loglevel error -y -i "$SPEECH_MP3" \
+        -af "atrim=start_sample=${START_SAMPLE}:end_sample=${END_SAMPLE},asetpts=PTS-STARTPTS" \
+        -c:a pcm_f32le "$TMP_CLIP"
 
     SPEECH_VOL="$(ffmpeg -hide_banner -i "$TMP_CLIP" -af volumedetect -f null - 2>&1 | tr -d '\r')"
     SPEECH_MAX="$(printf '%s\n' "$SPEECH_VOL" | awk '/max_volume:/ {print $(NF-1)}')"
@@ -342,16 +358,11 @@ print(f"{sgain:.4f} {mgain:.4f}")
 PY
 )"
 
-    RESAMPLER_OPT=""
-    if ffmpeg -hide_banner -buildconf 2>/dev/null | grep -q -- '--enable-libsoxr'; then
-        RESAMPLER_OPT=":resampler=soxr"
-    fi
-
-    printf 'Rendering %s (speech gain %s dB, music gain %s dB, resampler=%s)...\n' \
-        "$OUT_WAV_NAME" "$SGAIN" "$MGAIN" "${RESAMPLER_OPT:-default}"
+    printf 'Rendering %s (speech gain %s dB, music gain %s dB, resampler=swr)...\n' \
+        "$OUT_WAV_NAME" "$SGAIN" "$MGAIN"
     ffmpeg -hide_banner -loglevel error -y \
         -i "$TMP_CLIP" -stream_loop -1 -i "$MUSIC_MP3" \
-        -filter_complex "[0:a]aresample=${TARGET_SR}${RESAMPLER_OPT},volume=${SGAIN}dB[s];[1:a]aresample=${TARGET_SR}${RESAMPLER_OPT},volume=${MGAIN}dB[m];[s][m]amix=inputs=2:duration=first:normalize=0,atrim=end_sample=${TARGET_FRAMES},asetpts=PTS-STARTPTS[o]" \
+        -filter_complex "[0:a]aresample=${TARGET_SR}:resampler=swr,asetpts=PTS-STARTPTS,volume=${SGAIN}dB[s];[1:a]aresample=${TARGET_SR}:resampler=swr,asetpts=PTS-STARTPTS,volume=${MGAIN}dB[m];[s][m]amix=inputs=2:duration=first:normalize=0,atrim=end_sample=${TARGET_FRAMES},asetpts=PTS-STARTPTS[o]" \
         -map "[o]" -ac "$TARGET_CH" -ar "$TARGET_SR" -c:a pcm_f32le "$TMP_OUT"
 
     rm -f -- "$TMP_CLIP"
