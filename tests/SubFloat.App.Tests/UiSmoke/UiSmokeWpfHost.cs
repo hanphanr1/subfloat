@@ -344,6 +344,77 @@ public sealed class UiSmokeWpfHost : IDisposable
         int overlayY = Math.Clamp(height - overlayH - (int)Math.Round(44 * scale), 0, Math.Max(0, height - overlayH));
 
         RenderTargetBitmap backdropBmp = ProceduralBackdropRenderer.RenderToBitmap(width, height, backdropKind, dpi);
+        return ComposeOverlayOverBackdropBitmap(
+            backdropBmp,
+            overlayWindow,
+            dpi,
+            out overlayPixelWidth,
+            out overlayPixelHeight);
+    }
+
+    /// <summary>Captures an overlay composed over a custom procedural backdrop bitmap (e.g., cinematic bright+dark showcase).</summary>
+    public OverlayCaptureResult CaptureOverlayOverCustomBackdrop(
+        RenderTargetBitmap backdropBmp,
+        OverlayWindow overlayWindow,
+        string outputPath,
+        string composedReason,
+        double dpi = 96.0)
+    {
+        ArgumentNullException.ThrowIfNull(backdropBmp);
+        ArgumentNullException.ThrowIfNull(overlayWindow);
+
+        double scale = dpi / 96.0;
+        int width = backdropBmp.PixelWidth;
+        int height = backdropBmp.PixelHeight;
+        int overlayW = Math.Max(1, (int)Math.Round(overlayWindow.ActualWidth * scale));
+        int overlayH = Math.Max(1, (int)Math.Round(overlayWindow.ActualHeight * scale));
+        int overlayX = Math.Clamp((width - overlayW) / 2, 0, Math.Max(0, width - overlayW));
+        int overlayY = Math.Clamp(height - overlayH - (int)Math.Round(44 * scale), 0, Math.Max(0, height - overlayH));
+
+        PixelRegion plateRegion = ComputePlateBounds(overlayWindow, overlayX, overlayY, overlayW, overlayH, scale);
+        IReadOnlyList<CaptionLineRegion> lineRegions = ComputeLineBounds(overlayWindow, overlayX, overlayY, scale);
+
+        RenderTargetBitmap composed = ComposeOverlayOverBackdropBitmap(
+            backdropBmp,
+            overlayWindow,
+            dpi,
+            out int ovPxW,
+            out int ovPxH);
+
+        SavePng(composed, outputPath);
+        byte[] composedPixels = CopyBgraPixels(composed);
+        var actualRegion = new PixelRegion(overlayX, overlayY, ovPxW, ovPxH);
+        return new OverlayCaptureResult(
+            composedPixels,
+            width,
+            height,
+            actualRegion,
+            plateRegion,
+            lineRegions,
+            UsedDesktopCapture: false,
+            CaptureMethodSummary: $"composed-rendertargetbitmap-intentional ({composedReason})");
+    }
+
+    /// <summary>Composes the overlay visual cleanly over an already-rendered backdrop bitmap.</summary>
+    public RenderTargetBitmap ComposeOverlayOverBackdropBitmap(
+        RenderTargetBitmap backdropBmp,
+        OverlayWindow overlayWindow,
+        double dpi,
+        out int overlayPixelWidth,
+        out int overlayPixelHeight)
+    {
+        ArgumentNullException.ThrowIfNull(backdropBmp);
+        ArgumentNullException.ThrowIfNull(overlayWindow);
+
+        double scale = dpi / 96.0;
+        int width = backdropBmp.PixelWidth;
+        int height = backdropBmp.PixelHeight;
+
+        int overlayW = Math.Max(1, (int)Math.Round(overlayWindow.ActualWidth * scale));
+        int overlayH = Math.Max(1, (int)Math.Round(overlayWindow.ActualHeight * scale));
+        int overlayX = Math.Clamp((width - overlayW) / 2, 0, Math.Max(0, width - overlayW));
+        int overlayY = Math.Clamp(height - overlayH - (int)Math.Round(44 * scale), 0, Math.Max(0, height - overlayH));
+
         var overlayVisual = (FrameworkElement)overlayWindow.Content;
         overlayPixelWidth = Math.Max(1, (int)Math.Round(overlayVisual.ActualWidth * scale));
         overlayPixelHeight = Math.Max(1, (int)Math.Round(overlayVisual.ActualHeight * scale));

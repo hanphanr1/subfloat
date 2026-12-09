@@ -262,6 +262,43 @@ public sealed class UiScreenshotAndProbeTests(UiSmokeWpfHost wpf)
         Assert.True(diffNoneVsDark >= 0.01, $"None vs TranslucentDark must be visually distinct (>= 1% pixels), measured {diffNoneVsDark:P2}.");
         Assert.True(diffFrostedVsDark >= 0.01, $"FrostedGlass vs TranslucentDark must be visually distinct (>= 1% pixels), measured {diffFrostedVsDark:P2}.");
 
+        // Verify centered shrink-to-content pill geometry (never stretched full-width) and EN-above-VI hierarchy.
+        foreach (string modeFile in new[] { "overlay-mode-frosted.png", "overlay-mode-translucent-dark.png" })
+        {
+            Assert.True(
+                Generator.OverlayCaptures.TryGetValue(modeFile, out OverlayCaptureResult? modeCapture) && modeCapture is not null,
+                $"Missing capture metadata for {modeFile}");
+
+            Assert.True(
+                modeCapture.PlateBounds.Width < modeCapture.OverlayBounds.Width - 60,
+                $"{modeFile}: caption pill must shrink to content (not full width), got plate={modeCapture.PlateBounds.Width}px vs overlay={modeCapture.OverlayBounds.Width}px.");
+
+            double overlayCenterX = modeCapture.OverlayBounds.X + (modeCapture.OverlayBounds.Width / 2.0);
+            double plateCenterX = modeCapture.PlateBounds.X + (modeCapture.PlateBounds.Width / 2.0);
+            Assert.True(
+                Math.Abs(plateCenterX - overlayCenterX) <= 4.0,
+                $"{modeFile}: caption pill is not horizontally centered (plateCenter={plateCenterX:F1} vs overlayCenter={overlayCenterX:F1}).");
+
+            List<CaptionLineRegion> sourceRegions = [.. modeCapture.LineBounds.Where(static l => l.Track == "Source")];
+            List<CaptionLineRegion> translationRegions = [.. modeCapture.LineBounds.Where(static l => l.Track == "Translation")];
+            Assert.Equal(2, sourceRegions.Count);
+            Assert.Equal(2, translationRegions.Count);
+
+            foreach (CaptionLineRegion region in modeCapture.LineBounds)
+            {
+                double lineCenterX = region.Bounds.X + (region.Bounds.Width / 2.0);
+                Assert.True(
+                    Math.Abs(lineCenterX - plateCenterX) <= 6.0,
+                    $"{modeFile}: {region.Track}[{region.Slot}] is not centered inside pill (lineCenter={lineCenterX:F1} vs plateCenter={plateCenterX:F1}).");
+            }
+
+            int lowestSourceBottom = sourceRegions.Max(static r => r.Bounds.Y + r.Bounds.Height);
+            int highestTranslationTop = translationRegions.Min(static r => r.Bounds.Y);
+            Assert.True(
+                lowestSourceBottom <= highestTranslationTop + 1,
+                $"{modeFile}: EN source block (bottom={lowestSourceBottom}) must sit cleanly above VI primary block (top={highestTranslationTop}).");
+        }
+
         // Verify outlined+shadowed captions in None mode maintain WCAG AA outline-ring contrast over the bright+dark backdrop.
         Assert.True(
             Generator.OverlayCaptures.TryGetValue("overlay-mode-none.png", out OverlayCaptureResult? noneCapture) && noneCapture is not null);
