@@ -24,21 +24,24 @@ public enum ShellCommand
 /// <param name="DemoSource">Optional file after <c>--demo</c>; <c>null</c> means the built-in demo clip.</param>
 /// <param name="Unrecognized">Arguments the shell does not own (installer hooks, OS extras). Not an error.</param>
 /// <param name="DumpAsrWav">Opt-in diagnostic WAV dump file path from <c>--dump-asr-wav</c>, or <c>null</c>.</param>
+/// <param name="DumpTranscript">Opt-in diagnostic JSONL transcript dump file path from <c>--dump-transcript</c>, or <c>null</c>.</param>
 public sealed record CommandLineOptions(
     ShellCommand Command,
     string? DataDir,
     bool Demo,
     string? DemoSource,
     IReadOnlyList<string> Unrecognized,
-    string? DumpAsrWav = null)
+    string? DumpAsrWav = null,
+    string? DumpTranscript = null)
 {
-    public static CommandLineOptions Default { get; } = new(ShellCommand.Run, null, false, null, [], null);
+    public static CommandLineOptions Default { get; } = new(ShellCommand.Run, null, false, null, [], null, null);
 
     /// <summary>Names the options without their values (folders and file names stay out of logs).</summary>
     public override string ToString() =>
         $"Command={Command}, DataDir={(DataDir is null ? "default" : "set")}, Demo={Demo}, " +
         $"DemoSource={(DemoSource is null ? "built-in" : "set")}, " +
-        $"DumpAsrWav={(DumpAsrWav is null ? "off" : "set")}, Unrecognized={Unrecognized.Count}";
+        $"DumpAsrWav={(DumpAsrWav is null ? "off" : "set")}, " +
+        $"DumpTranscript={(DumpTranscript is null ? "off" : "set")}, Unrecognized={Unrecognized.Count}";
 }
 
 /// <param name="Options">Parsed options when <see cref="Error"/> is <c>null</c>.</param>
@@ -58,6 +61,7 @@ public static class CommandLineParser
     public const string DataDir = "--data-dir";
     public const string Demo = "--demo";
     public const string DumpAsrWav = "--dump-asr-wav";
+    public const string DumpTranscript = "--dump-transcript";
     public const string ProbeGpu = "--probe-gpu";
     public const string SelfTest = "--self-test";
     public const string Version = "--version";
@@ -70,6 +74,7 @@ public static class CommandLineParser
         bool demo = false;
         string? demoSource = null;
         string? dumpAsrWav = null;
+        string? dumpTranscript = null;
         string? commandFlag = null;
         ShellCommand command = ShellCommand.Run;
         List<string> unrecognized = [];
@@ -97,12 +102,27 @@ public static class CommandLineParser
                     return Fail($"{DumpAsrWav} needs a file path.");
                 }
 
-                if (!TryValidateDumpPath(value, out string? pathError))
+                if (!TryValidateDumpPath(value, DumpAsrWav, out string? pathError))
                 {
                     return Fail(pathError!);
                 }
 
                 dumpAsrWav = value;
+            }
+            else if (Is(name, DumpTranscript))
+            {
+                string? value = inlineValue ?? (i + 1 < args.Count ? args[++i] : null);
+                if (string.IsNullOrWhiteSpace(value) || value.StartsWith("--", StringComparison.Ordinal))
+                {
+                    return Fail($"{DumpTranscript} needs a file path.");
+                }
+
+                if (!TryValidateDumpPath(value, DumpTranscript, out string? pathError))
+                {
+                    return Fail(pathError!);
+                }
+
+                dumpTranscript = value;
             }
             else if (Is(name, Demo))
             {
@@ -143,18 +163,21 @@ public static class CommandLineParser
         }
 
         return new CommandLineParseResult(
-            new CommandLineOptions(command, dataDir, demo, demoSource, unrecognized, dumpAsrWav),
+            new CommandLineOptions(command, dataDir, demo, demoSource, unrecognized, dumpAsrWav, dumpTranscript),
             null);
     }
 
-    internal static bool TryValidateDumpPath(string value, out string? error)
+    internal static bool TryValidateDumpPath(string value, out string? error) =>
+        TryValidateDumpPath(value, DumpAsrWav, out error);
+
+    internal static bool TryValidateDumpPath(string value, string optionName, out string? error)
     {
         if (value.IndexOf('\0') >= 0
             || value.EndsWith('/')
             || value.EndsWith('\\')
             || value.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
         {
-            error = $"{DumpAsrWav} must be a valid file path.";
+            error = $"{optionName} must be a valid file path.";
             return false;
         }
 
@@ -163,7 +186,7 @@ public static class CommandLineParser
             string rawFileName = Path.GetFileName(value);
             if (string.IsNullOrWhiteSpace(rawFileName) || rawFileName is "." or "..")
             {
-                error = $"{DumpAsrWav} must name a valid output file.";
+                error = $"{optionName} must name a valid output file.";
                 return false;
             }
 
@@ -173,7 +196,7 @@ public static class CommandLineParser
                 || fileName is "." or ".."
                 || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
             {
-                error = $"{DumpAsrWav} must name a valid output file.";
+                error = $"{optionName} must name a valid output file.";
                 return false;
             }
 
@@ -182,7 +205,7 @@ public static class CommandLineParser
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
-            error = $"{DumpAsrWav} is not a valid file path.";
+            error = $"{optionName} is not a valid file path.";
             return false;
         }
     }

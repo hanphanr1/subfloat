@@ -32,6 +32,8 @@ internal sealed class CaptionSessionLog : IDisposable
     private long lastTick;
     private long lastSlowWarning;
     private bool slowWarned;
+    private long slowWarnings;
+    private bool summaryWritten;
 
     public CaptionSessionLog(ILogger logger, TimeProvider time, Func<CaptionPipelineMetrics?> metrics, string translator)
     {
@@ -107,10 +109,91 @@ internal sealed class CaptionSessionLog : IDisposable
 
             slowWarned = true;
             lastSlowWarning = now;
+            slowWarnings++;
         }
 
         double rtf = SafeMetrics()?.Decodes.LastRealTimeFactor ?? 0;
         logger.LogWarning("Speech decoding is slower than real time (last RTF {LastRtf:0.00}); captions lag behind the audio.", rtf);
+    }
+
+    /// <summary>
+    /// Emits one concise privacy-safe <c>Session summary:</c> line at session stop (numbers only, never transcript
+    /// text). Idempotent per session and never throws.
+    /// </summary>
+    public void WriteSessionSummary()
+    {
+        long totalSlowWarnings;
+        lock (gate)
+        {
+            if (summaryWritten)
+            {
+                return;
+            }
+
+            summaryWritten = true;
+            totalSlowWarnings = slowWarnings;
+        }
+
+        try
+        {
+            if (SafeMetrics() is not { } current)
+            {
+                return;
+            }
+
+            CaptionSessionSummary summary = current.SessionSummary ?? CaptionSessionSummary.Empty;
+            LatencyStageSnapshot commit = current.Latency.CommitToTranslation;
+            LatencyStageSnapshot finalTr = summary.FinalToTranslation.HasSamples
+                ? summary.FinalToTranslation
+                : current.Latency.FinalToTranslation;
+            LatencyStageSnapshot partial = summary.PartialInterval;
+            LatencyStageSnapshot firstPartialAfterFinal = summary.FirstPartialAfterFinal;
+            CaptionDecodeStats decodes = current.Decodes;
+
+            logger.LogInformation(
+                "Session summary: finals={Finals} (forced={ForcedFinals}), " +
+                "commitToTrMs={CommitP50}/{CommitP95}/{CommitMax} (n={CommitCount}), " +
+                "finalToTrMs={FinalP50}/{FinalP95}/{FinalMax} (n={FinalCount}), " +
+                "partialIntervalMs={PartialP50}/{PartialP95}/{PartialMax}, " +
+                "firstPartialAfterFinalMs={FirstPartialP50}/{FirstPartialMax}, " +
+                "chunkDecodeMs={ChunkP50:0.0}/{ChunkP95:0.0}/{ChunkMax:0.0}, " +
+                "asrRtf={RtfP50:0.000}/{RtfP95:0.000}, " +
+                "flushes={Flushes}, committedRewrites={CommittedRewrites}, maxChunksBehind={MaxChunksBehind}, " +
+                "translations={Translations} (prefix={Prefixes}, final={FinalTranslations}, refine={Refinements}), " +
+                "slowWarnings={SlowWarnings}.",
+                summary.Finals,
+                summary.ForcedFinals,
+                Milliseconds(commit.P50),
+                Milliseconds(commit.P95),
+                Milliseconds(commit.Max),
+                commit.TotalSampleCount,
+                Milliseconds(finalTr.P50),
+                Milliseconds(finalTr.P95),
+                Milliseconds(finalTr.Max),
+                finalTr.TotalSampleCount,
+                Milliseconds(partial.P50),
+                Milliseconds(partial.P95),
+                Milliseconds(partial.Max),
+                Milliseconds(firstPartialAfterFinal.P50),
+                Milliseconds(firstPartialAfterFinal.Max),
+                decodes.ChunkMsP50,
+                decodes.ChunkMsP95,
+                decodes.ChunkMsMax,
+                decodes.RtfP50,
+                decodes.RtfP95,
+                decodes.Flushes,
+                summary.CommittedRewrites,
+                summary.MaxChunksBehind,
+                current.CompletedTranslations,
+                current.CompletedPrefixes,
+                current.CompletedFinals,
+                current.CompletedRefinements,
+                totalSlowWarnings);
+        }
+        catch (Exception)
+        {
+            // Diagnostics never break shutdown.
+        }
     }
 
     /// <summary>Writes the summary of the interval that just ended. Also called by the timer.</summary>
@@ -243,7 +326,10 @@ internal sealed class CaptionSessionLog : IDisposable
                 now.Decodes.Flushes - before.Decodes.Flushes,
                 now.Decodes.FlushTime - before.Decodes.FlushTime,
                 now.Decodes.ChunkMsP95,
-                now.Decodes.ChunkMsMax),
+                now.Decodes.ChunkMsMax,
+                now.Decodes.ChunkMsP50,
+                now.Decodes.RtfP50,
+                now.Decodes.RtfP95),
             now.ProcessedFrames - before.ProcessedFrames,
             now.DroppedFrames - before.DroppedFrames,
             now.DroppedFinals - before.DroppedFinals,

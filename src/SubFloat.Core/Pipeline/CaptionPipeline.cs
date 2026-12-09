@@ -78,6 +78,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
     private readonly GatedTranslator? remoteTranslator;
     private readonly AudioFramePool frames = new(AudioQueueCapacity + 2);
     private readonly LatencyTracker latency;
+    private readonly SessionSummaryTracker sessionSummary = new();
+    private readonly TranscriptDumpWriter? transcriptDump;
 
     // Lifecycle state, changed only while holding the lifecycle semaphore.
     private readonly SemaphoreSlim lifecycle = new(1, 1);
@@ -129,7 +131,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
         ITranslator? localTranslator = null,
         ITranslator? remoteTranslator = null,
         HistoryStore? history = null,
-        Func<IOnlinePunctuator?>? punctuatorFactory = null)
+        Func<IOnlinePunctuator?>? punctuatorFactory = null,
+        TranscriptDumpWriter? transcriptDump = null)
     {
         ArgumentNullException.ThrowIfNull(transcriber);
         ArgumentNullException.ThrowIfNull(timeProvider);
@@ -140,6 +143,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
         origin = timeProvider.GetTimestamp();
         this.options = options;
         this.history = history;
+        this.transcriptDump = transcriptDump;
         this.transcriber = new SerialTranscriber(transcriber, calls);
         streaming = transcriber as IStreamingRecognizer;
         this.punctuatorFactory = punctuatorFactory;
@@ -239,7 +243,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
             Interlocked.Read(ref droppedNotices), decodes, Interlocked.Read(ref translationFailures),
             translations.DroppedStaleChunks, translations.MergedStaleChunks,
             translations.DroppedRefinements, translations.CompletedRefinements,
-            translations.CompletedPrefixes, translations.CompletedFinals);
+            translations.CompletedPrefixes, translations.CompletedFinals,
+            sessionSummary.GetSnapshot());
     }
 
     /// <summary>
@@ -550,7 +555,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
         {
             Interlocked.Increment(ref emittedFinals);
             Post(new Notice(NoticeKind.Final, next, value.SegmentId, value.Text, Language: value.Language,
-                Start: value.Start, End: value.End, EndsSentence: value.EndsSentence));
+                Start: value.Start, End: value.End, EndsSentence: value.EndsSentence, Forced: value.Forced));
         };
         engine.StateChanged += value => Post(new Notice(NoticeKind.EngineState, next, Code: (int)value.State));
         if (scheduler is not null)
@@ -823,6 +828,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
         {
             activeSession?.Writer?.Dispose();
             activeSession = null;
+            transcriptDump?.Flush();
         }
 
         if (transition.Begin is { } begun)
@@ -860,6 +866,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
                 latency.Reset();
             }
 
+            sessionSummary.ResetRunState();
+
             if (!presenterDisposed)
             {
                 Presenter.Reset();
@@ -870,6 +878,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
         if (transition.Dispose && !presenterDisposed)
         {
             presenterDisposed = true;
+            transcriptDump?.Dispose();
             Presenter.Dispose();
         }
     }
@@ -944,28 +953,33 @@ public sealed class CaptionPipeline : IAsyncDisposable
     private void ApplyPartial(Run current, in Notice notice)
     {
         int segment = SegmentFor(current, notice.Id);
+        TimeSpan now = Elapsed();
         if (current.LastSegmentTracked && current.FirstPartialSegment != segment)
         {
             current.FirstPartialSegment = segment;
-            latency.RecordFirstPartial(segment, Elapsed());
+            latency.RecordFirstPartial(segment, now);
         }
 
         ClearError(CaptionPipelineError.TranscriptionFailed);
         var result = Presenter.UpdatePartial(new CaptionPartialUpdate(segment, notice.Text!, notice.Tail!, notice.Language, notice.TailAttached));
-        if (result.RequiresTranslation && notice.Prefix is { Length: > 0 } prefix && current.Scheduler is { } scheduler)
+        bool dispatchedCommit = result.RequiresTranslation && notice.Prefix is { Length: > 0 } && current.Scheduler is not null;
+        sessionSummary.RecordPartial(segment, notice.Text!, now.Ticks, dispatchedCommit);
+        if (dispatchedCommit)
         {
             // The engine committed a stable prefix: translate it now, so translation never waits for a final.
-            latency.RecordCommit(segment, Elapsed());
-            scheduler.OnPartial(segment, prefix, notice.Language);
+            latency.RecordCommit(segment, now);
+            transcriptDump?.RecordCommit(segment, now.Ticks);
+            current.Scheduler!.OnPartial(segment, notice.Prefix!, notice.Language);
         }
     }
 
     private void ApplyFinal(Run current, in Notice notice)
     {
         int segment = SegmentFor(current, notice.Id);
+        TimeSpan now = Elapsed();
         if (current.LastSegmentTracked)
         {
-            latency.RecordFinal(segment, Elapsed());
+            latency.RecordFinal(segment, now);
         }
 
         ClearError(CaptionPipelineError.TranscriptionFailed);
@@ -979,9 +993,12 @@ public sealed class CaptionPipeline : IAsyncDisposable
         // Show and dispatch first: the history write is disk I/O on this worker. Its translation is a later notice, so
         // the history row still precedes the translation patch.
         Presenter.ApplyFinal(new CaptionFinalUpdate(segment, text, notice.Start, notice.End, language));
+        bool expectsTranslation = current.Scheduler is not null;
+        sessionSummary.RecordFinal(segment, text, now.Ticks, notice.Forced, expectsTranslation);
+        transcriptDump?.RecordFinal(segment, start, end, text, notice.Forced, now.Ticks);
         if (current.Scheduler is { } scheduler)
         {
-            latency.RecordCommit(segment, Elapsed());
+            latency.RecordCommit(segment, now);
             scheduler.OnFinal(segment, text, notice.Start, notice.End, language,
                 endsUtterance: notice.EndsSentence || (current.Engine is WindowedCaptionEngine && notice.Id >= 0));
         }
@@ -992,16 +1009,32 @@ public sealed class CaptionPipeline : IAsyncDisposable
     private void ApplyTranslation(Run current, in Notice notice)
     {
         string text = notice.Text!;
+        TimeSpan now = Elapsed();
         if (!notice.IsRefinement && text.Length > 0 && notice.Id > current.LatestTranslatedSegment)
         {
             current.LatestTranslatedSegment = notice.Id;
         }
 
+        double? finalToTrMs = sessionSummary.RecordTranslation(
+            notice.Id,
+            now.Ticks,
+            notice.IsFinal,
+            notice.IsRefinement,
+            notice.HistoryOnly,
+            text.Length > 0);
+        transcriptDump?.RecordTranslation(
+            notice.Id,
+            text,
+            notice.IsFinal,
+            notice.IsRefinement,
+            now.Ticks,
+            finalToTrMs);
+
         if (notice.IsFinal)
         {
             if (!notice.IsRefinement && current.IsTracked(notice.Id))
             {
-                latency.RecordTranslation(notice.Id, Elapsed());
+                latency.RecordTranslation(notice.Id, now);
             }
 
             if (!notice.HistoryOnly && !notice.IsRefinement)
@@ -1015,7 +1048,7 @@ public sealed class CaptionPipeline : IAsyncDisposable
         {
             if (!notice.IsRefinement && text.Length > 0)
             {
-                latency.RecordCommitTranslation(notice.Id, Elapsed());
+                latency.RecordCommitTranslation(notice.Id, now);
             }
 
             Presenter.UpdateTranslation(new CaptionTranslationUpdate(notice.Id, text, notice.IsFinal,
@@ -1203,7 +1236,8 @@ public sealed class CaptionPipeline : IAsyncDisposable
         bool IsRefinement = false,
         int? RefinementStartSegmentId = null,
         bool TailAttached = false,
-        bool EndsSentence = false);
+        bool EndsSentence = false,
+        bool Forced = false);
 
     /// <summary>A lifecycle change applied on the notification worker; an empty one is a barrier.</summary>
     private sealed class Transition

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using SubFloat.Core.Asr;
@@ -803,13 +804,15 @@ public sealed class AppController : IAsyncDisposable
         s.Log?.Dispose();
         s.Log = new CaptionSessionLog(logger, time, pipeline.GetMetrics, TranslatorLabel(options));
         logger.LogInformation(
-            "Captions starting: source {SourceKind}, mode {Mode}, {SourceLanguage} to {TargetLanguage}, translator {Translator}, {CellsPerLine} cells per line.",
+            "Captions starting: source {SourceKind}, mode {Mode}, {SourceLanguage} to {TargetLanguage}, translator {Translator}, {CellsPerLine} cells per line, cpuAffinity={CpuAffinity}, processorCount={ProcessorCount}.",
             settings.Audio.Source,
             options.Mode,
             options.SourceLanguage ?? LanguageSettings.AutoDetect,
             options.TargetLanguage,
             options.Translator?.ToString() ?? "none",
-            options.CellsPerLine);
+            options.CellsPerLine,
+            FormatProcessAffinityMask(),
+            Environment.ProcessorCount);
         RaisePresenterChanged(pipeline.Presenter);
         await pipeline.StartAsync(source, title: null).ConfigureAwait(false);
         powerThrottling?.DisableThrottling();
@@ -1554,8 +1557,9 @@ public sealed class AppController : IAsyncDisposable
         }
 
         RaisePresenterChanged(null);
-        s.Log?.Dispose();
+        CaptionSessionLog? sessionLog = s.Log;
         s.Log = null;
+        sessionLog?.Pause();
         Task drained = Task.CompletedTask;
         try
         {
@@ -1572,6 +1576,8 @@ public sealed class AppController : IAsyncDisposable
             logger.LogWarning("The pipeline did not stop cleanly ({Error}).", ex.GetType().Name);
         }
 
+        sessionLog?.WriteSessionSummary();
+        sessionLog?.Dispose();
         await SafeDisposeAsync(pipeline).ConfigureAwait(false);
         if (source is not null)
         {
@@ -1813,6 +1819,25 @@ public sealed class AppController : IAsyncDisposable
 
     private bool LicenceAccepted(string modelId) =>
         catalog.FindById(modelId) is { } entry && new LicenceAcceptanceStore(settings).HasAccepted(entry);
+
+    private static string FormatProcessAffinityMask()
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
+        {
+            return "n/a";
+        }
+
+        try
+        {
+            using Process current = Process.GetCurrentProcess();
+            nint mask = current.ProcessorAffinity;
+            return $"0x{(ulong)mask:X}";
+        }
+        catch (Exception)
+        {
+            return "unknown";
+        }
+    }
 
     private static AppSettings Clone(AppSettings source) => SettingsJson.Deserialize(SettingsJson.Serialize(source));
 

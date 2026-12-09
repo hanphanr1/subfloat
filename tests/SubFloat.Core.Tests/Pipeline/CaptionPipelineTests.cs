@@ -94,14 +94,20 @@ public sealed class CaptionPipelineTests
         using var probe = new PipelineProbe(pipeline);
 
         await pipeline.StartAsync(source);
-        Speech.Utterance(source, Speech.Quiet);
+        try
+        {
+            Speech.Utterance(source, Speech.Quiet);
 
-        // The overlay shows the translation while its history patch is still blocked on disk.
-        await probe.TranslationAsync(QuietTranslation);
-        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref patchWritesStarted) == 1, PipelineProbe.Timeout));
-        Assert.Equal(0, Volatile.Read(ref patchWritesFinished));
+            // The overlay shows the translation while its history patch is still blocked on disk.
+            await probe.TranslationAsync(QuietTranslation);
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref patchWritesStarted) == 1, PipelineProbe.Timeout));
+            Assert.Equal(0, Volatile.Read(ref patchWritesFinished));
+        }
+        finally
+        {
+            releaseWrite.Set();
+        }
 
-        releaseWrite.Set();
         await pipeline.StopAsync();
         HistoryEntry entry = Assert.Single(history.ReadEntries(Assert.Single(history.ListSessions()).Id));
         Assert.Equal(ScriptedTranscriber.QuietText, entry.SourceText);

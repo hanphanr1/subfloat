@@ -153,6 +153,8 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private readonly long[] recentSamples = new long[RecentDecodes];
     private readonly long[] chunkTicksRing = new long[ChunkStatsWindow];
     private readonly long[] chunkTicksScratch = new long[ChunkStatsWindow];
+    private readonly double[] chunkRtfRing = new double[ChunkStatsWindow];
+    private readonly double[] chunkRtfScratch = new double[ChunkStatsWindow];
     private int recentCount;
     private int recentNext;
     private int chunkCount;
@@ -203,7 +205,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         {
             lock (statsGate)
             {
-                ComputeChunkPercentilesLocked(out double chunkMsP95, out double chunkMsMax);
+                ComputeChunkPercentilesLocked(out double chunkMsP50, out double chunkMsP95, out double chunkMsMax, out double rtfP50, out double rtfP95);
                 return new CaptionDecodeStats(
                     decodes,
                     TimeSpan.FromTicks(decodeTicks),
@@ -214,7 +216,10 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
                     flushes,
                     TimeSpan.FromTicks(flushTicks),
                     chunkMsP95,
-                    chunkMsMax);
+                    chunkMsMax,
+                    chunkMsP50,
+                    rtfP50,
+                    rtfP95);
             }
         }
     }
@@ -302,7 +307,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         }
 
         // Audio was lost: commit what was heard, and never splice the model's state across the gap.
-        EndUtterance(flush: true, endSentence: false, continuation: true);
+        EndUtterance(flush: true, endSentence: false, continuation: true, forced: true);
         audioEnd += SampleTime(samples);
         utteranceStart = audioEnd;
 
@@ -366,7 +371,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         if (samplesInSession > 0 && samplesInSession + samples.Length > HardCapSamples)
         {
             // Never let the native state cover more than the hard cap, even between model chunks.
-            EndUtterance(flush: true, endSentence: false, continuation: true);
+            EndUtterance(flush: true, endSentence: false, continuation: true, forced: true);
             if (session is null)
             {
                 return false;
@@ -405,7 +410,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         if (samplesInSession >= HardCapSamples)
         {
             // Also when the text stopped changing (noise the model hears as nothing), so the stream stays bounded.
-            EndUtterance(flush: true, endSentence: false, continuation: true);
+            EndUtterance(flush: true, endSentence: false, continuation: true, forced: true);
             return;
         }
 
@@ -441,7 +446,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
                 else if (samplesInSession >= MaxUtteranceSamples)
                 {
                     // A gap between words in long speech: the best place to roll over and reset the native stream.
-                    EndUtterance(flush: true, endSentence: false, continuation: true);
+                    EndUtterance(flush: true, endSentence: false, continuation: true, forced: true);
                 }
                 else if (stabilizer.HasHeldTailWord)
                 {
@@ -589,12 +594,14 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 
         // Rule 2: Hard segment character cap for continuous speech without pauses or sentence punctuation.
         // Defer by at most one chunk (up to +30 chars) if a boundary-merged suffix is mid-glue on the last word.
+        bool forcedCap = false;
         if (splitWordCount == 0
             && displayCommitted.Length >= MaxCommittedSegmentChars
             && (!snapshot.TailAttached || displayCommitted.Length >= MaxCommittedSegmentChars + 30))
         {
             splitWordCount = snapshot.CommittedWordCount;
             continuation = !PunctuationGuard.EndsWithTerminal(displayCommitted);
+            forcedCap = continuation;
         }
 
         if (splitWordCount == 0)
@@ -644,7 +651,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         idUsed = true;
         ResetUtteranceState(continuation);
         ClearFailure();
-        Raise(Finalized, new FinalizedEvent(id, finalText, start, audioEnd, language, EndsSentence: !continuation));
+        Raise(Finalized, new FinalizedEvent(id, finalText, start, audioEnd, language, EndsSentence: !continuation, Forced: forcedCap));
 
         // Immediately re-seed the next warm segment with the remaining uncommitted words so there is zero display gap.
         // Carry over half the dwell interval because the remaining tail words were already spoken before the split,
@@ -680,7 +687,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     /// a final, and resets the session. A continuation keeps the sentence going under a new negative ID; otherwise the
     /// next utterance starts a sentence under the next positive ID.
     /// </summary>
-    private void EndUtterance(bool flush, bool endSentence, bool continuation)
+    private void EndUtterance(bool flush, bool endSentence, bool continuation, bool forced = false)
     {
         if (session is null)
         {
@@ -728,7 +735,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         if (published)
         {
             ClearFailure();
-            Raise(Finalized, new FinalizedEvent(id, text, start, audioEnd, language, EndsSentence: endSentence));
+            Raise(Finalized, new FinalizedEvent(id, text, start, audioEnd, language, EndsSentence: endSentence, Forced: forced));
         }
     }
 
@@ -1153,6 +1160,8 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             lastSamples = samples;
 
             chunkTicksRing[chunkNext] = ticks;
+            long audioTicks = SampleTime(samples).Ticks;
+            chunkRtfRing[chunkNext] = audioTicks > 0 ? (double)ticks / audioTicks : 0;
             chunkNext = (chunkNext + 1) % ChunkStatsWindow;
             if (chunkCount < ChunkStatsWindow)
             {
@@ -1363,21 +1372,36 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         recentPunctuationContext = PunctuationGuard.BoundLeftContext(combined);
     }
 
-    private void ComputeChunkPercentilesLocked(out double p95Ms, out double maxMs)
+    private void ComputeChunkPercentilesLocked(
+        out double p50Ms,
+        out double p95Ms,
+        out double maxMs,
+        out double rtfP50,
+        out double rtfP95)
     {
         int count = chunkCount;
         if (count == 0)
         {
+            p50Ms = 0;
             p95Ms = 0;
             maxMs = 0;
+            rtfP50 = 0;
+            rtfP95 = 0;
             return;
         }
 
         Array.Copy(chunkTicksRing, chunkTicksScratch, count);
         Array.Sort(chunkTicksScratch, 0, count);
+        int p50Index = Math.Clamp((int)Math.Ceiling(count * 0.50) - 1, 0, count - 1);
         int p95Index = Math.Clamp((int)Math.Ceiling(count * 0.95) - 1, 0, count - 1);
+        p50Ms = chunkTicksScratch[p50Index] * 1_000.0 / TimeSpan.TicksPerSecond;
         p95Ms = chunkTicksScratch[p95Index] * 1_000.0 / TimeSpan.TicksPerSecond;
         maxMs = chunkTicksScratch[count - 1] * 1_000.0 / TimeSpan.TicksPerSecond;
+
+        Array.Copy(chunkRtfRing, chunkRtfScratch, count);
+        Array.Sort(chunkRtfScratch, 0, count);
+        rtfP50 = chunkRtfScratch[p50Index];
+        rtfP95 = chunkRtfScratch[p95Index];
     }
 
     private static TimeSpan SampleTime(long samples) =>

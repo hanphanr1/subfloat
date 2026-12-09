@@ -46,7 +46,9 @@ internal sealed class ControllerModule : IFeatureModule
             return new CaptionPipelineFactory(
                 sp.GetRequiredService<TimeProvider>(),
                 context.Paths.HistoryDirectory,
-                () => CreatePunctuatorIfInstalled(store, catalog));
+                () => CreatePunctuatorIfInstalled(store, catalog),
+                context.Options.DumpTranscript,
+                sp.GetService<ILogger<CaptionPipelineFactory>>());
         });
         services.AddSingleton<IProcessPowerThrottling>(sp => new WindowsProcessPowerThrottling(
             sp.GetService<ILogger<WindowsProcessPowerThrottling>>()));

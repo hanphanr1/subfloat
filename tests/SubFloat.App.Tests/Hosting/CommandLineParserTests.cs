@@ -20,6 +20,7 @@ public sealed class CommandLineParserTests
         Assert.False(options.Demo);
         Assert.Null(options.DemoSource);
         Assert.Null(options.DumpAsrWav);
+        Assert.Null(options.DumpTranscript);
         Assert.Empty(options.Unrecognized);
     }
 
@@ -163,15 +164,18 @@ public sealed class CommandLineParserTests
     public void Options_do_not_render_argument_values_in_their_string_form()
     {
         CommandLineOptions options = CommandLineParser.Parse(
-            ["--data-dir", "private-folder", "--demo", "clip.wav", "--dump-asr-wav", "secret-capture.wav"]).Options!;
+            ["--data-dir", "private-folder", "--demo", "clip.wav", "--dump-asr-wav", "secret-capture.wav", "--dump-transcript", "secret-dump.jsonl"]).Options!;
 
         string text = options.ToString();
 
         Assert.DoesNotContain("private-folder", text, StringComparison.Ordinal);
         Assert.DoesNotContain("clip.wav", text, StringComparison.Ordinal);
         Assert.DoesNotContain("secret-capture.wav", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-dump.jsonl", text, StringComparison.Ordinal);
         Assert.Contains("DumpAsrWav=set", text, StringComparison.Ordinal);
         Assert.Contains("DumpAsrWav=off", CommandLineOptions.Default.ToString(), StringComparison.Ordinal);
+        Assert.Contains("DumpTranscript=set", text, StringComparison.Ordinal);
+        Assert.Contains("DumpTranscript=off", CommandLineOptions.Default.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -247,6 +251,42 @@ public sealed class CommandLineParserTests
         public void Run(IReadOnlyList<string> args)
         {
         }
+    }
+
+    [Fact]
+    public void Dump_transcript_accepts_separate_and_equals_forms_and_last_wins()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(
+            ["--dump-transcript=first.jsonl", "--DUMP-TRANSCRIPT", "second.jsonl"]);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal("second.jsonl", result.Options!.DumpTranscript);
+    }
+
+    [Theory]
+    [InlineData("--dump-transcript")]
+    [InlineData("--dump-transcript=")]
+    [InlineData("--dump-transcript=   ")]
+    [InlineData("--dump-transcript=bad\0path.jsonl")]
+    [InlineData("--dump-transcript=folder/")]
+    [InlineData("--dump-transcript=folder\\")]
+    [InlineData("--dump-transcript=.")]
+    [InlineData("--dump-transcript=..")]
+    public void Dump_transcript_rejects_missing_or_invalid_paths(string arg)
+    {
+        CommandLineParseResult result = CommandLineParser.Parse([arg]);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("--dump-transcript", result.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dump_transcript_does_not_swallow_the_next_option()
+    {
+        CommandLineParseResult result = CommandLineParser.Parse(["--dump-transcript", "--self-test"]);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("--dump-transcript", result.Error, StringComparison.Ordinal);
     }
 
     [Fact]

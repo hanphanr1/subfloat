@@ -66,7 +66,8 @@ public sealed record CaptionPipelineMetrics(
     long DroppedRefinements = 0,
     long CompletedRefinements = 0,
     long CompletedPrefixes = 0,
-    long CompletedFinals = 0)
+    long CompletedFinals = 0,
+    CaptionSessionSummary? SessionSummary = null)
 {
     public long CompletedTranslations => CompletedPrefixes + CompletedFinals + CompletedRefinements;
 }
