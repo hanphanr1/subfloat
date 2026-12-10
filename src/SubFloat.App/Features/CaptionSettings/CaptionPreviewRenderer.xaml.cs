@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using SubFloat.App.Design;
+using SubFloat.App.Features.Overlay.Captions;
 using SubFloat.Core.Captions.Presentation;
 using SubFloat.Core.Settings;
 
@@ -32,6 +33,8 @@ public partial class CaptionPreviewRenderer : UserControl
 
     private string? _cachedFontFamilyName;
     private FontFamily? _cachedFontFamily;
+    private CaptionVisualStyle? _appliedBrushStyle;
+    private OverlayBackgroundMode? _appliedBrushMode;
 
     public CaptionPreviewRenderer()
     {
@@ -88,8 +91,9 @@ public partial class CaptionPreviewRenderer : UserControl
             ? (TryFindResource("Margin.Top.8") as Thickness? ?? default)
             : (TryFindResource("Margin.None") as Thickness? ?? default);
 
-        ApplyTrack(_sourceLines, sourceLines, style.SourceSlotCount, resolvedFont, style.SourceFontSize, style);
-        ApplyTrack(_translationLines, translationLines, style.TranslationSlotCount, resolvedFont, style.TranslationFontSize, style);
+        FontWeight translationWeight = style.UsesBoldTranslationWeight ? FontWeights.Bold : FontWeights.SemiBold;
+        ApplyTrack(_sourceLines, sourceLines, style.SourceSlotCount, resolvedFont, FontWeights.Medium, style.SourceFontSize, style);
+        ApplyTrack(_translationLines, translationLines, style.TranslationSlotCount, resolvedFont, translationWeight, style.TranslationFontSize, style);
     }
 
     private static void ApplyTrack(
@@ -97,6 +101,7 @@ public partial class CaptionPreviewRenderer : UserControl
         ImmutableArray<CaptionLine> lines,
         int slotCount,
         FontFamily fontFamily,
+        FontWeight fontWeight,
         double fontSize,
         CaptionRenderStyle style)
     {
@@ -113,6 +118,7 @@ public partial class CaptionPreviewRenderer : UserControl
 
             el.Visibility = Visibility.Visible;
             el.FontFamily = fontFamily;
+            el.FontWeight = fontWeight;
             el.FontSize = fontSize;
             el.OutlineEnabled = style.EffectiveOutline;
             el.OutlineThickness = style.OutlineThickness;
@@ -152,27 +158,34 @@ public partial class CaptionPreviewRenderer : UserControl
 
     private void ApplyPlateMode(CaptionRenderStyle style)
     {
-        switch (style.BackgroundMode)
+        CaptionVisualStyleBrushes brushes = CaptionVisualStyleProfile.ResolveBrushes(style.VisualStyle, style.BackgroundMode);
+        if (_appliedBrushStyle != style.VisualStyle || _appliedBrushMode != style.BackgroundMode)
         {
-            case OverlayBackgroundMode.None:
-                PlateBackground.Opacity = 0.0;
-                FrostedHighlight.Visibility = Visibility.Collapsed;
-                break;
+            _appliedBrushStyle = style.VisualStyle;
+            _appliedBrushMode = style.BackgroundMode;
 
-            case OverlayBackgroundMode.FrostedGlass:
-                PlateBackground.SetResourceReference(Border.BackgroundProperty, DesignTokenKeys.Brushes.OverlayFrostedTint);
-                PlateBackground.SetResourceReference(Border.BorderBrushProperty, DesignTokenKeys.Brushes.OverlayFrostedHighlight);
-                PlateBackground.Opacity = style.EffectivePlateOpacity;
-                FrostedHighlight.Visibility = Visibility.Visible;
-                break;
+            PlateBackground.SetResourceReference(Border.BackgroundProperty, brushes.PlateBackgroundBrushKey);
+            PlateBackground.SetResourceReference(Border.BorderBrushProperty, brushes.PlateBorderBrushKey);
+            FrostedHighlight.SetResourceReference(Border.BorderBrushProperty, brushes.FrostedHighlightBrushKey);
 
-            default:
-                PlateBackground.SetResourceReference(Border.BackgroundProperty, DesignTokenKeys.Brushes.OverlayPlate);
-                PlateBackground.SetResourceReference(Border.BorderBrushProperty, DesignTokenKeys.Brushes.OverlayPlateBorder);
-                PlateBackground.Opacity = style.EffectivePlateOpacity;
-                FrostedHighlight.Visibility = Visibility.Collapsed;
-                break;
+            for (int i = 0; i < _sourceLines.Length; i++)
+            {
+                _sourceLines[i].SetResourceReference(OutlinedCaptionText.ForegroundProperty, brushes.SourceBrushKey);
+                _sourceLines[i].SetResourceReference(OutlinedCaptionText.OutlineBrushProperty, brushes.OutlineBrushKey);
+                _sourceLines[i].SetResourceReference(OutlinedCaptionText.DropShadowBrushProperty, brushes.OutlineBrushKey);
+            }
+
+            for (int i = 0; i < _translationLines.Length; i++)
+            {
+                _translationLines[i].SetResourceReference(OutlinedCaptionText.ForegroundProperty, brushes.TranslationBrushKey);
+                _translationLines[i].SetResourceReference(OutlinedCaptionText.OutlineBrushProperty, brushes.OutlineBrushKey);
+                _translationLines[i].SetResourceReference(OutlinedCaptionText.DropShadowBrushProperty, brushes.OutlineBrushKey);
+            }
         }
+
+        PlateBackground.Opacity = style.EffectivePlateOpacity;
+        FrostedHighlight.Opacity = brushes.FrostedHighlightOpacity;
+        FrostedHighlight.Visibility = brushes.ShowFrostedHighlight ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private FontFamily ResolveFontFamilyCached(string familyName)
@@ -194,7 +207,19 @@ public partial class CaptionPreviewRenderer : UserControl
         {
             resolved = TryFindResource(DesignTokenKeys.Fonts.CaptionBundled) is FontFamily bundled
                 ? bundled
-                : new FontFamily("/SubFloat;component/Assets/Fonts/#Be Vietnam Pro, Segoe UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI");
+                : new FontFamily(new Uri("pack://application:,,,/"), "/SubFloat;component/Assets/Fonts/#Be Vietnam Pro, Segoe UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI");
+        }
+        else if (string.Equals(familyName, CaptionRenderStyle.BundledInterFontFamily, StringComparison.OrdinalIgnoreCase))
+        {
+            resolved = TryFindResource(DesignTokenKeys.Fonts.CaptionBundledInter) is FontFamily bundledInter
+                ? bundledInter
+                : new FontFamily(new Uri("pack://application:,,,/"), "/SubFloat;component/Assets/Fonts/#Inter, Segoe UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI");
+        }
+        else if (string.Equals(familyName, CaptionRenderStyle.BundledNunitoSansFontFamily, StringComparison.OrdinalIgnoreCase))
+        {
+            resolved = TryFindResource(DesignTokenKeys.Fonts.CaptionBundledNunitoSans) is FontFamily bundledNunito
+                ? bundledNunito
+                : new FontFamily(new Uri("pack://application:,,,/"), "/SubFloat;component/Assets/Fonts/#Nunito Sans, Segoe UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI");
         }
         else
         {

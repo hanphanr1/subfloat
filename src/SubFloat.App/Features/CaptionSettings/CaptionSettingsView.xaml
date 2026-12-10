@@ -252,6 +252,36 @@
                   LostKeyboardFocus="OnSliderCommitRequested"
                   AutomationProperties.Name="{Binding FontSizeLabel}" />
 
+          <!-- Overlay Aesthetic Style Preset (Minimal / FrostedGlassPro / Cinematic / Custom) -->
+          <TextBlock Text="{Binding VisualStyleLabel}"
+                     Style="{StaticResource Text.BodyStrong}"
+                     Margin="{StaticResource Margin.Bottom.4}" />
+          <TextBlock Text="{Binding VisualStyleHint}"
+                     Style="{StaticResource Text.CaptionMuted}"
+                     TextWrapping="Wrap"
+                     Margin="{StaticResource Margin.Bottom.8}" />
+          <ItemsControl x:Name="VisualStylePicker"
+                        ItemsSource="{Binding VisualStyleChoices}"
+                        Margin="{StaticResource Margin.Bottom.16}"
+                        Focusable="False">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <WrapPanel Orientation="Horizontal" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="{x:Type captions:VisualStyleOptionViewModel}">
+                <RadioButton GroupName="CaptionsVisualStyleGroup"
+                             Content="{Binding Label}"
+                             Style="{StaticResource Captions.OptionChip}"
+                             IsChecked="{Binding IsSelected, Mode=OneWay}"
+                             Command="{Binding DataContext.SelectVisualStyleCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                             CommandParameter="{Binding Style}"
+                             Margin="{StaticResource Padding.4}" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+
           <!-- Overlay Background Mode (None / FrostedGlass / TranslucentDark) -->
           <TextBlock Text="{Binding BackgroundModeLabel}"
                      Style="{StaticResource Text.BodyStrong}"

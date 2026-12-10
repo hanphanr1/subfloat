@@ -26,8 +26,10 @@ public partial class CaptionOverlayView
     private const double ShadowMidPenAlpha = 0.19;
     private const double ShadowOuterPenAlpha = 0.11;
 
-    /// <summary>The bundled caption face inside the app assembly (<c>Typography.xaml</c> <c>Font.CaptionBundled</c>).</summary>
+    /// <summary>The bundled caption faces inside the app assembly (<c>Typography.xaml</c>).</summary>
     internal const string BundledCaptionFontSource = "/SubFloat;component/Assets/Fonts/#Be Vietnam Pro";
+    internal const string BundledInterFontSource = "/SubFloat;component/Assets/Fonts/#Inter";
+    internal const string BundledNunitoSansFontSource = "/SubFloat;component/Assets/Fonts/#Nunito Sans";
 
     private const CaptionChanges AllChanges = CaptionChanges.Layout | CaptionChanges.Style | CaptionChanges.Text
         | CaptionChanges.Pill | CaptionChanges.Badge | CaptionChanges.Lines | CaptionChanges.Plate | CaptionChanges.Silence;
@@ -46,6 +48,8 @@ public partial class CaptionOverlayView
     private double _measuredSize;
     private CaptionPillKind _pillIconKind = CaptionPillKind.None;
     private OverlayBackgroundMode? _appliedBackgroundMode;
+    private CaptionVisualStyle? _appliedVisualStyle;
+    private CaptionVisualStyle? _appliedTextBrushStyle;
     private bool _initialized;
 
     public CaptionOverlayView(CaptionOverlayViewModel viewModel, ReducedMotionService? reducedMotion)
@@ -66,9 +70,7 @@ public partial class CaptionOverlayView
         Loaded += OnLoaded;
         Render(AllChanges);
         _initialized = true;
-        SetResourceReference(TranslationBrushProperty, DesignTokenKeys.Brushes.OverlayTranslation);
-        SetResourceReference(SourceBrushProperty, DesignTokenKeys.Brushes.OverlaySource);
-        SetResourceReference(OutlineBrushProperty, DesignTokenKeys.Brushes.OverlayOutline);
+        ApplyTextBrushReferences();
     }
 
     /// <summary>Raised when the width or the font changed, so cells per line must be recomputed.</summary>
@@ -87,17 +89,49 @@ public partial class CaptionOverlayView
     /// Whether the bundled caption face loads from its pack resource (no system install needed). When it does not,
     /// WPF draws with the next family in the list (Segoe UI and the CJK fallbacks), so captions never render empty.
     /// </summary>
-    public static bool IsBundledCaptionFontLoadable()
+    public static bool IsBundledCaptionFontLoadable() =>
+        IsBundledCaptionFontLoadable(CaptionSettings.BundledFontFamily, FontWeights.SemiBold);
+
+    /// <summary>
+    /// Whether a specific bundled caption family and weight loads from its pack resource (no system install needed).
+    /// </summary>
+    public static bool IsBundledCaptionFontLoadable(string familyName, FontWeight weight)
     {
+        string? source = TryGetBundledFontSource(familyName);
+        if (source is null)
+        {
+            return false;
+        }
+
         try
         {
-            var family = new FontFamily(new Uri("pack://application:,,,/"), BundledCaptionFontSource);
-            return new Typeface(family, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal).TryGetGlyphTypeface(out _);
+            var family = new FontFamily(new Uri("pack://application:,,,/"), source);
+            return new Typeface(family, FontStyles.Normal, weight, FontStretches.Normal).TryGetGlyphTypeface(out _);
         }
         catch (Exception)
         {
             return false;
         }
+    }
+
+    internal static string? TryGetBundledFontSource(string? familyName)
+    {
+        if (string.Equals(familyName, CaptionSettings.BundledFontFamily, StringComparison.OrdinalIgnoreCase))
+        {
+            return BundledCaptionFontSource;
+        }
+
+        if (string.Equals(familyName, CaptionSettings.BundledInterFontFamily, StringComparison.OrdinalIgnoreCase))
+        {
+            return BundledInterFontSource;
+        }
+
+        if (string.Equals(familyName, CaptionSettings.BundledNunitoSansFontFamily, StringComparison.OrdinalIgnoreCase))
+        {
+            return BundledNunitoSansFontSource;
+        }
+
+        return null;
     }
 
     /// <summary>Measured width of one display cell in em for the current caption font.</summary>
@@ -141,7 +175,10 @@ public partial class CaptionOverlayView
         }
 
         FontFamily family = ResolveFamily(fontFamily);
-        var typeface = new Typeface(family, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+        FontWeight weight = CaptionVisualStyleProfile.UsesBoldTranslationWeight(ViewModel.VisualStyle)
+            ? FontWeights.Bold
+            : FontWeights.SemiBold;
+        var typeface = new Typeface(family, FontStyles.Normal, weight, FontStretches.Normal);
         var wordMeasurer = new CaptionWordWidthMeasurer(typeface, fontSize, CellEm);
         measurer = wordMeasurer.Measure;
         return true;
@@ -205,39 +242,44 @@ public partial class CaptionOverlayView
 
     private void ApplyPlateBackgroundMode()
     {
+        CaptionVisualStyle style = ViewModel.VisualStyle;
         OverlayBackgroundMode mode = ViewModel.BackgroundMode;
-        if (_appliedBackgroundMode == mode)
+        if (_appliedVisualStyle == style && _appliedBackgroundMode == mode)
         {
             return;
         }
 
+        _appliedVisualStyle = style;
         _appliedBackgroundMode = mode;
-        switch (mode)
+
+        CaptionVisualStyleBrushes brushes = CaptionVisualStyleProfile.ResolveBrushes(style, mode);
+        Plate.SetResourceReference(Border.BackgroundProperty, brushes.PlateBackgroundBrushKey);
+        Plate.SetResourceReference(Border.BorderBrushProperty, brushes.PlateBorderBrushKey);
+        FrostedHighlight.SetResourceReference(Border.BorderBrushProperty, brushes.FrostedHighlightBrushKey);
+        FrostedHighlight.Opacity = brushes.FrostedHighlightOpacity;
+        FrostedHighlight.Visibility = brushes.ShowFrostedHighlight ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void ApplyTextBrushReferences()
+    {
+        CaptionVisualStyle style = ViewModel.VisualStyle;
+        if (_appliedTextBrushStyle == style)
         {
-            case OverlayBackgroundMode.None:
-                Plate.SetResourceReference(Border.BackgroundProperty, DesignTokenKeys.Brushes.Transparent);
-                Plate.SetResourceReference(Border.BorderBrushProperty, DesignTokenKeys.Brushes.Transparent);
-                FrostedHighlight.Visibility = Visibility.Collapsed;
-                break;
-
-            case OverlayBackgroundMode.FrostedGlass:
-                Plate.SetResourceReference(Border.BackgroundProperty, DesignTokenKeys.Brushes.OverlayFrostedTint);
-                Plate.SetResourceReference(Border.BorderBrushProperty, DesignTokenKeys.Brushes.OverlayFrostedHighlight);
-                FrostedHighlight.Visibility = Visibility.Visible;
-                break;
-
-            default:
-                Plate.SetResourceReference(Border.BackgroundProperty, DesignTokenKeys.Brushes.OverlayPlate);
-                Plate.SetResourceReference(Border.BorderBrushProperty, DesignTokenKeys.Brushes.OverlayPlateBorder);
-                FrostedHighlight.Visibility = Visibility.Collapsed;
-                break;
+            return;
         }
+
+        _appliedTextBrushStyle = style;
+        CaptionVisualStyleBrushes brushes = CaptionVisualStyleProfile.ResolveBrushes(style, ViewModel.BackgroundMode);
+        SetResourceReference(TranslationBrushProperty, brushes.TranslationBrushKey);
+        SetResourceReference(SourceBrushProperty, brushes.SourceBrushKey);
+        SetResourceReference(OutlineBrushProperty, brushes.OutlineBrushKey);
     }
 
     private void ApplyLayoutAndStyle()
     {
         CaptionOverlayViewModel vm = ViewModel;
         _animator.SetCaptionReducedMotion(vm.ReducedMotion);
+        ApplyTextBrushReferences();
 
         FontFamily family = ResolveFamily(vm.FontFamily);
         CaptionFontSource = family.Source;
@@ -259,9 +301,12 @@ public partial class CaptionOverlayView
         Visibility sourceVisibility = showSource ? Visibility.Visible : Visibility.Collapsed;
         Visibility translationVisibility = showTranslation ? Visibility.Visible : Visibility.Collapsed;
 
-        // P0-G typography hierarchy: EN secondary above is Medium at 0.8x muted gray; VI primary below is SemiBold 1.0x pure white.
+        // P0-G/P0-H typography hierarchy: EN secondary above is Medium 0.8x; VI primary below is SemiBold 1.0x (Bold in Variant C Cinematic).
+        FontWeight translationWeight = CaptionVisualStyleProfile.UsesBoldTranslationWeight(vm.VisualStyle)
+            ? FontWeights.Bold
+            : FontWeights.SemiBold;
         CaptionTextStyle sourceStyle = BuildStyle(family, FontWeights.Medium, CaptionMetrics.SourceFontSize(vm.FontSize), SourceBrushProperty);
-        CaptionTextStyle translationStyle = BuildStyle(family, FontWeights.SemiBold, vm.FontSize, TranslationBrushProperty);
+        CaptionTextStyle translationStyle = BuildStyle(family, translationWeight, vm.FontSize, TranslationBrushProperty);
         for (int slot = 0; slot < CaptionMetrics.LinesPerTrack; slot++)
         {
             _sourceLines[slot].Visibility = sourceVisibility;
@@ -435,6 +480,8 @@ public partial class CaptionOverlayView
     {
         _measuredFamily = null;
         _appliedBackgroundMode = null;
+        _appliedVisualStyle = null;
+        _appliedTextBrushStyle = null;
         Render(CaptionChanges.Layout | CaptionChanges.Style | CaptionChanges.Plate);
     }
 
@@ -467,7 +514,27 @@ public partial class CaptionOverlayView
                 return bundled;
             }
 
-            return new FontFamily(BundledCaptionFontSource + ", Segoe UI");
+            return new FontFamily(new Uri("pack://application:,,,/"), BundledCaptionFontSource + ", Segoe UI");
+        }
+
+        if (string.Equals(name, CaptionSettings.BundledInterFontFamily, StringComparison.OrdinalIgnoreCase))
+        {
+            if (TryFindResource(DesignTokenKeys.Fonts.CaptionBundledInter) is FontFamily bundledInter)
+            {
+                return bundledInter;
+            }
+
+            return new FontFamily(new Uri("pack://application:,,,/"), BundledInterFontSource + ", Segoe UI");
+        }
+
+        if (string.Equals(name, CaptionSettings.BundledNunitoSansFontFamily, StringComparison.OrdinalIgnoreCase))
+        {
+            if (TryFindResource(DesignTokenKeys.Fonts.CaptionBundledNunitoSans) is FontFamily bundledNunito)
+            {
+                return bundledNunito;
+            }
+
+            return new FontFamily(new Uri("pack://application:,,,/"), BundledNunitoSansFontSource + ", Segoe UI");
         }
 
         return TryFindResource(DesignTokenKeys.Fonts.CaptionFallback) is FontFamily fallback
@@ -520,7 +587,7 @@ public partial class CaptionOverlayView
             return new CaptionTextStyle(typeface, size, fill, null, null, Transform.Identity);
         }
 
-        double outline = CaptionMetrics.OutlineThickness(size);
+        double outline = CaptionVisualStyleProfile.OutlineThickness(ViewModel.VisualStyle, size);
         Color outlineColor = (GetValue(OutlineBrushProperty) as SolidColorBrush)?.Color ?? Color.FromArgb(0xE6, 0, 0, 0);
 
         Pen? pen = null;

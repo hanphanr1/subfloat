@@ -70,6 +70,7 @@ public sealed class CaptionOverlayViewModel
     {
         _localizer = localizer ?? throw new ArgumentNullException(nameof(localizer));
         Mode = CaptionMode.Dual;
+        VisualStyle = CaptionVisualStyle.Custom;
         FontSize = CaptionMetrics.DefaultFontSize;
         FontFamily = DefaultFontFamily;
         BackgroundMode = OverlayBackgroundMode.TranslucentDark;
@@ -86,6 +87,8 @@ public sealed class CaptionOverlayViewModel
 
     public CaptionMode Mode { get; private set; }
 
+    public CaptionVisualStyle VisualStyle { get; private set; }
+
     public CaptionBlockMetrics Block { get; private set; }
 
     public double FontSize { get; private set; }
@@ -94,10 +97,15 @@ public sealed class CaptionOverlayViewModel
 
     public OverlayBackgroundMode BackgroundMode { get; private set; }
 
+    /// <summary>Effective background mode after resolving <see cref="VisualStyle"/>.</summary>
+    public OverlayBackgroundMode EffectiveBackgroundMode =>
+        CaptionVisualStyleProfile.EffectiveBackgroundMode(VisualStyle, BackgroundMode);
+
     public double PlateOpacity { get; private set; }
 
-    /// <summary>Effective opacity target for the active background mode (0 in None, 1 in FrostedGlass, 0–0.80 in TranslucentDark).</summary>
-    public double EffectivePlateOpacity => CaptionMetrics.EffectivePlateOpacity(BackgroundMode, PlateOpacity);
+    /// <summary>Effective opacity target for the active style and background mode.</summary>
+    public double EffectivePlateOpacity =>
+        CaptionVisualStyleProfile.EffectivePlateOpacity(VisualStyle, BackgroundMode, PlateOpacity);
 
     public bool OutlineRequested { get; private set; } = true;
 
@@ -327,12 +335,13 @@ public sealed class CaptionOverlayViewModel
         ResetMotions();
         double fontSize = CaptionMetrics.ClampFontSize(settings.FontSize);
         string family = string.IsNullOrWhiteSpace(settings.FontFamily) ? DefaultFontFamily : settings.FontFamily.Trim();
+        CaptionVisualStyle visualStyle = CaptionVisualStyleProfile.Normalize(settings.VisualStyle);
         OverlayBackgroundMode bgMode = Enum.IsDefined(settings.BackgroundMode)
             ? settings.BackgroundMode
             : OverlayBackgroundMode.TranslucentDark;
         double plate = CaptionMetrics.ClampPlateOpacity(settings.PlateOpacity);
-        bool outline = CaptionMetrics.IsOutlineDrawn(settings.Outline, plate, bgMode);
-        bool dropShadow = CaptionMetrics.IsDropShadowDrawn(settings.SubtleDropShadow, bgMode);
+        bool outline = CaptionVisualStyleProfile.IsOutlineDrawn(visualStyle, settings.Outline, plate, bgMode);
+        bool dropShadow = CaptionVisualStyleProfile.IsDropShadowDrawn(visualStyle, settings.SubtleDropShadow, bgMode);
         bool reducedMotion = settings.ReducedMotion;
         int autoHide = NormalizeAutoHideSeconds(settings.AutoHideSilenceSeconds);
 
@@ -350,7 +359,8 @@ public sealed class CaptionOverlayViewModel
             changes |= CaptionChanges.Layout | CaptionChanges.Style;
         }
 
-        if (bgMode != BackgroundMode
+        if (visualStyle != VisualStyle
+            || bgMode != BackgroundMode
             || plate != PlateOpacity
             || settings.Outline != OutlineRequested
             || settings.SubtleDropShadow != SubtleDropShadowRequested
@@ -359,6 +369,7 @@ public sealed class CaptionOverlayViewModel
             || reducedMotion != ReducedMotion
             || autoHide != AutoHideSilenceSeconds)
         {
+            VisualStyle = visualStyle;
             BackgroundMode = bgMode;
             PlateOpacity = plate;
             OutlineRequested = settings.Outline;
@@ -549,7 +560,7 @@ public sealed class CaptionOverlayViewModel
     private CaptionChanges UpdatePlate(bool animate)
     {
         bool visible = HasAnyCaptionLines
-            && BackgroundMode != OverlayBackgroundMode.None
+            && EffectiveBackgroundMode != OverlayBackgroundMode.None
             && SilenceStage == SilenceAutoHideStage.Active;
         if (visible == IsPlateVisible)
         {

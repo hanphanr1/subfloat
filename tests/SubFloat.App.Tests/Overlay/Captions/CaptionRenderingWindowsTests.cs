@@ -466,6 +466,91 @@ public sealed class CaptionRenderingWindowsTests
         });
     }
 
+    [Theory]
+    [InlineData(CaptionSettings.BundledFontFamily)]
+    [InlineData(CaptionSettings.BundledInterFontFamily)]
+    [InlineData(CaptionSettings.BundledNunitoSansFontFamily)]
+    public void Bundled_ofl_fonts_load_medium_semibold_and_bold_weights_from_pack_resources(string familyName)
+    {
+        RunOnSta(() =>
+        {
+            EnsurePackScheme();
+            Assert.True(
+                CaptionOverlayView.IsBundledCaptionFontLoadable(familyName, FontWeights.Medium),
+                $"Expected bundled '{familyName}' Medium to load.");
+            Assert.True(
+                CaptionOverlayView.IsBundledCaptionFontLoadable(familyName, FontWeights.SemiBold),
+                $"Expected bundled '{familyName}' SemiBold to load.");
+            Assert.True(
+                CaptionOverlayView.IsBundledCaptionFontLoadable(familyName, FontWeights.Bold),
+                $"Expected bundled '{familyName}' Bold to load.");
+        });
+    }
+
+    [Fact]
+    public void Switching_aesthetic_variants_keeps_overlay_size_click_through_and_applies_distinct_weights()
+    {
+        RunOnSta(() =>
+        {
+            (OverlayWindow window, CaptionOverlayView view) = ShowCaptionOverlay();
+            CaptionOverlayViewModel vm = view.ViewModel;
+            vm.AttachPresenter();
+            CaptionPresentationSnapshot snap = CaptionOverlayViewModelTests.Snapshot(
+                0,
+                CaptionMode.Dual,
+                source: ["You can practice your listening skills every day."],
+                translation: ["Bạn có thể luyện kỹ năng nghe và giữ nhịp phát âm tiếng Việt rõ nét hơn."]);
+            view.Render(vm.ApplySnapshot(snap));
+            Pump();
+
+            Size initialSize = new(window.ActualWidth, window.ActualHeight);
+
+            // Variant A: Minimal (no plate, forced outline + shadow, SemiBold VI)
+            view.Render(vm.ApplySettings(new CaptionSettings
+            {
+                VisualStyle = CaptionVisualStyle.Minimal,
+                FontFamily = CaptionSettings.BundledInterFontFamily,
+                Outline = false,
+                SubtleDropShadow = false,
+                ReducedMotion = true,
+            }));
+            Pump();
+            Assert.Equal(initialSize, new Size(window.ActualWidth, window.ActualHeight));
+            Assert.True(window.IsLocked);
+            Assert.Equal(0.0, view.Plate.Opacity, 3);
+            Assert.Equal(Visibility.Collapsed, view.FrostedHighlight.Visibility);
+            Assert.Equal(FontWeights.SemiBold, view.TranslationLineElement(0).TextStyle!.Typeface.Weight);
+            Assert.True(view.TranslationLineElement(0).IsOutlineDrawn);
+            Assert.True(view.TranslationLineElement(0).IsDropShadowDrawn);
+
+            // Variant B: Frosted Glass Pro (warm frosted pill, luminous outer highlight, SemiBold VI)
+            view.Render(vm.ApplySettings(new CaptionSettings
+            {
+                VisualStyle = CaptionVisualStyle.FrostedGlassPro,
+                FontFamily = CaptionSettings.BundledNunitoSansFontFamily,
+                ReducedMotion = true,
+            }));
+            Pump();
+            Assert.Equal(initialSize, new Size(window.ActualWidth, window.ActualHeight));
+            Assert.Equal(1.0, view.Plate.Opacity, 3);
+            Assert.Equal(Visibility.Visible, view.FrostedHighlight.Visibility);
+            Assert.Equal(FontWeights.SemiBold, view.TranslationLineElement(0).TextStyle!.Typeface.Weight);
+
+            // Variant C: Cinematic (solid dark rounded bar, Bold VI weight, no frosted highlight)
+            view.Render(vm.ApplySettings(new CaptionSettings
+            {
+                VisualStyle = CaptionVisualStyle.Cinematic,
+                FontFamily = CaptionSettings.BundledFontFamily,
+                ReducedMotion = true,
+            }));
+            Pump();
+            Assert.Equal(initialSize, new Size(window.ActualWidth, window.ActualHeight));
+            Assert.Equal(1.0, view.Plate.Opacity, 3);
+            Assert.Equal(Visibility.Collapsed, view.FrostedHighlight.Visibility);
+            Assert.Equal(FontWeights.Bold, view.TranslationLineElement(0).TextStyle!.Typeface.Weight);
+        });
+    }
+
     private static void Apply(CaptionOverlayView view, CaptionPresentationSnapshot snapshot) =>
         view.Render(view.ViewModel.ApplySnapshot(snapshot));
 }
