@@ -1095,9 +1095,9 @@ internal sealed class UiScreenshotGenerator
 
         (CaptionVisualStyle Style, OverlayBackgroundMode BgMode, string Slug, string Label)[] variants =
         [
-            (CaptionVisualStyle.Minimal, OverlayBackgroundMode.None, "a", "Variant A — Minimal (Apple-style)"),
+            (CaptionVisualStyle.Minimal, OverlayBackgroundMode.None, "a", "Variant A — Minimal (Floating)"),
             (CaptionVisualStyle.FrostedGlassPro, OverlayBackgroundMode.FrostedGlass, "b", "Variant B — Frosted Glass Pro"),
-            (CaptionVisualStyle.Cinematic, OverlayBackgroundMode.TranslucentDark, "c", "Variant C — Cinematic (Netflix-style)"),
+            (CaptionVisualStyle.Cinematic, OverlayBackgroundMode.TranslucentDark, "c", "Variant C — Cinematic"),
         ];
 
         foreach ((CaptionVisualStyle style, OverlayBackgroundMode bgMode, string slug, string label) in variants)
@@ -1315,12 +1315,12 @@ internal sealed class UiScreenshotGenerator
         string outputPath)
     {
         const int cropX = 120;
-        const int cropY = 420;
+        const int cropY = 400;
         const int cropW = 1040;
-        const int cropH = 280;
+        const int cropH = 300;
 
         const int tileW = 820;
-        const int tileH = 220;
+        const int tileH = 236;
         const int headerH = 30;
         const int pad = 20;
         const int gapX = 20;
@@ -1342,9 +1342,9 @@ internal sealed class UiScreenshotGenerator
 
         (string DarkKey, string LightKey, string RowLabel)[] rows =
         [
-            ("p0h-variant-a-dark.png", "p0h-variant-a-light.png", "Variant A — Tối giản / Minimal (Apple-style)"),
+            ("p0h-variant-a-dark.png", "p0h-variant-a-light.png", "Variant A — Tối giản / Minimal (Floating)"),
             ("p0h-variant-b-dark.png", "p0h-variant-b-light.png", "Variant B — Kính mờ cao cấp / Frosted Glass Pro"),
-            ("p0h-variant-c-dark.png", "p0h-variant-c-light.png", "Variant C — Điện ảnh / Cinematic (Netflix-style)"),
+            ("p0h-variant-c-dark.png", "p0h-variant-c-light.png", "Variant C — Điện ảnh / Cinematic"),
         ];
 
         var visual = new DrawingVisual();
@@ -1401,12 +1401,12 @@ internal sealed class UiScreenshotGenerator
         string outputPath)
     {
         const int cropX = 120;
-        const int cropY = 420;
+        const int cropY = 400;
         const int cropW = 1040;
-        const int cropH = 280;
+        const int cropH = 300;
 
         const int tileW = 1040;
-        const int tileH = 280;
+        const int tileH = 300;
         const int headerH = 30;
         const int pad = 20;
         const int gapY = 18;
