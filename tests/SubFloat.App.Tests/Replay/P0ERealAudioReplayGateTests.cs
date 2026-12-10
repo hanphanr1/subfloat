@@ -132,10 +132,10 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
             CultureInfo.InvariantCulture,
             $"Replay gate starting: exe={Path.GetFileName(appExe)}, burner={Path.GetFileName(burnerExe)}, tier={(standardPack ? "Standard" : "Light")}, privateCeiling={privateRamCeilingMb:0} MB, hostCPUs={Environment.ProcessorCount}"));
 
-        // Pass 1: Idle 4-core pass.
+        // Pass 1: CI fast VM pass (4 logical CPUs idle, explicit 2-thread ASR running simultaneously with local MT).
         (P0EReplayPassReport idlePass, IReadOnlyList<TranscriptDumpRecord> idleRecords, string idleLog) =
             await RunPassAsync(
-                passName: "idle-4core",
+                passName: P0EReplayReportCodec.CiFastVmPassName,
                 appExe: appExe,
                 burnerExe: burnerExe,
                 replayWav: replayWav,
@@ -143,13 +143,15 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
                 ct2Native: ct2Native,
                 referenceText: referenceText,
                 privateRamCeilingMb: privateRamCeilingMb,
+                logicalCoreCount: P0EReplayReportCodec.CiFastVmAffinityCores,
                 withCpuContention: false,
                 ct: TestContext.Current.CancellationToken);
 
-        // Pass 2: Contended 4-core pass (2-thread 50% duty-cycle C# burner in the same 4-core Job Object).
+        // Pass 2: Dell-class constrained pass (3 logical CPUs + 2-thread 50% duty-cycle C# burner ≈ 2 effective cores,
+        // with explicit 2-thread ASR running simultaneously against local MT; enforces <= 450 ms commit->tr p95 and <= 550 ms final->tr p95).
         (P0EReplayPassReport contendedPass, IReadOnlyList<TranscriptDumpRecord> contendedRecords, string contendedLog) =
             await RunPassAsync(
-                passName: "contended-4core",
+                passName: P0EReplayReportCodec.DellConstrainedPassName,
                 appExe: appExe,
                 burnerExe: burnerExe,
                 replayWav: replayWav,
@@ -157,6 +159,7 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
                 ct2Native: ct2Native,
                 referenceText: referenceText,
                 privateRamCeilingMb: privateRamCeilingMb,
+                logicalCoreCount: P0EReplayReportCodec.DellConstrainedAffinityCores,
                 withCpuContention: true,
                 ct: TestContext.Current.CancellationToken);
 
@@ -186,11 +189,11 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
         output.WriteLine(reportMd);
 
         // Privacy check: default subfloat.log must NEVER contain English or Vietnamese transcript text.
-        AssertNoTranscriptLeak("idle-4core", idleLog, idleRecords);
-        AssertNoTranscriptLeak("contended-4core", contendedLog, contendedRecords);
+        AssertNoTranscriptLeak(P0EReplayReportCodec.CiFastVmPassName, idleLog, idleRecords);
+        AssertNoTranscriptLeak(P0EReplayReportCodec.DellConstrainedPassName, contendedLog, contendedRecords);
 
-        Assert.True(idlePass.Passed, $"Idle 4-core pass failed: {string.Join("; ", idlePass.Failures)}\nIdle log tail:\n{Tail(idleLog)}");
-        Assert.True(contendedPass.Passed, $"Contended 4-core pass failed: {string.Join("; ", contendedPass.Failures)}\nContended log tail:\n{Tail(contendedLog)}");
+        Assert.True(idlePass.Passed, $"CI fast VM pass failed: {string.Join("; ", idlePass.Failures)}\nIdle log tail:\n{Tail(idleLog)}");
+        Assert.True(contendedPass.Passed, $"Dell-class constrained pass failed: {string.Join("; ", contendedPass.Failures)}\nContended log tail:\n{Tail(contendedLog)}");
         Assert.True(contendedRecords.Count >= P0EReplayReportCodec.MinTranslatedFinals);
     }
 
@@ -203,6 +206,7 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
         string ct2Native,
         string referenceText,
         double privateRamCeilingMb,
+        int logicalCoreCount,
         bool withCpuContention,
         CancellationToken ct)
     {
@@ -213,7 +217,7 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
 
         SeedDualStandardSettings(dataDir);
 
-        nuint affinityMask = ComputeFourCoreAffinityMask();
+        nuint affinityMask = ComputeAffinityMask(logicalCoreCount);
         string requestedMaskHex = $"0x{(ulong)affinityMask:X}";
 
         using var job = FourCoreJobObject.Create(affinityMask);
@@ -239,7 +243,7 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
             ];
             var envOverrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
-                ["DOTNET_PROCESSOR_COUNT"] = "4",
+                ["DOTNET_PROCESSOR_COUNT"] = logicalCoreCount.ToString(CultureInfo.InvariantCulture),
                 [ModelStore.ModelDirEnvironmentVariable] = modelDir,
                 [Ct2NativeEnvVar] = ct2Native,
             };
@@ -364,7 +368,8 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
         settings.Languages.Target = "vi";
         settings.Captions.Mode = CaptionMode.Dual;
         settings.Asr.ModelId = AsrModelAdvisor.StreamingEnglish;
-        settings.Asr.Threads = 0;
+        // Explicitly pin 2-thread streaming ASR so 2T ASR runs simultaneously against local MT on both passes.
+        settings.Asr.Threads = 2;
         settings.Translation.Provider = TranslationProvider.Local;
         settings.Translation.OfflineTier = OfflineTranslationTier.Auto;
         settings.History.Enabled = true;
@@ -565,8 +570,9 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
         throw new DirectoryNotFoundException($"Could not locate SubFloat.slnx walking up from {AppContext.BaseDirectory}.");
     }
 
-    private static nuint ComputeFourCoreAffinityMask()
+    private static nuint ComputeAffinityMask(int maxLogicalCores)
     {
+        int targetCores = Math.Max(1, maxLogicalCores);
         nuint available = 0xF;
         if (GetProcessAffinityMask(GetCurrentProcess(), out nuint processMask, out _))
         {
@@ -576,7 +582,7 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
         ulong mask = 0;
         ulong bits = available;
         int picked = 0;
-        for (int bit = 0; bit < 64 && picked < 4; bit++)
+        for (int bit = 0; bit < 64 && picked < targetCores; bit++)
         {
             ulong flag = 1UL << bit;
             if ((bits & flag) != 0)

@@ -49,10 +49,17 @@ public sealed class RealAudioReplayVerificationTests(WhisperModelFixture models,
         string? punctDir = TryResolveInstalledModel(AsrModelAdvisor.OnlinePunctuationEnglish);
         Func<IOnlinePunctuator?>? punctFactory = punctDir is null ? null : () => new SherpaOnnxPunctuator(punctDir);
 
+        int asrThreads = ResolvePositiveIntEnv(
+            "SUBFLOAT_REPLAY_ASR_THREADS",
+            fallback: SherpaOnnxStreamingOptions.ResolveAutoThreads(Environment.ProcessorCount / 2));
+        int mtThreads = ResolvePositiveIntEnv(
+            "SUBFLOAT_REPLAY_MT_THREADS",
+            fallback: OpusMtTranslatorOptions.DefaultIntraThreads);
+
         await using var recognizer = new SherpaOnnxStreamingRecognizer(new SherpaOnnxStreamingOptions
         {
             ModelDirectory = zipformerDir,
-            Threads = SherpaOnnxStreamingOptions.ResolveAutoThreads(Environment.ProcessorCount / 2),
+            Threads = asrThreads,
             DisableSpinning = true,
             DecodingMethod = SherpaDecodingMethod.Beam,
             MaxActivePaths = SherpaOnnxStreamingOptions.DefaultMaxActivePaths,
@@ -78,7 +85,7 @@ public sealed class RealAudioReplayVerificationTests(WhisperModelFixture models,
                 !string.IsNullOrWhiteSpace(modelDir) && Directory.Exists(modelDir),
                 $"{ModelStore.ModelDirEnvironmentVariable} must be set and exist when SUBFLOAT_CT2_NATIVE is configured.");
 
-            translator = new OpusMtTranslator(new OpusMtTranslatorOptions(modelDir!, preferEnhancedPacks: true));
+            translator = new OpusMtTranslator(new OpusMtTranslatorOptions(modelDir!, intraThreads: mtThreads, preferEnhancedPacks: true));
             try
             {
                 await translator.LoadAsync("en", "vi", cts.Token);
@@ -181,7 +188,7 @@ public sealed class RealAudioReplayVerificationTests(WhisperModelFixture models,
 
             output.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"Linux NASA+music replay (speed=1.0x, punct={(punctDir is not null ? "on" : "off")}, mt={(translator is not null ? string.Join(',', translator.LoadedPackIds) : "off")}): wall={sw.Elapsed.TotalSeconds:F1}s, droppedFrames={metrics.DroppedAudioFrames}, finals={summary.Finals} (forced={summary.ForcedFinals}), dumped={records.Count} (translated={translatedCount}, refined={refinedCount}, trFail={metrics.TranslationFailures}, untr={summary.UntranslatedFinals}), WER={wer * 100:F2}% ({edits}/{refWords}, hyp={hypWords}), chunkMs p50/p95/max={metrics.Decodes.SessionChunkMsP50:F1}/{metrics.Decodes.SessionChunkMsP95:F1}/{metrics.Decodes.SessionChunkMsMax:F1}, asrRtf p50/p95={metrics.Decodes.SessionRtfP50:F3}/{metrics.Decodes.SessionRtfP95:F3}, flushes={metrics.Decodes.Flushes}, rewrites={summary.CommittedRewrites}, maxChunksBehind={summary.MaxChunksBehind}, commitToTr p50/p95={metrics.Latency.CommitToTranslation.P50?.TotalMilliseconds ?? -1:F0}/{metrics.Latency.CommitToTranslation.P95?.TotalMilliseconds ?? -1:F0}ms, finalToTr p50/p95={summary.FinalToTranslation.P50?.TotalMilliseconds ?? -1:F0}/{summary.FinalToTranslation.P95?.TotalMilliseconds ?? -1:F0}ms (n={summary.FinalToTranslation.TotalSampleCount})"));
+                $"Linux NASA+music replay (speed=1.0x, asrT={asrThreads}, mtT={mtThreads}, punct={(punctDir is not null ? "on" : "off")}, mt={(translator is not null ? string.Join(',', translator.LoadedPackIds) : "off")}): wall={sw.Elapsed.TotalSeconds:F1}s, droppedFrames={metrics.DroppedAudioFrames}, finals={summary.Finals} (forced={summary.ForcedFinals}), dumped={records.Count} (translated={translatedCount}, refined={refinedCount}, tr={metrics.CompletedTranslations} [prefix={metrics.CompletedPrefixes}, final={metrics.CompletedFinals}, refine={metrics.CompletedRefinements}], trFail={metrics.TranslationFailures}, untr={summary.UntranslatedFinals}), WER={wer * 100:F2}% ({edits}/{refWords}, hyp={hypWords}), chunkMs p50/p95/max={metrics.Decodes.SessionChunkMsP50:F1}/{metrics.Decodes.SessionChunkMsP95:F1}/{metrics.Decodes.SessionChunkMsMax:F1}, asrRtf p50/p95={metrics.Decodes.SessionRtfP50:F3}/{metrics.Decodes.SessionRtfP95:F3}, flushes={metrics.Decodes.Flushes}, rewrites={summary.CommittedRewrites}, maxChunksBehind={summary.MaxChunksBehind}, commitToTr p50/p95/max={metrics.Latency.CommitToTranslation.P50?.TotalMilliseconds ?? -1:F0}/{metrics.Latency.CommitToTranslation.P95?.TotalMilliseconds ?? -1:F0}/{metrics.Latency.CommitToTranslation.Max?.TotalMilliseconds ?? -1:F0}ms (n={metrics.Latency.CommitToTranslation.TotalSampleCount}), finalToTr p50/p95/max={summary.FinalToTranslation.P50?.TotalMilliseconds ?? -1:F0}/{summary.FinalToTranslation.P95?.TotalMilliseconds ?? -1:F0}/{summary.FinalToTranslation.Max?.TotalMilliseconds ?? -1:F0}ms (n={summary.FinalToTranslation.TotalSampleCount})"));
 
             Assert.Equal(0, metrics.DroppedAudioFrames);
             Assert.True(summary.Finals >= 15, $"Expected >= 15 finals on 224.3 s NASA clip, got {summary.Finals}.");
@@ -213,6 +220,11 @@ public sealed class RealAudioReplayVerificationTests(WhisperModelFixture models,
             }
         }
     }
+
+    private static int ResolvePositiveIntEnv(string name, int fallback) =>
+        int.TryParse(Environment.GetEnvironmentVariable(name), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) && parsed > 0
+            ? parsed
+            : fallback;
 
     private static string? ResolveReplayWav()
     {
