@@ -324,7 +324,7 @@ public sealed class TranslationSchedulerStabilityTests
     {
         var hold = SchedulerProbe.Gate();
         await using var probe = new SchedulerProbe(gate: (_, token) => hold.Task.WaitAsync(token));
-        probe.Partial(1, "one two");
+        probe.Partial(1, "one two three");
         await probe.Started();
         for (int i = 0; i < 1_024; i++)
         {
@@ -350,12 +350,12 @@ public sealed class TranslationSchedulerStabilityTests
         Assert.Equal(timerChangesBefore, probe.Clock.TimerChanges);
         Assert.Equal(1, probe.Translator.CallCount);
         hold.SetResult();
-        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two", false, null), await probe.Next());
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two three", false, null), await probe.Next());
 
         void SendPair()
         {
-            probe.Partial(1, "one two three");
-            probe.Partial(1, "one two four");
+            probe.Partial(1, "one two three four");
+            probe.Partial(1, "one two three five");
         }
     }
 

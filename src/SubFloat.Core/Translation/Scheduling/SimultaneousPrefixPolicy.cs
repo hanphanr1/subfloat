@@ -47,8 +47,17 @@ public static class SimultaneousPrefixPolicy
     /// <summary>Minimum new non-whitespace characters before a punctuation boundary commits (covers long compound terms).</summary>
     public const int PunctuationMinChars = 12;
 
+    /// <summary>
+    /// Hard minimum total stable words required before any unpunctuated partial prefix may commit for translation
+    /// (blocks isolated 1-2 word fragments).
+    /// </summary>
+    public const int MinStandalonePartialUnits = 3;
+
+    /// <summary>Hard minimum total character units required before an unpunctuated CJK partial may commit.</summary>
+    public const int MinStandalonePartialCjkUnits = 6;
+
     /// <summary>Minimum new words since the previous commit for space-delimited languages.</summary>
-    public const int WordCadenceUnits = 6;
+    public const int WordCadenceUnits = 8;
 
     /// <summary>Minimum new character units since the previous commit for CJK character-unit languages.</summary>
     public const int CjkCadenceUnits = 8;
@@ -56,9 +65,14 @@ public static class SimultaneousPrefixPolicy
     /// <summary>Minimum new words/units required to commit on a pause/dwell boundary.</summary>
     public const int DwellMinUnits = 3;
 
+    /// <summary>Hard floor on new words/units required to commit on a dwell boundary even when overridden by a caller.</summary>
+    public const int MinDwellGrowthUnits = 3;
+
     /// <summary>
     /// Evaluates <paramref name="partialText"/> against the previously committed prefix without allocating.
-    /// <paramref name="dwellMinUnits"/> overrides <see cref="DwellMinUnits"/> (at least 1).
+    /// <paramref name="dwellMinUnits"/> overrides <see cref="DwellMinUnits"/> (clamped to at least
+    /// <see cref="MinDwellGrowthUnits"/>; the first unpunctuated commit of an utterance still requires at least
+    /// <see cref="MinStandalonePartialUnits"/> words or <see cref="MinStandalonePartialCjkUnits"/> CJK units).
     /// </summary>
     public static PrefixCommitDecision Evaluate(
         ReadOnlySpan<char> partialText,
@@ -68,7 +82,7 @@ public static class SimultaneousPrefixPolicy
         bool dwellElapsed,
         int dwellMinUnits = DwellMinUnits)
     {
-        dwellMinUnits = Math.Max(1, dwellMinUnits);
+        dwellMinUnits = Math.Max(MinDwellGrowthUnits, dwellMinUnits);
         if (partialText.IsEmpty)
         {
             return PrefixCommitDecision.Ignore;
@@ -212,7 +226,18 @@ public static class SimultaneousPrefixPolicy
             stableUnits = 0;
         }
 
-        // 1. Clause/sentence punctuation boundary (unless enough stable words follow it to warrant committing further).
+        int minStandalone = isCharLang ? MinStandalonePartialCjkUnits : MinStandalonePartialUnits;
+
+        // Trim dangling incomplete-clause tail words (articles, possessives, conjunctions, prepositions, auxiliaries)
+        // from non-punctuation stable prefixes so MT never receives cut fragments like "...and also your".
+        int cleanStableEnd = stableEnd;
+        int cleanStableUnits = stableUnits;
+        if (!isCharLang && cleanStableEnd > 0)
+        {
+            TrimDanglingClauseTail(trimmed[..cleanStableEnd], cleanStableUnits, out cleanStableEnd, out cleanStableUnits);
+        }
+
+        // 1. Clause/sentence punctuation boundary (unless enough clean stable words follow it to warrant committing further).
         if (lastPunctEnd > 0 && lastPunctUnits > lastCommittedUnits)
         {
             ReadOnlySpan<char> punctCandidate = trimmed[..lastPunctEnd];
@@ -225,9 +250,9 @@ public static class SimultaneousPrefixPolicy
 
                 if (meaningfulPunct)
                 {
-                    bool cadencePastPunct = stableEnd > lastPunctEnd
-                        && (stableUnits - lastPunctUnits) >= cadenceThreshold
-                        && !trimmed[..stableEnd].Equals(lastCommittedPrefix, StringComparison.Ordinal);
+                    bool cadencePastPunct = cleanStableEnd > lastPunctEnd
+                        && (cleanStableUnits - lastPunctUnits) >= cadenceThreshold
+                        && !trimmed[..cleanStableEnd].Equals(lastCommittedPrefix, StringComparison.Ordinal);
 
                     if (cadencePastPunct)
                     {
@@ -236,8 +261,8 @@ public static class SimultaneousPrefixPolicy
                             ShouldArmDwell: false,
                             PrefixCommitReason.WordCadence,
                             start,
-                            stableEnd,
-                            stableUnits);
+                            cleanStableEnd,
+                            cleanStableUnits);
                     }
 
                     return new PrefixCommitDecision(
@@ -251,10 +276,12 @@ public static class SimultaneousPrefixPolicy
             }
         }
 
-        // 2. Word-count (or CJK char-unit) cadence boundary on the stable prefix.
-        if (stableEnd > 0 && (stableUnits - lastCommittedUnits) >= cadenceThreshold)
+        // 2. Word-count (or CJK char-unit) cadence boundary on the clean stable prefix.
+        if (cleanStableEnd > 0
+            && (lastCommittedUnits > 0 || cleanStableUnits >= minStandalone)
+            && (cleanStableUnits - lastCommittedUnits) >= cadenceThreshold)
         {
-            ReadOnlySpan<char> stableCandidate = trimmed[..stableEnd];
+            ReadOnlySpan<char> stableCandidate = trimmed[..cleanStableEnd];
             if (!stableCandidate.Equals(lastCommittedPrefix, StringComparison.Ordinal))
             {
                 return new PrefixCommitDecision(
@@ -262,14 +289,18 @@ public static class SimultaneousPrefixPolicy
                     ShouldArmDwell: false,
                     PrefixCommitReason.WordCadence,
                     start,
-                    stableEnd,
-                    stableUnits);
+                    cleanStableEnd,
+                    cleanStableUnits);
             }
         }
 
-        // 3. Pause/dwell boundary once partial text stays unchanged for DwellDuration.
-        int newTotalUnits = totalUnits - lastCommittedUnits;
-        if (newTotalUnits >= dwellMinUnits && !trimmed.Equals(lastCommittedPrefix, StringComparison.Ordinal))
+        // 3. Pause/dwell boundary once partial text has a clean stable prefix meeting both standalone and growth floors.
+        //    Never commits an unspaced trailing half-word or dangling function-word tail.
+        bool cleanMeetsDwell = cleanStableEnd > 0
+            && (lastCommittedUnits > 0 || cleanStableUnits >= minStandalone)
+            && (cleanStableUnits - lastCommittedUnits) >= dwellMinUnits
+            && !trimmed[..cleanStableEnd].Equals(lastCommittedPrefix, StringComparison.Ordinal);
+        if (cleanMeetsDwell)
         {
             if (dwellElapsed)
             {
@@ -278,10 +309,26 @@ public static class SimultaneousPrefixPolicy
                     ShouldArmDwell: false,
                     PrefixCommitReason.Dwell,
                     start,
-                    trimmed.Length,
-                    totalUnits);
+                    cleanStableEnd,
+                    cleanStableUnits);
             }
 
+            return new PrefixCommitDecision(
+                ShouldCommit: false,
+                ShouldArmDwell: true,
+                PrefixCommitReason.None,
+                0,
+                0,
+                cleanStableUnits);
+        }
+
+        // Arm dwell only when enough total units exist that an upcoming stability boundary could commit.
+        int newTotalUnits = totalUnits - lastCommittedUnits;
+        if (!dwellElapsed
+            && (lastCommittedUnits > 0 || totalUnits >= minStandalone)
+            && newTotalUnits >= dwellMinUnits
+            && !trimmed.Equals(lastCommittedPrefix, StringComparison.Ordinal))
+        {
             return new PrefixCommitDecision(
                 ShouldCommit: false,
                 ShouldArmDwell: true,
@@ -292,6 +339,225 @@ public static class SimultaneousPrefixPolicy
         }
 
         return PrefixCommitDecision.Ignore;
+    }
+
+    /// <summary>
+    /// Checks whether <paramref name="text"/> meets the hard minimum standalone partial threshold for translation
+    /// (zero heap allocations; used as defense-in-depth by <see cref="TranslationScheduler"/>).
+    /// Blocks isolated 1-2 word unpunctuated fragments while allowing punctuated substantial clauses.
+    /// </summary>
+    internal static bool MeetsMinimumPartialLength(ReadOnlySpan<char> text, string? sourceLanguage)
+    {
+        ReadOnlySpan<char> trimmed = text.Trim();
+        if (trimmed.IsEmpty)
+        {
+            return false;
+        }
+
+        bool isCharLang = TextUnits.IsCharacterLanguage(sourceLanguage);
+        int units = 0;
+        int nonWsNonPunctChars = 0;
+        bool insideWord = false;
+        Rune lastNonWsRune = default;
+
+        int pos = 0;
+        while (pos < trimmed.Length)
+        {
+            Rune.DecodeFromUtf16(trimmed[pos..], out Rune rune, out int len);
+            pos += len;
+
+            if (Rune.IsWhiteSpace(rune))
+            {
+                insideWord = false;
+                continue;
+            }
+
+            lastNonWsRune = rune;
+            if (Rune.IsLetterOrDigit(rune))
+            {
+                if (isCharLang || !insideWord)
+                {
+                    units++;
+                    insideWord = true;
+                }
+            }
+
+            if (!IsClausePunctuation(rune))
+            {
+                nonWsNonPunctChars++;
+            }
+        }
+
+        if (units == 0)
+        {
+            return false;
+        }
+
+        bool endsWithPunct = IsClausePunctuation(lastNonWsRune);
+        if (isCharLang)
+        {
+            return units >= 4 || (endsWithPunct && units >= 3);
+        }
+
+        if (units >= PunctuationMinUnits)
+        {
+            return true;
+        }
+
+        return endsWithPunct && units >= 2 && nonWsNonPunctChars >= PunctuationMinChars;
+    }
+
+    /// <summary>
+    /// Trims trailing dangling function words (articles, possessives, conjunctions, prepositions, auxiliaries,
+    /// subject-only pronouns) from a non-punctuation space-delimited prefix so partial MT never translates cut
+    /// clauses like <c>"...and also your"</c>. Never trims a word ending in clause/sentence punctuation.
+    /// Zero heap allocations.
+    /// </summary>
+    private static void TrimDanglingClauseTail(
+        ReadOnlySpan<char> candidate,
+        int candidateUnits,
+        out int trimmedLength,
+        out int trimmedUnits)
+    {
+        int end = candidate.Length;
+        int units = candidateUnits;
+
+        while (end > 0 && units > 0)
+        {
+            while (end > 0 && char.IsWhiteSpace(candidate[end - 1]))
+            {
+                end--;
+            }
+
+            if (end == 0)
+            {
+                break;
+            }
+
+            int tokenEnd = end;
+            int tokenStart = end;
+            while (tokenStart > 0 && !char.IsWhiteSpace(candidate[tokenStart - 1]))
+            {
+                tokenStart--;
+            }
+
+            ReadOnlySpan<char> token = candidate[tokenStart..tokenEnd];
+            if (EndsWithClauseOrSentencePunctuation(token) || !IsDanglingTailWord(token))
+            {
+                break;
+            }
+
+            if (ContainsLetterOrDigit(token))
+            {
+                units--;
+            }
+
+            end = tokenStart;
+        }
+
+        while (end > 0 && char.IsWhiteSpace(candidate[end - 1]))
+        {
+            end--;
+        }
+
+        trimmedLength = end;
+        trimmedUnits = units;
+    }
+
+    private static bool EndsWithClauseOrSentencePunctuation(ReadOnlySpan<char> token)
+    {
+        int end = token.Length;
+        while (end > 0)
+        {
+            Rune.DecodeLastFromUtf16(token[..end], out Rune rune, out int len);
+            if (IsClosingWrapper(rune))
+            {
+                end -= len;
+                continue;
+            }
+
+            return IsClausePunctuation(rune);
+        }
+
+        return false;
+    }
+
+    private static bool ContainsLetterOrDigit(ReadOnlySpan<char> token)
+    {
+        foreach (Rune rune in token.EnumerateRunes())
+        {
+            if (Rune.IsLetterOrDigit(rune))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsDanglingTailWord(ReadOnlySpan<char> token)
+    {
+        // Strip leading wrapper quotes/brackets only; trailing clause punctuation was already checked above.
+        int start = 0;
+        while (start < token.Length && token[start] is '"' or '\'' or '(' or '[' or '\u201C' or '\u2018')
+        {
+            start++;
+        }
+
+        ReadOnlySpan<char> word = token[start..];
+        if (word.IsEmpty || word.Length > 10)
+        {
+            return false;
+        }
+
+        // Fast ASCII lowercase fold into a tiny stack buffer (zero heap allocations).
+        Span<char> lower = stackalloc char[10];
+        for (int i = 0; i < word.Length; i++)
+        {
+            char c = word[i];
+            if (c == '\u2019' || c == '\u2018')
+            {
+                lower[i] = '\'';
+            }
+            else if (c < 0x80)
+            {
+                lower[i] = char.ToLowerInvariant(c);
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        ReadOnlySpan<char> folded = lower[..word.Length];
+        return folded switch
+        {
+            // Articles, determiners & possessives
+            "a" or "an" or "the" or "my" or "your" or "our" or "his" or "her" or "its" or "their"
+                or "this" or "that" or "these" or "those" or "some" or "any" or "every" or "each" or "no" => true,
+            // Conjunctions, subordinators & trailing clause-connector adverbs
+            "and" or "or" or "but" or "nor" or "yet" or "so" or "also" or "plus" or "because" or "although"
+                or "though" or "while" or "whereas" or "unless" or "until" or "if" or "whether" or "when"
+                or "whenever" or "where" or "wherever" or "which" or "who" or "whom" or "whose" or "than"
+                or "as" or "just" or "only" or "very" or "really" or "quite" or "still" or "even" or "almost" => true,
+            // Prepositions
+            "to" or "of" or "in" or "on" or "at" or "for" or "with" or "from" or "by" or "into" or "onto"
+                or "upon" or "over" or "under" or "between" or "through" or "during" or "before" or "after"
+                or "without" or "within" or "inside" or "outside" or "across" or "against" or "toward"
+                or "towards" or "about" or "like" => true,
+            // Subject-only pronouns (never validly close an English clause)
+            "i" or "we" or "they" or "he" or "she" => true,
+            // Auxiliaries, modals & contractions expecting a predicate
+            "is" or "are" or "was" or "were" or "be" or "been" or "being" or "am"
+                or "have" or "has" or "had" or "can" or "could" or "will" or "would"
+                or "shall" or "should" or "may" or "might" or "must" or "do" or "does" or "did" or "not"
+                or "don't" or "doesn't" or "didn't" or "can't" or "won't" or "wouldn't" or "shouldn't"
+                or "couldn't" or "isn't" or "aren't" or "wasn't" or "weren't" or "haven't" or "hasn't"
+                or "hadn't" or "it's" or "that's" or "there's" or "here's" or "we're" or "you're"
+                or "they're" or "i'm" or "we've" or "you've" or "they've" or "i've" or "we'll" or "you'll"
+                or "they'll" or "i'll" => true,
+            _ => false,
+        };
     }
 
     /// <summary>

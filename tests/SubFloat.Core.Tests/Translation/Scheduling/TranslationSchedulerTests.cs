@@ -8,6 +8,45 @@ namespace SubFloat.Core.Tests.Translation.Scheduling;
 public sealed class TranslationSchedulerTests
 {
     [Fact]
+    public async Task Isolated_one_or_two_word_partials_are_never_translated_or_displayed()
+    {
+        await using var probe = new SchedulerProbe();
+
+        probe.Partial(1, "you");
+        probe.Partial(1, "you can");
+        probe.Partial(1, "and also");
+        probe.Partial(1, "your pronoun");
+        Assert.True(SpinWait.SpinUntil(() => !probe.Scheduler.IsDispatching, TimeSpan.FromSeconds(5)));
+
+        Assert.Equal(0, probe.Translator.CallCount);
+        Assert.False(probe.HasNotice);
+
+        // Once a full clean clause arrives, translation proceeds normally.
+        probe.Partial(1, "you can practice your listening skills");
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] you can practice your listening skills", false, null), await probe.Next());
+        Assert.Equal(1, probe.Translator.CallCount);
+    }
+
+    [Fact]
+    public async Task Single_chunk_local_final_does_not_schedule_redundant_refinement_call()
+    {
+        await using var probe = new SchedulerProbe();
+
+        probe.Partial(1, "you can practice your listening skills");
+        Assert.Equal("[vi] you can practice your listening skills", (await probe.Next()).Text);
+
+        probe.Partial(1, "you can practice your listening skills and also your pronunciation skills");
+        Assert.Equal("[vi] you can practice your listening skills and also your pronunciation skills", (await probe.Next()).Text);
+
+        probe.Final(1, "you can practice your listening skills and also your pronunciation skills.");
+        Assert.Equal("[vi] you can practice your listening skills and also your pronunciation skills", (await probe.Next()).Text);
+        Assert.True(SpinWait.SpinUntil(() => !probe.Scheduler.IsDispatching, TimeSpan.FromSeconds(5)));
+
+        Assert.Equal(0, probe.Scheduler.GetMetrics().CompletedRefinements);
+        Assert.Equal(2, probe.Translator.CallCount);
+    }
+
+    [Fact]
     public async Task Sequential_finals_keep_context_in_input_order()
     {
         var hold = SchedulerProbe.Gate();
@@ -125,19 +164,19 @@ public sealed class TranslationSchedulerTests
     {
         var first = SchedulerProbe.Gate();
         await using var probe = new SchedulerProbe(gate: (request, _) =>
-            request.SourceText == "one two" ? first.Task : Task.CompletedTask);
+            request.SourceText == "one two three" ? first.Task : Task.CompletedTask);
 
-        // No debounce and no word threshold: a committed prefix starts at once.
-        probe.Partial(1, "one two");
-        Assert.Equal("one two", (await probe.Started()).SourceText);
+        // No debounce on eligible prefixes: a committed prefix starts at once.
+        probe.Partial(1, "one two three");
+        Assert.Equal("one two three", (await probe.Started()).SourceText);
 
         // The call already spent the measured interval, so the next local prefix can start immediately.
-        probe.Partial(1, "one two three four");
+        probe.Partial(1, "one two three four five");
         probe.Clock.Advance(1_600);
         first.SetResult();
-        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two", false, null), await probe.Next());
-        Assert.Equal("one two three four", (await probe.Started()).SourceText);
-        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two three four", false, null), await probe.Next());
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two three", false, null), await probe.Next());
+        Assert.Equal("one two three four five", (await probe.Started()).SourceText);
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two three four five", false, null), await probe.Next());
         Assert.DoesNotContain(probe.Translator.Calls, static call => call.WasCancelled);
     }
 
@@ -145,12 +184,12 @@ public sealed class TranslationSchedulerTests
     public async Task Fast_local_prefixes_have_no_minimum_wait()
     {
         await using var probe = new SchedulerProbe();
-        probe.Partial(1, "one two");
-        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two", false, null), await probe.Next());
-        Assert.Equal(TranslationScheduler.MinimumLocalPrefixInterval, probe.Scheduler.LocalPrefixInterval);
-
         probe.Partial(1, "one two three");
         Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two three", false, null), await probe.Next());
+        Assert.Equal(TranslationScheduler.MinimumLocalPrefixInterval, probe.Scheduler.LocalPrefixInterval);
+
+        probe.Partial(1, "one two three four");
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two three four", false, null), await probe.Next());
     }
 
     [Fact]
@@ -158,9 +197,9 @@ public sealed class TranslationSchedulerTests
     {
         var first = SchedulerProbe.Gate();
         await using var probe = new SchedulerProbe(gate: (request, _) =>
-            request.SourceText == "one two" ? first.Task : Task.CompletedTask);
-        probe.Partial(1, "one two");
-        Assert.Equal("one two", (await probe.Started()).SourceText);
+            request.SourceText == "one two three" ? first.Task : Task.CompletedTask);
+        probe.Partial(1, "one two three");
+        Assert.Equal("one two three", (await probe.Started()).SourceText);
 
         probe.Partial(1, "one two three four");
         probe.Partial(1, "one two three four five six");
@@ -168,7 +207,7 @@ public sealed class TranslationSchedulerTests
         first.SetResult();
 
         // The running call finishes and shows; the final then replaces it. Prefixes of a finalized segment never start.
-        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two", false, null), await probe.Next());
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two three", false, null), await probe.Next());
         Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two three four five six seven.", true, null), await probe.Next());
         Assert.DoesNotContain(probe.Translator.Calls, static call => call.WasCancelled);
         Assert.Equal(2, probe.Translator.CallCount);
@@ -191,16 +230,16 @@ public sealed class TranslationSchedulerTests
     public async Task Remote_prefix_without_output_is_replaced_while_young()
     {
         await using var probe = new SchedulerProbe(TranslatorKind.Remote, gate: (request, token) =>
-            request.SourceText == "young prefix" ? Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, token) : Task.CompletedTask);
-        probe.Partial(1, "young prefix");
-        Assert.Equal("young prefix", (await probe.Started()).SourceText);
+            request.SourceText == "young prefix words" ? Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, token) : Task.CompletedTask);
+        probe.Partial(1, "young prefix words");
+        Assert.Equal("young prefix words", (await probe.Started()).SourceText);
 
         probe.Clock.Advance(399);
-        probe.Partial(2, "newer prefix");
-        Assert.Equal("newer prefix", (await probe.Started()).SourceText);
-        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] newer prefix", false, null), await probe.Next());
+        probe.Partial(2, "newer prefix words");
+        Assert.Equal("newer prefix words", (await probe.Started()).SourceText);
+        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] newer prefix words", false, null), await probe.Next());
         await SchedulerProbe.Within(probe.Scheduler.WhenProviderCallsDrained());
-        Assert.True(Assert.Single(probe.Translator.Calls, call => call.Request.SourceText == "young prefix").WasCancelled);
+        Assert.True(Assert.Single(probe.Translator.Calls, call => call.Request.SourceText == "young prefix words").WasCancelled);
         Assert.False(probe.HasNotice);
     }
 
@@ -209,17 +248,17 @@ public sealed class TranslationSchedulerTests
     {
         var hold = SchedulerProbe.Gate();
         await using var probe = new SchedulerProbe(TranslatorKind.Remote, gate: (request, token) =>
-            request.SourceText == "old prefix" ? hold.Task.WaitAsync(token) : Task.CompletedTask);
-        probe.Partial(1, "old prefix");
-        Assert.Equal("old prefix", (await probe.Started()).SourceText);
+            request.SourceText == "old prefix words" ? hold.Task.WaitAsync(token) : Task.CompletedTask);
+        probe.Partial(1, "old prefix words");
+        Assert.Equal("old prefix words", (await probe.Started()).SourceText);
 
         probe.Clock.Advance((int)TranslationScheduler.RemoteCancelWindow.TotalMilliseconds);
-        probe.Partial(1, "newer prefix");
+        probe.Partial(1, "newer prefix words");
         Assert.Equal(1, probe.Translator.CallCount);
         hold.SetResult();
 
-        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] old prefix", false, null), await probe.Next());
-        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] newer prefix", false, null), await probe.Next());
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] old prefix words", false, null), await probe.Next());
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] newer prefix words", false, null), await probe.Next());
         Assert.DoesNotContain(probe.Translator.Calls, static call => call.WasCancelled);
     }
 
@@ -1189,18 +1228,18 @@ public sealed class TranslationSchedulerTests
     {
         var hold = SchedulerProbe.Gate();
         await using var probe = new SchedulerProbe(gate: (request, _) =>
-            request.SourceText == "running prefix" ? hold.Task : Task.CompletedTask);
-        probe.Partial(1, "running prefix");
-        Assert.Equal("running prefix", (await probe.Started()).SourceText);
-        probe.Partial(1, "pending prefix");
+            request.SourceText == "running prefix words" ? hold.Task : Task.CompletedTask);
+        probe.Partial(1, "running prefix words");
+        Assert.Equal("running prefix words", (await probe.Started()).SourceText);
+        probe.Partial(1, "pending prefix words");
         probe.Final(1, "final one.");
         hold.SetResult();
 
-        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] running prefix", false, null), await probe.Next());
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] running prefix words", false, null), await probe.Next());
         Assert.Equal(new SchedulerProbe.Notice(1, "[vi] final one.", true, null), await probe.Next());
         probe.Clock.Advance(2_000);
         Assert.Equal(2, probe.Translator.CallCount);
-        Assert.DoesNotContain(probe.Translator.Calls, static call => call.Request.SourceText == "pending prefix");
+        Assert.DoesNotContain(probe.Translator.Calls, static call => call.Request.SourceText == "pending prefix words");
         Assert.False(probe.HasNotice);
     }
 
@@ -1215,13 +1254,13 @@ public sealed class TranslationSchedulerTests
         Assert.True((await probe.Started()).IsPartial);
 
         probe.Final(1, "final one");
-        probe.Partial(2, "hi there");
+        probe.Partial(2, "hi there friend");
         holdPartial.SetResult();
 
         Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two three", false, null), await probe.Next());
         Assert.Equal(new SchedulerProbe.Notice(1, "[vi] final one", true, null), await probe.Next());
         probe.Clock.Advance(2_000);
-        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] hi there", false, null), await probe.Next());
+        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] hi there friend", false, null), await probe.Next());
         Assert.False(probe.HasNotice);
     }
 

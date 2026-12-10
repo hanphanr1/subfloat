@@ -1026,9 +1026,9 @@ public sealed class TranslationSchedulerStreamingTests
         scheduler.OnPartial(2, "Next we deploy the container image,", "en");
         var seg2Prefix = await started.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct);
         clock.Advance((int)TranslationScheduler.RemoteCancelWindow.TotalMilliseconds);
-        scheduler.OnPartial(3, "Wait", "en");
+        scheduler.OnPartial(3, "Wait a moment", "en");
         Assert.False(seg2Prefix.Token.IsCancellationRequested);
-        Assert.Equal("Wait", (await started.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct)).Request.SourceText);
+        Assert.Equal("Wait a moment", (await started.Reader.ReadAsync(ct).AsTask().WaitAsync(Bound, ct)).Request.SourceText);
         Assert.False(cancelledSources.Reader.TryPeek(out _));
     }
 
