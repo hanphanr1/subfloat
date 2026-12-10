@@ -37,13 +37,21 @@ public sealed record CaptionRenderStyle(
     bool SubtleDropShadowRequested = true,
     bool EffectiveDropShadow = true,
     bool ReducedMotion = false,
-    int AutoHideSilenceSeconds = SettingsLimits.DefaultAutoHideSilenceSeconds)
+    int AutoHideSilenceSeconds = SettingsLimits.DefaultAutoHideSilenceSeconds,
+    CaptionVisualStyle VisualStyle = CaptionVisualStyle.Custom)
 {
     public const string DefaultFontFamily = CaptionSettingsModel.DefaultFontFamily;
     public const string BundledFontFamily = CaptionSettingsModel.BundledFontFamily;
+    public const string BundledInterFontFamily = CaptionSettingsModel.BundledInterFontFamily;
+    public const string BundledNunitoSansFontFamily = CaptionSettingsModel.BundledNunitoSansFontFamily;
     public const double SourceFontScale = 0.8;
     public const double ReferenceFontSize = 28.0;
     public const double ReferenceOutlineThickness = 1.25;
+
+    public bool UsesBoldTranslationWeight => CaptionVisualStyleProfile.UsesBoldTranslationWeight(VisualStyle);
+
+    public OverlayBackgroundMode EffectiveBackgroundMode =>
+        CaptionVisualStyleProfile.EffectiveBackgroundMode(VisualStyle, BackgroundMode);
 
     public static CaptionRenderStyle FromSettings(CaptionSettingsModel settings)
     {
@@ -53,16 +61,18 @@ public sealed record CaptionRenderStyle(
         double sourceSize = Math.Round(fontSize * SourceFontScale, 1, MidpointRounding.AwayFromZero);
         double plateOpacity = Math.Clamp(settings.PlateOpacity, SettingsLimits.MinPlateOpacity, SettingsLimits.MaxPlateOpacity);
         int maxLines = Math.Clamp(settings.MaxLines, SettingsLimits.MinMaxLines, SettingsLimits.MaxMaxLines);
+        CaptionVisualStyle visualStyle = CaptionVisualStyleProfile.Normalize(settings.VisualStyle);
         OverlayBackgroundMode backgroundMode = Enum.IsDefined(settings.BackgroundMode)
             ? settings.BackgroundMode
             : OverlayBackgroundMode.TranslucentDark;
 
-        bool forced = backgroundMode == OverlayBackgroundMode.None
-            || (backgroundMode == OverlayBackgroundMode.TranslucentDark && plateOpacity < SettingsLimits.ForcedOutlineBelowPlateOpacity);
-        bool effectiveOutline = CaptionMetrics.IsOutlineDrawn(settings.Outline, plateOpacity, backgroundMode);
-        bool effectiveDropShadow = CaptionMetrics.IsDropShadowDrawn(settings.SubtleDropShadow, backgroundMode);
-        double effectivePlateOpacity = CaptionMetrics.EffectivePlateOpacity(backgroundMode, plateOpacity);
-        double outlineThickness = Math.Max(1.0, Math.Round(ReferenceOutlineThickness * (fontSize / ReferenceFontSize), 2, MidpointRounding.AwayFromZero));
+        bool forced = CaptionVisualStyleProfile.IsOutlineForced(visualStyle, plateOpacity, backgroundMode);
+        bool effectiveOutline = CaptionVisualStyleProfile.IsOutlineDrawn(visualStyle, settings.Outline, plateOpacity, backgroundMode);
+        bool effectiveDropShadow = CaptionVisualStyleProfile.IsDropShadowDrawn(visualStyle, settings.SubtleDropShadow, backgroundMode);
+        double effectivePlateOpacity = CaptionVisualStyleProfile.EffectivePlateOpacity(visualStyle, backgroundMode, plateOpacity);
+        double outlineThickness = Math.Max(
+            1.0,
+            Math.Round(CaptionVisualStyleProfile.OutlineThickness(visualStyle, fontSize), 2, MidpointRounding.AwayFromZero));
 
         int sourceSlots = settings.Mode is CaptionMode.Source or CaptionMode.Dual ? maxLines : 0;
         int translationSlots = settings.Mode is CaptionMode.Translation or CaptionMode.Dual ? maxLines : 0;
@@ -93,7 +103,8 @@ public sealed record CaptionRenderStyle(
             SubtleDropShadowRequested: settings.SubtleDropShadow,
             EffectiveDropShadow: effectiveDropShadow,
             ReducedMotion: settings.ReducedMotion,
-            AutoHideSilenceSeconds: autoHideSeconds);
+            AutoHideSilenceSeconds: autoHideSeconds,
+            VisualStyle: visualStyle);
     }
 }
 

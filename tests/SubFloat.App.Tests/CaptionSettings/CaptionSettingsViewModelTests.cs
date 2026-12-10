@@ -26,6 +26,8 @@ public sealed class CaptionSettingsViewModelTests
         [
             new CaptionFontEntry(CaptionSettingsModel.DefaultFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: true),
             new CaptionFontEntry("Be Vietnam Pro", IsBundledDefault: true, HasVerifiedVietnameseCoverage: true),
+            new CaptionFontEntry("Inter", IsBundledDefault: true, HasVerifiedVietnameseCoverage: true),
+            new CaptionFontEntry("Nunito Sans", IsBundledDefault: true, HasVerifiedVietnameseCoverage: true),
             new CaptionFontEntry("Segoe UI", IsBundledDefault: false, HasVerifiedVietnameseCoverage: true),
             new CaptionFontEntry("Arial", IsBundledDefault: false, HasVerifiedVietnameseCoverage: false),
         ];
@@ -716,6 +718,69 @@ public sealed class CaptionSettingsViewModelTests
         Assert.Equal(0.65, lastSaved.Captions.PlateOpacity, precision: 2);
         Assert.Equal(CaptionMode.Source, appController.State.Mode);
         Assert.True(vm.IsForcedOutlineNoticeVisible);
+    }
+
+    [Fact]
+    public async Task Visual_style_presets_persist_update_preview_and_preserve_font_choice()
+    {
+        var localizer = new Localizer();
+        var controller = new FakeShellController();
+        var fonts = new FakeFontCatalogProvider();
+        var fakeTime = new FakeTimerTimeProvider();
+
+        using var vm = new CaptionSettingsViewModel(controller, localizer, fonts, new InlineUiDispatcher(), fakeTime);
+        await vm.LoadAsync();
+
+        Assert.Equal(CaptionVisualStyle.Custom, vm.VisualStyle);
+        Assert.Equal(4, vm.VisualStyleChoices.Count);
+        Assert.False(string.IsNullOrWhiteSpace(vm.VisualStyleLabel));
+        Assert.False(string.IsNullOrWhiteSpace(vm.VisualStyleHint));
+
+        // Variant A: Minimal
+        await vm.SetVisualStyleAsync(CaptionVisualStyle.Minimal);
+        Assert.Equal(CaptionVisualStyle.Minimal, vm.VisualStyle);
+        Assert.Equal(OverlayBackgroundMode.None, vm.BackgroundMode);
+        Assert.False(vm.IsPlateOpacityAdjustable);
+        Assert.True(vm.EffectiveOutline);
+        Assert.True(vm.EffectiveDropShadow);
+        Assert.Equal(CaptionVisualStyle.Minimal, vm.PreviewStyle.VisualStyle);
+        Assert.Equal(0.0, vm.PreviewStyle.EffectivePlateOpacity);
+
+        // Changing font choice keeps the selected Variant intact.
+        await vm.SetFontFamilyAsync("Inter");
+        Assert.Equal(CaptionVisualStyle.Minimal, vm.VisualStyle);
+        Assert.Equal("Inter", vm.FontFamily);
+        Assert.Equal("Inter", vm.PreviewStyle.FontFamily);
+
+        // Variant B: Frosted Glass Pro
+        await vm.SetVisualStyleAsync(CaptionVisualStyle.FrostedGlassPro);
+        Assert.Equal(CaptionVisualStyle.FrostedGlassPro, vm.VisualStyle);
+        Assert.Equal(OverlayBackgroundMode.FrostedGlass, vm.BackgroundMode);
+        Assert.False(vm.IsPlateOpacityAdjustable);
+        Assert.Equal(1.0, vm.PreviewStyle.EffectivePlateOpacity);
+        Assert.False(vm.PreviewStyle.UsesBoldTranslationWeight);
+
+        // Variant C: Cinematic
+        await vm.SetVisualStyleAsync(CaptionVisualStyle.Cinematic);
+        Assert.Equal(CaptionVisualStyle.Cinematic, vm.VisualStyle);
+        Assert.Equal(OverlayBackgroundMode.TranslucentDark, vm.BackgroundMode);
+        Assert.False(vm.IsPlateOpacityAdjustable);
+        Assert.True(vm.PreviewStyle.UsesBoldTranslationWeight);
+        Assert.Equal(1.0, vm.PreviewStyle.EffectivePlateOpacity);
+
+        AppSettings saved = await controller.GetSettingsAsync();
+        Assert.Equal(CaptionVisualStyle.Cinematic, saved.Captions.VisualStyle);
+        Assert.Equal("Inter", saved.Captions.FontFamily);
+
+        // Switching to a manual background mode returns VisualStyle to Custom cleanly.
+        await vm.SetBackgroundModeAsync(OverlayBackgroundMode.TranslucentDark);
+        Assert.Equal(CaptionVisualStyle.Custom, vm.VisualStyle);
+        Assert.True(vm.IsPlateOpacityAdjustable);
+
+        // Culture switch updates localized visual style labels.
+        string viLabel = vm.VisualStyleChoices[2].Label;
+        localizer.SetCulture("en");
+        Assert.NotEqual(viLabel, vm.VisualStyleChoices[2].Label);
     }
 
     private sealed class RecordingSettingsStore(List<AppSettings> saved) : IControllerSettings

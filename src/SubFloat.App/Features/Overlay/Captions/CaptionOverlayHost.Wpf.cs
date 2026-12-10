@@ -85,6 +85,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
     private CaptionPresenter? _lastMeasurerPresenter;
     private string? _lastMeasurerFontFamily;
     private double _lastMeasurerFontSize;
+    private bool _lastMeasurerBoldWeight;
     private double _lastMeasurerMaxWidth;
     private CaptionTextWidthMeasurer? _cachedMeasurer;
     private bool? _loggedShown;
@@ -197,6 +198,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         CaptionSettings copy = new()
         {
             Mode = settings.Mode,
+            VisualStyle = settings.VisualStyle,
             FontFamily = settings.FontFamily,
             FontSize = settings.FontSize,
             BackgroundMode = settings.BackgroundMode,
@@ -780,7 +782,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         if (_window is not null)
         {
             _window.ReducedMotion = _viewModel.ReducedMotion || (_reducedMotion?.IsReduced ?? false);
-            _window.ApplyBackgroundMode(_viewModel.BackgroundMode);
+            _window.ApplyBackgroundMode(_viewModel.EffectiveBackgroundMode);
         }
     }
 
@@ -831,9 +833,11 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
             return;
         }
 
+        bool usesBold = CaptionVisualStyleProfile.UsesBoldTranslationWeight(_viewModel.VisualStyle);
         bool fontChanged = _cachedMeasurer is null
             || !string.Equals(_lastMeasurerFontFamily, fontFamily, StringComparison.Ordinal)
-            || _lastMeasurerFontSize != fontSize;
+            || _lastMeasurerFontSize != fontSize
+            || _lastMeasurerBoldWeight != usesBold;
         bool widthChanged = Math.Abs(_lastMeasurerMaxWidth - maxLineWidth) >= 0.5;
         bool presenterChanged = !ReferenceEquals(_lastMeasurerPresenter, presenter);
 
@@ -853,6 +857,7 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
             _cachedMeasurer = measurer;
             _lastMeasurerFontFamily = fontFamily;
             _lastMeasurerFontSize = fontSize;
+            _lastMeasurerBoldWeight = usesBold;
         }
 
         _lastMeasurerPresenter = presenter;
@@ -877,10 +882,11 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
 
     private void OnWindowBackgroundModeCycleRequested(object? sender, EventArgs e)
     {
-        OverlayBackgroundMode next = CaptionOverlayViewModel.NextBackgroundMode(_viewModel.BackgroundMode);
+        OverlayBackgroundMode next = CaptionOverlayViewModel.NextBackgroundMode(_viewModel.EffectiveBackgroundMode);
         var updated = new CaptionSettings
         {
             Mode = _viewModel.Mode,
+            VisualStyle = CaptionVisualStyle.Custom,
             FontFamily = _viewModel.FontFamily,
             FontSize = _viewModel.FontSize,
             BackgroundMode = next,
@@ -894,8 +900,16 @@ public sealed class CaptionOverlayHost : IHostedService, IDisposable
         ApplyWindowChromeOptions();
 
         Task persist = _shellController is not null
-            ? _shellController.UpdateSettingsAsync(s => s.Captions.BackgroundMode = next)
-            : _controller.UpdateSettingsAsync(s => s.Captions.BackgroundMode = next);
+            ? _shellController.UpdateSettingsAsync(s =>
+            {
+                s.Captions.VisualStyle = CaptionVisualStyle.Custom;
+                s.Captions.BackgroundMode = next;
+            })
+            : _controller.UpdateSettingsAsync(s =>
+            {
+                s.Captions.VisualStyle = CaptionVisualStyle.Custom;
+                s.Captions.BackgroundMode = next;
+            });
         Observe(persist, "overlay background mode");
     }
 

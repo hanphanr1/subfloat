@@ -21,6 +21,13 @@ public static class OverlayCopy
     public const string BackgroundModeFrostedGlass = "BackgroundMode_FrostedGlass";
     public const string BackgroundModeTranslucentDark = "BackgroundMode_TranslucentDark";
 
+    public const string VisualStyleLabel = "VisualStyle_Label";
+    public const string VisualStyleHint = "VisualStyle_Hint";
+    public const string VisualStyleMinimal = "VisualStyle_Minimal";
+    public const string VisualStyleFrostedGlassPro = "VisualStyle_FrostedGlassPro";
+    public const string VisualStyleCinematic = "VisualStyle_Cinematic";
+    public const string VisualStyleCustom = "VisualStyle_Custom";
+
     public const string PillLoading = "Pill_Loading";
     public const string PillListening = "Pill_Listening";
     public const string PillPaused = "Pill_Paused";
@@ -45,6 +52,12 @@ public static class OverlayCopy
         BackgroundModeNone,
         BackgroundModeFrostedGlass,
         BackgroundModeTranslucentDark,
+        VisualStyleLabel,
+        VisualStyleHint,
+        VisualStyleMinimal,
+        VisualStyleFrostedGlassPro,
+        VisualStyleCinematic,
+        VisualStyleCustom,
         PillLoading,
         PillListening,
         PillPaused,

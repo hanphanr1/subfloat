@@ -13,7 +13,9 @@ namespace SubFloat.App.Features.CaptionPreferences;
 /// </summary>
 public sealed class WpfFontCatalogProvider : IFontCatalogProvider
 {
-    private static readonly Lazy<bool> BundledFontVerified = new(VerifyBundledFontCoverage);
+    private static readonly Lazy<bool> BundledFontVerified = new(() => VerifyBundledFontCoverage("Assets/Fonts/BeVietnamPro-SemiBold.ttf"));
+    private static readonly Lazy<bool> BundledInterVerified = new(() => VerifyBundledFontCoverage("Assets/Fonts/Inter-SemiBold.ttf"));
+    private static readonly Lazy<bool> BundledNunitoSansVerified = new(() => VerifyBundledFontCoverage("Assets/Fonts/NunitoSans-SemiBold.ttf"));
     private static readonly Lazy<bool> DefaultFontVerified = new(VerifyDefaultFontCoverage);
     // Process-lifetime cache: fonts newly installed while SubFloat is running appear after restart.
     private static readonly Lazy<IReadOnlyList<CaptionFontEntry>> CachedFonts = new(BuildFontList);
@@ -39,6 +41,16 @@ public sealed class WpfFontCatalogProvider : IFontCatalogProvider
             return BundledFontVerified.Value;
         }
 
+        if (string.Equals(trimmed, CaptionRenderStyle.BundledInterFontFamily, StringComparison.OrdinalIgnoreCase))
+        {
+            return BundledInterVerified.Value;
+        }
+
+        if (string.Equals(trimmed, CaptionRenderStyle.BundledNunitoSansFontFamily, StringComparison.OrdinalIgnoreCase))
+        {
+            return BundledNunitoSansVerified.Value;
+        }
+
         return CoverageCache.GetOrAdd(trimmed, CheckInstalledFontCoverage);
     }
 
@@ -48,12 +60,16 @@ public sealed class WpfFontCatalogProvider : IFontCatalogProvider
         {
             new(CaptionRenderStyle.DefaultFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: DefaultFontVerified.Value),
             new(CaptionRenderStyle.BundledFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: BundledFontVerified.Value),
+            new(CaptionRenderStyle.BundledInterFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: BundledInterVerified.Value),
+            new(CaptionRenderStyle.BundledNunitoSansFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: BundledNunitoSansVerified.Value),
         };
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             CaptionRenderStyle.DefaultFontFamily,
             CaptionRenderStyle.BundledFontFamily,
+            CaptionRenderStyle.BundledInterFontFamily,
+            CaptionRenderStyle.BundledNunitoSansFontFamily,
         };
 
         try
@@ -119,11 +135,11 @@ public sealed class WpfFontCatalogProvider : IFontCatalogProvider
         }
     }
 
-    private static bool VerifyBundledFontCoverage()
+    private static bool VerifyBundledFontCoverage(string assetRelativePath)
     {
         try
         {
-            Uri uri = ThemeManager.GetPackUri("Assets/Fonts/BeVietnamPro-SemiBold.ttf");
+            Uri uri = ThemeManager.GetPackUri(assetRelativePath);
             var info = Application.GetResourceStream(uri);
             if (info?.Stream is null)
             {
