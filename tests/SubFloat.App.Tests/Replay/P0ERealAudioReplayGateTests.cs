@@ -132,7 +132,7 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
             CultureInfo.InvariantCulture,
             $"Replay gate starting: exe={Path.GetFileName(appExe)}, burner={Path.GetFileName(burnerExe)}, tier={(standardPack ? "Standard" : "Light")}, privateCeiling={privateRamCeilingMb:0} MB, hostCPUs={Environment.ProcessorCount}"));
 
-        // Pass 1: CI fast VM pass (4 logical CPUs idle, explicit 2-thread ASR running simultaneously with local MT).
+        // Pass 1: CI fast VM pass (4 logical CPUs idle, auto ASR threads matching the real app default on this VM).
         (P0EReplayPassReport idlePass, IReadOnlyList<TranscriptDumpRecord> idleRecords, string idleLog) =
             await RunPassAsync(
                 passName: P0EReplayReportCodec.CiFastVmPassName,
@@ -144,6 +144,7 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
                 referenceText: referenceText,
                 privateRamCeilingMb: privateRamCeilingMb,
                 logicalCoreCount: P0EReplayReportCodec.CiFastVmAffinityCores,
+                asrThreads: 0,
                 withCpuContention: false,
                 ct: TestContext.Current.CancellationToken);
 
@@ -160,6 +161,7 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
                 referenceText: referenceText,
                 privateRamCeilingMb: privateRamCeilingMb,
                 logicalCoreCount: P0EReplayReportCodec.DellConstrainedAffinityCores,
+                asrThreads: 2,
                 withCpuContention: true,
                 ct: TestContext.Current.CancellationToken);
 
@@ -207,6 +209,7 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
         string referenceText,
         double privateRamCeilingMb,
         int logicalCoreCount,
+        int asrThreads,
         bool withCpuContention,
         CancellationToken ct)
     {
@@ -215,7 +218,7 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
         string dumpPath = _temp.Combine($"{passName}-transcript.jsonl");
         string logFile = Path.Combine(dataDir, "logs", RollingFileLogSink.FileName);
 
-        SeedDualStandardSettings(dataDir);
+        SeedDualStandardSettings(dataDir, asrThreads);
 
         nuint affinityMask = ComputeAffinityMask(logicalCoreCount);
         string requestedMaskHex = $"0x{(ulong)affinityMask:X}";
@@ -359,7 +362,7 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
         }
     }
 
-    private static void SeedDualStandardSettings(string dataDir)
+    private static void SeedDualStandardSettings(string dataDir, int asrThreads)
     {
         var store = new SettingsStore(Path.Combine(dataDir, "settings.json"));
         var settings = new AppSettings();
@@ -368,8 +371,7 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
         settings.Languages.Target = "vi";
         settings.Captions.Mode = CaptionMode.Dual;
         settings.Asr.ModelId = AsrModelAdvisor.StreamingEnglish;
-        // Explicitly pin 2-thread streaming ASR so 2T ASR runs simultaneously against local MT on both passes.
-        settings.Asr.Threads = 2;
+        settings.Asr.Threads = asrThreads;
         settings.Translation.Provider = TranslationProvider.Local;
         settings.Translation.OfflineTier = OfflineTranslationTier.Auto;
         settings.History.Enabled = true;

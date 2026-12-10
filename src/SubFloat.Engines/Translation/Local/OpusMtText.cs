@@ -512,14 +512,14 @@ internal static class OpusMtText
     internal const int LongClauseMaxChars = 120;
 
     private const int MinClauseTailChars = 25;
-    private const int SpeculativePunctMinWords = 5;
-    private const int SpeculativePunctMinChars = 24;
-    private const int SpeculativeTailMinWords = 4;
-    private const int SpeculativeTailMinChars = 18;
-    private const int SpeculativeConjunctionMinWords = 8;
-    private const int SpeculativeConjunctionMinChars = 45;
-    private const int SpeculativeConjunctionTailMinWords = 5;
-    private const int SpeculativeConjunctionTailMinChars = 24;
+    private const int SpeculativePunctMinWords = 4;
+    private const int SpeculativePunctMinChars = 20;
+    private const int SpeculativeTailMinWords = 3;
+    private const int SpeculativeTailMinChars = 14;
+    private const int SpeculativeConjunctionMinWords = 7;
+    private const int SpeculativeConjunctionMinChars = 38;
+    private const int SpeculativeConjunctionTailMinWords = 4;
+    private const int SpeculativeConjunctionTailMinChars = 18;
 
     private static readonly string[] SafeClauseConjunctions =
     [
