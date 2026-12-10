@@ -2,6 +2,7 @@ using SubFloat.Core.Audio;
 using SubFloat.Core.Captions.Engine;
 using SubFloat.Core.Text;
 using SubFloat.Core.Translation.Primitives;
+using SubFloat.Core.Translation.Scheduling;
 using SubFloat.Core.Vad;
 
 namespace SubFloat.Core.Pipeline;
@@ -94,8 +95,11 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     /// <summary>Unchanged chunks without any text that reset the session silently (about 2.5 s).</summary>
     public const int ResetChunks = 8;
 
-    /// <summary>Audio after which two new stable words are committed for translation.</summary>
+    /// <summary>Audio after which new stable words are committed for local translation (default 1.5 s).</summary>
     public const int PrefixCommitIntervalSamples = AudioFormat.CaptionSampleRate * 3 / 2;
+
+    /// <summary>Audio after which new stable words are committed for concurrent remote streaming (0.8 s, still requiring >= 3 clean stable words).</summary>
+    public const int RemotePrefixCommitIntervalSamples = AudioFormat.CaptionSampleRate * 4 / 5;
 
     /// <summary>Audio to wait before reopening a session that failed.</summary>
     public const int RetryDelaySamples = AudioFormat.CaptionSampleRate;
@@ -120,8 +124,10 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
     private readonly bool ownsPunctuator;
     private readonly Glossary? glossary;
     private readonly bool hideFillers;
+    private readonly int prefixCommitIntervalSamples;
+    private readonly bool allowAgreedTailOnFirstCommit;
     private readonly DigitalSilenceDetector silence = new();
-    private readonly PrefixCommitTracker prefixes = new();
+    private readonly PrefixCommitTracker prefixes;
     private readonly StreamingDisplayStabilizer stabilizer = new();
     private readonly float[] preRoll;
     private string publishedRaw = string.Empty;
@@ -186,16 +192,23 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         IOnlinePunctuator? punctuator = null,
         Glossary? glossary = null,
         bool ownsPunctuator = false,
-        bool hideFillers = true)
+        bool hideFillers = true,
+        int prefixWordCadenceUnits = SimultaneousPrefixPolicy.WordCadenceUnits,
+        int prefixSubsequentDwellMinUnits = PrefixCommitTracker.MinNewWords,
+        int prefixCommitIntervalSamples = PrefixCommitIntervalSamples,
+        bool allowAgreedTailOnFirstCommit = false)
     {
         ArgumentNullException.ThrowIfNull(recognizer);
         ArgumentNullException.ThrowIfNull(time);
         this.recognizer = recognizer;
         this.time = time;
         this.punctuator = punctuator;
+        this.prefixes = new PrefixCommitTracker(prefixWordCadenceUnits, prefixSubsequentDwellMinUnits);
         this.glossary = glossary;
         this.ownsPunctuator = ownsPunctuator;
         this.hideFillers = hideFillers;
+        this.prefixCommitIntervalSamples = Math.Max(AudioFormat.CaptionSampleRate / 2, prefixCommitIntervalSamples);
+        this.allowAgreedTailOnFirstCommit = allowAgreedTailOnFirstCommit;
         language = string.IsNullOrWhiteSpace(recognizer.Language) ? "en" : recognizer.Language.Trim();
         preRoll = new float[silence.PreRollSamples];
         publishId = nextUtterance++;
@@ -524,7 +537,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         // the every-new-word pass lets Rule 1 split there before that next word is published (zero shrink).
         // Strictly bounded to at most one punctuator call per decoded chunk (skipped on warm-split re-seed via
         // allowPunctuate: false).
-        bool dwellReached = samplesSinceCommit >= PrefixCommitIntervalSamples;
+        bool dwellReached = samplesSinceCommit >= prefixCommitIntervalSamples;
         if (allowPunctuate
             && snapshot.CommittedWordCount > 0
             && (snapshot.CommittedWordCount >= lastPunctuatedWordCount + 2
@@ -556,14 +569,35 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         if (hasNewCommittedWords)
         {
             // Evaluate prefix commit cadence on stabilized, punctuated, filler-filtered committed words only.
-            // Hold back the rightmost committed word whenever active unstable speech tail follows (or a glued
-            // subword suffix is still attaching to the last committed word), so half-formed words like "pronoun"
-            // before "pronunciation" never enter MT.
-            bool hasUnstableRightContext = tailAttached || tail.Length > 0;
-            ReadOnlySpan<char> evalSpan = hasUnstableRightContext
-                ? displayCommitted.AsSpan()
-                : string.Concat(displayCommitted, " ").AsSpan();
-            prefix = prefixes.Evaluate(evalSpan, displayCommitted, language, dwellReached);
+            // StreamingDisplayStabilizer already withholds UnstableTailMargin (2-3) newest words in tail; only when
+            // tailAttached is true is the rightmost committed word a half-formed subword stem (e.g. "pronoun" + "ciation")
+            // that must be held back from MT.
+            // For concurrent remote streaming's opening commit on slow speech, if displayCommitted still has 1-2 words
+            // while leading tail word(s) already passed LocalAgreement-2 and are followed by a newer word, combine them
+            // so the first translation still enforces >= 3 clean stable words without waiting an extra 600-900 ms.
+            string candidate = displayCommitted;
+            if (allowAgreedTailOnFirstCommit
+                && prefixes.LastPrefix.Length == 0
+                && !tailAttached
+                && keyWordCount < SimultaneousPrefixPolicy.MinStandalonePartialUnits
+                && stabilizer.AgreedTailWordCount > 0)
+            {
+                string agreedTail = stabilizer.GetAgreedTailWords();
+                if (hideFillers)
+                {
+                    agreedTail = StreamingCaptionText.RemoveFillers(agreedTail);
+                }
+
+                if (agreedTail.Length > 0)
+                {
+                    candidate = string.Concat(displayCommitted, " ", agreedTail);
+                }
+            }
+
+            ReadOnlySpan<char> evalSpan = tailAttached
+                ? candidate.AsSpan()
+                : string.Concat(candidate, " ").AsSpan();
+            prefix = prefixes.Evaluate(evalSpan, candidate, language, dwellReached);
             if (prefix is not null)
             {
                 samplesSinceCommit = 0;
@@ -752,7 +786,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         string remainingText = StreamingCaptionText.Format(remainingRaw, 0, sentenceStart: !midSentence, endSentence: false);
         if (remainingText.Length > 0)
         {
-            samplesSinceCommit = 0;
+            samplesSinceCommit = prefixCommitIntervalSamples / 2;
             lastPartial = remainingText;
             UpdateAndPublishPartial(remainingText, allowWarmSplit: false, allowPunctuate: false);
         }

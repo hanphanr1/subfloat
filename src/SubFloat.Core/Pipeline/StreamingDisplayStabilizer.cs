@@ -83,6 +83,7 @@ internal sealed class StreamingDisplayStabilizer
     private int _committedCount;
     private int _previousTailCount;
     private int _lastTailStart;
+    private int _agreedTailCount;
     private bool _lastBoundarySuffixAtTailStart;
     private int _currentCount;
     private string _lastInput = string.Empty;
@@ -121,6 +122,22 @@ internal sealed class StreamingDisplayStabilizer
 
     /// <summary>Current unstable tail text (at most <see cref="MaxTailWords"/> words).</summary>
     public string TailText => _cachedTail;
+
+    /// <summary>
+    /// Number of leading words in the current tail that already matched across two consecutive chunks
+    /// (LocalAgreement-2) and are followed by at least one newer word, held in tail only by
+    /// <see cref="UnstableTailMargin"/>.
+    /// </summary>
+    public int AgreedTailWordCount => _agreedTailCount;
+
+    /// <summary>
+    /// Returns the leading LocalAgreement-2 tail words (<see cref="AgreedTailWordCount"/>), or empty when none exist.
+    /// Allocates only when called and <see cref="AgreedTailWordCount"/> &gt; 0.
+    /// </summary>
+    public string GetAgreedTailWords() =>
+        _agreedTailCount > 0 && _lastTailStart + _agreedTailCount <= _currentCount
+            ? JoinWords(_current, _lastTailStart, _lastTailStart + _agreedTailCount)
+            : string.Empty;
 
     /// <summary>
     /// Updates the stabilizer with the latest formatted hypothesis for the active segment.
@@ -209,6 +226,7 @@ internal sealed class StreamingDisplayStabilizer
 
         // 2. Enforce tail <= MaxTailWords (3): if a burst or revision leaves > 3 words past the aligned committed end,
         //    commit the oldest words beyond the 3-word tail so every spoken word stays visible and append-only.
+        int forcedCommitted = 0;
         while (_currentCount - tailStart > MaxTailWords && (_committedCount < MaxWords || boundarySuffixAtTailStart))
         {
             if (boundarySuffixAtTailStart && _committedCount > 0)
@@ -224,8 +242,22 @@ internal sealed class StreamingDisplayStabilizer
             }
 
             tailStart++;
+            forcedCommitted++;
         }
 
+        int extraAgreed = 0;
+        if (!boundarySuffixAtTailStart)
+        {
+            int prevOffset = agreed + forcedCommitted;
+            int safeLimit = Math.Min(_previousTailCount - prevOffset, (_currentCount - 1) - tailStart);
+            while (extraAgreed < safeLimit
+                && string.Equals(_previousTail[prevOffset + extraAgreed], _current[tailStart + extraAgreed], StringComparison.Ordinal))
+            {
+                extraAgreed++;
+            }
+        }
+
+        _agreedTailCount = extraAgreed;
         bool committedGrew = _committedCount > previousCommitted || gluedBoundarySuffix;
         _lastTailStart = tailStart;
         _lastBoundarySuffixAtTailStart = boundarySuffixAtTailStart;
@@ -484,6 +516,7 @@ internal sealed class StreamingDisplayStabilizer
         _committedCount = 0;
         _previousTailCount = 0;
         _lastTailStart = 0;
+        _agreedTailCount = 0;
         _lastBoundarySuffixAtTailStart = false;
         _currentCount = 0;
         _lastInput = string.Empty;

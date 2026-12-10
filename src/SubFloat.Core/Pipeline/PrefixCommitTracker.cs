@@ -11,11 +11,15 @@ namespace SubFloat.Core.Pipeline;
 /// One instance per engine, reset at every utterance boundary. Evaluation allocates only the committed prefix it
 /// returns (none when the whole stable text is committed). Not thread-safe: owned by the engine's feeding thread.
 /// </remarks>
-internal sealed class PrefixCommitTracker
+internal sealed class PrefixCommitTracker(
+    int wordCadenceUnits = SimultaneousPrefixPolicy.WordCadenceUnits,
+    int subsequentDwellMinUnits = PrefixCommitTracker.MinNewWords)
 {
     /// <summary>New stable words a time-based commit needs (never commits 1-2 word fragments).</summary>
     public const int MinNewWords = SimultaneousPrefixPolicy.DwellMinUnits;
 
+    private readonly int wordCadenceUnits = Math.Max(SimultaneousPrefixPolicy.WordCadenceUnits, wordCadenceUnits);
+    private readonly int subsequentDwellMinUnits = Math.Max(MinNewWords, subsequentDwellMinUnits);
     private string lastPrefix = string.Empty;
     private int lastUnits;
 
@@ -33,8 +37,9 @@ internal sealed class PrefixCommitTracker
             return null;
         }
 
+        int dwellMinUnits = lastUnits == 0 ? MinNewWords : subsequentDwellMinUnits;
         PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
-            stable, lastPrefix, lastUnits, language, intervalElapsed, MinNewWords);
+            stable, lastPrefix, lastUnits, language, intervalElapsed, dwellMinUnits, wordCadenceUnits);
         if (!decision.ShouldCommit || decision.PrefixLength <= 0 ||
             decision.PrefixStart + decision.PrefixLength > committed.Length)
         {

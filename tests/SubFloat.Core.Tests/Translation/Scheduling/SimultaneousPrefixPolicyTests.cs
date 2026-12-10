@@ -82,7 +82,7 @@ public sealed class SimultaneousPrefixPolicyTests
     }
 
     [Fact]
-    public void Word_cadence_commits_at_eight_stable_words_excluding_unstable_trailing_word()
+    public void Word_cadence_commits_at_six_default_and_eight_local_stable_words_excluding_unstable_trailing_word()
     {
         const string firstPartial = "We are building a fast real-time live translation pipel";
         PrefixCommitDecision first = SimultaneousPrefixPolicy.Evaluate(
@@ -90,7 +90,8 @@ public sealed class SimultaneousPrefixPolicyTests
             ReadOnlySpan<char>.Empty,
             lastCommittedUnits: 0,
             sourceLanguage: "en",
-            dwellElapsed: false);
+            dwellElapsed: false,
+            wordCadenceUnits: SimultaneousPrefixPolicy.LocalWordCadenceUnits);
 
         Assert.True(first.ShouldCommit);
         Assert.Equal(PrefixCommitReason.WordCadence, first.Reason);
@@ -105,19 +106,21 @@ public sealed class SimultaneousPrefixPolicyTests
             firstPrefix.AsSpan(),
             first.PrefixUnits,
             sourceLanguage: "en",
-            dwellElapsed: false);
+            dwellElapsed: false,
+            wordCadenceUnits: SimultaneousPrefixPolicy.LocalWordCadenceUnits);
 
         Assert.False(duplicateCheck.ShouldCommit);
         Assert.False(duplicateCheck.ShouldArmDwell);
 
-        // Subsequent commit fires once 8 more stable words accumulate (total 16 stable words before trailing token).
+        // Subsequent local commit fires once 8 more stable words accumulate (total 16 stable words before trailing token).
         const string nextPartial = "We are building a fast real-time live translation pipeline that streams clean Vietnamese subtitles right now scre";
         PrefixCommitDecision second = SimultaneousPrefixPolicy.Evaluate(
             nextPartial.AsSpan(),
             firstPrefix.AsSpan(),
             first.PrefixUnits,
             sourceLanguage: "en",
-            dwellElapsed: false);
+            dwellElapsed: false,
+            wordCadenceUnits: SimultaneousPrefixPolicy.LocalWordCadenceUnits);
 
         Assert.True(second.ShouldCommit);
         Assert.Equal(PrefixCommitReason.WordCadence, second.Reason);
@@ -125,6 +128,18 @@ public sealed class SimultaneousPrefixPolicyTests
             "We are building a fast real-time live translation pipeline that streams clean Vietnamese subtitles right now",
             SimultaneousPrefixPolicy.SlicePrefix(nextPartial, second));
         Assert.Equal(16, second.PrefixUnits);
+
+        // Default (remote) cadence commits at 6 stable words excluding trailing partial token.
+        const string sixWordPartial = "We are building a fast real-time pipel";
+        PrefixCommitDecision remoteCommit = SimultaneousPrefixPolicy.Evaluate(
+            sixWordPartial.AsSpan(),
+            ReadOnlySpan<char>.Empty,
+            lastCommittedUnits: 0,
+            sourceLanguage: "en",
+            dwellElapsed: false);
+        Assert.True(remoteCommit.ShouldCommit);
+        Assert.Equal(PrefixCommitReason.WordCadence, remoteCommit.Reason);
+        Assert.Equal("We are building a fast real-time", SimultaneousPrefixPolicy.SlicePrefix(sixWordPartial, remoteCommit));
     }
 
     [Fact]
@@ -369,5 +384,30 @@ public sealed class SimultaneousPrefixPolicyTests
 
         Assert.True(decision.ShouldCommit);
         Assert.Equal("You can practice your listening skills", SimultaneousPrefixPolicy.SlicePrefix(halfWord, decision));
+    }
+
+    [Theory]
+    [InlineData("and also your", false)]
+    [InlineData("to the of", false)]
+    [InlineData("listening and also your", false)]
+    [InlineData("also got", false)]
+    [InlineData("pronoun", false)]
+    [InlineData("Check your microphone level", true)]
+    [InlineData("Kubernetes deployment,", true)]
+    public void MeetsMinimumPartialLength_rejects_short_and_pure_function_word_fragments_without_allocating(
+        string candidate,
+        bool expected)
+    {
+        // Warm up JIT before measuring allocations.
+        bool actual = SimultaneousPrefixPolicy.MeetsMinimumPartialLength(candidate.AsSpan(), "en");
+        Assert.Equal(expected, actual);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1_000; i++)
+        {
+            _ = SimultaneousPrefixPolicy.MeetsMinimumPartialLength(candidate.AsSpan(), "en");
+        }
+
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
     }
 }

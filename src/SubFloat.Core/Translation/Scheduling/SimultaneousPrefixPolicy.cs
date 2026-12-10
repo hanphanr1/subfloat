@@ -56,14 +56,20 @@ public static class SimultaneousPrefixPolicy
     /// <summary>Hard minimum total character units required before an unpunctuated CJK partial may commit.</summary>
     public const int MinStandalonePartialCjkUnits = 6;
 
-    /// <summary>Minimum new words since the previous commit for space-delimited languages.</summary>
-    public const int WordCadenceUnits = 8;
+    /// <summary>Minimum new words since the previous commit for space-delimited languages (remote streaming default).</summary>
+    public const int WordCadenceUnits = 6;
+
+    /// <summary>Minimum new words since the previous commit for single-slot local MT to cut partial CPU contention.</summary>
+    public const int LocalWordCadenceUnits = 8;
 
     /// <summary>Minimum new character units since the previous commit for CJK character-unit languages.</summary>
     public const int CjkCadenceUnits = 8;
 
     /// <summary>Minimum new words/units required to commit on a pause/dwell boundary.</summary>
     public const int DwellMinUnits = 3;
+
+    /// <summary>Minimum new words/units required on subsequent unpunctuated dwell commits for single-slot local MT.</summary>
+    public const int LocalSubsequentDwellMinUnits = 4;
 
     /// <summary>Hard floor on new words/units required to commit on a dwell boundary even when overridden by a caller.</summary>
     public const int MinDwellGrowthUnits = 3;
@@ -73,6 +79,8 @@ public static class SimultaneousPrefixPolicy
     /// <paramref name="dwellMinUnits"/> overrides <see cref="DwellMinUnits"/> (clamped to at least
     /// <see cref="MinDwellGrowthUnits"/>; the first unpunctuated commit of an utterance still requires at least
     /// <see cref="MinStandalonePartialUnits"/> words or <see cref="MinStandalonePartialCjkUnits"/> CJK units).
+    /// <paramref name="wordCadenceUnits"/> overrides <see cref="WordCadenceUnits"/> for space-delimited languages
+    /// (clamped to at least <see cref="WordCadenceUnits"/>).
     /// </summary>
     public static PrefixCommitDecision Evaluate(
         ReadOnlySpan<char> partialText,
@@ -80,9 +88,11 @@ public static class SimultaneousPrefixPolicy
         int lastCommittedUnits,
         string? sourceLanguage,
         bool dwellElapsed,
-        int dwellMinUnits = DwellMinUnits)
+        int dwellMinUnits = DwellMinUnits,
+        int wordCadenceUnits = WordCadenceUnits)
     {
         dwellMinUnits = Math.Max(MinDwellGrowthUnits, dwellMinUnits);
+        wordCadenceUnits = Math.Max(WordCadenceUnits, wordCadenceUnits);
         if (partialText.IsEmpty)
         {
             return PrefixCommitDecision.Ignore;
@@ -120,7 +130,7 @@ public static class SimultaneousPrefixPolicy
         bool endsWithWhitespace = trimmedEnd < partialText.Length;
         ReadOnlySpan<char> trimmed = partialText[start..trimmedEnd];
         bool isCharLang = TextUnits.IsCharacterLanguage(sourceLanguage);
-        int cadenceThreshold = isCharLang ? CjkCadenceUnits : WordCadenceUnits;
+        int cadenceThreshold = isCharLang ? CjkCadenceUnits : wordCadenceUnits;
 
         int totalUnits = 0;
         int totalNonWsChars = 0;
@@ -245,8 +255,15 @@ public static class SimultaneousPrefixPolicy
             {
                 int newPunctUnits = lastPunctUnits - lastCommittedUnits;
                 int newPunctChars = lastPunctNonWsChars - CountNonWhitespaceNonPunctChars(lastCommittedPrefix);
-                bool meaningfulPunct = newPunctUnits >= PunctuationMinUnits
-                    || (newPunctUnits >= 1 && newPunctChars >= PunctuationMinChars);
+                // Keep the first punctuated commit of an utterance consistent with MeetsMinimumPartialLength
+                // (never emit a 1-word punctuated fragment that TranslationScheduler would drop).
+                bool meaningfulPunct = lastCommittedUnits == 0
+                    ? (isCharLang
+                        ? lastPunctUnits >= PunctuationMinUnits
+                        : (lastPunctUnits >= PunctuationMinUnits
+                            || (lastPunctUnits >= 2 && lastPunctNonWsChars >= PunctuationMinChars)))
+                    : (newPunctUnits >= PunctuationMinUnits
+                        || (newPunctUnits >= 1 && newPunctChars >= PunctuationMinChars));
 
                 if (meaningfulPunct)
                 {
@@ -399,12 +416,20 @@ public static class SimultaneousPrefixPolicy
             return units >= 4 || (endsWithPunct && units >= 3);
         }
 
-        if (units >= PunctuationMinUnits)
+        if (endsWithPunct)
         {
-            return true;
+            return units >= PunctuationMinUnits
+                || (units >= 2 && nonWsNonPunctChars >= PunctuationMinChars);
         }
 
-        return endsWithPunct && units >= 2 && nonWsNonPunctChars >= PunctuationMinChars;
+        if (units < MinStandalonePartialUnits)
+        {
+            return false;
+        }
+
+        // Reject pure function-word / dangling-tail partials (e.g. "and also your") even if >= 3 words.
+        TrimDanglingClauseTail(trimmed, units, out int cleanLength, out int cleanUnits);
+        return cleanLength > 0 && cleanUnits >= MinStandalonePartialUnits;
     }
 
     /// <summary>

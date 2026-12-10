@@ -493,13 +493,24 @@ public sealed class CaptionPipeline : IAsyncDisposable
                 }
             }
 
+            bool localTranslation = settings.Translator == TranslatorKind.Local;
             engine = new StreamingCaptionEngine(
                 streaming,
                 time,
                 punctuator,
                 settings.Glossary,
                 ownsPunctuator: punctuator is not null,
-                hideFillers: settings.HideFillers);
+                hideFillers: settings.HideFillers,
+                prefixWordCadenceUnits: localTranslation
+                    ? SimultaneousPrefixPolicy.LocalWordCadenceUnits
+                    : SimultaneousPrefixPolicy.WordCadenceUnits,
+                prefixSubsequentDwellMinUnits: localTranslation
+                    ? SimultaneousPrefixPolicy.LocalSubsequentDwellMinUnits
+                    : PrefixCommitTracker.MinNewWords,
+                prefixCommitIntervalSamples: localTranslation
+                    ? StreamingCaptionEngine.PrefixCommitIntervalSamples
+                    : StreamingCaptionEngine.RemotePrefixCommitIntervalSamples,
+                allowAgreedTailOnFirstCommit: !localTranslation);
         }
         else
         {
@@ -962,7 +973,10 @@ public sealed class CaptionPipeline : IAsyncDisposable
 
         ClearError(CaptionPipelineError.TranscriptionFailed);
         var result = Presenter.UpdatePartial(new CaptionPartialUpdate(segment, notice.Text!, notice.Tail!, notice.Language, notice.TailAttached));
-        bool dispatchedCommit = result.RequiresTranslation && notice.Prefix is { Length: > 0 } && current.Scheduler is not null;
+        bool dispatchedCommit = result.RequiresTranslation
+            && notice.Prefix is { Length: > 0 }
+            && current.Scheduler is not null
+            && SimultaneousPrefixPolicy.MeetsMinimumPartialLength(notice.Prefix.AsSpan(), notice.Language);
         sessionSummary.RecordPartial(segment, notice.Text!, now.Ticks, dispatchedCommit);
         if (dispatchedCommit)
         {

@@ -6,16 +6,27 @@ namespace SubFloat.Core.Tests.Pipeline;
 public sealed class PrefixCommitTrackerTests
 {
     [Fact]
-    public void Commits_every_eight_new_stable_words()
+    public void Commits_every_six_new_stable_words_by_default_and_every_eight_for_local_cadence()
     {
-        var tracker = new PrefixCommitTracker();
+        var remoteTracker = new PrefixCommitTracker();
 
-        Assert.Null(Evaluate(tracker, "one two three four five six seven", interval: false));
+        Assert.Null(Evaluate(remoteTracker, "one two three four five", interval: false));
+        Assert.Equal("one two three four five six",
+            Evaluate(remoteTracker, "one two three four five six", interval: false));
+        Assert.Null(Evaluate(remoteTracker, "one two three four five six seven", interval: false));
+        Assert.Equal("one two three four five six seven eight nine ten eleven twelve",
+            Evaluate(remoteTracker, "one two three four five six seven eight nine ten eleven twelve", interval: false));
+
+        var localTracker = new PrefixCommitTracker(
+            wordCadenceUnits: SubFloat.Core.Translation.Scheduling.SimultaneousPrefixPolicy.LocalWordCadenceUnits,
+            subsequentDwellMinUnits: SubFloat.Core.Translation.Scheduling.SimultaneousPrefixPolicy.LocalSubsequentDwellMinUnits);
+
+        Assert.Null(Evaluate(localTracker, "one two three four five six seven", interval: false));
         Assert.Equal("one two three four five six seven eight",
-            Evaluate(tracker, "one two three four five six seven eight", interval: false));
-        Assert.Null(Evaluate(tracker, "one two three four five six seven eight nine", interval: false));
-        Assert.Equal("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen",
-            Evaluate(tracker, "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen", interval: false));
+            Evaluate(localTracker, "one two three four five six seven eight", interval: false));
+        Assert.Null(Evaluate(localTracker, "one two three four five six seven eight nine ten eleven", interval: true));
+        Assert.Equal("one two three four five six seven eight nine ten eleven twelve",
+            Evaluate(localTracker, "one two three four five six seven eight nine ten eleven twelve", interval: true));
     }
 
     [Fact]
