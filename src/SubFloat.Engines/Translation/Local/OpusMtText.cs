@@ -708,11 +708,50 @@ internal static class OpusMtText
                 && rest[..conj.Length].Equals(conj, StringComparison.OrdinalIgnoreCase)
                 && rest[conj.Length] == ' ')
             {
+                if (conj.Equals("and", StringComparison.OrdinalIgnoreCase)
+                    && IsCoordinatedObjectContinuation(rest[(conj.Length + 1)..]))
+                {
+                    return false;
+                }
+
                 return true;
             }
         }
 
         return false;
+    }
+
+    // Never split before "and" when it introduces a coordinated object/noun phrase sharing the previous verb
+    // (e.g. "practice your listening skills and also your pronunciation skills").
+    private static bool IsCoordinatedObjectContinuation(ReadOnlySpan<char> afterAnd)
+    {
+        afterAnd = afterAnd.TrimStart();
+        if (afterAnd.IsEmpty)
+        {
+            return true;
+        }
+
+        int wordEnd = afterAnd.IndexOf(' ');
+        ReadOnlySpan<char> nextWord = wordEnd < 0 ? afterAnd : afterAnd[..wordEnd];
+        return nextWord.Equals("also", StringComparison.OrdinalIgnoreCase)
+            || nextWord.Equals("your", StringComparison.OrdinalIgnoreCase)
+            || nextWord.Equals("my", StringComparison.OrdinalIgnoreCase)
+            || nextWord.Equals("our", StringComparison.OrdinalIgnoreCase)
+            || nextWord.Equals("their", StringComparison.OrdinalIgnoreCase)
+            || nextWord.Equals("his", StringComparison.OrdinalIgnoreCase)
+            || nextWord.Equals("her", StringComparison.OrdinalIgnoreCase)
+            || nextWord.Equals("its", StringComparison.OrdinalIgnoreCase)
+            || nextWord.Equals("the", StringComparison.OrdinalIgnoreCase)
+            || nextWord.Equals("a", StringComparison.OrdinalIgnoreCase)
+            || nextWord.Equals("an", StringComparison.OrdinalIgnoreCase)
+            || nextWord.Equals("this", StringComparison.OrdinalIgnoreCase)
+            || nextWord.Equals("that", StringComparison.OrdinalIgnoreCase)
+            || nextWord.Equals("these", StringComparison.OrdinalIgnoreCase)
+            || nextWord.Equals("those", StringComparison.OrdinalIgnoreCase)
+            || nextWord.Equals("some", StringComparison.OrdinalIgnoreCase)
+            || nextWord.Equals("any", StringComparison.OrdinalIgnoreCase)
+            || nextWord.Equals("other", StringComparison.OrdinalIgnoreCase)
+            || nextWord.Equals("more", StringComparison.OrdinalIgnoreCase);
     }
 
     private static int CountWords(ReadOnlySpan<char> span)

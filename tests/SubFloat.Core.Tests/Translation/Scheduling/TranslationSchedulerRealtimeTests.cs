@@ -174,9 +174,9 @@ public sealed class TranslationSchedulerRealtimeTests
             }
         };
 
-        scheduler.OnPartial(1, "w0 w1", "en");
+        scheduler.OnPartial(1, "w0 w1 w2", "en");
         GatedStreamingTranslator.Call first = await translator.NextAsync();
-        Assert.Equal("w0 w1", first.Request.SourceText);
+        Assert.Equal("w0 w1 w2", first.Request.SourceText);
         Settle(scheduler);
         Assert.Equal(1, Volatile.Read(ref previews));
 

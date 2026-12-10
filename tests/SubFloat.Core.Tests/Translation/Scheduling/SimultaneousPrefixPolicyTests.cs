@@ -82,9 +82,9 @@ public sealed class SimultaneousPrefixPolicyTests
     }
 
     [Fact]
-    public void Word_cadence_commits_at_six_stable_words_excluding_unstable_trailing_word()
+    public void Word_cadence_commits_at_eight_stable_words_excluding_unstable_trailing_word()
     {
-        const string firstPartial = "We are building a real-time translation pipel";
+        const string firstPartial = "We are building a fast real-time live translation pipel";
         PrefixCommitDecision first = SimultaneousPrefixPolicy.Evaluate(
             firstPartial.AsSpan(),
             ReadOnlySpan<char>.Empty,
@@ -95,11 +95,11 @@ public sealed class SimultaneousPrefixPolicyTests
         Assert.True(first.ShouldCommit);
         Assert.Equal(PrefixCommitReason.WordCadence, first.Reason);
         string firstPrefix = SimultaneousPrefixPolicy.SlicePrefix(firstPartial, first);
-        Assert.Equal("We are building a real-time translation", firstPrefix);
-        Assert.Equal(6, first.PrefixUnits);
+        Assert.Equal("We are building a fast real-time live translation", firstPrefix);
+        Assert.Equal(8, first.PrefixUnits);
 
         // Editing the trailing unstable word ("pipel" -> "pipeline") must NOT re-commit the same prefix!
-        const string tailEdit = "We are building a real-time translation pipeline";
+        const string tailEdit = "We are building a fast real-time live translation pipeline";
         PrefixCommitDecision duplicateCheck = SimultaneousPrefixPolicy.Evaluate(
             tailEdit.AsSpan(),
             firstPrefix.AsSpan(),
@@ -110,8 +110,8 @@ public sealed class SimultaneousPrefixPolicyTests
         Assert.False(duplicateCheck.ShouldCommit);
         Assert.False(duplicateCheck.ShouldArmDwell);
 
-        // Subsequent commit fires once 6 more stable words accumulate (total 12 stable words before trailing token).
-        const string nextPartial = "We are building a real-time translation pipeline that streams subtitles straight onto screen";
+        // Subsequent commit fires once 8 more stable words accumulate (total 16 stable words before trailing token).
+        const string nextPartial = "We are building a fast real-time live translation pipeline that streams clean Vietnamese subtitles right now scre";
         PrefixCommitDecision second = SimultaneousPrefixPolicy.Evaluate(
             nextPartial.AsSpan(),
             firstPrefix.AsSpan(),
@@ -122,15 +122,15 @@ public sealed class SimultaneousPrefixPolicyTests
         Assert.True(second.ShouldCommit);
         Assert.Equal(PrefixCommitReason.WordCadence, second.Reason);
         Assert.Equal(
-            "We are building a real-time translation pipeline that streams subtitles straight onto",
+            "We are building a fast real-time live translation pipeline that streams clean Vietnamese subtitles right now",
             SimultaneousPrefixPolicy.SlicePrefix(nextPartial, second));
-        Assert.Equal(12, second.PrefixUnits);
+        Assert.Equal(16, second.PrefixUnits);
     }
 
     [Fact]
     public void Trailing_whitespace_marks_final_word_as_stable_for_cadence_commit()
     {
-        const string input = "We are building a real-time translation ";
+        const string input = "We are building a fast real-time live translation ";
         PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
             input.AsSpan(),
             ReadOnlySpan<char>.Empty,
@@ -140,13 +140,13 @@ public sealed class SimultaneousPrefixPolicyTests
 
         Assert.True(decision.ShouldCommit);
         Assert.Equal(PrefixCommitReason.WordCadence, decision.Reason);
-        Assert.Equal("We are building a real-time translation", SimultaneousPrefixPolicy.SlicePrefix(input, decision));
+        Assert.Equal("We are building a fast real-time live translation", SimultaneousPrefixPolicy.SlicePrefix(input, decision));
     }
 
     [Fact]
     public void Dwell_boundary_arms_timer_at_three_words_and_commits_once_elapsed_without_duplicates()
     {
-        const string input = "Check your microphone level";
+        const string input = "Check your microphone level ";
         PrefixCommitDecision beforeDwell = SimultaneousPrefixPolicy.Evaluate(
             input.AsSpan(),
             ReadOnlySpan<char>.Empty,
@@ -167,7 +167,7 @@ public sealed class SimultaneousPrefixPolicyTests
         Assert.True(afterDwell.ShouldCommit);
         Assert.Equal(PrefixCommitReason.Dwell, afterDwell.Reason);
         string committed = SimultaneousPrefixPolicy.SlicePrefix(input, afterDwell);
-        Assert.Equal(input, committed);
+        Assert.Equal("Check your microphone level", committed);
 
         // Re-evaluating the identical prefix never re-commits.
         PrefixCommitDecision repeat = SimultaneousPrefixPolicy.Evaluate(
@@ -227,11 +227,11 @@ public sealed class SimultaneousPrefixPolicyTests
     [Fact]
     public void Evaluate_allocates_zero_bytes_on_hot_path()
     {
-        const string partial = "First, spin up PostgreSQL and Redis in Docker Compose so your local env";
-        const string previous = "First, spin up PostgreSQL and";
+        const string partial = "First, spin up PostgreSQL and Redis in Docker Compose so your local test environment matches staging";
+        const string previous = "First, spin up PostgreSQL";
 
         // Warm up JIT / static init before measuring thread allocations.
-        _ = SimultaneousPrefixPolicy.Evaluate(partial.AsSpan(), previous.AsSpan(), 5, "en", dwellElapsed: false);
+        _ = SimultaneousPrefixPolicy.Evaluate(partial.AsSpan(), previous.AsSpan(), 4, "en", dwellElapsed: false);
 
         long before = GC.GetAllocatedBytesForCurrentThread();
         int commitCount = 0;
@@ -240,7 +240,7 @@ public sealed class SimultaneousPrefixPolicyTests
             PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
                 partial.AsSpan(),
                 previous.AsSpan(),
-                lastCommittedUnits: 5,
+                lastCommittedUnits: 4,
                 sourceLanguage: "en",
                 dwellElapsed: false);
             if (decision.ShouldCommit)
@@ -252,5 +252,122 @@ public sealed class SimultaneousPrefixPolicyTests
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.Equal(1_000, commitCount);
         Assert.Equal(0, allocated);
+    }
+
+    [Fact]
+    public void Streaming_listening_and_pronunciation_sequence_never_commits_half_word_or_dangling_tail()
+    {
+        string[] partials =
+        [
+            "you",
+            "you can",
+            "you can practice",
+            "you can practice your",
+            "you can practice your listening",
+            "you can practice your listening skills",
+            "you can practice your listening skills and",
+            "you can practice your listening skills and also",
+            "you can practice your listening skills and also your",
+            "you can practice your listening skills and also your pronoun",
+            "you can practice your listening skills and also your pronunciation",
+            "you can practice your listening skills and also your pronunciation skills",
+        ];
+
+        string lastPrefix = string.Empty;
+        int lastUnits = 0;
+        var committed = new List<string>();
+
+        foreach (string partial in partials)
+        {
+            foreach (bool dwell in new[] { false, true })
+            {
+                PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
+                    partial.AsSpan(),
+                    lastPrefix.AsSpan(),
+                    lastUnits,
+                    sourceLanguage: "en",
+                    dwellElapsed: dwell);
+                if (decision.ShouldCommit)
+                {
+                    string prefix = SimultaneousPrefixPolicy.SlicePrefix(partial, decision);
+                    committed.Add(prefix);
+                    lastPrefix = prefix;
+                    lastUnits = decision.PrefixUnits;
+                }
+            }
+        }
+
+        Assert.NotEmpty(committed);
+        Assert.All(committed, static prefix =>
+        {
+            Assert.DoesNotContain("pronoun ", prefix + " ", StringComparison.OrdinalIgnoreCase);
+            Assert.False(prefix.EndsWith(" pronoun", StringComparison.OrdinalIgnoreCase), $"Half-word leaked: '{prefix}'");
+            Assert.False(prefix.EndsWith(" your", StringComparison.OrdinalIgnoreCase), $"Dangling possessive leaked: '{prefix}'");
+            Assert.False(prefix.EndsWith(" and", StringComparison.OrdinalIgnoreCase), $"Dangling conjunction leaked: '{prefix}'");
+            Assert.False(prefix.EndsWith(" also", StringComparison.OrdinalIgnoreCase), $"Dangling adverb leaked: '{prefix}'");
+            int words = prefix.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
+            Assert.True(words >= SimultaneousPrefixPolicy.MinStandalonePartialUnits, $"Fragment too short ({words} words): '{prefix}'");
+        });
+    }
+
+    [Theory]
+    [InlineData("your")]
+    [InlineData("and also")]
+    [InlineData("you can")]
+    [InlineData("pronunciation skills")]
+    [InlineData("in the")]
+    [InlineData("we should")]
+    public void Isolated_short_one_or_two_word_partials_never_commit_even_when_dwell_elapses(string input)
+    {
+        foreach (string candidate in new[] { input, input + " " })
+        {
+            foreach (bool dwell in new[] { false, true })
+            {
+                PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
+                    candidate.AsSpan(),
+                    ReadOnlySpan<char>.Empty,
+                    lastCommittedUnits: 0,
+                    sourceLanguage: "en",
+                    dwellElapsed: dwell,
+                    dwellMinUnits: 2);
+
+                Assert.False(decision.ShouldCommit, $"Unexpectedly committed short fragment '{candidate}' (dwell={dwell}).");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("Before you open a pull request to ", "Before you open a pull request")]
+    [InlineData("Look at the profiler trace inside the ", "Look at the profiler trace")]
+    [InlineData("We cancel the stale request and also ", "We cancel the stale request")]
+    [InlineData("You can practice your listening skills and also your ", "You can practice your listening skills")]
+    [InlineData("Deploy the new container image with our ", "Deploy the new container image")]
+    [InlineData("Check your microphone level before you start the ", "Check your microphone level before you start")]
+    public void Dangling_function_words_are_trimmed_before_committing_unpunctuated_prefixes(string partial, string expectedPrefix)
+    {
+        PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
+            partial.AsSpan(),
+            ReadOnlySpan<char>.Empty,
+            lastCommittedUnits: 0,
+            sourceLanguage: "en",
+            dwellElapsed: true);
+
+        Assert.True(decision.ShouldCommit, $"Expected clean trimmed commit for '{partial}'.");
+        Assert.Equal(expectedPrefix, SimultaneousPrefixPolicy.SlicePrefix(partial, decision));
+    }
+
+    [Fact]
+    public void Dwell_commit_without_trailing_space_holds_back_unstable_trailing_word_and_dangling_tail()
+    {
+        const string halfWord = "You can practice your listening skills and also your pronoun";
+        PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
+            halfWord.AsSpan(),
+            ReadOnlySpan<char>.Empty,
+            lastCommittedUnits: 0,
+            sourceLanguage: "en",
+            dwellElapsed: true);
+
+        Assert.True(decision.ShouldCommit);
+        Assert.Equal("You can practice your listening skills", SimultaneousPrefixPolicy.SlicePrefix(halfWord, decision));
     }
 }

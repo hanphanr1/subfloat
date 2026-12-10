@@ -248,6 +248,10 @@ public sealed class TranslationScheduler : IAsyncDisposable
         }
 
         string sourceLanguage = SourceLanguage(language);
+        if (!SimultaneousPrefixPolicy.MeetsMinimumPartialLength(committedText.AsSpan(), sourceLanguage))
+        {
+            return;
+        }
         lock (_gate)
         {
             if (_stop is not null || segmentId <= _latestFinalSegment || segmentId < _liveSegment)
@@ -683,7 +687,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
             return;
         }
 
-        if (_sentence.Chunks >= 2 || (_lastPrefixSegment == segmentId && _incrementalPrefixes >= 2 &&
+        if (_sentence.Chunks >= 2 || (!_local && _lastPrefixSegment == segmentId && _incrementalPrefixes >= 2 &&
             _lastPrefixSource is { } prefix && HasSixWords(prefix)))
         {
             if (_pendingRefinement is not null)

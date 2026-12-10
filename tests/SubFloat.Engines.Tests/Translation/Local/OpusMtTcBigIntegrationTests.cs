@@ -56,6 +56,187 @@ public sealed class OpusMtTcBigIntegrationTests
     }
 
     [Fact]
+    public async Task Streaming_pronunciation_and_truncated_mid_clause_sequences_never_emit_mistranslated_fragments()
+    {
+        OpusMtTranslatorOptions options = OptionsOrSkip();
+        await using var translator = new OpusMtTranslator(new OpusMtTranslatorOptions(options.PackRootDirectory));
+        await translator.LoadAsync("en", "vi", Ct);
+        Assert.Equal([Enhanced], translator.LoadedPackIds);
+
+        // 1. Exact real-hardware Dell bug: progressive streaming of
+        //    "you can practice your listening skills and also your pronunciation skills"
+        //    (including mid-word "pronoun" and dangling tails "and also your").
+        string[] pronunciationPartials =
+        [
+            "you",
+            "you can",
+            "you can practice",
+            "you can practice your",
+            "you can practice your listening",
+            "you can practice your listening skills",
+            "you can practice your listening skills and",
+            "you can practice your listening skills and also",
+            "you can practice your listening skills and also your",
+            "you can practice your listening skills and also your pronoun",
+            "you can practice your listening skills and also your pronunciation",
+            "you can practice your listening skills and also your pronunciation skills",
+        ];
+
+        string lastPrefix = string.Empty;
+        int lastUnits = 0;
+        var emitted = new List<(string Source, string Vi)>();
+        foreach (string partial in pronunciationPartials)
+        {
+            foreach (bool dwell in new[] { false, true })
+            {
+                SubFloat.Core.Translation.Scheduling.PrefixCommitDecision decision =
+                    SubFloat.Core.Translation.Scheduling.SimultaneousPrefixPolicy.Evaluate(
+                        partial.AsSpan(),
+                        lastPrefix.AsSpan(),
+                        lastUnits,
+                        sourceLanguage: "en",
+                        dwellElapsed: dwell);
+                if (!decision.ShouldCommit)
+                {
+                    continue;
+                }
+
+                string committed = SubFloat.Core.Translation.Scheduling.SimultaneousPrefixPolicy.SlicePrefix(partial, decision);
+                lastPrefix = committed;
+                lastUnits = decision.PrefixUnits;
+
+                TranslationResult partialResult = await translator.TranslateAsync(
+                    new TranslationRequest(committed, "en", "vi", isPartial: true), Ct);
+                Assert.True(partialResult.IsSuccess, $"Partial '{committed}' failed: {partialResult}");
+                emitted.Add((committed, partialResult.Text));
+                OpusMtIntegrationTests.Write($"partial '{committed}' -> '{partialResult.Text}'");
+            }
+        }
+
+        const string finalPronunciation = "you can practice your listening skills and also your pronunciation skills.";
+        TranslationResult finalResult = await translator.TranslateAsync(
+            new TranslationRequest(finalPronunciation, "en", "vi", isPartial: false), Ct);
+        Assert.True(finalResult.IsSuccess, finalResult.ToString());
+        emitted.Add((finalPronunciation, finalResult.Text));
+        OpusMtIntegrationTests.Write($"final '{finalPronunciation}' -> '{finalResult.Text}'");
+
+        // MUST NEVER emit "đại từ" or "mình và cũng là đại từ" on any partial or final update.
+        foreach ((string source, string vi) in emitted)
+        {
+            Assert.DoesNotContain("đại từ", vi, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("mình và cũng là đại từ", vi, StringComparison.OrdinalIgnoreCase);
+            Assert.True(OpusMtIntegrationTests.HasVietnameseDiacritics(vi), $"Missing Vietnamese diacritics for '{source}': '{vi}'");
+        }
+
+        // Final Vietnamese must accurately convey listening + pronunciation skills ("nghe" and "phát âm").
+        Assert.Contains("nghe", finalResult.Text, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("phát âm", finalResult.Text, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("kỹ năng", finalResult.Text, StringComparison.OrdinalIgnoreCase);
+
+        // 2. Additional truncated mid-clause / mid-word streaming sequences.
+        (string[] Partials, string Final, string[] ExpectedViSubstrings)[] additionalSequences =
+        [
+            (
+                [
+                    "before",
+                    "before you",
+                    "before you open a",
+                    "before you open a pull",
+                    "before you open a pull request to",
+                    "before you open a pull request to merge",
+                    "before you open a pull request to merge into the",
+                ],
+                "Before you open a pull request, run the test suite locally.",
+                ["pull request", "cục bộ"]
+            ),
+            (
+                [
+                    "we",
+                    "we can",
+                    "we can check the",
+                    "we can check the micro",
+                    "we can check the microphone level and",
+                    "we can check the microphone level and also your",
+                ],
+                "We can check the microphone level and also your speaker volume.",
+                ["micro", "loa"]
+            ),
+            (
+                [
+                    "when",
+                    "when the",
+                    "when the server is",
+                    "when the server is under heavy",
+                    "when the server is under heavy load and",
+                    "when the server is under heavy load and the",
+                ],
+                "When the server is under heavy load, we queue the background jobs.",
+                ["máy chủ", "tải"]
+            ),
+            (
+                [
+                    "this",
+                    "this tool",
+                    "this tool translates",
+                    "this tool translates live",
+                    "this tool translates live captions without",
+                    "this tool translates live captions without sending your",
+                ],
+                "This tool translates live captions without sending your audio to the cloud.",
+                ["phụ đề", "âm thanh"]
+            ),
+            (
+                [
+                    "please",
+                    "please update",
+                    "please update your",
+                    "please update your graphics",
+                    "please update your graphics driver before",
+                    "please update your graphics driver before running the",
+                ],
+                "Please update your graphics driver before running the benchmark.",
+                ["đồ họa"]
+            ),
+        ];
+
+        foreach ((string[] seqPartials, string seqFinal, string[] expectedVi) in additionalSequences)
+        {
+            string seqLast = string.Empty;
+            int seqUnits = 0;
+            foreach (string p in seqPartials)
+            {
+                SubFloat.Core.Translation.Scheduling.PrefixCommitDecision d =
+                    SubFloat.Core.Translation.Scheduling.SimultaneousPrefixPolicy.Evaluate(
+                        p.AsSpan(), seqLast.AsSpan(), seqUnits, "en", dwellElapsed: true);
+                if (!d.ShouldCommit)
+                {
+                    continue;
+                }
+
+                string committed = SubFloat.Core.Translation.Scheduling.SimultaneousPrefixPolicy.SlicePrefix(p, d);
+                seqLast = committed;
+                seqUnits = d.PrefixUnits;
+
+                int words = committed.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
+                Assert.True(words >= SubFloat.Core.Translation.Scheduling.SimultaneousPrefixPolicy.MinStandalonePartialUnits,
+                    $"Premature short partial committed: '{committed}'");
+                TranslationResult pr = await translator.TranslateAsync(new TranslationRequest(committed, "en", "vi", isPartial: true), Ct);
+                Assert.True(pr.IsSuccess, $"Partial '{committed}' failed: {pr}");
+                Assert.DoesNotContain("đại từ", pr.Text, StringComparison.OrdinalIgnoreCase);
+            }
+
+            TranslationResult fr = await translator.TranslateAsync(new TranslationRequest(seqFinal, "en", "vi", isPartial: false), Ct);
+            Assert.True(fr.IsSuccess, $"Final '{seqFinal}' failed: {fr}");
+            Assert.True(OpusMtIntegrationTests.HasVietnameseDiacritics(fr.Text), fr.Text);
+            OpusMtIntegrationTests.Write($"seq final '{seqFinal}' -> '{fr.Text}'");
+            foreach (string expected in expectedVi)
+            {
+                Assert.Contains(expected, fr.Text, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+    }
+
+    [Fact]
     public void Native_rejects_unknown_and_malformed_language_tokens_with_typed_errors()
     {
         OpusMtTranslatorOptions options = OptionsOrSkip();

@@ -13,8 +13,8 @@ namespace SubFloat.Core.Pipeline;
 /// </remarks>
 internal sealed class PrefixCommitTracker
 {
-    /// <summary>New words a time-based commit needs.</summary>
-    public const int MinNewWords = 2;
+    /// <summary>New stable words a time-based commit needs (never commits 1-2 word fragments).</summary>
+    public const int MinNewWords = SimultaneousPrefixPolicy.DwellMinUnits;
 
     private string lastPrefix = string.Empty;
     private int lastUnits;

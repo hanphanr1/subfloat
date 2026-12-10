@@ -6,25 +6,29 @@ namespace SubFloat.Core.Tests.Pipeline;
 public sealed class PrefixCommitTrackerTests
 {
     [Fact]
-    public void Commits_every_six_new_stable_words()
+    public void Commits_every_eight_new_stable_words()
     {
         var tracker = new PrefixCommitTracker();
 
-        Assert.Null(Evaluate(tracker, "one two three four five", interval: false));
-        Assert.Equal("one two three four five six", Evaluate(tracker, "one two three four five six", interval: false));
         Assert.Null(Evaluate(tracker, "one two three four five six seven", interval: false));
-        Assert.Equal("one two three four five six seven eight nine ten eleven twelve",
-            Evaluate(tracker, "one two three four five six seven eight nine ten eleven twelve", interval: false));
+        Assert.Equal("one two three four five six seven eight",
+            Evaluate(tracker, "one two three four five six seven eight", interval: false));
+        Assert.Null(Evaluate(tracker, "one two three four five six seven eight nine", interval: false));
+        Assert.Equal("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen",
+            Evaluate(tracker, "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen", interval: false));
     }
 
     [Fact]
-    public void Commits_two_new_words_once_the_interval_passed()
+    public void Commits_three_new_words_once_the_interval_passed_and_never_isolated_two_words()
     {
         var tracker = new PrefixCommitTracker();
 
         Assert.Null(Evaluate(tracker, "hello", interval: true));
-        Assert.Equal("hello there", Evaluate(tracker, "hello there", interval: true));
-        Assert.Null(Evaluate(tracker, "hello there friend", interval: true));
+        Assert.Null(Evaluate(tracker, "hello there", interval: true));
+        Assert.Equal("hello there friend", Evaluate(tracker, "hello there friend", interval: true));
+        Assert.Null(Evaluate(tracker, "hello there friend today", interval: true));
+        Assert.Null(Evaluate(tracker, "hello there friend today again", interval: true));
+        Assert.Equal("hello there friend today again soon", Evaluate(tracker, "hello there friend today again soon", interval: true));
     }
 
     [Fact]
@@ -39,12 +43,13 @@ public sealed class PrefixCommitTrackerTests
     public void A_reset_starts_the_next_utterance_from_nothing()
     {
         var tracker = new PrefixCommitTracker();
-        Evaluate(tracker, "one two three four five six", interval: false);
+        Evaluate(tracker, "one two three four five six seven eight", interval: false);
 
         tracker.Reset();
 
         Assert.Equal(string.Empty, tracker.LastPrefix);
-        Assert.Equal("seven eight", Evaluate(tracker, "seven eight", interval: true));
+        Assert.Null(Evaluate(tracker, "seven eight", interval: true));
+        Assert.Equal("seven eight nine", Evaluate(tracker, "seven eight nine", interval: true));
     }
 
     [Fact]

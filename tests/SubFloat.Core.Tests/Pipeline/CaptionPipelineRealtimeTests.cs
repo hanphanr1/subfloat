@@ -24,20 +24,20 @@ public sealed class CaptionPipelineRealtimeTests
         using var probe = new PipelineProbe(pipeline);
 
         await pipeline.StartAsync(source);
-        for (int second = 0; second < 5; second++)
+        for (int second = 0; second < 6; second++)
         {
             source.Push(Bed(1_000));
             long expected = (second + 1) * 50L;
             Wait.Until(() => pipeline.GetMetrics().ProcessedAudioFrames >= expected, "the second of audio was processed");
             await pipeline.WhenNoticesAppliedAsync();
 
-            // A prefix commits every 1.5 s of talk; its translation starts before time moves on.
+            // A stable prefix commits once >= 3 clean trailing-held words accumulate per 1.5 s interval.
             int started = StartedBySecond[second];
             Wait.Until(() => translator.Calls.Count >= started, $"{started} prefix translations after {second + 1} s");
             clock.AdvanceMs(1_000);
         }
 
-        // Five seconds of talk without a pause: no final yet, but the prefix translations already reached the overlay.
+        // Six seconds of talk without a pause: no final yet, and >= 3 stable prefix translations reached the overlay.
         Assert.Equal(0, pipeline.EmittedFinals);
         Wait.Until(() => translator.Calls.Count >= 3, "the third prefix translation started once its interval passed");
         Assert.All(translator.Calls, static call => Assert.True(call.Request.IsPartial));
@@ -108,7 +108,7 @@ public sealed class CaptionPipelineRealtimeTests
         Assert.Null(pipeline.State.DetectedLanguage);
     }
 
-    private static readonly int[] StartedBySecond = [0, 1, 1, 2, 2];
+    private static readonly int[] StartedBySecond = [0, 1, 1, 2, 2, 3];
 
     private static float[] Bed(int milliseconds)
     {

@@ -556,8 +556,14 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         if (hasNewCommittedWords)
         {
             // Evaluate prefix commit cadence on stabilized, punctuated, filler-filtered committed words only.
-            string committedWithBoundary = string.Concat(displayCommitted, " ");
-            prefix = prefixes.Evaluate(committedWithBoundary.AsSpan(), displayCommitted, language, dwellReached);
+            // Hold back the rightmost committed word whenever active unstable speech tail follows (or a glued
+            // subword suffix is still attaching to the last committed word), so half-formed words like "pronoun"
+            // before "pronunciation" never enter MT.
+            bool hasUnstableRightContext = tailAttached || tail.Length > 0;
+            ReadOnlySpan<char> evalSpan = hasUnstableRightContext
+                ? displayCommitted.AsSpan()
+                : string.Concat(displayCommitted, " ").AsSpan();
+            prefix = prefixes.Evaluate(evalSpan, displayCommitted, language, dwellReached);
             if (prefix is not null)
             {
                 samplesSinceCommit = 0;
@@ -746,7 +752,7 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
         string remainingText = StreamingCaptionText.Format(remainingRaw, 0, sentenceStart: !midSentence, endSentence: false);
         if (remainingText.Length > 0)
         {
-            samplesSinceCommit = PrefixCommitIntervalSamples / 2;
+            samplesSinceCommit = 0;
             lastPartial = remainingText;
             UpdateAndPublishPartial(remainingText, allowWarmSplit: false, allowPunctuate: false);
         }

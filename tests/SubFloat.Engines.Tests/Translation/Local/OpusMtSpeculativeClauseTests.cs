@@ -86,6 +86,10 @@ public sealed class OpusMtSpeculativeClauseTests
         Assert.Equal(
             ["You can export the checkpoint from PyTorch to ONNX", "and run it directly on Linux or Windows with Vulkan."],
             conj);
+
+        // Coordinated object phrases sharing the preceding verb ("and also your...") must NOT split into verbless fragments.
+        Assert.Null(OpusMtText.TrySplitSpeculativeClauses(
+            "Today here you can practice your listening skills and also your pronunciation skills."));
     }
 
     [Fact]
