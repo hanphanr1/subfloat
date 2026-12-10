@@ -145,11 +145,14 @@ start on the streaming speech model.
 
 | Font | Version | Licence | Copyright / Provenance | Source |
 |---|---|---|---|---|
-| `Be Vietnam Pro` | Medium & SemiBold (`beb9d301cb48781efa4443109be639bd0615ab8c`) | SIL OFL 1.1 | Copyright 2021 The Be Vietnam Pro Project Authors | https://github.com/bettergui/BeVietnamPro |
+| `Be Vietnam Pro` | Medium, SemiBold & Bold (`beb9d301cb48781efa4443109be639bd0615ab8c`) | SIL OFL 1.1 | Copyright 2021 The Be Vietnam Pro Project Authors | https://github.com/bettergui/BeVietnamPro |
+| `Inter` | v4.1 Medium, SemiBold & Bold (`e3a3d4c57d5ecc01453a575621882a384c1995a3`) | SIL OFL 1.1 | Copyright (c) 2016 The Inter Project Authors | https://github.com/rsms/inter |
+| `Nunito Sans` | Medium, SemiBold & Bold (`058bd7a2f33d6ad5ef1df985b3db403622016a8c`) | SIL OFL 1.1 | Copyright 2016 The Nunito Sans Project Authors | https://github.com/googlefonts/NunitoSans |
 
-The bundled TrueType font files (`BeVietnamPro-Medium.ttf`, `BeVietnamPro-SemiBold.ttf`) are redistributed under the
-SIL Open Font License, Version 1.1; the full licence text is committed beside them in `src/SubFloat.App/Assets/Fonts/OFL.txt`
-and reproduced verbatim below. UI chrome and CJK fallback fonts (`Segoe UI Variable Text`, `Segoe UI`, `Yu Gothic UI`,
+The bundled static TrueType font files (`BeVietnamPro-{Medium,SemiBold,Bold}.ttf`, `Inter-{Medium,SemiBold,Bold}.ttf`,
+and `NunitoSans-{Medium,SemiBold,Bold}.ttf`) are redistributed under the SIL Open Font License, Version 1.1; the full
+licence texts are committed beside them in `src/SubFloat.App/Assets/Fonts/{OFL.txt,OFL-Inter.txt,OFL-NunitoSans.txt}`
+and reproduced below. UI chrome and CJK fallback fonts (`Segoe UI Variable Text`, `Segoe UI`, `Yu Gothic UI`,
 `Malgun Gothic`, `Microsoft YaHei UI`) are provided by Windows and are not bundled by SubFloat.
 
 ## Downloadable models
@@ -544,10 +547,12 @@ OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
 DAMAGE.
 ```
 
-### SIL Open Font License, Version 1.1 (Be Vietnam Pro)
+### SIL Open Font License, Version 1.1 (Be Vietnam Pro, Inter, Nunito Sans)
 
 ```text
 Copyright 2021 The Be Vietnam Pro Project Authors (https://github.com/bettergui/BeVietnamPro),
+Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter),
+Copyright 2016 The Nunito Sans Project Authors (https://github.com/Fonthausen/NunitoSans),
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
