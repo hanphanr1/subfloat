@@ -67,19 +67,19 @@ public sealed class PrefixCommitTrackerTests
     public void Evaluating_without_a_commit_allocates_nothing()
     {
         var tracker = new PrefixCommitTracker();
-        string text = "one two three four five six seven ";
-        string committed = text[..^1];
+        string committed = "one two three four five six seven";
         Evaluate(tracker, "one two three four five six", interval: false);
 
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 10_000; i++)
         {
-            tracker.Evaluate(text.AsSpan(), committed, "en", intervalElapsed: false);
+            tracker.Evaluate(committed, "en", intervalElapsed: false, trailingWordComplete: true);
+            tracker.Evaluate(committed, "en", intervalElapsed: false, trailingWordComplete: false);
         }
 
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
     }
 
     private static string? Evaluate(PrefixCommitTracker tracker, string committed, bool interval) =>
-        tracker.Evaluate(committed + " ", committed, "en", interval);
+        tracker.Evaluate(committed, "en", interval, trailingWordComplete: true);
 }

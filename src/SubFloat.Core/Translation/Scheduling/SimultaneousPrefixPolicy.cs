@@ -89,7 +89,8 @@ public static class SimultaneousPrefixPolicy
         string? sourceLanguage,
         bool dwellElapsed,
         int dwellMinUnits = DwellMinUnits,
-        int wordCadenceUnits = WordCadenceUnits)
+        int wordCadenceUnits = WordCadenceUnits,
+        bool trailingWordComplete = false)
     {
         dwellMinUnits = Math.Max(MinDwellGrowthUnits, dwellMinUnits);
         wordCadenceUnits = Math.Max(WordCadenceUnits, wordCadenceUnits);
@@ -207,7 +208,7 @@ public static class SimultaneousPrefixPolicy
         // Determine the stable word-boundary prefix that excludes any mid-edit trailing partial word.
         int stableEnd;
         int stableUnits;
-        if (endsWithWhitespace || lastPunctEnd == trimmed.Length)
+        if (endsWithWhitespace || trailingWordComplete || lastPunctEnd == trimmed.Length)
         {
             stableEnd = trimmed.Length;
             stableUnits = totalUnits;
@@ -256,12 +257,13 @@ public static class SimultaneousPrefixPolicy
                 int newPunctUnits = lastPunctUnits - lastCommittedUnits;
                 int newPunctChars = lastPunctNonWsChars - CountNonWhitespaceNonPunctChars(lastCommittedPrefix);
                 // Keep the first punctuated commit of an utterance consistent with MeetsMinimumPartialLength
-                // (never emit a 1-word punctuated fragment that TranslationScheduler would drop).
+                // (never emit a 1-word punctuated fragment or a pure dangling-word fragment like "and also your,").
                 bool meaningfulPunct = lastCommittedUnits == 0
                     ? (isCharLang
                         ? lastPunctUnits >= PunctuationMinUnits
-                        : (lastPunctUnits >= PunctuationMinUnits
-                            || (lastPunctUnits >= 2 && lastPunctNonWsChars >= PunctuationMinChars)))
+                        : ((lastPunctUnits >= PunctuationMinUnits
+                                || (lastPunctUnits >= 2 && lastPunctNonWsChars >= PunctuationMinChars))
+                            && HasNonDanglingContent(punctCandidate, lastPunctUnits)))
                     : (newPunctUnits >= PunctuationMinUnits
                         || (newPunctUnits >= 1 && newPunctChars >= PunctuationMinChars));
 
@@ -418,8 +420,9 @@ public static class SimultaneousPrefixPolicy
 
         if (endsWithPunct)
         {
-            return units >= PunctuationMinUnits
-                || (units >= 2 && nonWsNonPunctChars >= PunctuationMinChars);
+            return (units >= PunctuationMinUnits
+                    || (units >= 2 && nonWsNonPunctChars >= PunctuationMinChars))
+                && HasNonDanglingContent(trimmed, units);
         }
 
         if (units < MinStandalonePartialUnits)
@@ -430,6 +433,36 @@ public static class SimultaneousPrefixPolicy
         // Reject pure function-word / dangling-tail partials (e.g. "and also your") even if >= 3 words.
         TrimDanglingClauseTail(trimmed, units, out int cleanLength, out int cleanUnits);
         return cleanLength > 0 && cleanUnits >= MinStandalonePartialUnits;
+    }
+
+    /// <summary>
+    /// Verifies that a punctuated space-delimited clause contains at least one non-dangling content word after
+    /// stripping trailing clause punctuation and wrappers, rejecting pure function-word fragments such as
+    /// <c>"and also your,"</c> or <c>"although your,"</c> while preserving meaningful punctuated terms like
+    /// <c>"Kubernetes deployment,"</c>. Zero heap allocations.
+    /// </summary>
+    private static bool HasNonDanglingContent(ReadOnlySpan<char> punctuatedClause, int units)
+    {
+        int end = punctuatedClause.Length;
+        while (end > 0)
+        {
+            Rune.DecodeLastFromUtf16(punctuatedClause[..end], out Rune rune, out int len);
+            if (Rune.IsWhiteSpace(rune) || IsClausePunctuation(rune) || IsClosingWrapper(rune))
+            {
+                end -= len;
+                continue;
+            }
+
+            break;
+        }
+
+        if (end == 0)
+        {
+            return false;
+        }
+
+        TrimDanglingClauseTail(punctuatedClause[..end], units, out int cleanLength, out int cleanUnits);
+        return cleanLength > 0 && cleanUnits > 0;
     }
 
     /// <summary>

@@ -238,15 +238,35 @@ public sealed class TranslationSchedulerTests
 
     [Theory]
     [InlineData("and also your")]
+    [InlineData("and also your,")]
+    [InlineData("although your,")]
     [InlineData("to the of")]
+    [InlineData("to the of.")]
     [InlineData("also got")]
     [InlineData("pronoun")]
     public async Task OnPartial_blocks_short_and_pure_function_word_fragments_with_zero_translator_calls(string fragment)
     {
         await using var probe = new SchedulerProbe();
         probe.Partial(1, fragment);
-        await SchedulerProbe.Within(probe.Scheduler.WhenProviderCallsDrained());
-        Assert.Equal(0, probe.Translator.CallCount);
+        // Rejected synchronously before queuing or waking the dispatcher.
+        Assert.False(probe.Scheduler.IsDispatching);
+
+        // Submit a valid control on a distinct segment so it cannot coalesce with segment 1, proving fragment never queued or ran.
+        probe.Partial(2, "Check your microphone level");
+        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] Check your microphone level", false, null), await probe.Next());
+        Assert.Equal(1, probe.Translator.CallCount);
+        Assert.Equal("Check your microphone level", Assert.Single(probe.Translator.Calls).Request.SourceText);
+        Assert.False(probe.HasNotice);
+    }
+
+    [Fact]
+    public async Task OnPartial_allows_meaningful_punctuated_compound_clause()
+    {
+        await using var probe = new SchedulerProbe();
+        probe.Partial(1, "Kubernetes deployment,");
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] Kubernetes deployment,", false, null), await probe.Next());
+        Assert.Equal(1, probe.Translator.CallCount);
+        Assert.Equal("Kubernetes deployment,", Assert.Single(probe.Translator.Calls).Request.SourceText);
         Assert.False(probe.HasNotice);
     }
 
@@ -1327,8 +1347,6 @@ public sealed class TranslationSchedulerTests
         probe.Partial(3, "it would sometimes misbehave");
         probe.Clock.Advance(ageMs);
         holdEarlierFinal.SetResult();
-
-        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] earlier blocking final.", true, null), await probe.Next());
         return probe;
     }
 
@@ -1339,6 +1357,7 @@ public sealed class TranslationSchedulerTests
         await using SchedulerProbe probe = await StaleSeg10Async(
             finalText, (int)TranslationScheduler.MaxFreshnessAge.TotalMilliseconds + 250);
 
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] earlier blocking final.", true, null), await probe.Next());
         SchedulerProbe.Notice final = await probe.Next();
         Assert.Equal(new SchedulerProbe.Notice(2, $"[vi] {finalText}", true, null), final);
         Assert.Equal(0, probe.Scheduler.GetMetrics().DroppedStaleChunks);
@@ -1360,9 +1379,19 @@ public sealed class TranslationSchedulerTests
         await using SchedulerProbe probe = await StaleSeg10Async(
             finalText, (int)TranslationScheduler.MaxStaleFinalRescueAge.TotalMilliseconds + 1);
 
+        var expectedFinal1 = new SchedulerProbe.Notice(1, "[vi] earlier blocking final.", true, null);
         if (retained)
         {
-            Assert.Equal(new SchedulerProbe.Notice(2, $"[vi] {Seg10Prefix}", true, null), await probe.Next());
+            // Past the rescue window, resolving stale final 2 via its covering prefix needs zero provider calls and
+            // can publish before or after final 1's provider continuation delivers its notice.
+            SchedulerProbe.Notice[] firstTwo = [await probe.Next(), await probe.Next()];
+            var expectedFinal2 = new SchedulerProbe.Notice(2, $"[vi] {Seg10Prefix}", true, null);
+            Assert.Equal(1, firstTwo.Count(n => n == expectedFinal1));
+            Assert.Equal(1, firstTwo.Count(n => n == expectedFinal2));
+        }
+        else
+        {
+            Assert.Equal(expectedFinal1, await probe.Next());
         }
 
         Assert.Equal(new SchedulerProbe.Notice(3, "[vi] it would sometimes misbehave", false, null), await probe.Next());

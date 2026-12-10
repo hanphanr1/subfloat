@@ -568,18 +568,21 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
             && (publishId != lastTranslatedSegmentId || keyWordCount > lastTranslatedWordCount);
         if (hasNewCommittedWords)
         {
-            // Evaluate prefix commit cadence on stabilized, punctuated, filler-filtered committed words only.
-            // StreamingDisplayStabilizer already withholds UnstableTailMargin (2-3) newest words in tail; only when
-            // tailAttached is true is the rightmost committed word a half-formed subword stem (e.g. "pronoun" + "ciation")
-            // that must be held back from MT.
-            // For concurrent remote streaming's opening commit on slow speech, if displayCommitted still has 1-2 words
-            // while leading tail word(s) already passed LocalAgreement-2 and are followed by a newer word, combine them
-            // so the first translation still enforces >= 3 clean stable words without waiting an extra 600-900 ms.
-            string candidate = displayCommitted;
-            if (allowAgreedTailOnFirstCommit
+            // Evaluate prefix commit cadence on stabilized, punctuated, filler-filtered committed words directly
+            // (zero string allocation on non-committing partials). StreamingDisplayStabilizer already withholds
+            // UnstableTailMargin (2-3) newest words in tail; only when tailAttached is true is the rightmost
+            // committed word a half-formed subword stem (e.g. "pronoun" + "ciation") that must be held back from MT.
+            bool trailingComplete = !tailAttached;
+            prefix = prefixes.Evaluate(displayCommitted, language, dwellReached, trailingComplete);
+
+            // For concurrent remote streaming's opening commit, if displayCommitted alone cannot yet form a clean
+            // >= 3-word clause (e.g. only 1-2 words committed, or 3-4 words ending in dangling function words such as
+            // "Asking questions and" or "Scaffolding is not a") while leading tail word(s) already passed
+            // LocalAgreement-2 and are followed by a newer word, evaluate the combined span under the same guard.
+            if (prefix is null
+                && allowAgreedTailOnFirstCommit
                 && prefixes.LastPrefix.Length == 0
-                && !tailAttached
-                && keyWordCount < SimultaneousPrefixPolicy.MinStandalonePartialUnits
+                && trailingComplete
                 && stabilizer.AgreedTailWordCount > 0)
             {
                 string agreedTail = stabilizer.GetAgreedTailWords();
@@ -590,14 +593,11 @@ internal sealed class StreamingCaptionEngine : ICaptionRunEngine
 
                 if (agreedTail.Length > 0)
                 {
-                    candidate = string.Concat(displayCommitted, " ", agreedTail);
+                    string extended = string.Concat(displayCommitted, " ", agreedTail);
+                    prefix = prefixes.Evaluate(extended, language, dwellReached, trailingWordComplete: true);
                 }
             }
 
-            ReadOnlySpan<char> evalSpan = tailAttached
-                ? candidate.AsSpan()
-                : string.Concat(candidate, " ").AsSpan();
-            prefix = prefixes.Evaluate(evalSpan, candidate, language, dwellReached);
             if (prefix is not null)
             {
                 samplesSinceCommit = 0;

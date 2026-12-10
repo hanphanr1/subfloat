@@ -37,6 +37,9 @@ public sealed class SimultaneousPrefixPolicyTests
     [InlineData("So, ")]
     [InlineData("OK.")]
     [InlineData("Hello world,")]
+    [InlineData("and also your,")]
+    [InlineData("although your,")]
+    [InlineData("to the of.")]
     public void Short_filler_punctuation_does_not_commit_prematurely(string input)
     {
         PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
@@ -388,7 +391,10 @@ public sealed class SimultaneousPrefixPolicyTests
 
     [Theory]
     [InlineData("and also your", false)]
+    [InlineData("and also your,", false)]
+    [InlineData("although your,", false)]
     [InlineData("to the of", false)]
+    [InlineData("to the of.", false)]
     [InlineData("listening and also your", false)]
     [InlineData("also got", false)]
     [InlineData("pronoun", false)]

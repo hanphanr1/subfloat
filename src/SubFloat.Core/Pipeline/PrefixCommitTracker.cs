@@ -28,9 +28,25 @@ internal sealed class PrefixCommitTracker(
 
     /// <summary>
     /// Returns the prefix to translate now, or <see langword="null"/>. <paramref name="stable"/> is
-    /// <paramref name="committed"/> followed by whitespace (every word in it is final).
+    /// <paramref name="committed"/> (optionally followed by whitespace when every word is complete).
     /// </summary>
-    public string? Evaluate(ReadOnlySpan<char> stable, string committed, string? language, bool intervalElapsed)
+    public string? Evaluate(ReadOnlySpan<char> stable, string committed, string? language, bool intervalElapsed) =>
+        EvaluateCore(stable, committed, language, intervalElapsed, trailingWordComplete: false);
+
+    /// <summary>
+    /// Returns the prefix to translate now, or <see langword="null"/>. When <paramref name="trailingWordComplete"/> is
+    /// <see langword="true"/>, every word in <paramref name="committed"/> is complete; when <see langword="false"/>,
+    /// the rightmost word is a glued stem (e.g. <c>"pronoun"</c> + <c>"ciation"</c>) and is held back without allocating.
+    /// </summary>
+    public string? Evaluate(string committed, string? language, bool intervalElapsed, bool trailingWordComplete = true) =>
+        EvaluateCore(committed.AsSpan(), committed, language, intervalElapsed, trailingWordComplete);
+
+    private string? EvaluateCore(
+        ReadOnlySpan<char> stable,
+        string committed,
+        string? language,
+        bool intervalElapsed,
+        bool trailingWordComplete)
     {
         if (committed.Length == 0)
         {
@@ -39,7 +55,7 @@ internal sealed class PrefixCommitTracker(
 
         int dwellMinUnits = lastUnits == 0 ? MinNewWords : subsequentDwellMinUnits;
         PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
-            stable, lastPrefix, lastUnits, language, intervalElapsed, dwellMinUnits, wordCadenceUnits);
+            stable, lastPrefix, lastUnits, language, intervalElapsed, dwellMinUnits, wordCadenceUnits, trailingWordComplete);
         if (!decision.ShouldCommit || decision.PrefixLength <= 0 ||
             decision.PrefixStart + decision.PrefixLength > committed.Length)
         {

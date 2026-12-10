@@ -4,6 +4,7 @@ using SubFloat.Core.Captions.Engine;
 using SubFloat.Core.Pipeline;
 using SubFloat.Core.Text;
 using SubFloat.Core.Translation.Primitives;
+using SubFloat.Core.Translation.Scheduling;
 using SubFloat.Core.Vad;
 using Xunit;
 
@@ -109,6 +110,73 @@ public sealed class StreamingCaptionEngineTests
         string finalText = Assert.Single(run.Finals).Text;
         Assert.Contains("listening skills", finalText, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("pronunciation skills", finalText, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Attached_glued_stem_tail_holds_back_detached_stem_from_committed_prefix_under_local_cadence()
+    {
+        // Exercises the real TailAttached == true branch under production local cadence (8-word cadence, 4-word
+        // subsequent dwell, 1.5 s interval): first "pronoun" enters Committed via a split hypothesis, then ASR merges
+        // it into "pronounciation" so TailAttached == true at an eligible dwell commit boundary. The engine must pass
+        // trailingWordComplete: false so the detached stem "pronoun" is held back and never sent to MT.
+        var recognizer = new ScriptedRawRecognizer(
+            "YOU CAN PRACTICE LISTENING",
+            "YOU CAN PRACTICE LISTENING TODAY",
+            "YOU CAN PRACTICE LISTENING TODAY ON",
+            "YOU CAN PRACTICE LISTENING TODAY ON PRONOUN ALPHA BETA GAMMA",
+            "YOU CAN PRACTICE LISTENING TODAY ON PRONOUNCIATION SKILLS TODAY",
+            "YOU CAN PRACTICE LISTENING TODAY ON PRONOUNCIATION SKILLS TODAY");
+
+        using var run = new EngineRun(
+            recognizer,
+            prefixWordCadenceUnits: SimultaneousPrefixPolicy.LocalWordCadenceUnits,
+            prefixSubsequentDwellMinUnits: SimultaneousPrefixPolicy.LocalSubsequentDwellMinUnits);
+
+        run.Play(milliseconds: 6 * 320);
+        run.Engine.EndAudio();
+
+        PartialUpdatedEvent[] attachedPartials = run.Partials.Where(static p => p.TailAttached).ToArray();
+        Assert.NotEmpty(attachedPartials);
+        // The attached-tail frame hits the 1.5 s dwell commit boundary (no earlier commit fired) and must emit a safe
+        // prefix excluding both the detached stem "pronoun" and the dangling preposition "on".
+        PartialUpdatedEvent attachedCommit = Assert.Single(attachedPartials, static p => p.CommittedPrefix is not null);
+        Assert.Equal("You can practice listening today", attachedCommit.CommittedPrefix);
+        Assert.DoesNotContain("pronoun ", attachedCommit.CommittedPrefix! + " ", StringComparison.OrdinalIgnoreCase);
+
+        string[] prefixes = run.Partials
+            .Where(static p => p.CommittedPrefix is not null)
+            .Select(static p => p.CommittedPrefix!)
+            .ToArray();
+        Assert.NotEmpty(prefixes);
+        Assert.All(prefixes, static p => Assert.DoesNotContain("pronoun ", p + " ", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void Remote_opening_agreed_tail_extension_unblocks_dangling_committed_prefix_without_emitting_dangling_tail()
+    {
+        // Reproduces §1c Segment 7 ("Scaffolding is not a method of learning"): once displayCommitted holds
+        // "Scaffolding is not a" (4 raw words, trimmed to 1 clean word) and "method" has agreed across 2 chunks in
+        // tail while followed by "of", remote streaming commits the clean 5-word clause "Scaffolding is not a method"
+        // without waiting an extra 600-900 ms for "method" to leave UnstableTailMargin.
+        var recognizer = new ScriptedRawRecognizer(
+            "SCAFFOLDING",
+            "SCAFFOLDING IS",
+            "SCAFFOLDING IS NOT",
+            "SCAFFOLDING IS NOT A",
+            "SCAFFOLDING IS NOT A METHOD",
+            "SCAFFOLDING IS NOT A METHOD OF",
+            "SCAFFOLDING IS NOT A METHOD OF LEARNING");
+
+        using var run = new EngineRun(
+            recognizer,
+            prefixCommitIntervalSamples: StreamingCaptionEngine.RemotePrefixCommitIntervalSamples,
+            allowAgreedTailOnFirstCommit: true);
+
+        run.Play(milliseconds: 6 * 320);
+
+        PartialUpdatedEvent firstCommit = Assert.Single(run.Partials, static p => p.CommittedPrefix is not null);
+        Assert.Equal("Scaffolding is not a method", firstCommit.CommittedPrefix);
+        Assert.Equal("Scaffolding is not a", firstCommit.Committed);
     }
 
     /// <summary>
@@ -1914,7 +1982,15 @@ public sealed class StreamingCaptionEngineTests
         private readonly float[] silence = new float[Frame];
         private long sample;
 
-        public EngineRun(IStreamingRecognizer recognizer, PipelineClock? clock = null, IOnlinePunctuator? punctuator = null, bool hideFillers = true)
+        public EngineRun(
+            IStreamingRecognizer recognizer,
+            PipelineClock? clock = null,
+            IOnlinePunctuator? punctuator = null,
+            bool hideFillers = true,
+            int prefixWordCadenceUnits = SimultaneousPrefixPolicy.WordCadenceUnits,
+            int prefixSubsequentDwellMinUnits = PrefixCommitTracker.MinNewWords,
+            int prefixCommitIntervalSamples = StreamingCaptionEngine.PrefixCommitIntervalSamples,
+            bool allowAgreedTailOnFirstCommit = false)
         {
             var noise = new Random(7);
             for (int i = 0; i < bed.Length; i++)
@@ -1922,7 +1998,15 @@ public sealed class StreamingCaptionEngineTests
                 bed[i] = (float)((noise.NextDouble() * 2) - 1) * 0.08f;
             }
 
-            Engine = new StreamingCaptionEngine(recognizer, clock ?? new PipelineClock(), punctuator, hideFillers: hideFillers);
+            Engine = new StreamingCaptionEngine(
+                recognizer,
+                clock ?? new PipelineClock(),
+                punctuator,
+                hideFillers: hideFillers,
+                prefixWordCadenceUnits: prefixWordCadenceUnits,
+                prefixSubsequentDwellMinUnits: prefixSubsequentDwellMinUnits,
+                prefixCommitIntervalSamples: prefixCommitIntervalSamples,
+                allowAgreedTailOnFirstCommit: allowAgreedTailOnFirstCommit);
             Engine.PartialUpdated += value =>
             {
                 Partials.Add(value);
