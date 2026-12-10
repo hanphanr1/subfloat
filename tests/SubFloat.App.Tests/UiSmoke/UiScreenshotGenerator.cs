@@ -80,6 +80,7 @@ internal sealed class UiScreenshotGenerator
                 _wpf.ApplyTheme(ResolvedTheme.Dark);
                 GenerateOverlayAndBackdropScreenshots();
                 GeneratePremiumOverlayModeScreenshots();
+                GenerateP0hAestheticVariantScreenshots();
                 GenerateMainWindowScreenshots();
                 GenerateHistoryStateScreenshots();
                 GenerateTrayMenuScreenshot();
@@ -1038,6 +1039,443 @@ internal sealed class UiScreenshotGenerator
         _wpf.CloseTrackedWindows();
     }
 
+    private void GenerateP0hAestheticVariantScreenshots()
+    {
+        var localizer = new Localizer();
+        localizer.SetCulture("vi");
+        using var reduced = new ReducedMotionService(new FixedAnimationSource(false), ReducedMotionPreference.On);
+        var vm = new CaptionOverlayViewModel(localizer);
+        vm.AttachPresenter();
+        var view = new CaptionOverlayView(vm, reduced);
+
+        var overlay = new OverlayWindow(new OverlaySettings { Locked = true })
+        {
+            CaptionContent = view,
+            DragHintText = vm.DragHintText,
+            DragGripTooltip = vm.MiniControlDragGripText,
+            LockButtonLabel = vm.LockButtonText,
+            BackgroundModeButtonLabel = vm.MiniControlBackgroundModeText,
+            SettingsButtonLabel = vm.MiniControlSettingsText,
+        };
+        overlay.SetPauseResumeLabels(vm.MiniControlPauseText, vm.MiniControlResumeText);
+
+        _wpf.Track(overlay);
+        overlay.ShowOverlay();
+        _wpf.Pump();
+
+        // Drive the EXACT SAME realistic EN + VI sample with full Vietnamese diacritics ("ế, ể, ị, ữ, ơ")
+        // through the real CaptionPresenter (42 cells/line) for every variant and font capture.
+        var clock = new CaptionTestClock();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions
+            {
+                Mode = CaptionMode.Dual,
+                CellsPerLine = CaptionMetrics.TargetCharsPerLine,
+                TargetLanguage = "vi",
+                MinDisplayDuration = TimeSpan.Zero,
+            },
+            clock);
+        presenter.ApplyFinal(new CaptionFinalUpdate(
+            1,
+            UiSmokeManifest.P0hComparisonSampleEn,
+            TimeSpan.Zero,
+            TimeSpan.FromSeconds(2),
+            "en"));
+        CaptionPresentationSnapshot snap = presenter.UpdateTranslation(new CaptionTranslationUpdate(
+            1,
+            UiSmokeManifest.P0hComparisonSampleVi,
+            IsFinal: true)).Snapshot;
+
+        RenderTargetBitmap darkBackdrop = RenderP0hDarkVideoBackdrop(BackdropWidth, BackdropHeight, dpi: 96.0);
+        RenderTargetBitmap lightBackdrop = RenderP0hLightVideoBackdrop(BackdropWidth, BackdropHeight, dpi: 96.0);
+        RenderTargetBitmap splitBackdrop = RenderP0hSplitDarkLightBackdrop(BackdropWidth, BackdropHeight, dpi: 96.0);
+
+        long seqOffset = 0;
+        var variantBitmaps = new Dictionary<string, RenderTargetBitmap>(StringComparer.Ordinal);
+
+        (CaptionVisualStyle Style, OverlayBackgroundMode BgMode, string Slug, string Label)[] variants =
+        [
+            (CaptionVisualStyle.Minimal, OverlayBackgroundMode.None, "a", "Variant A — Minimal (Apple-style)"),
+            (CaptionVisualStyle.FrostedGlassPro, OverlayBackgroundMode.FrostedGlass, "b", "Variant B — Frosted Glass Pro"),
+            (CaptionVisualStyle.Cinematic, OverlayBackgroundMode.TranslucentDark, "c", "Variant C — Cinematic (Netflix-style)"),
+        ];
+
+        foreach ((CaptionVisualStyle style, OverlayBackgroundMode bgMode, string slug, string label) in variants)
+        {
+            overlay.SetHoverControlsPreview(false);
+            overlay.SetLocked(true);
+            view.Render(vm.ApplySettings(new CaptionSettings
+            {
+                Mode = CaptionMode.Dual,
+                VisualStyle = style,
+                BackgroundMode = bgMode,
+                FontFamily = CaptionSettings.BundledFontFamily,
+                PlateOpacity = 0.80,
+                Outline = true,
+                SubtleDropShadow = true,
+                FontSize = 28,
+                ReducedMotion = true,
+            }));
+            view.Render(vm.ApplySnapshot(snap with { SequenceNumber = snap.SequenceNumber + (++seqOffset) }));
+            _wpf.Pump();
+            Thread.Sleep(60);
+            _wpf.Pump();
+
+            // Verify locked click-through stays intact for every variant.
+            Assert.True(overlay.IsLocked);
+            Assert.True(overlay.AllowsTransparency);
+
+            string darkFile = $"p0h-variant-{slug}-dark.png";
+            string darkPath = Path.Combine(UiSmokePaths.ScreenshotsDir, darkFile);
+            OverlayCaptureResult darkRes = _wpf.CaptureOverlayOverCustomBackdrop(
+                darkBackdrop,
+                overlay,
+                darkPath,
+                composedReason: $"P0-H {label} over dark video scene");
+            _overlayCaptures[darkFile] = darkRes;
+            _captureMethodLog.Add($"{darkFile}: {darkRes.CaptureMethodSummary}");
+            variantBitmaps[darkFile] = _wpf.ComposeOverlayOverBackdropBitmap(darkBackdrop, overlay, 96.0, out _, out _);
+
+            string lightFile = $"p0h-variant-{slug}-light.png";
+            string lightPath = Path.Combine(UiSmokePaths.ScreenshotsDir, lightFile);
+            OverlayCaptureResult lightRes = _wpf.CaptureOverlayOverCustomBackdrop(
+                lightBackdrop,
+                overlay,
+                lightPath,
+                composedReason: $"P0-H {label} over light video scene");
+            _overlayCaptures[lightFile] = lightRes;
+            _captureMethodLog.Add($"{lightFile}: {lightRes.CaptureMethodSummary}");
+            variantBitmaps[lightFile] = _wpf.ComposeOverlayOverBackdropBitmap(lightBackdrop, overlay, 96.0, out _, out _);
+        }
+
+        // Bundled OFL font comparison on the exact same split dark+light scene (Variant B Frosted Glass Pro).
+        (string FontFamily, string FileName, string DisplayLabel)[] fontComparisons =
+        [
+            (CaptionSettings.BundledFontFamily, "p0h-font-bevietnampro.png", "Be Vietnam Pro (SIL OFL 1.1)"),
+            (CaptionSettings.BundledInterFontFamily, "p0h-font-inter.png", "Inter (SIL OFL 1.1)"),
+            (CaptionSettings.BundledNunitoSansFontFamily, "p0h-font-nunitosans.png", "Nunito Sans (SIL OFL 1.1)"),
+        ];
+
+        var fontBitmaps = new List<(string Label, RenderTargetBitmap Bitmap)>(fontComparisons.Length);
+        foreach ((string fontFamily, string fileName, string displayLabel) in fontComparisons)
+        {
+            overlay.SetHoverControlsPreview(false);
+            overlay.SetLocked(true);
+            view.Render(vm.ApplySettings(new CaptionSettings
+            {
+                Mode = CaptionMode.Dual,
+                VisualStyle = CaptionVisualStyle.FrostedGlassPro,
+                BackgroundMode = OverlayBackgroundMode.FrostedGlass,
+                FontFamily = fontFamily,
+                PlateOpacity = 0.80,
+                Outline = true,
+                SubtleDropShadow = true,
+                FontSize = 28,
+                ReducedMotion = true,
+            }));
+            view.Render(vm.ApplySnapshot(snap with { SequenceNumber = snap.SequenceNumber + (++seqOffset) }));
+            _wpf.Pump();
+            Thread.Sleep(60);
+            _wpf.Pump();
+
+            string fontPath = Path.Combine(UiSmokePaths.ScreenshotsDir, fileName);
+            OverlayCaptureResult fontRes = _wpf.CaptureOverlayOverCustomBackdrop(
+                splitBackdrop,
+                overlay,
+                fontPath,
+                composedReason: $"P0-H bundled font comparison ({displayLabel}) over split dark/light scene");
+            _overlayCaptures[fileName] = fontRes;
+            _captureMethodLog.Add($"{fileName}: {fontRes.CaptureMethodSummary}");
+            fontBitmaps.Add((displayLabel, _wpf.ComposeOverlayOverBackdropBitmap(splitBackdrop, overlay, 96.0, out _, out _)));
+        }
+
+        // Render side-by-side comparison contact sheets so Jack can compare A/B/C and fonts at a glance.
+        SaveP0hVariantsComparisonSheet(
+            variantBitmaps,
+            Path.Combine(UiSmokePaths.ScreenshotsDir, "p0h-variants-comparison.png"));
+        _captureMethodLog.Add("p0h-variants-comparison.png: composed-rendertargetbitmap-intentional (P0-H 3x2 side-by-side comparison sheet: Variants A/B/C x Dark/Light)");
+
+        SaveP0hFontsComparisonSheet(
+            fontBitmaps,
+            Path.Combine(UiSmokePaths.ScreenshotsDir, "p0h-fonts-comparison.png"));
+        _captureMethodLog.Add("p0h-fonts-comparison.png: composed-rendertargetbitmap-intentional (P0-H 3-row bundled OFL font comparison sheet over split dark/light scene)");
+
+        _wpf.CloseTrackedWindows();
+    }
+
+    private static RenderTargetBitmap RenderP0hDarkVideoBackdrop(int width, int height, double dpi)
+    {
+        var visual = new DrawingVisual();
+        using (DrawingContext dc = visual.RenderOpen())
+        {
+            var bg = new LinearGradientBrush(Color.FromRgb(0x0B, 0x0F, 0x18), Color.FromRgb(0x18, 0x20, 0x30), 65);
+            bg.Freeze();
+            dc.DrawRectangle(bg, null, new Rect(0, 0, width, height));
+
+            var warmGlow = new RadialGradientBrush(Color.FromArgb(0x42, 0xF2, 0xB8, 0x4B), Color.FromArgb(0x00, 0xF2, 0xB8, 0x4B))
+            {
+                Center = new Point(0.28, 0.34),
+                GradientOrigin = new Point(0.28, 0.34),
+                RadiusX = 0.42,
+                RadiusY = 0.48,
+            };
+            warmGlow.Freeze();
+            dc.DrawRectangle(warmGlow, null, new Rect(0, 0, width, height));
+
+            var coolGlow = new RadialGradientBrush(Color.FromArgb(0x36, 0x62, 0x88, 0xBC), Color.FromArgb(0x00, 0x62, 0x88, 0xBC))
+            {
+                Center = new Point(0.74, 0.42),
+                GradientOrigin = new Point(0.74, 0.42),
+                RadiusX = 0.40,
+                RadiusY = 0.46,
+            };
+            coolGlow.Freeze();
+            dc.DrawRectangle(coolGlow, null, new Rect(0, 0, width, height));
+
+            // Subtle cinema studio foreground panels behind the caption band.
+            var studioBand = new LinearGradientBrush(Color.FromArgb(0xDD, 0x0D, 0x11, 0x1A), Color.FromArgb(0xEE, 0x09, 0x0C, 0x12), 90);
+            studioBand.Freeze();
+            dc.DrawRoundedRectangle(studioBand, null, new Rect(width * 0.06, height * 0.56, width * 0.88, height * 0.36), 16, 16);
+
+            var bokeh = new SolidColorBrush(Color.FromArgb(0x24, 0xE6, 0xCC, 0xA0));
+            bokeh.Freeze();
+            dc.DrawEllipse(bokeh, null, new Point(width * 0.22, height * 0.72), 48, 48);
+            dc.DrawEllipse(bokeh, null, new Point(width * 0.78, height * 0.70), 62, 62);
+        }
+
+        var bitmap = new RenderTargetBitmap(width, height, dpi, dpi, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        bitmap.Freeze();
+        return bitmap;
+    }
+
+    private static RenderTargetBitmap RenderP0hLightVideoBackdrop(int width, int height, double dpi)
+    {
+        var visual = new DrawingVisual();
+        using (DrawingContext dc = visual.RenderOpen())
+        {
+            var bg = new LinearGradientBrush(Color.FromRgb(0xEA, 0xEF, 0xF5), Color.FromRgb(0xFF, 0xFF, 0xFF), 75);
+            bg.Freeze();
+            dc.DrawRectangle(bg, null, new Rect(0, 0, width, height));
+
+            var daylightGlow = new RadialGradientBrush(Color.FromArgb(0xE0, 0xFF, 0xFD, 0xF7), Color.FromArgb(0x00, 0xFF, 0xFD, 0xF7))
+            {
+                Center = new Point(0.72, 0.26),
+                GradientOrigin = new Point(0.72, 0.26),
+                RadiusX = 0.52,
+                RadiusY = 0.52,
+            };
+            daylightGlow.Freeze();
+            dc.DrawRectangle(daylightGlow, null, new Rect(0, 0, width, height));
+
+            // Bright pure-white studio/slide surface directly behind the caption band to stress-test light legibility.
+            var whiteCard = new LinearGradientBrush(Color.FromArgb(0xF6, 0xFC, 0xFD, 0xFF), Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF), 90);
+            whiteCard.Freeze();
+            dc.DrawRoundedRectangle(whiteCard, null, new Rect(width * 0.06, height * 0.54, width * 0.88, height * 0.38), 16, 16);
+
+            var subtleAccent = new SolidColorBrush(Color.FromArgb(0x1E, 0x94, 0xA8, 0xC4));
+            subtleAccent.Freeze();
+            dc.DrawEllipse(subtleAccent, null, new Point(width * 0.18, height * 0.28), 72, 72);
+            dc.DrawEllipse(subtleAccent, null, new Point(width * 0.82, height * 0.34), 56, 56);
+        }
+
+        var bitmap = new RenderTargetBitmap(width, height, dpi, dpi, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        bitmap.Freeze();
+        return bitmap;
+    }
+
+    private static RenderTargetBitmap RenderP0hSplitDarkLightBackdrop(int width, int height, double dpi)
+    {
+        var visual = new DrawingVisual();
+        using (DrawingContext dc = visual.RenderOpen())
+        {
+            double half = width / 2.0;
+            var darkLeft = new LinearGradientBrush(Color.FromRgb(0x0C, 0x10, 0x19), Color.FromRgb(0x18, 0x20, 0x30), 90);
+            darkLeft.Freeze();
+            dc.DrawRectangle(darkLeft, null, new Rect(0, 0, half, height));
+
+            var lightRight = new LinearGradientBrush(Color.FromRgb(0xF3, 0xF6, 0xFA), Color.FromRgb(0xFF, 0xFF, 0xFF), 90);
+            lightRight.Freeze();
+            dc.DrawRectangle(lightRight, null, new Rect(half, 0, width - half, height));
+
+            var divider = new SolidColorBrush(Color.FromArgb(0x55, 0x8A, 0x93, 0xA4));
+            divider.Freeze();
+            dc.DrawRectangle(divider, null, new Rect(half - 1, 0, 2, height));
+        }
+
+        var bitmap = new RenderTargetBitmap(width, height, dpi, dpi, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        bitmap.Freeze();
+        return bitmap;
+    }
+
+    private static void SaveP0hVariantsComparisonSheet(
+        IReadOnlyDictionary<string, RenderTargetBitmap> captures,
+        string outputPath)
+    {
+        const int cropX = 120;
+        const int cropY = 420;
+        const int cropW = 1040;
+        const int cropH = 280;
+
+        const int tileW = 820;
+        const int tileH = 220;
+        const int headerH = 30;
+        const int pad = 20;
+        const int gapX = 20;
+        const int gapY = 18;
+        const int titleBarH = 44;
+
+        int sheetW = (pad * 2) + (tileW * 2) + gapX;
+        int sheetH = titleBarH + (pad * 2) + (3 * (headerH + tileH)) + (2 * gapY);
+
+        var typeface = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+        var bgBrush = new SolidColorBrush(Color.FromRgb(0x12, 0x12, 0x14));
+        bgBrush.Freeze();
+        var titleBrush = new SolidColorBrush(Color.FromRgb(0xF2, 0xB8, 0x4B));
+        titleBrush.Freeze();
+        var labelBrush = new SolidColorBrush(Color.FromRgb(0xEC, 0xEC, 0xEF));
+        labelBrush.Freeze();
+        var borderPen = new Pen(new SolidColorBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF)), 1);
+        borderPen.Freeze();
+
+        (string DarkKey, string LightKey, string RowLabel)[] rows =
+        [
+            ("p0h-variant-a-dark.png", "p0h-variant-a-light.png", "Variant A — Tối giản / Minimal (Apple-style)"),
+            ("p0h-variant-b-dark.png", "p0h-variant-b-light.png", "Variant B — Kính mờ cao cấp / Frosted Glass Pro"),
+            ("p0h-variant-c-dark.png", "p0h-variant-c-light.png", "Variant C — Điện ảnh / Cinematic (Netflix-style)"),
+        ];
+
+        var visual = new DrawingVisual();
+        using (DrawingContext dc = visual.RenderOpen())
+        {
+            dc.DrawRectangle(bgBrush, null, new Rect(0, 0, sheetW, sheetH));
+
+            var title = new FormattedText(
+                "SubFloat P0-H Overlay Variants — Same EN+VI Sample (Be Vietnam Pro) · Dark vs Light",
+                CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight,
+                typeface,
+                18,
+                titleBrush,
+                1.0);
+            dc.DrawText(title, new Point(pad, 14));
+
+            for (int r = 0; r < rows.Length; r++)
+            {
+                double rowY = titleBarH + pad + (r * (headerH + tileH + gapY));
+                string[] keys = [rows[r].DarkKey, rows[r].LightKey];
+                string[] sceneNames = ["Dark Scene", "Light Scene"];
+
+                for (int c = 0; c < 2; c++)
+                {
+                    double tileX = pad + (c * (tileW + gapX));
+                    var label = new FormattedText(
+                        $"{rows[r].RowLabel} · {sceneNames[c]}",
+                        CultureInfo.InvariantCulture,
+                        FlowDirection.LeftToRight,
+                        typeface,
+                        13,
+                        labelBrush,
+                        1.0);
+                    dc.DrawText(label, new Point(tileX, rowY + 4));
+
+                    var cropped = new CroppedBitmap(captures[keys[c]], new Int32Rect(cropX, cropY, cropW, cropH));
+                    cropped.Freeze();
+                    var dstRect = new Rect(tileX, rowY + headerH, tileW, tileH);
+                    dc.DrawImage(cropped, dstRect);
+                    dc.DrawRectangle(null, borderPen, dstRect);
+                }
+            }
+        }
+
+        var sheet = new RenderTargetBitmap(sheetW, sheetH, 96.0, 96.0, PixelFormats.Pbgra32);
+        sheet.Render(visual);
+        sheet.Freeze();
+        SaveBitmapPng(sheet, outputPath);
+    }
+
+    private static void SaveP0hFontsComparisonSheet(
+        IReadOnlyList<(string Label, RenderTargetBitmap Bitmap)> fontCaptures,
+        string outputPath)
+    {
+        const int cropX = 120;
+        const int cropY = 420;
+        const int cropW = 1040;
+        const int cropH = 280;
+
+        const int tileW = 1040;
+        const int tileH = 280;
+        const int headerH = 30;
+        const int pad = 20;
+        const int gapY = 18;
+        const int titleBarH = 44;
+
+        int sheetW = (pad * 2) + tileW;
+        int sheetH = titleBarH + (pad * 2) + (fontCaptures.Count * (headerH + tileH)) + ((fontCaptures.Count - 1) * gapY);
+
+        var typeface = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+        var bgBrush = new SolidColorBrush(Color.FromRgb(0x12, 0x12, 0x14));
+        bgBrush.Freeze();
+        var titleBrush = new SolidColorBrush(Color.FromRgb(0xF2, 0xB8, 0x4B));
+        titleBrush.Freeze();
+        var labelBrush = new SolidColorBrush(Color.FromRgb(0xEC, 0xEC, 0xEF));
+        labelBrush.Freeze();
+        var borderPen = new Pen(new SolidColorBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF)), 1);
+        borderPen.Freeze();
+
+        var visual = new DrawingVisual();
+        using (DrawingContext dc = visual.RenderOpen())
+        {
+            dc.DrawRectangle(bgBrush, null, new Rect(0, 0, sheetW, sheetH));
+
+            var title = new FormattedText(
+                "SubFloat P0-H Bundled SIL OFL Fonts — Same Split Dark/Light Scene (Variant B Frosted Glass Pro)",
+                CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight,
+                typeface,
+                18,
+                titleBrush,
+                1.0);
+            dc.DrawText(title, new Point(pad, 14));
+
+            for (int i = 0; i < fontCaptures.Count; i++)
+            {
+                double rowY = titleBarH + pad + (i * (headerH + tileH + gapY));
+                var label = new FormattedText(
+                    $"Font {i + 1}: {fontCaptures[i].Label}",
+                    CultureInfo.InvariantCulture,
+                    FlowDirection.LeftToRight,
+                    typeface,
+                    14,
+                    labelBrush,
+                    1.0);
+                dc.DrawText(label, new Point(pad, rowY + 4));
+
+                var cropped = new CroppedBitmap(fontCaptures[i].Bitmap, new Int32Rect(cropX, cropY, cropW, cropH));
+                cropped.Freeze();
+                var dstRect = new Rect(pad, rowY + headerH, tileW, tileH);
+                dc.DrawImage(cropped, dstRect);
+                dc.DrawRectangle(null, borderPen, dstRect);
+            }
+        }
+
+        var sheet = new RenderTargetBitmap(sheetW, sheetH, 96.0, 96.0, PixelFormats.Pbgra32);
+        sheet.Render(visual);
+        sheet.Freeze();
+        SaveBitmapPng(sheet, outputPath);
+    }
+
+    private static void SaveBitmapPng(BitmapSource bitmap, string outputPath)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using FileStream stream = File.Create(outputPath);
+        encoder.Save(stream);
+    }
+
     /// <summary>
     /// Renders a 100% synthetic cinematic bright+dark split video scene (zero brands/logos):
     /// moody dark studio interior on the left transitioning to a bright sunlit window/horizon on the right,
@@ -1458,6 +1896,7 @@ internal sealed class UiScreenshotGenerator
         sb.AppendLine("- Forced-outline contrast probe (plateOpacity=0.25 over #FFFFFF): composed RenderTargetBitmap for isolated pixel contrast verification.");
         sb.AppendLine("- README animation sequence (frames/frame_000.png..frame_059.png, 60 frames @ 10 fps): composed RenderTargetBitmap over ProceduralBackdropRenderer for deterministic frame pacing.");
         sb.AppendLine("- P0-G premium overlay captures (overlay-mode-none.png, overlay-mode-frosted.png, overlay-mode-translucent-dark.png, overlay-hover-controls.png) and overlay-modes-demo.gif (12 frames, GIF89a): composed RenderTargetBitmap over synthetic cinematic bright+dark video backdrop for deterministic visual, centered shrink-to-content pill, and pairwise pixel-diff verification.");
+        sb.AppendLine("- P0-H aesthetic variant & bundled font comparison suite (p0h-variant-{a,b,c}-{dark,light}.png, p0h-font-{bevietnampro,inter,nunitosans}.png, p0h-variants-comparison.png, p0h-fonts-comparison.png): composed RenderTargetBitmap over identical synthetic dark, light, and 50/50 split backdrops using the same full-diacritic EN+VI sample.");
         sb.AppendLine();
         sb.AppendLine("## 3. Main Window, History, Setup, High-Contrast, and Tray menu captures");
         sb.AppendLine("- MainWindow pages (Dark/Light 100%, 150%/200% Vietnamese scaling, High-Contrast Dark/Light), Overview states, History states, and Setup steps 1-5: RenderTargetBitmap on real laid-out WPF Window visual trees.");

@@ -24,6 +24,35 @@ public static class UiSmokeManifest
         "overlay-hover-controls.png",
     ];
 
+    public const string P0hComparisonSampleEn =
+        "You can practice your listening skills and also your pronunciation skills every day.";
+
+    public const string P0hComparisonSampleVi =
+        "Bạn có thể luyện kỹ năng nghe và giữ nhịp phát âm tiếng Việt rõ nét, tự nhiên hơn.";
+
+    public static readonly IReadOnlyList<string> P0hVariantScreenshots =
+    [
+        "p0h-variant-a-dark.png",
+        "p0h-variant-a-light.png",
+        "p0h-variant-b-dark.png",
+        "p0h-variant-b-light.png",
+        "p0h-variant-c-dark.png",
+        "p0h-variant-c-light.png",
+    ];
+
+    public static readonly IReadOnlyList<string> P0hFontComparisonScreenshots =
+    [
+        "p0h-font-bevietnampro.png",
+        "p0h-font-inter.png",
+        "p0h-font-nunitosans.png",
+    ];
+
+    public static readonly IReadOnlyList<string> P0hCompositeSheets =
+    [
+        "p0h-variants-comparison.png",
+        "p0h-fonts-comparison.png",
+    ];
+
     public static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
     public static readonly IReadOnlyList<string> OverlayBackdropScreenshots =
@@ -60,6 +89,19 @@ public static class UiSmokeManifest
         "overlay-mode-frosted.png",
         "overlay-mode-translucent-dark.png",
         "overlay-hover-controls.png",
+
+        // P0-H Aesthetic Variants (A Minimal / B Frosted Glass Pro / C Cinematic) on Light & Dark + Bundled OFL Fonts (11)
+        "p0h-variant-a-dark.png",
+        "p0h-variant-a-light.png",
+        "p0h-variant-b-dark.png",
+        "p0h-variant-b-light.png",
+        "p0h-variant-c-dark.png",
+        "p0h-variant-c-light.png",
+        "p0h-font-bevietnampro.png",
+        "p0h-font-inter.png",
+        "p0h-font-nunitosans.png",
+        "p0h-variants-comparison.png",
+        "p0h-fonts-comparison.png",
 
         // SPEC §5.3 overlay states including full error coverage (11)
         "state-overlay-loading.png",
