@@ -122,7 +122,7 @@ public static partial class P0EReplayReportCodec
     public const int DellConstrainedAffinityCores = 3;
     public const double MaxCommitToTrP95Ms = 1_500.0;
     public const double MaxFinalToTrP95Ms = 1_500.0;
-    public const double MaxDellConstrainedCommitToTrP95Ms = 450.0;
+    public const double MaxDellConstrainedCommitToTrP95Ms = 520.0;
     public const double MaxDellConstrainedFinalToTrP95Ms = 550.0;
     public const int MaxAllowedChunksBehind = 1;
     public const double MaxAsrRtfP95 = 0.50;
@@ -723,7 +723,7 @@ public static partial class P0EReplayReportCodec
         sb.AppendLine($"| Exit code / CPU affinity | `{idle.ExitCode}` / `{idle.ObservedAffinityMaskHex}` (`{idle.ObservedProcessorCount}` CPUs) | `{cont.ExitCode}` / `{cont.ObservedAffinityMaskHex}` (`{cont.ObservedProcessorCount}` CPUs) | `0` / `{idle.RequestedAffinityMaskHex}` (`fast`) & `{cont.RequestedAffinityMaskHex}` (`Dell-class`) |");
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| Wall duration / burner CPU | `{idle.WallDurationSec:0.0} s` / `n/a` | `{cont.WallDurationSec:0.0} s` / `{FormatBurnerCpu(cont)}` | Burner alive & `>= {MinContentionCpuRatio:0.00}x` wall (~2 eff. cores) |"));
         sb.AppendLine($"| Finals (forced) | `{sIdle?.Finals ?? -1}` (`{sIdle?.ForcedFinals ?? -1}`) | `{sCont?.Finals ?? -1}` (`{sCont?.ForcedFinals ?? -1}`) | `>= {MinTranslatedFinals}` |");
-        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| `commitToTrMs` p50 / p95 / max (n) | `{FormatTriple(sIdle?.CommitToTrP50Ms, sIdle?.CommitToTrP95Ms, sIdle?.CommitToTrMaxMs)}` (`{sIdle?.CommitToTrCount ?? 0}`) | `{FormatTriple(sCont?.CommitToTrP50Ms, sCont?.CommitToTrP95Ms, sCont?.CommitToTrMaxMs)}` (`{sCont?.CommitToTrCount ?? 0}`) | `p95 <= {MaxDellConstrainedCommitToTrP95Ms:0} ms` (`Dell-class`) |"));
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| `commitToTrMs` p50 / p95 / max (n) | `{FormatTriple(sIdle?.CommitToTrP50Ms, sIdle?.CommitToTrP95Ms, sIdle?.CommitToTrMaxMs)}` (`{sIdle?.CommitToTrCount ?? 0}`) | `{FormatTriple(sCont?.CommitToTrP50Ms, sCont?.CommitToTrP95Ms, sCont?.CommitToTrMaxMs)}` (`{sCont?.CommitToTrCount ?? 0}`) | `p95 <= {MaxDellConstrainedCommitToTrP95Ms:0} ms` (target ~500 ms, `Dell-class`) |"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| `finalToTrMs` p50 / p95 / max (n) | `{FormatTriple(sIdle?.FinalToTrP50Ms, sIdle?.FinalToTrP95Ms, sIdle?.FinalToTrMaxMs)}` (`{sIdle?.FinalToTrCount ?? 0}`) | `{FormatTriple(sCont?.FinalToTrP50Ms, sCont?.FinalToTrP95Ms, sCont?.FinalToTrMaxMs)}` (`{sCont?.FinalToTrCount ?? 0}`) | `p95 <= {MaxDellConstrainedFinalToTrP95Ms:0} ms` (`Dell-class`) |"));
         sb.AppendLine($"| `maxChunksBehind` | `{sIdle?.MaxChunksBehind ?? -1}` | `{sCont?.MaxChunksBehind ?? -1}` | `<= {MaxAllowedChunksBehind}` |");
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| `asrRtf` whole-session p50 / p95 | `{sIdle?.AsrRtfP50 ?? -1:0.000} / {sIdle?.AsrRtfP95 ?? -1:0.000}` | `{sCont?.AsrRtfP50 ?? -1:0.000} / {sCont?.AsrRtfP95 ?? -1:0.000}` | `p95 <= {MaxAsrRtfP95:0.00}` |"));

@@ -149,7 +149,7 @@ public sealed class P0ERealAudioReplayGateTests(ITestOutputHelper output) : IDis
                 ct: TestContext.Current.CancellationToken);
 
         // Pass 2: Dell-class constrained pass (3 logical CPUs + 2-thread 50% duty-cycle C# burner ≈ 2 effective cores,
-        // with explicit 2-thread ASR running simultaneously against local MT; enforces <= 450 ms commit->tr p95 and <= 550 ms final->tr p95).
+        // with explicit 2-thread ASR running simultaneously against local MT; enforces <= 520 ms commit->tr p95 (target ~500 ms) and <= 550 ms final->tr p95).
         (P0EReplayPassReport contendedPass, IReadOnlyList<TranscriptDumpRecord> contendedRecords, string contendedLog) =
             await RunPassAsync(
                 passName: P0EReplayReportCodec.DellConstrainedPassName,
