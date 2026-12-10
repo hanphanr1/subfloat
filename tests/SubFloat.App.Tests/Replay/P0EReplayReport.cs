@@ -116,8 +116,14 @@ public sealed record P0EReplayReport(
 /// </summary>
 public static partial class P0EReplayReportCodec
 {
+    public const string CiFastVmPassName = "ci-fast-vm";
+    public const string DellConstrainedPassName = "dell-class-constrained";
+    public const int CiFastVmAffinityCores = 4;
+    public const int DellConstrainedAffinityCores = 3;
     public const double MaxCommitToTrP95Ms = 1_500.0;
     public const double MaxFinalToTrP95Ms = 1_500.0;
+    public const double MaxDellConstrainedCommitToTrP95Ms = 450.0;
+    public const double MaxDellConstrainedFinalToTrP95Ms = 550.0;
     public const int MaxAllowedChunksBehind = 1;
     public const double MaxAsrRtfP95 = 0.50;
     public const double MaxFirstPartialAfterFinalP50Ms = 1_000.0;
@@ -530,9 +536,14 @@ public static partial class P0EReplayReportCodec
             failures.Add($"cpuAffinity={pass.ObservedAffinityMaskHex} (expected {pass.RequestedAffinityMaskHex})");
         }
 
-        if (pass.ObservedProcessorCount <= 0 || pass.ObservedProcessorCount > 4)
+        bool isDellConstrained = string.Equals(pass.PassName, DellConstrainedPassName, StringComparison.OrdinalIgnoreCase);
+        int maxAllowedProcessors = isDellConstrained ? DellConstrainedAffinityCores : CiFastVmAffinityCores;
+        double commitCeilingMs = isDellConstrained ? MaxDellConstrainedCommitToTrP95Ms : MaxCommitToTrP95Ms;
+        double finalCeilingMs = isDellConstrained ? MaxDellConstrainedFinalToTrP95Ms : MaxFinalToTrP95Ms;
+
+        if (pass.ObservedProcessorCount <= 0 || pass.ObservedProcessorCount > maxAllowedProcessors)
         {
-            failures.Add(string.Create(CultureInfo.InvariantCulture, $"processorCount={pass.ObservedProcessorCount} (expected 1..4)"));
+            failures.Add(string.Create(CultureInfo.InvariantCulture, $"processorCount={pass.ObservedProcessorCount} (expected 1..{maxAllowedProcessors})"));
         }
 
         if (pass.SessionSummary is not { } s)
@@ -546,14 +557,14 @@ public static partial class P0EReplayReportCodec
                 failures.Add(string.Create(CultureInfo.InvariantCulture, $"finals={s.Finals} (< {MinTranslatedFinals})"));
             }
 
-            if (s.CommitToTrCount <= 0 || s.CommitToTrP95Ms < 0 || s.CommitToTrP95Ms > MaxCommitToTrP95Ms)
+            if (s.CommitToTrCount <= 0 || s.CommitToTrP95Ms < 0 || s.CommitToTrP95Ms > commitCeilingMs)
             {
-                failures.Add(string.Create(CultureInfo.InvariantCulture, $"commitToTrMs p95={s.CommitToTrP95Ms} ms (n={s.CommitToTrCount}, ceiling <= {MaxCommitToTrP95Ms:0} ms)"));
+                failures.Add(string.Create(CultureInfo.InvariantCulture, $"commitToTrMs p95={s.CommitToTrP95Ms} ms (n={s.CommitToTrCount}, ceiling <= {commitCeilingMs:0} ms)"));
             }
 
-            if (s.FinalToTrCount <= 0 || s.FinalToTrP95Ms < 0 || s.FinalToTrP95Ms > MaxFinalToTrP95Ms)
+            if (s.FinalToTrCount <= 0 || s.FinalToTrP95Ms < 0 || s.FinalToTrP95Ms > finalCeilingMs)
             {
-                failures.Add(string.Create(CultureInfo.InvariantCulture, $"finalToTrMs p95={s.FinalToTrP95Ms} ms (n={s.FinalToTrCount}, ceiling <= {MaxFinalToTrP95Ms:0} ms)"));
+                failures.Add(string.Create(CultureInfo.InvariantCulture, $"finalToTrMs p95={s.FinalToTrP95Ms} ms (n={s.FinalToTrCount}, ceiling <= {finalCeilingMs:0} ms)"));
             }
 
             // Per-segment freshness frontier (matching P0-D): a prefix or final translation of segment N clears N and
@@ -695,13 +706,13 @@ public static partial class P0EReplayReportCodec
             $"- **Fixture:** `{report.FixtureId}` ({report.FixtureDurationSec:0.00} s continuous multi-speaker talk + -15 dB music bed)"));
         sb.AppendLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"- **Host:** `{report.RuntimeOs}` ({report.HostProcessorCount} logical CPUs; child app clamped to 4-core Job Object affinity)"));
+            $"- **Host:** `{report.RuntimeOs}` ({report.HostProcessorCount} logical CPUs; CI fast VM = 4 CPUs idle, Dell-class constrained = 3 CPUs + 1.0-core burner ≈ 2 effective cores, both with 2-thread ASR running simultaneously against local MT)"));
         sb.AppendLine(string.Create(
             CultureInfo.InvariantCulture,
             $"- **Offline Tier:** `{(report.StandardOfflinePack ? "Offline (Standard)" : "Offline (Light)")}` (Private RAM ceiling `<= {report.PrivateRamCeilingMb:0} MB`)"));
         sb.AppendLine($"- **Overall Verdict:** **{(report.OverallPassed ? "PASS" : "FAIL")}**");
         sb.AppendLine();
-        sb.AppendLine("| Metric | Idle 4-Core | Contended 4-Core | Gate / Target |");
+        sb.AppendLine("| Metric | CI fast VM | Dell-class constrained | Gate / Target (enforced on Dell-class constrained) |");
         sb.AppendLine("|---|---:|---:|---|");
 
         P0EReplayPassReport idle = report.IdlePass;
@@ -709,11 +720,11 @@ public static partial class P0EReplayReportCodec
         P0ESessionSummaryMetrics? sIdle = idle.SessionSummary;
         P0ESessionSummaryMetrics? sCont = cont.SessionSummary;
 
-        sb.AppendLine($"| Exit code / CPU affinity | `{idle.ExitCode}` / `{idle.ObservedAffinityMaskHex}` (`{idle.ObservedProcessorCount}` CPUs) | `{cont.ExitCode}` / `{cont.ObservedAffinityMaskHex}` (`{cont.ObservedProcessorCount}` CPUs) | `0` / `{idle.RequestedAffinityMaskHex}` |");
-        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| Wall duration / burner CPU | `{idle.WallDurationSec:0.0} s` / `n/a` | `{cont.WallDurationSec:0.0} s` / `{FormatBurnerCpu(cont)}` | Burner alive & `>= {MinContentionCpuRatio:0.00}x` wall |"));
+        sb.AppendLine($"| Exit code / CPU affinity | `{idle.ExitCode}` / `{idle.ObservedAffinityMaskHex}` (`{idle.ObservedProcessorCount}` CPUs) | `{cont.ExitCode}` / `{cont.ObservedAffinityMaskHex}` (`{cont.ObservedProcessorCount}` CPUs) | `0` / `{idle.RequestedAffinityMaskHex}` (`fast`) & `{cont.RequestedAffinityMaskHex}` (`Dell-class`) |");
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| Wall duration / burner CPU | `{idle.WallDurationSec:0.0} s` / `n/a` | `{cont.WallDurationSec:0.0} s` / `{FormatBurnerCpu(cont)}` | Burner alive & `>= {MinContentionCpuRatio:0.00}x` wall (~2 eff. cores) |"));
         sb.AppendLine($"| Finals (forced) | `{sIdle?.Finals ?? -1}` (`{sIdle?.ForcedFinals ?? -1}`) | `{sCont?.Finals ?? -1}` (`{sCont?.ForcedFinals ?? -1}`) | `>= {MinTranslatedFinals}` |");
-        sb.AppendLine($"| `commitToTrMs` p50 / p95 / max (n) | `{FormatTriple(sIdle?.CommitToTrP50Ms, sIdle?.CommitToTrP95Ms, sIdle?.CommitToTrMaxMs)}` (`{sIdle?.CommitToTrCount ?? 0}`) | `{FormatTriple(sCont?.CommitToTrP50Ms, sCont?.CommitToTrP95Ms, sCont?.CommitToTrMaxMs)}` (`{sCont?.CommitToTrCount ?? 0}`) | `p95 <= 1,500 ms` |");
-        sb.AppendLine($"| `finalToTrMs` p50 / p95 / max (n) | `{FormatTriple(sIdle?.FinalToTrP50Ms, sIdle?.FinalToTrP95Ms, sIdle?.FinalToTrMaxMs)}` (`{sIdle?.FinalToTrCount ?? 0}`) | `{FormatTriple(sCont?.FinalToTrP50Ms, sCont?.FinalToTrP95Ms, sCont?.FinalToTrMaxMs)}` (`{sCont?.FinalToTrCount ?? 0}`) | `p95 <= 1,500 ms` |");
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| `commitToTrMs` p50 / p95 / max (n) | `{FormatTriple(sIdle?.CommitToTrP50Ms, sIdle?.CommitToTrP95Ms, sIdle?.CommitToTrMaxMs)}` (`{sIdle?.CommitToTrCount ?? 0}`) | `{FormatTriple(sCont?.CommitToTrP50Ms, sCont?.CommitToTrP95Ms, sCont?.CommitToTrMaxMs)}` (`{sCont?.CommitToTrCount ?? 0}`) | `p95 <= {MaxDellConstrainedCommitToTrP95Ms:0} ms` (`Dell-class`) |"));
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| `finalToTrMs` p50 / p95 / max (n) | `{FormatTriple(sIdle?.FinalToTrP50Ms, sIdle?.FinalToTrP95Ms, sIdle?.FinalToTrMaxMs)}` (`{sIdle?.FinalToTrCount ?? 0}`) | `{FormatTriple(sCont?.FinalToTrP50Ms, sCont?.FinalToTrP95Ms, sCont?.FinalToTrMaxMs)}` (`{sCont?.FinalToTrCount ?? 0}`) | `p95 <= {MaxDellConstrainedFinalToTrP95Ms:0} ms` (`Dell-class`) |"));
         sb.AppendLine($"| `maxChunksBehind` | `{sIdle?.MaxChunksBehind ?? -1}` | `{sCont?.MaxChunksBehind ?? -1}` | `<= {MaxAllowedChunksBehind}` |");
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| `asrRtf` whole-session p50 / p95 | `{sIdle?.AsrRtfP50 ?? -1:0.000} / {sIdle?.AsrRtfP95 ?? -1:0.000}` | `{sCont?.AsrRtfP50 ?? -1:0.000} / {sCont?.AsrRtfP95 ?? -1:0.000}` | `p95 <= {MaxAsrRtfP95:0.00}` |"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"| `chunkDecodeMs` whole-session p50 / p95 / max | `{sIdle?.ChunkDecodeP50Ms ?? -1:0.0} / {sIdle?.ChunkDecodeP95Ms ?? -1:0.0} / {sIdle?.ChunkDecodeMaxMs ?? -1:0.0}` | `{sCont?.ChunkDecodeP50Ms ?? -1:0.0} / {sCont?.ChunkDecodeP95Ms ?? -1:0.0} / {sCont?.ChunkDecodeMaxMs ?? -1:0.0}` | Reported |"));
@@ -734,12 +745,12 @@ public static partial class P0EReplayReportCodec
             sb.AppendLine("### Failures");
             foreach (string f in idle.Failures)
             {
-                sb.AppendLine($"- `idle-4core`: {f}");
+                sb.AppendLine($"- `{idle.PassName}`: {f}");
             }
 
             foreach (string f in cont.Failures)
             {
-                sb.AppendLine($"- `contended-4core`: {f}");
+                sb.AppendLine($"- `{cont.PassName}`: {f}");
             }
         }
 

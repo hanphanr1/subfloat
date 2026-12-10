@@ -20,6 +20,7 @@ on:
       - 'src/SubFloat.Engines/**'
       - 'tests/SubFloat.App.Tests/**'
       - 'tests/SubFloat.Engines.Tests/**'
+      - 'tests/SubFloat.ReplayBurner/**'
       - 'tests/fixtures/**'
       - 'THIRD_PARTY_NOTICES.md'
       - 'tools/SubFloat.Bench/**'
@@ -934,9 +935,11 @@ jobs:
 
   p0e-replay-gate:
     # Continuous real-audio replay proof gate: runs the real SubFloat.exe --demo on the 224.30 s continuous
-    # NASA Ep. 424 + -15 dB music bed fixture inside a 4-logical-CPU Windows Job Object (idle and 2-thread 50%
-    # duty-cycle contended passes), measuring Vi lag, ASR RTF, bounded freshness, smoothness, Dual+Standard RAM,
-    # continuous EN WER, and 30 real continuous EN/VI segments from subfloat.log and --dump-transcript.
+    # NASA Ep. 424 + -15 dB music bed fixture across two profiles, both with explicit 2-thread ASR running
+    # simultaneously against local Opus-MT: (1) CI fast VM (4-CPU Job Object, idle telemetry) and
+    # (2) Dell-class constrained (3-CPU Job Object + 2-thread 50% duty-cycle burner ≈ 2 effective cores,
+    # enforcing commit->tr p95 <= 450 ms and final->tr p95 <= 550 ms), plus ASR RTF, bounded freshness,
+    # smoothness, Dual+Standard RAM, continuous EN WER, and 30 real continuous EN/VI segments.
     runs-on: windows-latest
     timeout-minutes: 45
     permissions:
@@ -1153,7 +1156,7 @@ jobs:
           dotnet build tests/SubFloat.App.Tests -c Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Run continuous real-audio replay proof gate (4-core idle + contended)
+      - name: Run continuous real-audio replay proof gate (CI fast VM + Dell-class constrained)
         shell: pwsh
         timeout-minutes: 20
         env:

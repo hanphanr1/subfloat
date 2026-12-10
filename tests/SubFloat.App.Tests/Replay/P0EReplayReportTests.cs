@@ -302,6 +302,9 @@ public sealed class P0EReplayReportTests
 
         string summaryMd = P0EReplayReportCodec.BuildReportMarkdown(report);
         Assert.Contains("Real-Audio Continuous Replay Proof Gate", summaryMd, StringComparison.Ordinal);
+        Assert.Contains("| Metric | CI fast VM | Dell-class constrained | Gate / Target (enforced on Dell-class constrained) |", summaryMd, StringComparison.Ordinal);
+        Assert.Contains("p95 <= 450 ms", summaryMd, StringComparison.Ordinal);
+        Assert.Contains("p95 <= 550 ms", summaryMd, StringComparison.Ordinal);
         Assert.Contains("224.30 s", summaryMd, StringComparison.Ordinal);
         Assert.Contains("679.9 / 610.6 MB", summaryMd, StringComparison.Ordinal);
         Assert.Contains("106.1 MB` (`-504.5 MB`)", summaryMd, StringComparison.Ordinal);
@@ -333,5 +336,88 @@ public sealed class P0EReplayReportTests
 
         string viLeakLog = cleanLog + "\nINF debug: đánh giá dữ liệu tàu vũ trụ";
         Assert.NotNull(P0EReplayReportCodec.FindTranscriptLeak(viLeakLog, records));
+    }
+
+    [Fact]
+    public void Evaluate_pass_enforces_dell_class_constrained_latency_and_affinity_gates()
+    {
+        P0ESessionSummaryMetrics fastSummary = new(
+            Finals: 35,
+            ForcedFinals: 1,
+            CommitToTrP50Ms: 240,
+            CommitToTrP95Ms: 420,
+            CommitToTrMaxMs: 680,
+            CommitToTrCount: 64,
+            FinalToTrP50Ms: 290,
+            FinalToTrP95Ms: 510,
+            FinalToTrMaxMs: 720,
+            FinalToTrCount: 35,
+            PartialIntervalP50Ms: 320,
+            PartialIntervalP95Ms: 640,
+            PartialIntervalMaxMs: 960,
+            FirstPartialAfterFinalP50Ms: 310,
+            FirstPartialAfterFinalMaxMs: 850,
+            ChunkDecodeP50Ms: 44.0,
+            ChunkDecodeP95Ms: 62.0,
+            ChunkDecodeMaxMs: 110.0,
+            AsrRtfP50: 0.140,
+            AsrRtfP95: 0.210,
+            Flushes: 3,
+            CommittedRewrites: 0,
+            MaxChunksBehind: 1,
+            TranslationsTotal: 72,
+            TranslationsPrefix: 35,
+            TranslationsFinal: 35,
+            TranslationsRefine: 2,
+            TranslationFailures: 0,
+            UntranslatedFinals: 0,
+            SlowWarnings: 0);
+
+        P0EReplayPassReport dellPass = new(
+            PassName: P0EReplayReportCodec.DellConstrainedPassName,
+            ExitCode: 0,
+            WallDurationSec: 226.0,
+            RequestedAffinityMaskHex: "0x7",
+            ObservedAffinityMaskHex: "0x7",
+            ObservedProcessorCount: 3,
+            SessionSummary: fastSummary,
+            PeakWorkingSetMb: 580.4,
+            PeakPrivateMb: 610.6,
+            PostStopWorkingSetMb: 4.2,
+            PostStopPrivateMb: 106.1,
+            PostStopPrivateReleaseMb: 504.5,
+            EnglishWer: 0.031,
+            WordEdits: 19,
+            RefWords: 598,
+            HypWords: 598,
+            DumpedFinalsCount: 35,
+            TranslatedFinalsCount: 35,
+            RefinedFinalsCount: 2,
+            UntranslatedFinalSegmentIds: [],
+            SlowerThanRealTimeLogWarnings: 0,
+            ContentionHelperCpuSeconds: 205.0,
+            ContentionHelperAliveAtEnd: true,
+            Passed: true,
+            Failures: []);
+
+        (bool ok, IReadOnlyList<string> okFailures) = P0EReplayReportCodec.EvaluatePass(dellPass, P0EReplayReportCodec.MaxDualStandardPrivateRamMb);
+        Assert.True(ok, string.Join("; ", okFailures));
+
+        // Exceeding Dell-class constrained ceilings (450 ms commit->tr p95 / 550 ms final->tr p95 / > 3 CPUs) must FAIL.
+        P0EReplayPassReport slowDellPass = dellPass with
+        {
+            ObservedProcessorCount = 4,
+            SessionSummary = fastSummary with
+            {
+                CommitToTrP95Ms = 480,
+                FinalToTrP95Ms = 590,
+            },
+        };
+
+        (bool slowOk, IReadOnlyList<string> slowFailures) = P0EReplayReportCodec.EvaluatePass(slowDellPass, P0EReplayReportCodec.MaxDualStandardPrivateRamMb);
+        Assert.False(slowOk);
+        Assert.Contains(slowFailures, static f => f.Contains("commitToTrMs p95=480 ms", StringComparison.Ordinal) && f.Contains("<= 450 ms", StringComparison.Ordinal));
+        Assert.Contains(slowFailures, static f => f.Contains("finalToTrMs p95=590 ms", StringComparison.Ordinal) && f.Contains("<= 550 ms", StringComparison.Ordinal));
+        Assert.Contains(slowFailures, static f => f.Contains("processorCount=4 (expected 1..3)", StringComparison.Ordinal));
     }
 }
