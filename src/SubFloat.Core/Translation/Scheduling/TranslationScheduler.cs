@@ -337,7 +337,7 @@ public sealed class TranslationScheduler : IAsyncDisposable
                 _pendingPartial = null;
             }
 
-            CancelReplaceablePrefixesLocked(segmentId);
+            CancelReplaceablePrefixesLocked(segmentId, finalText: text);
 
             var final = new Work(segmentId, text, sourceLanguage, IsFinal: true, _time.GetTimestamp(),
                 _earliestFinal, _earlierFinal, _previousFinal);
@@ -452,14 +452,36 @@ public sealed class TranslationScheduler : IAsyncDisposable
     }
 
     /// <summary>
-    /// Cancels running remote prefix calls of segments up to <paramref name="throughSegment"/> (superseded by a newer
-    /// prefix or a final) that produced no output and are younger than <see cref="RemoteCancelWindow"/>. Local calls
-    /// are never cancelled.
+    /// Cancels running prefix calls of segments up to <paramref name="throughSegment"/> superseded by a newer prefix
+    /// or a final. Remote prefixes are cancelled while younger than <see cref="RemoteCancelWindow"/> with no output;
+    /// local greedy prefixes are preempted when superseded by a final (unless the in-flight prefix already matches the
+    /// final's words) or by a newer segment's partial, so finals and new utterances never queue behind obsolete decodes.
     /// </summary>
-    private void CancelReplaceablePrefixesLocked(long throughSegment)
+    private void CancelReplaceablePrefixesLocked(long throughSegment, string? finalText = null)
     {
         if (_local)
         {
+            foreach (Flight flight in _flights)
+            {
+                if (flight.Cancellation is null || flight.Work.IsFinal || flight.Suppressed)
+                {
+                    continue;
+                }
+
+                if (finalText is not null)
+                {
+                    if (flight.Work.SegmentId <= throughSegment
+                        && !(flight.Work.SegmentId == throughSegment && SameWords(finalText, flight.Work.Text)))
+                    {
+                        CancelLocked(flight);
+                    }
+                }
+                else if (flight.Work.SegmentId < throughSegment)
+                {
+                    CancelLocked(flight);
+                }
+            }
+
             return;
         }
 

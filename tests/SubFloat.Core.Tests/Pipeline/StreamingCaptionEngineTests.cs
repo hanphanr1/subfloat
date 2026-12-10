@@ -65,6 +65,52 @@ public sealed class StreamingCaptionEngineTests
         Assert.Equal("Done.", Assert.Single(endRun.Finals).Text);
     }
 
+    [Fact]
+    public void Progressive_pronunciation_stream_holds_back_glued_stem_and_dangling_tail_from_committed_prefixes()
+    {
+        // Drives StreamingCaptionEngine end-to-end through the real-hardware "pronunciation" mistranslation sequence,
+        // including the glued boundary suffix ("pronoun" + "ciation" -> tailAttached=true) and dangling function words
+        // ("and also your"), proving no emitted CommittedPrefix ever cuts mid-word or ends with a dangling clause tail.
+        var recognizer = new ScriptedRawRecognizer(
+            "YOU",
+            "YOU CAN",
+            "YOU CAN PRACTICE",
+            "YOU CAN PRACTICE YOUR",
+            "YOU CAN PRACTICE YOUR LISTENING",
+            "YOU CAN PRACTICE YOUR LISTENING SKILLS",
+            "YOU CAN PRACTICE YOUR LISTENING SKILLS AND",
+            "YOU CAN PRACTICE YOUR LISTENING SKILLS AND ALSO",
+            "YOU CAN PRACTICE YOUR LISTENING SKILLS AND ALSO YOUR",
+            "YOU CAN PRACTICE YOUR LISTENING SKILLS AND ALSO YOUR PRONOUN",
+            "YOU CAN PRACTICE YOUR LISTENING SKILLS AND ALSO YOUR PRONOUN",
+            "YOU CAN PRACTICE YOUR LISTENING SKILLS AND ALSO YOUR PRONOUNCIATION",
+            "YOU CAN PRACTICE YOUR LISTENING SKILLS AND ALSO YOUR PRONUNCIATION SKILLS",
+            "YOU CAN PRACTICE YOUR LISTENING SKILLS AND ALSO YOUR PRONUNCIATION SKILLS");
+        using var run = new EngineRun(recognizer);
+
+        run.Play(milliseconds: 14 * 320);
+        run.Engine.EndAudio();
+
+        string[] prefixes = run.Partials
+            .Where(static p => p.CommittedPrefix is not null)
+            .Select(static p => p.CommittedPrefix!)
+            .ToArray();
+
+        Assert.NotEmpty(prefixes);
+        foreach (string prefix in prefixes)
+        {
+            Assert.DoesNotContain("pronoun ", prefix + " ", StringComparison.OrdinalIgnoreCase);
+            Assert.False(prefix.EndsWith("your", StringComparison.OrdinalIgnoreCase), $"Dangling tail committed: '{prefix}'");
+            Assert.False(prefix.EndsWith("also", StringComparison.OrdinalIgnoreCase), $"Dangling tail committed: '{prefix}'");
+            Assert.False(prefix.EndsWith("and", StringComparison.OrdinalIgnoreCase), $"Dangling tail committed: '{prefix}'");
+            Assert.True(PunctuationGuard.CountWords(prefix) >= 3, $"Short fragment committed: '{prefix}'");
+        }
+
+        string finalText = Assert.Single(run.Finals).Text;
+        Assert.Contains("listening skills", finalText, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("pronunciation skills", finalText, StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>
     /// Acceptance 1: speech over a 60 s music bed with no pause is captioned continuously. The display updates at least
     /// every 400 ms of audio, nothing waits for a pause, and the stable prefix is committed for translation at least

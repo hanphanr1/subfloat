@@ -193,24 +193,60 @@ public sealed class TranslationSchedulerTests
     }
 
     [Fact]
-    public async Task Local_prefix_calls_are_never_cancelled_and_the_newest_pending_prefix_wins()
+    public async Task Local_same_segment_partials_never_cancel_in_flight_prefix_while_final_preempts_stale_prefix()
     {
         var first = SchedulerProbe.Gate();
-        await using var probe = new SchedulerProbe(gate: (request, _) =>
-            request.SourceText == "one two three" ? first.Task : Task.CompletedTask);
+        await using var probe = new SchedulerProbe(gate: (request, token) =>
+            request.SourceText == "one two three" ? first.Task.WaitAsync(token) : Task.CompletedTask);
         probe.Partial(1, "one two three");
         Assert.Equal("one two three", (await probe.Started()).SourceText);
 
+        // Newer same-segment partials coalesce without cancelling the running local decode.
         probe.Partial(1, "one two three four");
         probe.Partial(1, "one two three four five six");
+        Assert.DoesNotContain(probe.Translator.Calls, static call => call.WasCancelled);
+
+        // Once the final arrives with significantly more words, the superseded local greedy prefix is preempted
+        // immediately so the final does not queue behind stale work, and pending prefixes of segment 1 are dropped.
         probe.Final(1, "one two three four five six seven.");
+
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two three four five six seven.", true, null), await probe.Next());
+        await SchedulerProbe.Within(probe.Scheduler.WhenProviderCallsDrained());
+        Assert.True(Assert.Single(probe.Translator.Calls, static call => call.Request.SourceText == "one two three").WasCancelled);
+        Assert.Equal(2, probe.Translator.CallCount);
+        Assert.False(probe.HasNotice);
+    }
+
+    [Fact]
+    public async Task Local_final_matching_in_flight_prefix_words_lets_it_finish_and_reuses_it_without_cancelling()
+    {
+        var first = SchedulerProbe.Gate();
+        await using var probe = new SchedulerProbe(gate: (request, token) =>
+            request.SourceText == "the cat sat on the mat" ? first.Task.WaitAsync(token) : Task.CompletedTask);
+        probe.Partial(1, "the cat sat on the mat");
+        Assert.Equal("the cat sat on the mat", (await probe.Started()).SourceText);
+
+        probe.Final(1, "the cat sat on the mat.");
         first.SetResult();
 
-        // The running call finishes and shows; the final then replaces it. Prefixes of a finalized segment never start.
-        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two three", false, null), await probe.Next());
-        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two three four five six seven.", true, null), await probe.Next());
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] the cat sat on the mat", false, null), await probe.Next());
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] the cat sat on the mat", true, null), await probe.Next());
         Assert.DoesNotContain(probe.Translator.Calls, static call => call.WasCancelled);
-        Assert.Equal(2, probe.Translator.CallCount);
+        Assert.Equal(1, probe.Translator.CallCount);
+        Assert.False(probe.HasNotice);
+    }
+
+    [Theory]
+    [InlineData("and also your")]
+    [InlineData("to the of")]
+    [InlineData("also got")]
+    [InlineData("pronoun")]
+    public async Task OnPartial_blocks_short_and_pure_function_word_fragments_with_zero_translator_calls(string fragment)
+    {
+        await using var probe = new SchedulerProbe();
+        probe.Partial(1, fragment);
+        await SchedulerProbe.Within(probe.Scheduler.WhenProviderCallsDrained());
+        Assert.Equal(0, probe.Translator.CallCount);
         Assert.False(probe.HasNotice);
     }
 
@@ -1235,7 +1271,7 @@ public sealed class TranslationSchedulerTests
         probe.Final(1, "final one.");
         hold.SetResult();
 
-        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] running prefix words", false, null), await probe.Next());
+        // The superseded running local prefix is suppressed once the final arrives; the pending prefix never starts.
         Assert.Equal(new SchedulerProbe.Notice(1, "[vi] final one.", true, null), await probe.Next());
         probe.Clock.Advance(2_000);
         Assert.Equal(2, probe.Translator.CallCount);
@@ -1257,7 +1293,7 @@ public sealed class TranslationSchedulerTests
         probe.Partial(2, "hi there friend");
         holdPartial.SetResult();
 
-        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] one two three", false, null), await probe.Next());
+        // The superseded local prefix is preempted/suppressed, and the queued final still runs ahead of segment 2's partial.
         Assert.Equal(new SchedulerProbe.Notice(1, "[vi] final one", true, null), await probe.Next());
         probe.Clock.Advance(2_000);
         Assert.Equal(new SchedulerProbe.Notice(2, "[vi] hi there friend", false, null), await probe.Next());
@@ -1266,26 +1302,33 @@ public sealed class TranslationSchedulerTests
 
     private const string Seg10Prefix = "but if you go back to the eighties we had expert systems where you hand coded rules";
 
-    // Reproduces NASA seg 10: a long forced final waits behind its own slow prefix call; by the time the slot frees
-    // a newer segment is live and the final is older than MaxFreshnessAge.
+    // Reproduces NASA seg 10: a completed covering prefix exists for segment 2, then a slow non-preemptible prior
+    // final holds the single local slot so segment 2's final ages past MaxFreshnessAge while segment 3 is live.
     private static async Task<SchedulerProbe> StaleSeg10Async(string finalText, int ageMs)
     {
-        var holdPrefix = SchedulerProbe.Gate();
+        var holdEarlierFinal = SchedulerProbe.Gate();
         var probe = new SchedulerProbe(
             TranslatorKind.Local,
             partials: true,
-            gate: (request, token) => request.IsPartial && request.SourceText == Seg10Prefix
-                ? holdPrefix.Task.WaitAsync(token)
+            gate: (request, _) => request.IsPartial == false && request.SourceText == "earlier blocking final."
+                ? holdEarlierFinal.Task
                 : Task.CompletedTask);
-        probe.Partial(1, Seg10Prefix);
-        await probe.Started();
-        probe.Final(1, finalText);
-        probe.Partial(2, "it would sometimes misbehave");
-        probe.Clock.Advance(ageMs);
-        holdPrefix.SetResult();
 
-        // The held live prefix of segment 1 still publishes as a live (non-final) translation first.
-        Assert.Equal(new SchedulerProbe.Notice(1, $"[vi] {Seg10Prefix}", false, null), await probe.Next());
+        // Segment 2's live prefix finishes first so _lastPrefixTranslation holds the covering prefix.
+        probe.Partial(2, Seg10Prefix);
+        Assert.Equal(Seg10Prefix, (await probe.Started()).SourceText);
+        Assert.Equal(new SchedulerProbe.Notice(2, $"[vi] {Seg10Prefix}", false, null), await probe.Next());
+
+        // An earlier final (segment 1) occupies the single local slot (finals are never preempted).
+        probe.Final(1, "earlier blocking final.");
+        Assert.Equal("earlier blocking final.", (await probe.Started()).SourceText);
+
+        probe.Final(2, finalText);
+        probe.Partial(3, "it would sometimes misbehave");
+        probe.Clock.Advance(ageMs);
+        holdEarlierFinal.SetResult();
+
+        Assert.Equal(new SchedulerProbe.Notice(1, "[vi] earlier blocking final.", true, null), await probe.Next());
         return probe;
     }
 
@@ -1297,13 +1340,13 @@ public sealed class TranslationSchedulerTests
             finalText, (int)TranslationScheduler.MaxFreshnessAge.TotalMilliseconds + 250);
 
         SchedulerProbe.Notice final = await probe.Next();
-        Assert.Equal(new SchedulerProbe.Notice(1, $"[vi] {finalText}", true, null), final);
+        Assert.Equal(new SchedulerProbe.Notice(2, $"[vi] {finalText}", true, null), final);
         Assert.Equal(0, probe.Scheduler.GetMetrics().DroppedStaleChunks);
-        Assert.Equal(1, probe.Scheduler.GetMetrics().CompletedFinals);
+        Assert.Equal(2, probe.Scheduler.GetMetrics().CompletedFinals);
 
         // The live segment's prefix still runs right after the single rescue call.
-        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] it would sometimes misbehave", false, null), await probe.Next());
-        Assert.Equal(3, probe.Translator.CallCount);
+        Assert.Equal(new SchedulerProbe.Notice(3, "[vi] it would sometimes misbehave", false, null), await probe.Next());
+        Assert.Equal(4, probe.Translator.CallCount);
     }
 
     [Theory]
@@ -1319,13 +1362,13 @@ public sealed class TranslationSchedulerTests
 
         if (retained)
         {
-            Assert.Equal(new SchedulerProbe.Notice(1, $"[vi] {Seg10Prefix}", true, null), await probe.Next());
+            Assert.Equal(new SchedulerProbe.Notice(2, $"[vi] {Seg10Prefix}", true, null), await probe.Next());
         }
 
-        Assert.Equal(new SchedulerProbe.Notice(2, "[vi] it would sometimes misbehave", false, null), await probe.Next());
+        Assert.Equal(new SchedulerProbe.Notice(3, "[vi] it would sometimes misbehave", false, null), await probe.Next());
         Assert.Equal(retained ? 0 : 1, probe.Scheduler.GetMetrics().DroppedStaleChunks);
-        Assert.Equal(retained ? 1 : 0, probe.Scheduler.GetMetrics().CompletedFinals);
-        Assert.Equal(2, probe.Translator.CallCount); // the held prefix + the live prefix: no call for the stale final
+        Assert.Equal(retained ? 2 : 1, probe.Scheduler.GetMetrics().CompletedFinals);
+        Assert.Equal(3, probe.Translator.CallCount); // prefix(2) + final(1) + live prefix(3): no call for the stale final
     }
 
     [Theory]
