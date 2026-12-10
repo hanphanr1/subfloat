@@ -58,7 +58,16 @@ public sealed class CaptionSettings
     /// <summary>Bundled OpenType caption font included in the app package.</summary>
     public const string BundledFontFamily = "Be Vietnam Pro";
 
+    /// <summary>Bundled Inter static OpenType caption font (SIL OFL 1.1).</summary>
+    public const string BundledInterFontFamily = "Inter";
+
+    /// <summary>Bundled Nunito Sans static OpenType caption font (SIL OFL 1.1).</summary>
+    public const string BundledNunitoSansFontFamily = "Nunito Sans";
+
     public CaptionMode Mode { get; set; } = CaptionMode.Dual;
+
+    /// <summary>Selectable overlay aesthetic preset (Minimal, FrostedGlassPro, Cinematic, or Custom manual controls).</summary>
+    public CaptionVisualStyle VisualStyle { get; set; } = CaptionVisualStyle.Custom;
 
     /// <summary>Caption font; defaults to <see cref="DefaultFontFamily"/> with automatic Windows 10 Segoe UI fallback.</summary>
     public string FontFamily { get; set; } = DefaultFontFamily;
@@ -86,16 +95,21 @@ public sealed class CaptionSettings
     /// <summary>Lines per language, 1–2.</summary>
     public int MaxLines { get; set; } = 2;
 
-    /// <summary>The outline actually drawn: forced on in <see cref="OverlayBackgroundMode.None"/> or when the dark plate is too transparent.</summary>
+    /// <summary>The outline actually drawn: forced on in <see cref="CaptionVisualStyle.Minimal"/>, <see cref="OverlayBackgroundMode.None"/>, or when the dark plate is too transparent.</summary>
     [JsonIgnore]
     public bool EffectiveOutline =>
-        Outline
-        || BackgroundMode == OverlayBackgroundMode.None
-        || (BackgroundMode == OverlayBackgroundMode.TranslucentDark && PlateOpacity < SettingsLimits.ForcedOutlineBelowPlateOpacity);
+        VisualStyle == CaptionVisualStyle.Minimal
+        || Outline
+        || (VisualStyle == CaptionVisualStyle.Custom
+            && (BackgroundMode == OverlayBackgroundMode.None
+                || (BackgroundMode == OverlayBackgroundMode.TranslucentDark && PlateOpacity < SettingsLimits.ForcedOutlineBelowPlateOpacity)));
 
-    /// <summary>The drop shadow actually drawn: forced on in <see cref="OverlayBackgroundMode.None"/> so text reads crisply without a box.</summary>
+    /// <summary>The drop shadow actually drawn: forced on in <see cref="CaptionVisualStyle.Minimal"/> and <see cref="OverlayBackgroundMode.None"/> so text reads crisply without a box.</summary>
     [JsonIgnore]
-    public bool EffectiveDropShadow => SubtleDropShadow || BackgroundMode == OverlayBackgroundMode.None;
+    public bool EffectiveDropShadow =>
+        VisualStyle == CaptionVisualStyle.Minimal
+        || SubtleDropShadow
+        || (VisualStyle == CaptionVisualStyle.Custom && BackgroundMode == OverlayBackgroundMode.None);
 }
 
 public sealed class OverlaySettings

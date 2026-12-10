@@ -18,8 +18,12 @@ public sealed class SettingsDefaultsTests
         Assert.Equal(ReducedMotionPreference.System, settings.Ui.ReducedMotion);
 
         Assert.Equal(CaptionMode.Dual, settings.Captions.Mode);
+        Assert.Equal(CaptionVisualStyle.Custom, settings.Captions.VisualStyle);
         Assert.Equal(CaptionSettings.DefaultFontFamily, settings.Captions.FontFamily);
         Assert.Equal("Segoe UI Variable", settings.Captions.FontFamily);
+        Assert.Equal("Be Vietnam Pro", CaptionSettings.BundledFontFamily);
+        Assert.Equal("Inter", CaptionSettings.BundledInterFontFamily);
+        Assert.Equal("Nunito Sans", CaptionSettings.BundledNunitoSansFontFamily);
         Assert.Equal(28, settings.Captions.FontSize);
         Assert.Equal(OverlayBackgroundMode.TranslucentDark, settings.Captions.BackgroundMode);
         Assert.Equal(0.72, settings.Captions.PlateOpacity);
@@ -111,6 +115,30 @@ public sealed class SettingsDefaultsTests
         Assert.Equal(
             [OverlayBackgroundMode.None, OverlayBackgroundMode.FrostedGlass, OverlayBackgroundMode.TranslucentDark],
             Enum.GetValues<OverlayBackgroundMode>());
+    }
+
+    [Fact]
+    public void Visual_style_minimal_forces_outline_and_subtle_drop_shadow_on()
+    {
+        var captions = new CaptionSettings
+        {
+            VisualStyle = CaptionVisualStyle.Minimal,
+            BackgroundMode = OverlayBackgroundMode.TranslucentDark,
+            PlateOpacity = 0.80,
+            Outline = false,
+            SubtleDropShadow = false,
+        };
+
+        Assert.True(captions.EffectiveOutline);
+        Assert.True(captions.EffectiveDropShadow);
+    }
+
+    [Fact]
+    public void Visual_style_enum_contains_custom_minimal_frosted_pro_and_cinematic()
+    {
+        Assert.Equal(
+            [CaptionVisualStyle.Custom, CaptionVisualStyle.Minimal, CaptionVisualStyle.FrostedGlassPro, CaptionVisualStyle.Cinematic],
+            Enum.GetValues<CaptionVisualStyle>());
     }
 
     [Fact]

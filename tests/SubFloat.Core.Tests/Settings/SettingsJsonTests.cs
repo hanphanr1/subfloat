@@ -19,6 +19,7 @@ public sealed class SettingsJsonTests
         Assert.Equal(json, SettingsJson.Serialize(copy));
         Assert.Equal(ThemePreference.Light, copy.Ui.Theme);
         Assert.Equal(CaptionMode.Source, copy.Captions.Mode);
+        Assert.Equal(CaptionVisualStyle.Cinematic, copy.Captions.VisualStyle);
         Assert.Equal(0.55, copy.Captions.PlateOpacity);
         Assert.Equal(0.25, copy.Overlay.Placements["DISPLAY2"].Y);
         Assert.Equal(4242, copy.Audio.ProcessId);
@@ -138,6 +139,7 @@ public sealed class SettingsJsonTests
         AppSettings settings = SettingsJson.Deserialize("""{ "schemaVersion": 1, "captions": { "fontSize": 40 } }""");
 
         Assert.Equal(40, settings.Captions.FontSize);
+        Assert.Equal(CaptionVisualStyle.Custom, settings.Captions.VisualStyle);
         Assert.Equal(OverlayBackgroundMode.TranslucentDark, settings.Captions.BackgroundMode);
         Assert.Equal(0.72, settings.Captions.PlateOpacity);
         Assert.True(settings.Captions.SubtleDropShadow);

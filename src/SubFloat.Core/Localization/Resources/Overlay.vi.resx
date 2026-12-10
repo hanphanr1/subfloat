@@ -72,4 +72,22 @@
   <data name="BackgroundMode_TranslucentDark" xml:space="preserve">
     <value>Nền tối mờ</value>
   </data>
+  <data name="VisualStyle_Label" xml:space="preserve">
+    <value>Phong cách hiển thị phụ đề</value>
+  </data>
+  <data name="VisualStyle_Hint" xml:space="preserve">
+    <value>Chọn nhanh kiểu phụ đề đồng bộ, hoặc chọn Tùy chỉnh để tự chỉnh nền và độ mờ riêng.</value>
+  </data>
+  <data name="VisualStyle_Minimal" xml:space="preserve">
+    <value>Tối giản</value>
+  </data>
+  <data name="VisualStyle_FrostedGlassPro" xml:space="preserve">
+    <value>Kính mờ cao cấp</value>
+  </data>
+  <data name="VisualStyle_Cinematic" xml:space="preserve">
+    <value>Điện ảnh</value>
+  </data>
+  <data name="VisualStyle_Custom" xml:space="preserve">
+    <value>Tùy chỉnh</value>
+  </data>
 </root>
