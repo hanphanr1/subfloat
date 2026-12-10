@@ -58,7 +58,10 @@ public static partial class SettingsValidator
     private static void ValidateCaptions(CaptionSettings captions, CaptionSettings defaults, SettingsCorrections corrections)
     {
         captions.Mode = Defined(captions.Mode, defaults.Mode, "captions.mode", corrections);
-        captions.VisualStyle = Defined(captions.VisualStyle, defaults.VisualStyle, "captions.visualStyle", corrections);
+        // Unrecognized visualStyle tokens fall back to Custom, not the Minimal property default, so a corrupt
+        // value keeps the stored plate, outline, and shadow fields effective. Omitted JSON never reaches this
+        // branch: the property initializer is already Minimal, which is a defined member.
+        captions.VisualStyle = Defined(captions.VisualStyle, CaptionVisualStyle.Custom, "captions.visualStyle", corrections);
         captions.FontFamily = Required(captions.FontFamily, defaults.FontFamily, "captions.fontFamily", corrections);
         captions.FontSize = Clamp(
             captions.FontSize, SettingsLimits.MinFontSize, SettingsLimits.MaxFontSize, defaults.FontSize, "captions.fontSize", corrections);

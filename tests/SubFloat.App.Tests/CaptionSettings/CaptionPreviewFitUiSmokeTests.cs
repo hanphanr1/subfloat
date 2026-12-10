@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using SubFloat.App.Design;
 using SubFloat.App.Features.CaptionPreferences;
+using SubFloat.App.Features.Overlay.Captions;
 using SubFloat.Core.Localization;
 using SubFloat.Core.Settings;
 using Xunit;
@@ -162,7 +163,7 @@ public sealed class CaptionPreviewFitUiSmokeTests(UiSmokeWpfHost wpf)
                 Assert.Equal(FontWeights.Medium, enLine.FontWeight);
                 Assert.Equal(FontWeights.SemiBold, viLine.FontWeight);
                 Assert.True(viLine.FontSize > enLine.FontSize);
-                Assert.Equal(1.25, viLine.OutlineThickness, 2);
+                Assert.Equal(CaptionVisualStyleProfile.MinimalReferenceOutline, viLine.OutlineThickness, 2);
 
                 Rect enRect = enLine.TransformToAncestor(stage).TransformBounds(new Rect(enLine.RenderSize));
                 Rect viRect = viLine.TransformToAncestor(stage).TransformBounds(new Rect(viLine.RenderSize));

@@ -52,11 +52,14 @@ public sealed class UiSettings
 
 public sealed class CaptionSettings
 {
-    /// <summary>Modern default caption font (falls back to Segoe UI on Windows 10 and bundled Be Vietnam Pro).</summary>
-    public const string DefaultFontFamily = "Segoe UI Variable";
-
-    /// <summary>Bundled OpenType caption font included in the app package.</summary>
+    /// <summary>Bundled OpenType caption font included in the app package (Vietnamese diacritics, stable line box).</summary>
     public const string BundledFontFamily = "Be Vietnam Pro";
+
+    /// <summary>
+    /// Default caption font. Same string as <see cref="BundledFontFamily"/> so the font list shows Be Vietnam Pro once,
+    /// marked as the default, with Inter, Nunito Sans, and installed faces (including Segoe UI Variable) after it.
+    /// </summary>
+    public const string DefaultFontFamily = BundledFontFamily;
 
     /// <summary>Bundled Inter static OpenType caption font (SIL OFL 1.1).</summary>
     public const string BundledInterFontFamily = "Inter";
@@ -67,9 +70,9 @@ public sealed class CaptionSettings
     public CaptionMode Mode { get; set; } = CaptionMode.Dual;
 
     /// <summary>Selectable overlay aesthetic preset (Minimal, FrostedGlassPro, Cinematic, or Custom manual controls).</summary>
-    public CaptionVisualStyle VisualStyle { get; set; } = CaptionVisualStyle.Custom;
+    public CaptionVisualStyle VisualStyle { get; set; } = CaptionVisualStyle.Minimal;
 
-    /// <summary>Caption font; defaults to <see cref="DefaultFontFamily"/> with automatic Windows 10 Segoe UI fallback.</summary>
+    /// <summary>Caption font; defaults to bundled <see cref="BundledFontFamily"/> with Segoe UI and CJK fallbacks in the font stack.</summary>
     public string FontFamily { get; set; } = DefaultFontFamily;
 
     /// <summary>Translation line size in DIPs at 1080p (source line is 0.8×). Range 16–64.</summary>

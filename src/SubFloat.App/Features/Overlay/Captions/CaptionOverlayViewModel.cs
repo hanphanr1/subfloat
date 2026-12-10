@@ -70,7 +70,7 @@ public sealed class CaptionOverlayViewModel
     {
         _localizer = localizer ?? throw new ArgumentNullException(nameof(localizer));
         Mode = CaptionMode.Dual;
-        VisualStyle = CaptionVisualStyle.Custom;
+        VisualStyle = CaptionVisualStyle.Minimal;
         FontSize = CaptionMetrics.DefaultFontSize;
         FontFamily = DefaultFontFamily;
         BackgroundMode = OverlayBackgroundMode.TranslucentDark;

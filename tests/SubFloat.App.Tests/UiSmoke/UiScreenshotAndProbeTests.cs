@@ -17,6 +17,58 @@ public sealed class UiScreenshotAndProbeTests(UiSmokeWpfHost wpf)
 {
     private UiScreenshotGenerator Generator => wpf.Screenshots;
 
+    private static double MeanCornerLuminance(byte[] bgra, int width, int height)
+    {
+        const int sample = 16;
+        if (width < sample * 2 || height < sample * 2)
+        {
+            return 0;
+        }
+
+        double sum = 0;
+        int count = 0;
+        (int X, int Y)[] origins = [(0, 0), (width - sample, 0), (0, height - sample), (width - sample, height - sample)];
+        foreach ((int ox, int oy) in origins)
+        {
+            for (int y = oy; y < oy + sample; y++)
+            {
+                int row = y * width * 4;
+                for (int x = ox; x < ox + sample; x++)
+                {
+                    int idx = row + (x * 4);
+                    sum += ColorContrast.RelativeLuminance(new SrgbColor(255, bgra[idx + 2], bgra[idx + 1], bgra[idx]));
+                    count++;
+                }
+            }
+        }
+
+        return count == 0 ? 0 : sum / count;
+    }
+
+    private static int CountDarkHaloPixels(byte[] bgra, int width, int height, PixelRegion plate)
+    {
+        int x0 = Math.Clamp(plate.X, 0, Math.Max(0, width - 1));
+        int y0 = Math.Clamp(plate.Y, 0, Math.Max(0, height - 1));
+        int x1 = Math.Clamp(plate.X + plate.Width, x0 + 1, width);
+        int y1 = Math.Clamp(plate.Y + plate.Height, y0 + 1, height);
+        int dark = 0;
+        for (int y = y0; y < y1; y++)
+        {
+            int row = y * width * 4;
+            for (int x = x0; x < x1; x++)
+            {
+                int idx = row + (x * 4);
+                double lum = ColorContrast.RelativeLuminance(new SrgbColor(255, bgra[idx + 2], bgra[idx + 1], bgra[idx]));
+                if (lum < 0.30)
+                {
+                    dark++;
+                }
+            }
+        }
+
+        return dark;
+    }
+
     [Fact]
     public void Overlay_screenshots_pass_wcag_contrast_probe_on_dark_white_and_busy_backdrops()
     {
@@ -430,6 +482,24 @@ public sealed class UiScreenshotAndProbeTests(UiSmokeWpfHost wpf)
         Assert.True(
             varALightRing >= ColorContrast.MinimumTextContrast,
             $"Variant A light outline-ring contrast fell below WCAG AA (>= 4.5:1): {varALightRing:F2}:1.");
+
+        // No opaque box: image corners and the plate padding stay on the light backdrop.
+        Assert.True(
+            MeanCornerLuminance(varALight.BgraPixels, varALight.Width, varALight.Height) >= 0.85,
+            "Variant A light capture corners should stay on the bright backdrop (no full-frame plate).");
+        ContrastProbeResult varALightPlate = UiSmokeManifest.MeasureCaptionContrast(
+            varALight.BgraPixels,
+            varALight.Width,
+            varALight.Height,
+            varALight.PlateBounds);
+        Assert.True(
+            varALightPlate.ApproximatePlateBackground.R >= 210
+            && varALightPlate.ApproximatePlateBackground.G >= 210
+            && varALightPlate.ApproximatePlateBackground.B >= 210,
+            $"Variant A light plate padding should stay bright with zero opaque box, got {varALightPlate.ApproximatePlateBackground.ToHex()}.");
+        Assert.True(
+            CountDarkHaloPixels(varALight.BgraPixels, varALight.Width, varALight.Height, varALight.PlateBounds) >= 40,
+            "Variant A light glyphs should be surrounded by dark halo pixels.");
 
         Assert.True(Generator.OverlayCaptures.TryGetValue("p0h-variant-a-dark.png", out OverlayCaptureResult? varADark) && varADark is not null);
         foreach (CaptionLineRegion region in varADark.LineBounds)

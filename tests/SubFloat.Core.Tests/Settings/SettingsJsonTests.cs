@@ -38,6 +38,8 @@ public sealed class SettingsJsonTests
         Assert.Equal(1, (int)root["schemaVersion"]!);
         Assert.Equal("Dark", (string)root["ui"]!["theme"]!);
         Assert.Equal("Dual", (string)root["captions"]!["mode"]!);
+        Assert.Equal("Minimal", (string)root["captions"]!["visualStyle"]!);
+        Assert.Equal(CaptionSettings.BundledFontFamily, (string)root["captions"]!["fontFamily"]!);
         Assert.Equal("BottomCenter", (string)root["overlay"]!["preset"]!);
         Assert.Equal("Ctrl+Alt+C", (string)root["hotkeys"]!["showHideCaptions"]!);
         Assert.NotNull(root["licenceAcceptances"]);
@@ -139,7 +141,8 @@ public sealed class SettingsJsonTests
         AppSettings settings = SettingsJson.Deserialize("""{ "schemaVersion": 1, "captions": { "fontSize": 40 } }""");
 
         Assert.Equal(40, settings.Captions.FontSize);
-        Assert.Equal(CaptionVisualStyle.Custom, settings.Captions.VisualStyle);
+        Assert.Equal(CaptionVisualStyle.Minimal, settings.Captions.VisualStyle);
+        Assert.Equal(CaptionSettings.BundledFontFamily, settings.Captions.FontFamily);
         Assert.Equal(OverlayBackgroundMode.TranslucentDark, settings.Captions.BackgroundMode);
         Assert.Equal(0.72, settings.Captions.PlateOpacity);
         Assert.True(settings.Captions.SubtleDropShadow);
@@ -147,6 +150,35 @@ public sealed class SettingsJsonTests
         Assert.Equal(6, settings.Captions.AutoHideSilenceSeconds);
         Assert.Equal("vi", settings.Languages.Target);
         Assert.Equal("Ctrl+Alt+P", settings.Hotkeys.PauseResume);
+    }
+
+    [Fact]
+    public void Explicit_visual_style_and_font_values_round_trip_and_omitted_fields_use_variant_a()
+    {
+        const string json = """
+            {
+              "schemaVersion": 1,
+              "captions": { "visualStyle": "FrostedGlassPro", "fontFamily": "Inter" }
+            }
+            """;
+
+        AppSettings frosted = SettingsJson.Deserialize(json);
+        Assert.Equal(CaptionVisualStyle.FrostedGlassPro, frosted.Captions.VisualStyle);
+        Assert.Equal("Inter", frosted.Captions.FontFamily);
+
+        AppSettings cinematic = SettingsJson.Deserialize("""{ "captions": { "visualStyle": "Cinematic", "fontFamily": "Nunito Sans" } }""");
+        Assert.Equal(CaptionVisualStyle.Cinematic, cinematic.Captions.VisualStyle);
+        Assert.Equal("Nunito Sans", cinematic.Captions.FontFamily);
+
+        AppSettings custom = SettingsJson.Deserialize("""{ "captions": { "visualStyle": "Custom", "fontFamily": "Segoe UI Variable" } }""");
+        Assert.Equal(CaptionVisualStyle.Custom, custom.Captions.VisualStyle);
+        Assert.Equal("Segoe UI Variable", custom.Captions.FontFamily);
+
+        AppSettings omitted = SettingsJson.Deserialize("""{ "schemaVersion": 1 }""");
+        Assert.Equal(CaptionVisualStyle.Minimal, omitted.Captions.VisualStyle);
+        Assert.Equal("Be Vietnam Pro", omitted.Captions.FontFamily);
+        Assert.True(omitted.Captions.EffectiveOutline);
+        Assert.True(omitted.Captions.EffectiveDropShadow);
     }
 
     [Fact]

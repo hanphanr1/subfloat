@@ -158,7 +158,7 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
     private bool _disposed;
 
     private CaptionMode _desiredMode = CaptionMode.Dual;
-    private CaptionVisualStyle _desiredVisualStyle = CaptionVisualStyle.Custom;
+    private CaptionVisualStyle _desiredVisualStyle = CaptionVisualStyle.Minimal;
     private string _desiredFontFamily = CaptionRenderStyle.DefaultFontFamily;
     private double _desiredFontSize = 28.0;
     private double _desiredPlateOpacity = 0.72;
@@ -288,7 +288,7 @@ public sealed partial class CaptionSettingsViewModel : ObservableObject, IDispos
     private CaptionMode _mode = CaptionMode.Dual;
 
     [ObservableProperty]
-    private CaptionVisualStyle _visualStyle = CaptionVisualStyle.Custom;
+    private CaptionVisualStyle _visualStyle = CaptionVisualStyle.Minimal;
 
     [ObservableProperty]
     private string _fontFamily = CaptionRenderStyle.DefaultFontFamily;

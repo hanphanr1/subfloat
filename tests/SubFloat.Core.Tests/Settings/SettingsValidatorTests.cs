@@ -111,6 +111,7 @@ public sealed class SettingsValidatorTests
         Assert.Equal(ThemePreference.Dark, settings.Ui.Theme);
         Assert.Equal(ReducedMotionPreference.System, settings.Ui.ReducedMotion);
         Assert.Equal(CaptionMode.Dual, settings.Captions.Mode);
+        // Unrecognized visualStyle falls back to Custom (manual plate fields stay effective), not the Minimal default.
         Assert.Equal(CaptionVisualStyle.Custom, settings.Captions.VisualStyle);
         Assert.Equal(OverlayBackgroundMode.TranslucentDark, settings.Captions.BackgroundMode);
         Assert.Equal(OverlayPreset.BottomCenter, settings.Overlay.Preset);

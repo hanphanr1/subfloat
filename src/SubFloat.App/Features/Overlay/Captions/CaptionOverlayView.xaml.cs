@@ -21,11 +21,6 @@ public partial class CaptionOverlayView
     /// <summary>Latin and Vietnamese sample whose average advance sizes one display cell.</summary>
     private const string CellSample = "Phụ đề trực tiếp cho mọi video, the quick brown fox jumps over";
 
-    private const double ShadowCoreFillAlpha = 0.30;
-    private const double ShadowCorePenAlpha = 0.28;
-    private const double ShadowMidPenAlpha = 0.19;
-    private const double ShadowOuterPenAlpha = 0.11;
-
     /// <summary>The bundled caption faces inside the app assembly (<c>Typography.xaml</c>).</summary>
     internal const string BundledCaptionFontSource = "/SubFloat;component/Assets/Fonts/#Be Vietnam Pro";
     internal const string BundledInterFontSource = "/SubFloat;component/Assets/Fonts/#Inter";
@@ -618,17 +613,19 @@ public partial class CaptionOverlayView
         Transform? shadowOuterOffset = null;
         if (drawShadow)
         {
-            // Lightweight 3-pass feathered vector shadow (~4 px soft radius, ~0.55 peak opacity, 1.3-2.2 px downward offset).
+            // Lightweight 3-pass feathered vector shadow. Intensity only scales alpha; pass count stays 3.
+            // Variant B, C, and Custom use intensity 1.0 (historical alphas). Minimal uses a stronger halo.
             // All brushes, pens, and transforms are frozen once per style change -> zero shader/bitmap RAM or per-frame CPU churn.
+            CaptionDropShadowProfile shadowProfile = CaptionDropShadowProfile.For(ViewModel.VisualStyle);
             Color shadowBase = Color.FromRgb(outlineColor.R, outlineColor.G, outlineColor.B);
             double blurScale = size / CaptionMetrics.DefaultFontSize;
             double baseStroke = drawOutline ? 2.0 * outline : 0.0;
 
-            var shadowFillBrush = new SolidColorBrush(shadowBase) { Opacity = ShadowCoreFillAlpha };
+            var shadowFillBrush = new SolidColorBrush(shadowBase) { Opacity = shadowProfile.CoreFillAlpha };
             shadowFillBrush.Freeze();
             shadowFill = shadowFillBrush;
 
-            var shadowCorePenBrush = new SolidColorBrush(shadowBase) { Opacity = ShadowCorePenAlpha };
+            var shadowCorePenBrush = new SolidColorBrush(shadowBase) { Opacity = shadowProfile.CorePenAlpha };
             shadowCorePenBrush.Freeze();
             shadowPen = new Pen(shadowCorePenBrush, baseStroke + (1.4 * blurScale))
             {
@@ -642,7 +639,7 @@ public partial class CaptionOverlayView
             coreShift.Freeze();
             shadowOffset = coreShift;
 
-            var shadowMidBrush = new SolidColorBrush(shadowBase) { Opacity = ShadowMidPenAlpha };
+            var shadowMidBrush = new SolidColorBrush(shadowBase) { Opacity = shadowProfile.MidPenAlpha };
             shadowMidBrush.Freeze();
             shadowMid = new Pen(shadowMidBrush, baseStroke + (3.5 * blurScale))
             {
@@ -656,7 +653,7 @@ public partial class CaptionOverlayView
             midShift.Freeze();
             shadowMidOffset = midShift;
 
-            var shadowOuterBrush = new SolidColorBrush(shadowBase) { Opacity = ShadowOuterPenAlpha };
+            var shadowOuterBrush = new SolidColorBrush(shadowBase) { Opacity = shadowProfile.OuterPenAlpha };
             shadowOuterBrush.Freeze();
             shadowOuter = new Pen(shadowOuterBrush, baseStroke + (6.5 * blurScale))
             {

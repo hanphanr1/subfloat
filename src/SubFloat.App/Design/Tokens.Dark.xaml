@@ -34,8 +34,8 @@
 
   <!-- P0-H Overlay aesthetic preset tokens (Variant A Minimal, Variant B Frosted Glass Pro, Variant C Cinematic). -->
   <Color x:Key="Color.Overlay.Minimal.Translation">#FFFFFF</Color>
-  <Color x:Key="Color.Overlay.Minimal.Source">#E2E7F0</Color>
-  <Color x:Key="Color.Overlay.Minimal.Outline">#EB080A0F</Color>
+  <Color x:Key="Color.Overlay.Minimal.Source">#F0F3F8</Color>
+  <Color x:Key="Color.Overlay.Minimal.Outline">#FA06080D</Color>
 
   <Color x:Key="Color.Overlay.FrostedPro.Top">#D22C292E</Color>
   <Color x:Key="Color.Overlay.FrostedPro.Bottom">#C41D1B21</Color>

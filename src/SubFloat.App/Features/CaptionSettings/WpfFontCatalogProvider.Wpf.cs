@@ -6,9 +6,9 @@ using SubFloat.App.Design;
 namespace SubFloat.App.Features.CaptionPreferences;
 
 /// <summary>
-/// Lists the default caption font (backed by bundled <c>Be Vietnam Pro</c> first, with <c>Segoe UI Variable</c> /
-/// <c>Segoe UI</c> and CJK fallbacks) and explicit <c>Be Vietnam Pro</c> first, followed by installed Windows font
-/// families sorted alphabetically. Caches enumeration and verifies Vietnamese coverage on demand via
+/// Lists bundled caption faces once each — Be Vietnam Pro (the default) first, then Inter and Nunito Sans —
+/// followed by installed Windows families sorted alphabetically (including Segoe UI Variable and Segoe UI when
+/// present). Caches enumeration and verifies Vietnamese coverage on demand via
 /// <see cref="GlyphTypeface.CharacterToGlyphMap"/> (fail-closed).
 /// </summary>
 public sealed class WpfFontCatalogProvider : IFontCatalogProvider
@@ -56,21 +56,13 @@ public sealed class WpfFontCatalogProvider : IFontCatalogProvider
 
     private static IReadOnlyList<CaptionFontEntry> BuildFontList()
     {
-        var entries = new List<CaptionFontEntry>
-        {
-            new(CaptionRenderStyle.DefaultFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: DefaultFontVerified.Value),
-            new(CaptionRenderStyle.BundledFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: BundledFontVerified.Value),
-            new(CaptionRenderStyle.BundledInterFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: BundledInterVerified.Value),
-            new(CaptionRenderStyle.BundledNunitoSansFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: BundledNunitoSansVerified.Value),
-        };
-
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            CaptionRenderStyle.DefaultFontFamily,
-            CaptionRenderStyle.BundledFontFamily,
-            CaptionRenderStyle.BundledInterFontFamily,
-            CaptionRenderStyle.BundledNunitoSansFontFamily,
-        };
+        var entries = new List<CaptionFontEntry>(8);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // DefaultFontFamily equals BundledFontFamily, so Be Vietnam Pro is inserted once and stays the default row.
+        AddPinned(entries, seen, CaptionRenderStyle.DefaultFontFamily, DefaultFontVerified.Value);
+        AddPinned(entries, seen, CaptionRenderStyle.BundledFontFamily, BundledFontVerified.Value);
+        AddPinned(entries, seen, CaptionRenderStyle.BundledInterFontFamily, BundledInterVerified.Value);
+        AddPinned(entries, seen, CaptionRenderStyle.BundledNunitoSansFontFamily, BundledNunitoSansVerified.Value);
 
         try
         {
@@ -100,6 +92,14 @@ public sealed class WpfFontCatalogProvider : IFontCatalogProvider
         }
 
         return entries;
+    }
+
+    private static void AddPinned(List<CaptionFontEntry> entries, HashSet<string> seen, string name, bool coverage)
+    {
+        if (seen.Add(name))
+        {
+            entries.Add(new CaptionFontEntry(name, IsBundledDefault: true, HasVerifiedVietnameseCoverage: coverage));
+        }
     }
 
     private static bool VerifyDefaultFontCoverage() =>

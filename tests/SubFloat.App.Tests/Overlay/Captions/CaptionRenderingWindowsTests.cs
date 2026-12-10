@@ -263,7 +263,7 @@ public sealed class CaptionRenderingWindowsTests
             Assert.Equal(FontWeights.SemiBold, vi.TextStyle!.Typeface.Weight);
             Assert.Equal(22.4, en.TextStyle.FontSize, 1);
             Assert.Equal(28.0, vi.TextStyle.FontSize, 1);
-            Assert.Equal(2.5, vi.TextStyle.Outline!.Thickness, 2); // 2 * 1.25 px outer outline
+            Assert.Equal(2.0 * CaptionVisualStyleProfile.MinimalReferenceOutline, vi.TextStyle.Outline!.Thickness, 2);
             Assert.NotNull(vi.TextStyle.ShadowMid);
             Assert.NotNull(vi.TextStyle.ShadowOuter);
             Assert.Equal(1.0, vi.FitScale, 6);
@@ -296,6 +296,7 @@ public sealed class CaptionRenderingWindowsTests
 
             view.Render(vm.ApplySettings(new CaptionSettings
             {
+                VisualStyle = CaptionVisualStyle.Custom,
                 BackgroundMode = OverlayBackgroundMode.FrostedGlass,
                 ReducedMotion = true,
             }));
@@ -348,14 +349,14 @@ public sealed class CaptionRenderingWindowsTests
         {
             (_, CaptionOverlayView view) = ShowCaptionOverlay();
 
-            view.Render(view.ViewModel.ApplySettings(new CaptionSettings { Outline = false, PlateOpacity = 0.5 }));
+            view.Render(view.ViewModel.ApplySettings(new CaptionSettings { VisualStyle = CaptionVisualStyle.Custom, Outline = false, PlateOpacity = 0.5 }));
             Assert.True(view.SourceLineElement(0).IsOutlineDrawn);
             Assert.True(view.TranslationLineElement(1).IsOutlineDrawn);
 
-            view.Render(view.ViewModel.ApplySettings(new CaptionSettings { Outline = false, PlateOpacity = 0.78 }));
+            view.Render(view.ViewModel.ApplySettings(new CaptionSettings { VisualStyle = CaptionVisualStyle.Custom, Outline = false, PlateOpacity = 0.78 }));
             Assert.False(view.SourceLineElement(0).IsOutlineDrawn);
 
-            view.Render(view.ViewModel.ApplySettings(new CaptionSettings { Outline = true, PlateOpacity = 0.78 }));
+            view.Render(view.ViewModel.ApplySettings(new CaptionSettings { VisualStyle = CaptionVisualStyle.Custom, Outline = true, PlateOpacity = 0.78 }));
             Assert.True(view.SourceLineElement(0).IsOutlineDrawn);
         });
     }
@@ -522,6 +523,13 @@ public sealed class CaptionRenderingWindowsTests
             Assert.Equal(FontWeights.SemiBold, view.TranslationLineElement(0).TextStyle!.Typeface.Weight);
             Assert.True(view.TranslationLineElement(0).IsOutlineDrawn);
             Assert.True(view.TranslationLineElement(0).IsDropShadowDrawn);
+            Assert.True(view.TranslationLineElement(0).TextStyle!.Outline!.IsFrozen);
+            Assert.True(view.TranslationLineElement(0).TextStyle!.Shadow!.IsFrozen);
+            Assert.True(view.TranslationLineElement(0).TextStyle!.ShadowFill!.IsFrozen);
+            Assert.True(view.TranslationLineElement(0).TextStyle!.ShadowMid!.IsFrozen);
+            Assert.True(view.TranslationLineElement(0).TextStyle!.ShadowOuter!.IsFrozen);
+            double minimalShadow = ((SolidColorBrush)view.TranslationLineElement(0).TextStyle!.ShadowFill!).Opacity;
+            Assert.Equal(CaptionDropShadowProfile.For(CaptionVisualStyle.Minimal).CoreFillAlpha, minimalShadow, 3);
 
             // Variant B: Frosted Glass Pro (warm frosted pill, luminous outer highlight, SemiBold VI)
             view.Render(vm.ApplySettings(new CaptionSettings
@@ -535,6 +543,9 @@ public sealed class CaptionRenderingWindowsTests
             Assert.Equal(1.0, view.Plate.Opacity, 3);
             Assert.Equal(Visibility.Visible, view.FrostedHighlight.Visibility);
             Assert.Equal(FontWeights.SemiBold, view.TranslationLineElement(0).TextStyle!.Typeface.Weight);
+            double frostedShadow = ((SolidColorBrush)view.TranslationLineElement(0).TextStyle!.ShadowFill!).Opacity;
+            Assert.Equal(CaptionDropShadowProfile.ReferenceCoreFillAlpha, frostedShadow, 3);
+            Assert.True(view.TranslationLineElement(0).TextStyle!.Shadow!.IsFrozen);
 
             // Variant C: Cinematic (solid dark rounded bar, Bold VI weight, no frosted highlight)
             view.Render(vm.ApplySettings(new CaptionSettings

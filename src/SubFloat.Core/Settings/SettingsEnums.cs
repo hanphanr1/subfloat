@@ -40,7 +40,9 @@ public enum OverlayBackgroundMode
 
 /// <summary>
 /// Cohesive aesthetic preset style for the caption overlay (background/frame, color palette, and typography weight).
+/// Fresh installs and JSON that omits <c>visualStyle</c> use <see cref="Minimal"/> (Variant A).
 /// <see cref="Custom"/> follows the explicit background mode, opacity, outline, and shadow fields directly.
+/// An unrecognized token is not a declared member; validation resets it to <see cref="Custom"/> so those manual fields stay effective.
 /// </summary>
 [JsonConverter(typeof(TolerantEnumConverter<CaptionVisualStyle>))]
 public enum CaptionVisualStyle

@@ -38,7 +38,7 @@ public sealed record CaptionRenderStyle(
     bool EffectiveDropShadow = true,
     bool ReducedMotion = false,
     int AutoHideSilenceSeconds = SettingsLimits.DefaultAutoHideSilenceSeconds,
-    CaptionVisualStyle VisualStyle = CaptionVisualStyle.Custom)
+    CaptionVisualStyle VisualStyle = CaptionVisualStyle.Minimal)
 {
     public const string DefaultFontFamily = CaptionSettingsModel.DefaultFontFamily;
     public const string BundledFontFamily = CaptionSettingsModel.BundledFontFamily;

@@ -84,11 +84,13 @@ public sealed class OutlinedCaptionText : FrameworkElement
         typeof(OutlinedCaptionText),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender, OnBrushPropertyChanged));
 
+    public static readonly DependencyProperty DropShadowIntensityProperty = DependencyProperty.Register(
+        nameof(DropShadowIntensity),
+        typeof(double),
+        typeof(OutlinedCaptionText),
+        new FrameworkPropertyMetadata(CaptionVisualStyleProfile.DefaultDropShadowIntensity, FrameworkPropertyMetadataOptions.AffectsRender, OnBrushPropertyChanged));
+
     private const double ReferenceFontSize = 28.0;
-    private const double ShadowCoreFillAlpha = 0.30;
-    private const double ShadowCorePenAlpha = 0.28;
-    private const double ShadowMidPenAlpha = 0.19;
-    private const double ShadowOuterPenAlpha = 0.11;
 
     private Geometry? _committedGeometry;
     private double _committedAdvanceWidth;
@@ -187,6 +189,16 @@ public sealed class OutlinedCaptionText : FrameworkElement
     {
         get => (Brush?)GetValue(DropShadowBrushProperty);
         set => SetValue(DropShadowBrushProperty, value);
+    }
+
+    /// <summary>
+    /// Scales the cached shadow alphas. 1.0 matches Variant B, C, and Custom. Variant A passes a stronger value.
+    /// Brush rebuilds stay inside <c>_brushesDirty</c>; the three shadow passes do not grow.
+    /// </summary>
+    public double DropShadowIntensity
+    {
+        get => (double)GetValue(DropShadowIntensityProperty);
+        set => SetValue(DropShadowIntensityProperty, value);
     }
 
     protected override Size MeasureOverride(Size availableSize)
@@ -422,14 +434,15 @@ public sealed class OutlinedCaptionText : FrameworkElement
                     : Colors.Black;
                 double blurScale = fontSize / ReferenceFontSize;
                 double baseStroke = stroke * 2.0;
+                var shadow = new CaptionDropShadowProfile(DropShadowIntensity);
 
-                var coreFill = new SolidColorBrush(shadowBase) { Opacity = ShadowCoreFillAlpha };
+                var coreFill = new SolidColorBrush(shadowBase) { Opacity = shadow.CoreFillAlpha };
                 coreFill.Freeze();
                 _shadowBrush = coreFill;
 
-                _shadowPen = CreateFrozenShadowPen(shadowBase, ShadowCorePenAlpha, baseStroke + (1.4 * blurScale));
-                _shadowMidPen = CreateFrozenShadowPen(shadowBase, ShadowMidPenAlpha, baseStroke + (3.5 * blurScale));
-                _shadowOuterPen = CreateFrozenShadowPen(shadowBase, ShadowOuterPenAlpha, baseStroke + (6.5 * blurScale));
+                _shadowPen = CreateFrozenShadowPen(shadowBase, shadow.CorePenAlpha, baseStroke + (1.4 * blurScale));
+                _shadowMidPen = CreateFrozenShadowPen(shadowBase, shadow.MidPenAlpha, baseStroke + (3.5 * blurScale));
+                _shadowOuterPen = CreateFrozenShadowPen(shadowBase, shadow.OuterPenAlpha, baseStroke + (6.5 * blurScale));
 
                 _shadowCoreTransform = CreateFrozenShadowTransform(1.3 * blurScale);
                 _shadowMidTransform = CreateFrozenShadowTransform(1.7 * blurScale);

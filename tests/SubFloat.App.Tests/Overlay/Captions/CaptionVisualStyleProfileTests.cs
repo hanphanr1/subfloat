@@ -17,6 +17,17 @@ public sealed class CaptionVisualStyleProfileTests
         Assert.True(CaptionVisualStyleProfile.IsDropShadowDrawn(CaptionVisualStyle.Minimal, subtleDropShadowSetting: false, OverlayBackgroundMode.TranslucentDark));
         Assert.False(CaptionVisualStyleProfile.UsesBoldTranslationWeight(CaptionVisualStyle.Minimal));
         Assert.Equal(CaptionVisualStyleProfile.MinimalReferenceOutline, CaptionVisualStyleProfile.OutlineThickness(CaptionVisualStyle.Minimal, 28), 3);
+        Assert.InRange(CaptionVisualStyleProfile.MinimalReferenceOutline, 1.55, 1.75);
+        Assert.InRange(CaptionVisualStyleProfile.MinimalDropShadowIntensity, 1.45, 1.65);
+        Assert.Equal(CaptionVisualStyleProfile.MinimalDropShadowIntensity, CaptionVisualStyleProfile.DropShadowIntensity(CaptionVisualStyle.Minimal));
+        Assert.Equal(0.0, CaptionVisualStyleProfile.EffectivePlateOpacity(CaptionVisualStyle.Minimal, OverlayBackgroundMode.None, 0.72));
+
+        CaptionDropShadowProfile minimalShadow = CaptionDropShadowProfile.For(CaptionVisualStyle.Minimal);
+        Assert.True(minimalShadow.CoreFillAlpha > CaptionDropShadowProfile.ReferenceCoreFillAlpha);
+        Assert.True(minimalShadow.CorePenAlpha > CaptionDropShadowProfile.ReferenceCorePenAlpha);
+        Assert.True(minimalShadow.MidPenAlpha > CaptionDropShadowProfile.ReferenceMidPenAlpha);
+        Assert.True(minimalShadow.OuterPenAlpha > CaptionDropShadowProfile.ReferenceOuterPenAlpha);
+        Assert.True(minimalShadow.OuterPenAlpha < 0.35);
 
         CaptionVisualStyleBrushes brushes = CaptionVisualStyleProfile.ResolveBrushes(CaptionVisualStyle.Minimal, OverlayBackgroundMode.TranslucentDark);
         Assert.Equal(DesignTokenKeys.Brushes.OverlayMinimalTranslation, brushes.TranslationBrushKey);
@@ -64,7 +75,18 @@ public sealed class CaptionVisualStyleProfileTests
     [Fact]
     public void Custom_style_preserves_all_three_legacy_background_modes_and_normalizes_unknown_values()
     {
+        // Out-of-range values fall back to Custom so stored plate fields stay effective. Omitted JSON is Minimal instead.
         Assert.Equal(CaptionVisualStyle.Custom, CaptionVisualStyleProfile.Normalize((CaptionVisualStyle)999));
+        Assert.Equal(CaptionVisualStyleProfile.DefaultDropShadowIntensity, CaptionVisualStyleProfile.DropShadowIntensity(CaptionVisualStyle.Custom));
+        Assert.Equal(CaptionVisualStyleProfile.DefaultDropShadowIntensity, CaptionVisualStyleProfile.DropShadowIntensity(CaptionVisualStyle.FrostedGlassPro));
+        Assert.Equal(CaptionVisualStyleProfile.DefaultDropShadowIntensity, CaptionVisualStyleProfile.DropShadowIntensity(CaptionVisualStyle.Cinematic));
+        Assert.Equal(CaptionVisualStyleProfile.DefaultDropShadowIntensity, CaptionVisualStyleProfile.DropShadowIntensity((CaptionVisualStyle)999));
+
+        CaptionDropShadowProfile customShadow = CaptionDropShadowProfile.For(CaptionVisualStyle.Custom);
+        Assert.Equal(CaptionDropShadowProfile.ReferenceCoreFillAlpha, customShadow.CoreFillAlpha);
+        Assert.Equal(CaptionDropShadowProfile.ReferenceCorePenAlpha, customShadow.CorePenAlpha);
+        Assert.Equal(CaptionDropShadowProfile.ReferenceMidPenAlpha, customShadow.MidPenAlpha);
+        Assert.Equal(CaptionDropShadowProfile.ReferenceOuterPenAlpha, customShadow.OuterPenAlpha);
 
         Assert.Equal(OverlayBackgroundMode.None, CaptionVisualStyleProfile.EffectiveBackgroundMode(CaptionVisualStyle.Custom, OverlayBackgroundMode.None));
         Assert.Equal(OverlayBackgroundMode.FrostedGlass, CaptionVisualStyleProfile.EffectiveBackgroundMode(CaptionVisualStyle.Custom, OverlayBackgroundMode.FrostedGlass));

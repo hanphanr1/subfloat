@@ -24,10 +24,10 @@ public sealed class CaptionSettingsViewModelTests
     {
         private static readonly CaptionFontEntry[] Fonts =
         [
-            new CaptionFontEntry(CaptionSettingsModel.DefaultFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: true),
-            new CaptionFontEntry("Be Vietnam Pro", IsBundledDefault: true, HasVerifiedVietnameseCoverage: true),
-            new CaptionFontEntry("Inter", IsBundledDefault: true, HasVerifiedVietnameseCoverage: true),
-            new CaptionFontEntry("Nunito Sans", IsBundledDefault: true, HasVerifiedVietnameseCoverage: true),
+            new CaptionFontEntry(CaptionSettingsModel.BundledFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: true),
+            new CaptionFontEntry(CaptionSettingsModel.BundledInterFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: true),
+            new CaptionFontEntry(CaptionSettingsModel.BundledNunitoSansFontFamily, IsBundledDefault: true, HasVerifiedVietnameseCoverage: true),
+            new CaptionFontEntry("Segoe UI Variable", IsBundledDefault: false, HasVerifiedVietnameseCoverage: true),
             new CaptionFontEntry("Segoe UI", IsBundledDefault: false, HasVerifiedVietnameseCoverage: true),
             new CaptionFontEntry("Arial", IsBundledDefault: false, HasVerifiedVietnameseCoverage: false),
         ];
@@ -635,6 +635,7 @@ public sealed class CaptionSettingsViewModelTests
     {
         var settings = new CaptionSettingsModel
         {
+            VisualStyle = CaptionVisualStyle.Custom,
             Mode = CaptionMode.Dual,
             FontFamily = "Be Vietnam Pro",
             FontSize = 28,
@@ -731,7 +732,13 @@ public sealed class CaptionSettingsViewModelTests
         using var vm = new CaptionSettingsViewModel(controller, localizer, fonts, new InlineUiDispatcher(), fakeTime);
         await vm.LoadAsync();
 
-        Assert.Equal(CaptionVisualStyle.Custom, vm.VisualStyle);
+        Assert.Equal(CaptionVisualStyle.Minimal, vm.VisualStyle);
+        Assert.Equal(CaptionSettingsModel.BundledFontFamily, vm.FontFamily);
+        Assert.Equal(1, vm.AvailableFonts.Count(f => string.Equals(f.FamilyName, CaptionSettingsModel.BundledFontFamily, StringComparison.Ordinal)));
+        Assert.Contains(vm.AvailableFonts, f => f.FamilyName == CaptionSettingsModel.BundledInterFontFamily);
+        Assert.Contains(vm.AvailableFonts, f => f.FamilyName == CaptionSettingsModel.BundledNunitoSansFontFamily);
+        Assert.Contains(vm.AvailableFonts, f => f.FamilyName == "Segoe UI Variable");
+        Assert.Contains(vm.AvailableFonts, f => f.FamilyName == "Segoe UI");
         Assert.Equal(4, vm.VisualStyleChoices.Count);
         Assert.False(string.IsNullOrWhiteSpace(vm.VisualStyleLabel));
         Assert.False(string.IsNullOrWhiteSpace(vm.VisualStyleHint));

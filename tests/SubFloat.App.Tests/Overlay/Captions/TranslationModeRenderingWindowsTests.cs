@@ -31,6 +31,11 @@ public sealed class TranslationModeRenderingWindowsTests
         RunOnSta(() =>
         {
             (_, CaptionOverlayView view) = ShowCaptionOverlay();
+            view.Render(view.ViewModel.ApplySettings(new CaptionSettings
+            {
+                VisualStyle = CaptionVisualStyle.Custom,
+                Mode = mode,
+            }));
             CaptionPresenter presenter = Drive(view, mode);
             try
             {

@@ -25,14 +25,37 @@ public readonly record struct CaptionVisualStyleBrushes(
 /// </summary>
 public static class CaptionVisualStyleProfile
 {
-    public const double MinimalReferenceOutline = 1.15;
+    /// <summary>
+    /// Variant A outline at the 28 DIP reference size. Thick enough for a dark halo around stems and
+    /// Vietnamese diacritics on #FFFFFF (pen width is 2× this value), thin enough to stay sleek on dark scenes.
+    /// </summary>
+    public const double MinimalReferenceOutline = 1.70;
+
     public const double FrostedProReferenceOutline = 1.0;
     public const double CinematicReferenceOutline = 1.0;
     public const double CustomFrostedHighlightOpacity = 0.65;
     public const double FrostedProHighlightOpacity = 0.90;
 
+    /// <summary>Shadow alpha scale for Variant B, Variant C, and Custom. Reproduces the historical halo exactly.</summary>
+    public const double DefaultDropShadowIntensity = 1.0;
+
+    /// <summary>
+    /// Variant A shadow alpha scale. Multiplies the shared core/mid/outer alphas inside the existing three
+    /// frozen passes (no extra <c>DrawGeometry</c>). 1.60 keeps the outer pass soft on dark scenes.
+    /// </summary>
+    public const double MinimalDropShadowIntensity = 1.60;
+
+    /// <summary>
+    /// Maps an out-of-range value to <see cref="CaptionVisualStyle.Custom"/>.
+    /// Custom keeps the stored background mode, plate opacity, outline, and shadow effective.
+    /// Omitted JSON does not come through here: the property initializer is already <see cref="CaptionVisualStyle.Minimal"/>.
+    /// </summary>
     public static CaptionVisualStyle Normalize(CaptionVisualStyle style) =>
         Enum.IsDefined(style) ? style : CaptionVisualStyle.Custom;
+
+    /// <summary>1.0 for Frosted Glass Pro, Cinematic, and Custom. <see cref="MinimalDropShadowIntensity"/> for Minimal only.</summary>
+    public static double DropShadowIntensity(CaptionVisualStyle style) =>
+        Normalize(style) == CaptionVisualStyle.Minimal ? MinimalDropShadowIntensity : DefaultDropShadowIntensity;
 
     public static OverlayBackgroundMode EffectiveBackgroundMode(
         CaptionVisualStyle style,
@@ -177,4 +200,47 @@ public static class CaptionVisualStyleProfile
             ShowFrostedHighlight: false,
             FrostedHighlightOpacity: CustomFrostedHighlightOpacity),
     };
+}
+
+/// <summary>
+/// Alpha scale for the existing three-pass caption drop shadow. A value type so render paths allocate nothing.
+/// Intensity <see cref="CaptionVisualStyleProfile.DefaultDropShadowIntensity"/> returns the historical alphas unchanged.
+/// </summary>
+public readonly record struct CaptionDropShadowProfile
+{
+    public const double ReferenceCoreFillAlpha = 0.30;
+    public const double ReferenceCorePenAlpha = 0.28;
+    public const double ReferenceMidPenAlpha = 0.19;
+    public const double ReferenceOuterPenAlpha = 0.11;
+
+    public double Intensity { get; }
+
+    public CaptionDropShadowProfile(double intensity)
+    {
+        Intensity = double.IsFinite(intensity) && intensity > 0.0
+            ? intensity
+            : CaptionVisualStyleProfile.DefaultDropShadowIntensity;
+    }
+
+    public double CoreFillAlpha => Scale(ReferenceCoreFillAlpha);
+
+    public double CorePenAlpha => Scale(ReferenceCorePenAlpha);
+
+    public double MidPenAlpha => Scale(ReferenceMidPenAlpha);
+
+    public double OuterPenAlpha => Scale(ReferenceOuterPenAlpha);
+
+    public static CaptionDropShadowProfile For(CaptionVisualStyle style) =>
+        new(CaptionVisualStyleProfile.DropShadowIntensity(style));
+
+    private double Scale(double alpha)
+    {
+        if (Intensity == CaptionVisualStyleProfile.DefaultDropShadowIntensity)
+        {
+            return alpha;
+        }
+
+        double scaled = alpha * Intensity;
+        return scaled >= 1.0 ? 1.0 : scaled;
+    }
 }

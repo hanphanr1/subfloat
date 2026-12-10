@@ -296,6 +296,7 @@ public sealed class CaptionFixR1WindowsTests
         RunOnSta(() =>
         {
             (OverlayWindow window, CaptionOverlayView view) = ShowCaptionOverlay();
+            view.Render(view.ViewModel.ApplySettings(new CaptionSettings { VisualStyle = CaptionVisualStyle.Custom }));
             OutlinedCaptionLine line = view.TranslationLineElement(0);
             Assert.True(line.IsOutlineDrawn);
 
@@ -318,8 +319,9 @@ public sealed class CaptionFixR1WindowsTests
 
             view.Render(view.ViewModel.ApplySettings(new CaptionSettings { FontFamily = "be vietnam pro" }));
 
-            var bundled = (FontFamily)view.FindResource(DesignTokenKeys.Fonts.CaptionBundled);
+            var bundled = (FontFamily)view.FindResource(DesignTokenKeys.Fonts.Caption);
             Assert.Equal(bundled.Source, view.TranslationLineElement(0).TextStyle!.Typeface.FontFamily.Source);
+            Assert.StartsWith(CaptionOverlayView.BundledCaptionFontSource, bundled.Source, StringComparison.Ordinal);
         });
     }
 

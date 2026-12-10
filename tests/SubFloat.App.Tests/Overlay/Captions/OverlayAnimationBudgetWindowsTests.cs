@@ -42,6 +42,7 @@ public sealed class OverlayAnimationBudgetWindowsTests
             vm.ApplySettings(new CaptionSettings
             {
                 Mode = CaptionMode.Dual,
+                VisualStyle = CaptionVisualStyle.Custom,
                 BackgroundMode = OverlayBackgroundMode.TranslucentDark,
                 PlateOpacity = 0.65,
                 Outline = true,
@@ -175,6 +176,7 @@ public sealed class OverlayAnimationBudgetWindowsTests
         view.Render(vm.ApplySettings(new CaptionSettings
         {
             Mode = CaptionMode.Dual,
+            VisualStyle = CaptionVisualStyle.Custom,
             BackgroundMode = OverlayBackgroundMode.TranslucentDark,
             PlateOpacity = 0.65,
             Outline = true,

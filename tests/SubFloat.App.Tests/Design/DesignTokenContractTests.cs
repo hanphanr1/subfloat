@@ -204,8 +204,12 @@ public sealed class DesignTokenContractTests
         {
             Dictionary<string, SrgbColor> c = LoadColorTokens(Path.Combine(DesignTestPaths.DesignDir, file));
 
-            // Variant A (Minimal): text sits over crisp dark outline on pure white and directly over dark scenes.
-            SrgbColor minOutlineOnWhite = ColorContrast.CompositeOver(c[DesignTokenKeys.Colors.OverlayMinimalOutline], pureWhite);
+            // Variant A (Minimal): white VI and cool EN sit on a near-opaque ink halo over pure white, and on dark scenes.
+            // The halo itself must clear WCAG AA against #FFFFFF (no plate). B and C tokens below are unchanged.
+            SrgbColor minOutline = c[DesignTokenKeys.Colors.OverlayMinimalOutline];
+            Assert.True(minOutline.A >= 250, $"{file} Minimal outline alpha {minOutline.A} is too thin on white.");
+            SrgbColor minOutlineOnWhite = ColorContrast.CompositeOver(minOutline, pureWhite);
+            Assert.True(ColorContrast.ContrastRatio(minOutlineOnWhite, pureWhite) >= ColorContrast.MinimumTextContrast);
             Assert.True(ColorContrast.ContrastRatio(c[DesignTokenKeys.Colors.OverlayMinimalTranslation], minOutlineOnWhite) >= ColorContrast.MinimumTextContrast);
             Assert.True(ColorContrast.ContrastRatio(c[DesignTokenKeys.Colors.OverlayMinimalSource], minOutlineOnWhite) >= ColorContrast.MinimumTextContrast);
             Assert.True(ColorContrast.ContrastRatio(c[DesignTokenKeys.Colors.OverlayMinimalTranslation], darkScene) >= ColorContrast.MinimumTextContrast);

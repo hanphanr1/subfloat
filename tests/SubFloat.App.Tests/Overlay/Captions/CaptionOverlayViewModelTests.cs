@@ -238,15 +238,34 @@ public sealed class CaptionOverlayViewModelTests
     {
         var vm = NewViewModel();
 
-        CaptionChanges changes = vm.ApplySettings(new CaptionSettings { FontSize = 200, PlateOpacity = 0.5, Outline = false, FontFamily = CaptionSettings.DefaultFontFamily });
+        CaptionChanges changes = vm.ApplySettings(new CaptionSettings
+        {
+            VisualStyle = CaptionVisualStyle.Custom,
+            FontSize = 200,
+            PlateOpacity = 0.5,
+            Outline = false,
+            FontFamily = CaptionSettings.DefaultFontFamily,
+        });
 
         Assert.True(changes.HasFlag(CaptionChanges.Layout));
         Assert.Equal(64, vm.FontSize);
         Assert.Equal(0.5, vm.PlateOpacity);
         Assert.True(vm.IsOutlineDrawn);
-        Assert.Equal(CaptionChanges.None, vm.ApplySettings(new CaptionSettings { FontSize = 200, PlateOpacity = 0.5, Outline = false }));
+        Assert.Equal(CaptionChanges.None, vm.ApplySettings(new CaptionSettings
+        {
+            VisualStyle = CaptionVisualStyle.Custom,
+            FontSize = 200,
+            PlateOpacity = 0.5,
+            Outline = false,
+        }));
 
-        CaptionChanges style = vm.ApplySettings(new CaptionSettings { FontSize = 200, PlateOpacity = 0.9, Outline = false });
+        CaptionChanges style = vm.ApplySettings(new CaptionSettings
+        {
+            VisualStyle = CaptionVisualStyle.Custom,
+            FontSize = 200,
+            PlateOpacity = 0.9,
+            Outline = false,
+        });
         Assert.Equal(0.80, vm.PlateOpacity);
         Assert.False(vm.IsOutlineDrawn);
         Assert.False(style.HasFlag(CaptionChanges.Layout));

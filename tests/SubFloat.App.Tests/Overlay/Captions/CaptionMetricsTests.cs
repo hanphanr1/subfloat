@@ -155,7 +155,7 @@ public sealed class CaptionMetricsTests
     public void Outline_is_forced_on_whenever_the_plate_is_below_seventy_percent(bool outline, double plate, bool expected)
     {
         Assert.Equal(expected, CaptionMetrics.IsOutlineDrawn(outline, plate));
-        Assert.Equal(expected, new CaptionSettings { Outline = outline, PlateOpacity = plate }.EffectiveOutline);
+        Assert.Equal(expected, new CaptionSettings { VisualStyle = CaptionVisualStyle.Custom, Outline = outline, PlateOpacity = plate }.EffectiveOutline);
     }
 
     [Theory]

@@ -123,6 +123,7 @@ public partial class CaptionPreviewRenderer : UserControl
             el.OutlineEnabled = style.EffectiveOutline;
             el.OutlineThickness = style.OutlineThickness;
             el.DropShadowEnabled = style.EffectiveDropShadow;
+            el.DropShadowIntensity = CaptionVisualStyleProfile.DropShadowIntensity(style.VisualStyle);
             el.TailOpacity = style.UnstableTailOpacity;
 
             if (i < lines.Length && !lines[i].IsEmpty)

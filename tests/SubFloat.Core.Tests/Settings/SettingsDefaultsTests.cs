@@ -18,9 +18,10 @@ public sealed class SettingsDefaultsTests
         Assert.Equal(ReducedMotionPreference.System, settings.Ui.ReducedMotion);
 
         Assert.Equal(CaptionMode.Dual, settings.Captions.Mode);
-        Assert.Equal(CaptionVisualStyle.Custom, settings.Captions.VisualStyle);
+        Assert.Equal(CaptionVisualStyle.Minimal, settings.Captions.VisualStyle);
         Assert.Equal(CaptionSettings.DefaultFontFamily, settings.Captions.FontFamily);
-        Assert.Equal("Segoe UI Variable", settings.Captions.FontFamily);
+        Assert.Equal(CaptionSettings.BundledFontFamily, settings.Captions.FontFamily);
+        Assert.Equal("Be Vietnam Pro", settings.Captions.FontFamily);
         Assert.Equal("Be Vietnam Pro", CaptionSettings.BundledFontFamily);
         Assert.Equal("Inter", CaptionSettings.BundledInterFontFamily);
         Assert.Equal("Nunito Sans", CaptionSettings.BundledNunitoSansFontFamily);
@@ -89,7 +90,12 @@ public sealed class SettingsDefaultsTests
     [InlineData(0.0, false, true)]
     public void Outline_is_forced_on_below_70_percent_plate_opacity(double opacity, bool outline, bool expected)
     {
-        var captions = new CaptionSettings { PlateOpacity = opacity, Outline = outline };
+        var captions = new CaptionSettings
+        {
+            VisualStyle = CaptionVisualStyle.Custom,
+            PlateOpacity = opacity,
+            Outline = outline,
+        };
 
         Assert.Equal(expected, captions.EffectiveOutline);
     }
@@ -99,6 +105,7 @@ public sealed class SettingsDefaultsTests
     {
         var captions = new CaptionSettings
         {
+            VisualStyle = CaptionVisualStyle.Custom,
             BackgroundMode = OverlayBackgroundMode.None,
             PlateOpacity = 0.80,
             Outline = false,
@@ -131,6 +138,20 @@ public sealed class SettingsDefaultsTests
 
         Assert.True(captions.EffectiveOutline);
         Assert.True(captions.EffectiveDropShadow);
+    }
+
+    [Fact]
+    public void Fresh_caption_defaults_are_variant_a_with_be_vietnam_pro_and_no_plate_requirements()
+    {
+        var captions = new CaptionSettings();
+
+        Assert.Equal(CaptionVisualStyle.Minimal, captions.VisualStyle);
+        Assert.Equal("Be Vietnam Pro", captions.FontFamily);
+        Assert.Equal(CaptionSettings.BundledFontFamily, CaptionSettings.DefaultFontFamily);
+        Assert.True(captions.EffectiveOutline);
+        Assert.True(captions.EffectiveDropShadow);
+        Assert.NotEqual(CaptionSettings.BundledInterFontFamily, captions.FontFamily);
+        Assert.NotEqual(CaptionSettings.BundledNunitoSansFontFamily, captions.FontFamily);
     }
 
     [Fact]
