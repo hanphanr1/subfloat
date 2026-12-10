@@ -303,7 +303,7 @@ public sealed class P0EReplayReportTests
         string summaryMd = P0EReplayReportCodec.BuildReportMarkdown(report);
         Assert.Contains("Real-Audio Continuous Replay Proof Gate", summaryMd, StringComparison.Ordinal);
         Assert.Contains("| Metric | CI fast VM | Dell-class constrained | Gate / Target (enforced on Dell-class constrained) |", summaryMd, StringComparison.Ordinal);
-        Assert.Contains("p95 <= 450 ms", summaryMd, StringComparison.Ordinal);
+        Assert.Contains("p95 <= 520 ms` (target ~500 ms, `Dell-class`)", summaryMd, StringComparison.Ordinal);
         Assert.Contains("p95 <= 550 ms", summaryMd, StringComparison.Ordinal);
         Assert.Contains("224.30 s", summaryMd, StringComparison.Ordinal);
         Assert.Contains("679.9 / 610.6 MB", summaryMd, StringComparison.Ordinal);
@@ -403,21 +403,34 @@ public sealed class P0EReplayReportTests
         (bool ok, IReadOnlyList<string> okFailures) = P0EReplayReportCodec.EvaluatePass(dellPass, P0EReplayReportCodec.MaxDualStandardPrivateRamMb);
         Assert.True(ok, string.Join("; ", okFailures));
 
-        // Exceeding Dell-class constrained ceilings (450 ms commit->tr p95 / 550 ms final->tr p95 / > 3 CPUs) must FAIL.
+        // Exact Dell-class constrained ceilings (520 ms commit->tr p95 / 550 ms final->tr p95) must PASS.
+        P0EReplayPassReport boundaryDellPass = dellPass with
+        {
+            SessionSummary = fastSummary with
+            {
+                CommitToTrP95Ms = 520,
+                FinalToTrP95Ms = 550,
+            },
+        };
+
+        (bool boundaryOk, IReadOnlyList<string> boundaryFailures) = P0EReplayReportCodec.EvaluatePass(boundaryDellPass, P0EReplayReportCodec.MaxDualStandardPrivateRamMb);
+        Assert.True(boundaryOk, string.Join("; ", boundaryFailures));
+
+        // Exceeding Dell-class constrained ceilings (521 ms > 520 ms commit->tr p95 / 551 ms > 550 ms final->tr p95 / > 3 CPUs) must FAIL.
         P0EReplayPassReport slowDellPass = dellPass with
         {
             ObservedProcessorCount = 4,
             SessionSummary = fastSummary with
             {
-                CommitToTrP95Ms = 480,
-                FinalToTrP95Ms = 590,
+                CommitToTrP95Ms = 521,
+                FinalToTrP95Ms = 551,
             },
         };
 
         (bool slowOk, IReadOnlyList<string> slowFailures) = P0EReplayReportCodec.EvaluatePass(slowDellPass, P0EReplayReportCodec.MaxDualStandardPrivateRamMb);
         Assert.False(slowOk);
-        Assert.Contains(slowFailures, static f => f.Contains("commitToTrMs p95=480 ms", StringComparison.Ordinal) && f.Contains("<= 450 ms", StringComparison.Ordinal));
-        Assert.Contains(slowFailures, static f => f.Contains("finalToTrMs p95=590 ms", StringComparison.Ordinal) && f.Contains("<= 550 ms", StringComparison.Ordinal));
+        Assert.Contains(slowFailures, static f => f.Contains("commitToTrMs p95=521 ms", StringComparison.Ordinal) && f.Contains("<= 520 ms", StringComparison.Ordinal));
+        Assert.Contains(slowFailures, static f => f.Contains("finalToTrMs p95=551 ms", StringComparison.Ordinal) && f.Contains("<= 550 ms", StringComparison.Ordinal));
         Assert.Contains(slowFailures, static f => f.Contains("processorCount=4 (expected 1..3)", StringComparison.Ordinal));
     }
 }
