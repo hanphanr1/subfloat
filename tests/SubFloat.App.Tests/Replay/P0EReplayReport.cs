@@ -706,7 +706,7 @@ public static partial class P0EReplayReportCodec
             $"- **Fixture:** `{report.FixtureId}` ({report.FixtureDurationSec:0.00} s continuous multi-speaker talk + -15 dB music bed)"));
         sb.AppendLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"- **Host:** `{report.RuntimeOs}` ({report.HostProcessorCount} logical CPUs; CI fast VM = 4 CPUs idle, Dell-class constrained = 3 CPUs + 1.0-core burner ≈ 2 effective cores, both with 2-thread ASR running simultaneously against local MT)"));
+            $"- **Host:** `{report.RuntimeOs}` ({report.HostProcessorCount} logical CPUs; CI fast VM = 4 CPUs idle with auto ASR threads, Dell-class constrained = 3 CPUs + 1.0-core burner ≈ 2 effective cores with explicit 2-thread ASR running simultaneously against local MT)"));
         sb.AppendLine(string.Create(
             CultureInfo.InvariantCulture,
             $"- **Offline Tier:** `{(report.StandardOfflinePack ? "Offline (Standard)" : "Offline (Light)")}` (Private RAM ceiling `<= {report.PrivateRamCeilingMb:0} MB`)"));
