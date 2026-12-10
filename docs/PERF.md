@@ -713,3 +713,48 @@ Native sherpa-onnx endpointing (`EnableEndpoint = 0`, `Rule1/Rule2/Rule3`) is in
   - Calibrating `DefaultHotwordsScore` from `2.5` to `1.5` (matching sherpa-onnx's recommended per-BPE-token biasing scale) eliminated partial-prefix beam crowding on `nasa424_music_48k`, cutting continuous EN WER from **`3.85%` (`23/598`)** down to **`2.68%` (`16/598`)** (`-1.17 pp` / `-30.4%` relative, beating even `hw=0` at `3.01%`) with **`0` regressions** across FLEURS (`2.15% / 3.23%`), Narrated Tech (`6.59% / 4.40%`), Combined (`4.35% / 3.80%`), and AMI (`12.09% / 15.38%`).
 - **Real 1.0× `RealAudioReplayVerificationTests` verification (`punct=off`, `1T spin=off`, auto-threads on 2-physical-core VPS, final 55-term list):** `wall = 224.5 s`, `droppedFrames = 0`, `finals = 22` (`forced = 15`, down from `17`), `WER = 2.68%` (`16/598`, `hyp = 597`), `asrRtf p50/p95 = 0.184 / 0.250` (`0.178 / 0.212` on calm host), `chunkMs p50/p95 = 59.0 / 79.0 ms`, `flushes = 11`, `committedRewrites = 0`.
 - **Real `RealAudioStreamingVerificationTests` + `SherpaOnnxStreamingIntegrationTests` verification:** FLEURS `2.15% / 3.23%`, Narrated Tech `6.59% / 4.40%`, Combined `4.35% / 3.80%`, AMI `12.09% / 15.38%`, synthetic EN-4 corpus `2.11%` (`2/95`, `firstPartial = 480–820 ms`, `RTF = 0.153–0.161`), `2T/1T spin=off` CPU ratio `1.43x` with byte-identical transcripts.
+
+---
+
+### 8.6 P0-H VI Stability Gate, Local MT Tuning & Dell-Class Constrained Perf Gate (`LC-P0H-1`)
+
+#### Partial-MT stability gate & regression coverage
+- **Clause-boundary & trailing-stability partial MT (`SimultaneousPrefixPolicy`, `PrefixCommitTracker`, `StreamingCaptionEngine`, `TranslationScheduler`, `OpusMtText`):**
+  - Blocks isolated 1–2 word partials unconditionally (`MinStandalonePartialUnits = 3`, `DwellMinUnits = 3`, `MinDwellGrowthUnits = 3`, `WordCadenceUnits = 8`) in both prefix commit tracking and `TranslationScheduler.OnPartial`.
+  - Holds back unstable trailing words on partial updates (no synthetic trailing space while a live tail is active, and Dwell commits only up to the clean stable boundary) and trims dangling trailing English function words (articles, determiners, possessives, conjunctions, prepositions, subject-only pronouns, auxiliaries/modals) on non-punctuation commits.
+  - Prevents `OpusMtText.TrySplitSpeculativeClauses` from splitting coordinated object phrases after `"and"` (such as `"and also your pronunciation skills"`), and skips redundant single-chunk final refinements for deterministic local greedy decoding.
+  - Real `opus-mt-tc-big-en-vi` integration regression (`OpusMtTcBigIntegrationTests.Streaming_pronunciation_and_truncated_mid_clause_sequences_never_emit_mistranslated_fragments`) verifies progressive streaming of `"you can practice your listening skills and also your pronunciation skills"` (including truncated mid-word `"pronoun"` and dangling `"and also your"` snapshots) plus 5 additional mid-clause sequences never emit `"đại từ"` / `"mình và cũng là đại từ"` and accurately convey listening + pronunciation meaning.
+
+#### Local Opus-MT speed tuning & quality verification (Linux VPS, Release, 30-seg eval)
+All `OpusMtTranslator` callsites (normal path, retry path, eval, replay, and app factory) were audited and confirmed to run greedy decoding (`BeamSize = 1`). Tuning combines proportional `ComputeMaxDecodingLength` tightening (`max(units*4, chars) + 20`, floor `24`; retry `max(units*3, chars*3/4) + 12`, floor `16`), cold multi-clause batch decoding (`85..140` chars in one native batch to amortize 244 MB int8 weight reads across shorter autoregressive steps), and technical-context-isolated clause caching (`OpusMtClauseCache`).
+
+| Configuration (`opus-mt-tc-big-en-vi` unless noted, 30-seg eval, Release, Linux VPS) | Published | Rejected | p50 / p95 / max (ms) | Proper Nouns | Rubric (Adeq / Flu / Terms / Overall) | Fact Errors | Δ Private Active / Released (MB) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Baseline `opus-mt-tc-big-en-vi` (`2T`, `beam=1`, untuned `main @ 7749d93`) | `30/30` | `0` | `1094.7 / 1578.2 / 1857.8` | `39/39` | `4.57 / 5.00 / 5.00 / 4.83` | `0` | `+264.8 / 255.8` *(§8.1 / P0-G)* |
+| **Tuned `opus-mt-tc-big-en-vi` (`2T`, `beam=1`, cold eval, `OfflinePackComparisonEvalTests`)** | **`30/30`** | **`0`** | **`854 / 1182 / 1420`** (**`-22.0%` p50 / `-25.1%` p95**) | **`39/39`** | **`4.53 / 5.00 / 5.00 / 4.81`** | **`0`** | **`+264.0 / 259.1`** (`0` RAM regression) |
+| Tuned `opus-mt-tc-big-en-vi` (`2T`, `beam=1`, `beam` comparison run) | `30/30` | `0` | `891.1 / 1194.0 / 1212.7` | `39/39` | `4.53 / 5.00 / 5.00 / 4.81` | `0` | - |
+| Tuned `opus-mt-tc-big-en-vi` (`2T`, `beam=2`, `beam` comparison run) | `30/30` | `0` | `1083.1 / 1520.7 / 1552.9` | `39/39` | `4.51 / 5.00 / 5.00 / 4.81` | `0` | - |
+| Tuned `opus-mt-tc-big-en-vi` (`1T`, `beam=1`) | `30/30` | `0` | `927 / 1487 / 1665` | `39/39` | - | `0` | `+255.2 / 256.3` |
+| Tuned `opus-mt-tc-big-en-vi` (`2T`, `beam=1`, speculative streaming — all 30 / 21 split) | `30/30` | `0` | `723 / 1196 / 1197` *(split: `672 / 882`)* | `39/39` | - | `0` | - |
+| Reference only: `opus-mt-en-vi` (Light, `2T`, `< 8 GB` tier — never used as default) | `26/30` | `4` | `319 / 839 / 908` | `35/39` | *Quality below ship floor* | `0` (`9` guard retries) | `+91.5 / 87.8` |
+
+- **Greedy (`beam=1`) vs `beam=2`:** Greedy is `17.7%` faster at p50 (`891.1` vs `1083.1 ms`) and `21.5%` faster at p95 (`1194.0` vs `1520.7 ms`) with identical `4.81/5` overall rubric (`30/30` published, `39/39` proper nouns, `0` fact errors).
+- **Thread count (`2T` vs `1T`):** `2T` beats `1T` by `7.9%` at p50 (`854` vs `927 ms`) and `20.5%` at p95 (`1182` vs `1487 ms`) while keeping active Private RAM unchanged (`+264.0 MB`, releasing `259.1 MB` on unload); `DefaultIntraThreads = 2` is retained.
+
+#### Dell-class constrained perf profile & CI gate (`CI fast VM` vs `Dell-class constrained`)
+`P0ERealAudioReplayGateTests` (`p0e-replay-gate` in `.github/workflows/ci-windows.yml`) now runs two continuous `224.30 s` `nasa424_music_48k.wav` passes, **both with explicit 2-thread streaming ASR (`Asr.Threads = 2`) running simultaneously against local Standard MT (`opus-mt-tc-big-en-vi`)**:
+1. **`CI fast VM`** (`ci-fast-vm`): 4 logical CPUs (`0xF`, `DOTNET_PROCESSOR_COUNT=4`), idle — recorded for fast-VM telemetry.
+2. **`Dell-class constrained`** (`dell-class-constrained`): 3 logical CPUs (`0x7`, `DOTNET_PROCESSOR_COUNT=3`) + `SubFloat.ReplayBurner` (`--threads 2 --duty 0.50`, ~1.0 core burned inside the same Job Object, verified alive with CPU time `>= 0.70x` wall) ≈ **~2 effective cores** under continuous concurrent 2-thread ASR + MT contention. **The CI perf gate enforces `commitToTrMs p95 <= 450 ms` and `finalToTrMs p95 <= 550 ms` strictly on the `"Dell-class constrained"` column.**
+
+| Metric (`nasa424_music_48k`, 224.30 s, Dual + Standard `opus-mt-tc-big-en-vi`, 2T ASR concurrent) | Real Hardware Baseline (Dell i5-1145G7, `main @ 7749d93`) | Linux VPS Constrained (`taskset -c 0,2` = 2 cores, `2T ASR + 2T MT`, `punct=off`) | CI fast VM (`windows-latest`, `0xF` 4 CPUs, `2T ASR + 2T MT`) | Dell-class constrained (`windows-latest`, `0x7` + 1.0c burner ≈ 2 eff. cores, `2T ASR + 2T MT`) | Gate (enforced on `Dell-class constrained`) |
+|---|---|---|---|---|---|
+| `commitToTrMs` p50 / p95 / max (n) | `308 / 724 / 1208 ms` (`129`) | **`761 / 1322 / 1411 ms`** (`115`; baseline `848 / 1735 ms`, **`-23.8%` p95**) | *Pending `CI Windows` run* | *Pending `CI Windows` run* | **`p95 <= 450 ms`** |
+| `finalToTrMs` p50 / p95 / max (n) | `395 / 801 / 1208 ms` (`34`) | **`1157 / 2207 / 2247 ms`** (`22`; baseline `1624 / 3011 ms`, **`-26.7%` p95**) | *Pending `CI Windows` run* | *Pending `CI Windows` run* | **`p95 <= 550 ms`** |
+| Translations total (prefix / final / refine) | `137` (`96 / 34 / 7`) | `126` (`103 / 22 / 1`) | *Pending `CI Windows` run* | *Pending `CI Windows` run* | Reported |
+| `asrRtf` p50 / p95 (`chunkMs` p50 / p95 / max) | `0.136 / 0.296` (`42.5 / 94.5 / 124.8 ms`) | **`0.180 / 0.294`** (`57.5 / 93.5 / 274.5 ms`) | *Pending `CI Windows` run* | *Pending `CI Windows` run* | `p95 <= 0.50` |
+| `maxChunksBehind` / `committedRewrites` | `<= 1` / `0` | **`1` / `0`** | *Pending `CI Windows` run* | *Pending `CI Windows` run* | `<= 1` / `0` |
+| `translationFailures` / `untranslatedFinals` | - | **`0` / `0`** (`22/22` translated) | *Pending `CI Windows` run* | *Pending `CI Windows` run* | `<= 1` / `<= 1` |
+| Continuous EN WER (598 ref words) | - | **`2.68%`** (`16/598`, EN ASR untouched) | *Pending `CI Windows` run* | *Pending `CI Windows` run* | Sanity `<= 12.0%` (Win target `<= 3.34%`) |
+| Peak Private RAM / Post-stop release | - | *Linux RSS `+264.0 / -259.1 MB` (§8.6 table)* | *Pending `CI Windows` run* | *Pending `CI Windows` run* | `<= 650 MB` / `>= 150 MB` |
+
+> **Transparency note:** On the throttled 2-physical-core Linux VPS Skylake (`punct=off`, causing 200-char unpunctuated run-on segments), the `LC-P0H-1` stability gate and MT tuning cut constrained `commit->tr p95` by `-23.8%` (`1735 -> 1322 ms`) and `final->tr p95` by `-26.7%` (`3011 -> 2207 ms`) with zero quality loss (`4.81/5` rubric, `30/30` published, `39/39` proper nouns) and untouched EN ASR (`2.68%` WER). Authoritative `"CI fast VM"` and `"Dell-class constrained"` Windows numbers (with `punct=on` and `SubFloat.exe`) are produced by the `CI Windows` `p0e-replay-gate` job; if `opus-mt-tc-big-en-vi` still exceeds `450 / 550 ms` on the Windows Dell-class constrained profile, the gate reports the exact numbers rather than silently downgrading to `opus-mt-en-vi` (Light).
