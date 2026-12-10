@@ -327,4 +327,124 @@ public sealed class UiScreenshotAndProbeTests(UiSmokeWpfHost wpf)
         TestContext.Current.TestOutputHelper?.WriteLine(
             $"Animated GIF verified: {UiSmokeManifest.OverlayModesDemoGifFileName} ({new FileInfo(gifPath).Length:N0} bytes, {gifFrames} frames, loop={hasLoop}).");
     }
+
+    [Fact]
+    public void P0h_aesthetic_variants_and_bundled_fonts_are_distinct_valid_and_pass_wcag_aa_on_light_and_dark()
+    {
+        Generator.EnsureAllScreenshotsGenerated();
+
+        // Confirm the shared P0-H sample contains all five required Vietnamese diacritics ("ế, ể, ị, ữ, ơ").
+        foreach (char requiredDiacritic in new[] { 'ế', 'ể', 'ị', 'ữ', 'ơ' })
+        {
+            Assert.Contains(requiredDiacritic, UiSmokeManifest.P0hComparisonSampleVi);
+        }
+
+        // 1. Verify all 11 P0-H PNGs exist, are non-empty, have valid PNG headers, and non-solid pixels.
+        string[] allP0hFiles =
+        [
+            .. UiSmokeManifest.P0hVariantScreenshots,
+            .. UiSmokeManifest.P0hFontComparisonScreenshots,
+            .. UiSmokeManifest.P0hCompositeSheets,
+        ];
+
+        foreach (string fileName in allP0hFiles)
+        {
+            string fullPath = Path.Combine(UiSmokePaths.ScreenshotsDir, fileName);
+            Assert.True(File.Exists(fullPath), $"Missing P0-H screenshot: {fileName}");
+            Assert.True(new FileInfo(fullPath).Length > 0, $"Empty P0-H screenshot: {fileName}");
+            Assert.True(UiSmokeManifest.TryReadPngHeader(fullPath, out int w, out int h), $"Invalid PNG header in {fileName}");
+            Assert.True(w >= 640 && h >= 360, $"Unexpected dimensions {w}x{h} for {fileName}");
+
+            byte[] pixels = UiSmokeWpfHost.LoadPngAsBgra(fullPath, out int dw, out int dh);
+            Assert.True(UiSmokeManifest.HasNonSolidPixels(pixels, dw, dh), $"P0-H screenshot {fileName} is solid.");
+        }
+
+        // 2. Verify Variants A, B, and C are visually distinct on BOTH dark and light scenes.
+        foreach (string scene in new[] { "dark", "light" })
+        {
+            byte[] a = UiSmokeWpfHost.LoadPngAsBgra(Path.Combine(UiSmokePaths.ScreenshotsDir, $"p0h-variant-a-{scene}.png"), out int w, out int h);
+            byte[] b = UiSmokeWpfHost.LoadPngAsBgra(Path.Combine(UiSmokePaths.ScreenshotsDir, $"p0h-variant-b-{scene}.png"), out int bw, out int bh);
+            byte[] c = UiSmokeWpfHost.LoadPngAsBgra(Path.Combine(UiSmokePaths.ScreenshotsDir, $"p0h-variant-c-{scene}.png"), out int cw, out int ch);
+
+            Assert.Equal((w, h), (bw, bh));
+            Assert.Equal((w, h), (cw, ch));
+
+            double diffAB = UiSmokeManifest.ComputeDifferingPixelFraction(a, b, w, h);
+            double diffAC = UiSmokeManifest.ComputeDifferingPixelFraction(a, c, w, h);
+            double diffBC = UiSmokeManifest.ComputeDifferingPixelFraction(b, c, w, h);
+            TestContext.Current.TestOutputHelper?.WriteLine(
+                $"P0-H variant pairwise pixel diff ({scene}): A-vs-B={diffAB:P2}, A-vs-C={diffAC:P2}, B-vs-C={diffBC:P2}");
+
+            Assert.True(diffAB >= 0.01, $"Variant A vs B ({scene}) must be visually distinct (>= 1%), got {diffAB:P2}.");
+            Assert.True(diffAC >= 0.01, $"Variant A vs C ({scene}) must be visually distinct (>= 1%), got {diffAC:P2}.");
+            Assert.True(diffBC >= 0.005, $"Variant B vs C ({scene}) must be visually distinct (>= 0.5%), got {diffBC:P2}.");
+        }
+
+        // 3. Verify all 3 bundled fonts render visually distinct glyph outlines over the exact same split scene.
+        byte[] bvp = UiSmokeWpfHost.LoadPngAsBgra(Path.Combine(UiSmokePaths.ScreenshotsDir, "p0h-font-bevietnampro.png"), out int fw, out int fh);
+        byte[] inter = UiSmokeWpfHost.LoadPngAsBgra(Path.Combine(UiSmokePaths.ScreenshotsDir, "p0h-font-inter.png"), out int iw, out int ih);
+        byte[] nunito = UiSmokeWpfHost.LoadPngAsBgra(Path.Combine(UiSmokePaths.ScreenshotsDir, "p0h-font-nunitosans.png"), out int nw, out int nh);
+        Assert.Equal((fw, fh), (iw, ih));
+        Assert.Equal((fw, fh), (nw, nh));
+
+        double diffBvpInter = UiSmokeManifest.ComputeDifferingPixelFraction(bvp, inter, fw, fh);
+        double diffBvpNunito = UiSmokeManifest.ComputeDifferingPixelFraction(bvp, nunito, fw, fh);
+        double diffInterNunito = UiSmokeManifest.ComputeDifferingPixelFraction(inter, nunito, fw, fh);
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"P0-H bundled font pairwise pixel diff: BeVietnamPro-vs-Inter={diffBvpInter:P2}, BeVietnamPro-vs-NunitoSans={diffBvpNunito:P2}, Inter-vs-NunitoSans={diffInterNunito:P2}");
+
+        Assert.True(diffBvpInter > 0.001, $"Be Vietnam Pro vs Inter rendered identically ({diffBvpInter:P4}).");
+        Assert.True(diffBvpNunito > 0.001, $"Be Vietnam Pro vs Nunito Sans rendered identically ({diffBvpNunito:P4}).");
+        Assert.True(diffInterNunito > 0.001, $"Inter vs Nunito Sans rendered identically ({diffInterNunito:P4}).");
+
+        // 4. WCAG AA contrast probe across all 6 variant captures (dark + light).
+        foreach (string fileName in new[] { "p0h-variant-b-dark.png", "p0h-variant-b-light.png", "p0h-variant-c-dark.png", "p0h-variant-c-light.png" })
+        {
+            Assert.True(Generator.OverlayCaptures.TryGetValue(fileName, out OverlayCaptureResult? capture) && capture is not null);
+            Assert.NotEmpty(capture.LineBounds);
+
+            foreach (CaptionLineRegion region in capture.LineBounds)
+            {
+                ContrastProbeResult probe = UiSmokeManifest.MeasureLineContrast(
+                    capture.BgraPixels,
+                    capture.Width,
+                    capture.Height,
+                    capture.PlateBounds,
+                    region.Bounds);
+                TestContext.Current.TestOutputHelper?.WriteLine(
+                    $"P0-H contrast [{fileName} | {region.Track}[{region.Slot}]]: worst={probe.WorstCaseRatio:F2}:1, median={probe.MedianRatio:F2}:1");
+                Assert.True(
+                    probe.WorstCaseRatio >= ColorContrast.MinimumTextContrast,
+                    $"P0-H {fileName} {region.Track}[{region.Slot}] failed WCAG AA (>= 4.5:1): {probe.WorstCaseRatio:F2}:1.");
+            }
+        }
+
+        // Variant A (Minimal, transparent backdrop): outline ring contrast over bright light scene + text contrast over dark scene.
+        Assert.True(Generator.OverlayCaptures.TryGetValue("p0h-variant-a-light.png", out OverlayCaptureResult? varALight) && varALight is not null);
+        double varALightRing = UiSmokeManifest.MeasureOutlineRingContrast(
+            varALight.BgraPixels,
+            varALight.Width,
+            varALight.Height,
+            varALight.PlateBounds);
+        TestContext.Current.TestOutputHelper?.WriteLine($"P0-H contrast [p0h-variant-a-light.png]: outline-ring={varALightRing:F2}:1");
+        Assert.True(
+            varALightRing >= ColorContrast.MinimumTextContrast,
+            $"Variant A light outline-ring contrast fell below WCAG AA (>= 4.5:1): {varALightRing:F2}:1.");
+
+        Assert.True(Generator.OverlayCaptures.TryGetValue("p0h-variant-a-dark.png", out OverlayCaptureResult? varADark) && varADark is not null);
+        foreach (CaptionLineRegion region in varADark.LineBounds)
+        {
+            ContrastProbeResult probe = UiSmokeManifest.MeasureLineContrast(
+                varADark.BgraPixels,
+                varADark.Width,
+                varADark.Height,
+                varADark.PlateBounds,
+                region.Bounds);
+            TestContext.Current.TestOutputHelper?.WriteLine(
+                $"P0-H contrast [p0h-variant-a-dark.png | {region.Track}[{region.Slot}]]: worst={probe.WorstCaseRatio:F2}:1");
+            Assert.True(
+                probe.WorstCaseRatio >= ColorContrast.MinimumTextContrast,
+                $"Variant A dark {region.Track}[{region.Slot}] failed WCAG AA (>= 4.5:1): {probe.WorstCaseRatio:F2}:1.");
+        }
+    }
 }
