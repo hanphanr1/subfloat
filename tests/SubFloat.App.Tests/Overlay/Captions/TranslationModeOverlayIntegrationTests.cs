@@ -198,6 +198,8 @@ public sealed class TranslationModeOverlayIntegrationTests : IDisposable
             this.rig = rig;
             Controller = controller;
             Translated = translated;
+            // These sessions assert a visible plate. Minimal (the fresh default) draws none.
+            vm.ApplySettings(new CaptionSettings { VisualStyle = CaptionVisualStyle.Custom, Mode = CaptionMode.Dual });
             controller.PresenterChanged += OnPresenterChanged;
             OnPresenterChanged(controller.Presenter);
         }

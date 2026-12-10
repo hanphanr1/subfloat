@@ -158,6 +158,7 @@ internal sealed class UiScreenshotGenerator
                 vm.AttachPresenter();
                 vm.ApplySettings(new CaptionSettings
                 {
+                    VisualStyle = CaptionVisualStyle.Custom,
                     Mode = CaptionMode.Dual,
                     PlateOpacity = 0.25,
                     Outline = false, // SPEC §5.2 forces outline ON when plate opacity < 0.70.
@@ -985,6 +986,7 @@ internal sealed class UiScreenshotGenerator
             overlay.SetLocked(true);
             view.Render(vm.ApplySettings(new CaptionSettings
             {
+                VisualStyle = CaptionVisualStyle.Custom,
                 Mode = CaptionMode.Dual,
                 BackgroundMode = bgMode,
                 PlateOpacity = opacity,
@@ -1012,6 +1014,7 @@ internal sealed class UiScreenshotGenerator
         overlay.SetHoverControlsPreview(true);
         view.Render(vm.ApplySettings(new CaptionSettings
         {
+            VisualStyle = CaptionVisualStyle.Custom,
             Mode = CaptionMode.Dual,
             BackgroundMode = OverlayBackgroundMode.FrostedGlass,
             PlateOpacity = 0.72,
@@ -1602,6 +1605,7 @@ internal sealed class UiScreenshotGenerator
             overlay.SetHoverControlsPreview(hoverControls);
             view.Render(vm.ApplySettings(new CaptionSettings
             {
+                VisualStyle = CaptionVisualStyle.Custom,
                 Mode = CaptionMode.Dual,
                 BackgroundMode = bgMode,
                 PlateOpacity = opacity,

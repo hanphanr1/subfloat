@@ -550,13 +550,16 @@ public sealed class CaptionSettingsViewModelTests
     public async Task Background_modes_reduced_motion_and_auto_hide_update_preview_and_persist()
     {
         var localizer = new Localizer();
-        var controller = new FakeShellController();
         var fonts = new FakeFontCatalogProvider();
         var fakeTime = new FakeTimerTimeProvider();
 
+        var initial = new AppSettings();
+        initial.Captions.VisualStyle = CaptionVisualStyle.Custom;
+        var controller = new FakeShellController(initial);
         using var vm = new CaptionSettingsViewModel(controller, localizer, fonts, new InlineUiDispatcher(), fakeTime);
         await vm.LoadAsync();
 
+        Assert.Equal(CaptionVisualStyle.Custom, vm.VisualStyle);
         Assert.Equal(3, vm.BackgroundModeChoices.Count);
         Assert.True(vm.IsPlateOpacityAdjustable);
 

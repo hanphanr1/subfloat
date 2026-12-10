@@ -38,7 +38,7 @@
 
   <Color x:Key="Color.Overlay.Minimal.Translation">#FFFFFF</Color>
   <Color x:Key="Color.Overlay.Minimal.Source">#F0F3F8</Color>
-  <Color x:Key="Color.Overlay.Minimal.Outline">#FF06080D</Color>
+  <Color x:Key="Color.Overlay.Minimal.Outline">#000000</Color>
 
   <Color x:Key="Color.Overlay.FrostedPro.Top">#000000</Color>
   <Color x:Key="Color.Overlay.FrostedPro.Bottom">#000000</Color>

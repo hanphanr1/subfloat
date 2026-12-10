@@ -45,28 +45,87 @@ public sealed class UiScreenshotAndProbeTests(UiSmokeWpfHost wpf)
         return count == 0 ? 0 : sum / count;
     }
 
-    private static int CountDarkHaloPixels(byte[] bgra, int width, int height, PixelRegion plate)
+    /// <summary>
+    /// Counts dark halo pixels next to bright ink, and bright glyph pixels next to that halo.
+    /// White backdrop away from the glyphs is ignored, so a plate-sized white field cannot dilute the ratio.
+    /// </summary>
+    private static (int DarkHalo, int BrightGlyph) CountHaloAgainstGlyphs(byte[] bgra, int width, int height, PixelRegion plate)
     {
         int x0 = Math.Clamp(plate.X, 0, Math.Max(0, width - 1));
         int y0 = Math.Clamp(plate.Y, 0, Math.Max(0, height - 1));
         int x1 = Math.Clamp(plate.X + plate.Width, x0 + 1, width);
         int y1 = Math.Clamp(plate.Y + plate.Height, y0 + 1, height);
         int dark = 0;
+        int bright = 0;
         for (int y = y0; y < y1; y++)
         {
-            int row = y * width * 4;
             for (int x = x0; x < x1; x++)
             {
-                int idx = row + (x * 4);
-                double lum = ColorContrast.RelativeLuminance(new SrgbColor(255, bgra[idx + 2], bgra[idx + 1], bgra[idx]));
+                double lum = LuminanceAt(bgra, width, x, y);
                 if (lum < 0.30)
                 {
-                    dark++;
+                    if (HasNeighbor(bgra, width, height, x, y, x0, y0, x1, y1, radius: 3, brighterThan: 0.75))
+                    {
+                        dark++;
+                    }
+                }
+                else if (lum > 0.85 && HasNeighbor(bgra, width, height, x, y, x0, y0, x1, y1, radius: 2, darkerThan: 0.45))
+                {
+                    bright++;
                 }
             }
         }
 
-        return dark;
+        return (dark, bright);
+    }
+
+    private static bool HasNeighbor(
+        byte[] bgra,
+        int width,
+        int height,
+        int x,
+        int y,
+        int x0,
+        int y0,
+        int x1,
+        int y1,
+        int radius,
+        double? brighterThan = null,
+        double? darkerThan = null)
+    {
+        int ny0 = Math.Max(y0, y - radius);
+        int ny1 = Math.Min(y1 - 1, y + radius);
+        int nx0 = Math.Max(x0, x - radius);
+        int nx1 = Math.Min(x1 - 1, x + radius);
+        for (int ny = ny0; ny <= ny1; ny++)
+        {
+            for (int nx = nx0; nx <= nx1; nx++)
+            {
+                if (nx == x && ny == y)
+                {
+                    continue;
+                }
+
+                double lum = LuminanceAt(bgra, width, nx, ny);
+                if (brighterThan is double bright && lum > bright)
+                {
+                    return true;
+                }
+
+                if (darkerThan is double dark && lum < dark)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static double LuminanceAt(byte[] bgra, int width, int x, int y)
+    {
+        int idx = ((y * width) + x) * 4;
+        return ColorContrast.RelativeLuminance(new SrgbColor(255, bgra[idx + 2], bgra[idx + 1], bgra[idx]));
     }
 
     [Fact]
@@ -497,9 +556,18 @@ public sealed class UiScreenshotAndProbeTests(UiSmokeWpfHost wpf)
             && varALightPlate.ApproximatePlateBackground.G >= 210
             && varALightPlate.ApproximatePlateBackground.B >= 210,
             $"Variant A light plate padding should stay bright with zero opaque box, got {varALightPlate.ApproximatePlateBackground.ToHex()}.");
+        (int darkHalo, int brightGlyph) = CountHaloAgainstGlyphs(
+            varALight.BgraPixels,
+            varALight.Width,
+            varALight.Height,
+            varALight.PlateBounds);
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"P0-H Variant A light halo: dark={darkHalo}, brightGlyph={brightGlyph}, ratio={(brightGlyph == 0 ? 0 : darkHalo / (double)brightGlyph):F2}");
+        Assert.True(darkHalo >= 40, $"Variant A light halo pixel count {darkHalo} is below the floor of 40.");
+        Assert.True(brightGlyph > 0, "Variant A light capture has no bright glyph pixels next to the halo.");
         Assert.True(
-            CountDarkHaloPixels(varALight.BgraPixels, varALight.Width, varALight.Height, varALight.PlateBounds) >= 40,
-            "Variant A light glyphs should be surrounded by dark halo pixels.");
+            darkHalo >= 0.25 * brightGlyph,
+            $"Variant A light dark halo ({darkHalo}) is under 25% of adjacent bright glyph pixels ({brightGlyph}).");
 
         Assert.True(Generator.OverlayCaptures.TryGetValue("p0h-variant-a-dark.png", out OverlayCaptureResult? varADark) && varADark is not null);
         foreach (CaptionLineRegion region in varADark.LineBounds)

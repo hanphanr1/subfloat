@@ -371,7 +371,33 @@ public sealed class CaptionOverlayViewModelTests
         Assert.Equal(interHeight, nunitoHeight);
     }
 
-    private static CaptionOverlayViewModel NewViewModel() => new(new Localizer());
+    /// <summary>Plate and auto-hide tests exercise Custom. A fresh view model is Minimal and never shows a plate.</summary>
+    private static CaptionOverlayViewModel NewViewModel()
+    {
+        var vm = new CaptionOverlayViewModel(new Localizer());
+        vm.ApplySettings(new CaptionSettings { VisualStyle = CaptionVisualStyle.Custom });
+        return vm;
+    }
+
+    [Fact]
+    public void A_fresh_minimal_overlay_never_shows_a_plate()
+    {
+        var vm = new CaptionOverlayViewModel(new Localizer());
+        Assert.Equal(CaptionVisualStyle.Minimal, vm.VisualStyle);
+        Assert.False(vm.IsPlateVisible);
+
+        vm.AttachPresenter();
+        vm.ApplySnapshot(Snapshot(
+            1,
+            CaptionMode.Dual,
+            source: ["hello"],
+            translation: ["xin chào"],
+            sourceTransition: CaptionTrackTransition.LineAdded));
+
+        Assert.Equal(OverlayBackgroundMode.None, vm.EffectiveBackgroundMode);
+        Assert.Equal(0.0, vm.EffectivePlateOpacity);
+        Assert.False(vm.IsPlateVisible);
+    }
 
     internal static CaptionPresentationSnapshot Snapshot(
         long sequence,

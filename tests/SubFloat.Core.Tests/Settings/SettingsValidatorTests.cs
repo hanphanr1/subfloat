@@ -123,6 +123,33 @@ public sealed class SettingsValidatorTests
     }
 
     [Fact]
+    public void Legacy_segoe_ui_variable_font_migrates_to_be_vietnam_pro()
+    {
+        AppSettings settings = SettingsJson.Deserialize("""
+            { "captions": { "fontFamily": "  Segoe UI Variable  " } }
+            """);
+
+        IReadOnlyList<string> corrections = SettingsValidator.Validate(settings);
+
+        Assert.Equal(CaptionSettings.BundledFontFamily, settings.Captions.FontFamily);
+        Assert.Contains("captions.fontFamily", corrections);
+    }
+
+    [Theory]
+    [InlineData("Inter")]
+    [InlineData("Nunito Sans")]
+    [InlineData("Segoe UI")]
+    [InlineData("Segoe UI Variable Text")]
+    public void Explicit_caption_fonts_are_not_rewritten(string fontFamily)
+    {
+        AppSettings settings = SettingsJson.Deserialize($$"""{ "captions": { "fontFamily": "{{fontFamily}}" } }""");
+
+        SettingsValidator.Validate(settings);
+
+        Assert.Equal(fontFamily, settings.Captions.FontFamily);
+    }
+
+    [Fact]
     public void Null_sections_and_values_are_replaced_with_defaults()
     {
         AppSettings settings = SettingsJson.Deserialize("""

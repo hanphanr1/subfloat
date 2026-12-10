@@ -170,9 +170,19 @@ public sealed class SettingsJsonTests
         Assert.Equal(CaptionVisualStyle.Cinematic, cinematic.Captions.VisualStyle);
         Assert.Equal("Nunito Sans", cinematic.Captions.FontFamily);
 
-        AppSettings custom = SettingsJson.Deserialize("""{ "captions": { "visualStyle": "Custom", "fontFamily": "Segoe UI Variable" } }""");
-        Assert.Equal(CaptionVisualStyle.Custom, custom.Captions.VisualStyle);
-        Assert.Equal("Segoe UI Variable", custom.Captions.FontFamily);
+        AppSettings legacyFont = SettingsJson.Deserialize("""{ "captions": { "visualStyle": "Custom", "fontFamily": "Segoe UI Variable" } }""");
+        Assert.Equal(CaptionVisualStyle.Custom, legacyFont.Captions.VisualStyle);
+        SettingsValidator.Validate(legacyFont);
+        Assert.Equal(CaptionSettings.BundledFontFamily, legacyFont.Captions.FontFamily);
+
+        AppSettings segoe = SettingsJson.Deserialize("""{ "captions": { "fontFamily": "Segoe UI" } }""");
+        SettingsValidator.Validate(segoe);
+        Assert.Equal("Segoe UI", segoe.Captions.FontFamily);
+
+        SettingsValidator.Validate(frosted);
+        SettingsValidator.Validate(cinematic);
+        Assert.Equal("Inter", frosted.Captions.FontFamily);
+        Assert.Equal("Nunito Sans", cinematic.Captions.FontFamily);
 
         AppSettings omitted = SettingsJson.Deserialize("""{ "schemaVersion": 1 }""");
         Assert.Equal(CaptionVisualStyle.Minimal, omitted.Captions.VisualStyle);

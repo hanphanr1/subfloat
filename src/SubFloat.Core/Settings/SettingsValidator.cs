@@ -63,6 +63,13 @@ public static partial class SettingsValidator
         // branch: the property initializer is already Minimal, which is a defined member.
         captions.VisualStyle = Defined(captions.VisualStyle, CaptionVisualStyle.Custom, "captions.visualStyle", corrections);
         captions.FontFamily = Required(captions.FontFamily, defaults.FontFamily, "captions.fontFamily", corrections);
+        // Legacy default token. It used to resolve to the bundled Be Vietnam Pro stack, and users could not
+        // store a real Segoe UI Variable face under this name. Map it so upgrades keep Be Vietnam Pro.
+        if (string.Equals(captions.FontFamily, "Segoe UI Variable", StringComparison.OrdinalIgnoreCase))
+        {
+            captions.FontFamily = CaptionSettings.BundledFontFamily;
+            corrections.Add("captions.fontFamily");
+        }
         captions.FontSize = Clamp(
             captions.FontSize, SettingsLimits.MinFontSize, SettingsLimits.MaxFontSize, defaults.FontSize, "captions.fontSize", corrections);
         captions.BackgroundMode = Defined(captions.BackgroundMode, defaults.BackgroundMode, "captions.backgroundMode", corrections);
