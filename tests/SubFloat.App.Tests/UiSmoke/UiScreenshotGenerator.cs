@@ -212,6 +212,8 @@ internal sealed class UiScreenshotGenerator
         using var reduced = new ReducedMotionService(new FixedAnimationSource(false), ReducedMotionPreference.On);
         var vm = new CaptionOverlayViewModel(localizer);
         vm.AttachPresenter();
+        // The nine overlay-{mode}-{backdrop} captures measure plate contrast. Minimal draws no plate.
+        vm.ApplySettings(new CaptionSettings { VisualStyle = CaptionVisualStyle.Custom });
         var view = new CaptionOverlayView(vm, reduced);
 
         var backdrop = new ProceduralBackdropWindow(DemoBackdropKind.Dark, BackdropWidth, BackdropHeight)
