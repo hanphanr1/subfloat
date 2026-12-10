@@ -299,16 +299,25 @@ public sealed class CaptionPresenter : IDisposable
             return PublishSnapshotLocked(CaptionTrackTransition.ModeChanged, CaptionTrackTransition.ModeChanged, 0, 0);
         });
 
-    /// <summary>Updates the optional glyph-advance width measurer for both tracks (null restores cell-width fallback).</summary>
-    public void SetLineWidthMeasurer(CaptionTextWidthMeasurer? measureWidth, double maxLineWidth)
-    {
-        lock (_gate)
+    /// <summary>
+    /// Updates the optional glyph-advance width measurer for both tracks (null restores cell-width fallback)
+    /// and reflows currently displayed segments so weight or font changes never clip against the slot width.
+    /// </summary>
+    public CaptionPresentationSnapshot SetLineWidthMeasurer(CaptionTextWidthMeasurer? measureWidth, double maxLineWidth) =>
+        Mutate(now =>
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
             _source.Layouter.SetWidthMeasurer(measureWidth, maxLineWidth);
             _translation.Layouter.SetWidthMeasurer(measureWidth, maxLineWidth);
-        }
-    }
+
+            if (!HasAnyDisplayedTextLocked())
+            {
+                return null;
+            }
+
+            RebuildBothTracksForResizeLocked(now);
+            ResetExpiryLocked(now);
+            return PublishSnapshotLocked(CaptionTrackTransition.Updated, CaptionTrackTransition.Updated, 0, 0);
+        });
 
     /// <summary>Updates overlay cell width and re-layouts currently visible segments.</summary>
     public CaptionPresentationSnapshot SetCellsPerLine(int cellsPerLine)

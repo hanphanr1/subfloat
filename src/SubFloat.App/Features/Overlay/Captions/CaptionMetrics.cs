@@ -43,8 +43,12 @@ public static class CaptionMetrics
     /// <summary>The outline is 1.25 px at the default 28 px size and scales with the font for crisp cinematic readability.</summary>
     public const double ReferenceOutline = 1.25;
 
-    /// <summary>Comfortable line box (~1.28×) preserving full headroom for stacked Vietnamese diacritics (e.g. "ệ", "ữ", "ộ", "ằ", "ẩ").</summary>
-    public const double MinLineSpacingEm = 1.28;
+    /// <summary>
+    /// Stable line box (1.37×) accommodating all bundled caption fonts (Be Vietnam Pro 1.265 em, Inter 1.210 em,
+    /// Nunito Sans 1.364 em) and Segoe UI (1.330 em) at the exact same constant height per mode and font size,
+    /// with full headroom for stacked Vietnamese diacritics (e.g. "ế", "ể", "ị", "ữ", "ơ") and outline strokes.
+    /// </summary>
+    public const double MinLineSpacingEm = 1.37;
 
     /// <summary>Space between the EN source and VI translation tracks in Dual (token <c>Space.8</c>).</summary>
     public const double GroupGap = 8;
@@ -103,12 +107,21 @@ public static class CaptionMetrics
     };
 
     /// <summary>
+    /// Normalizes a font's reported line spacing to at least <see cref="MinLineSpacingEm"/> so switching between
+    /// bundled caption families never changes the overlay's height.
+    /// </summary>
+    public static double NormalizeLineSpacingEm(double lineSpacingEm) =>
+        double.IsFinite(lineSpacingEm) && lineSpacingEm > 0
+            ? Math.Max(lineSpacingEm, MinLineSpacingEm)
+            : MinLineSpacingEm;
+
+    /// <summary>
     /// Whole-pixel line slot for a font: the font's line spacing (at least <see cref="MinLineSpacingEm"/>) plus room for
     /// the outline on both sides, reserved even while the outline is off so toggling it never moves the block.
     /// </summary>
     public static double LineHeight(double fontSize, double lineSpacingEm)
     {
-        double em = double.IsFinite(lineSpacingEm) ? Math.Max(lineSpacingEm, MinLineSpacingEm) : MinLineSpacingEm;
+        double em = NormalizeLineSpacingEm(lineSpacingEm);
         return Math.Ceiling((fontSize * em) + (2 * OutlineThickness(fontSize)));
     }
 

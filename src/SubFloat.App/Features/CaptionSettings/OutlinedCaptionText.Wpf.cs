@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
+using SubFloat.App.Features.Overlay.Captions;
 
 namespace SubFloat.App.Features.CaptionPreferences;
 
@@ -318,7 +319,7 @@ public sealed class OutlinedCaptionText : FrameworkElement
 
         double fontSize = Math.Max(8.0, FontSize);
         double stroke = OutlineEnabled ? Math.Max(0.75, OutlineThickness) : 0.0;
-        double lineHeight = Math.Ceiling(fontSize * 1.28);
+        double lineHeight = Math.Ceiling(fontSize * CaptionMetrics.MinLineSpacingEm);
         Brush fill = Foreground ?? Brushes.White;
         Typeface? typeface = null;
 
