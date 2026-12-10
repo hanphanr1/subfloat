@@ -73,8 +73,9 @@ public sealed class OpusMtTranslatorOptions
     public int IntraThreads { get; }
 
     /// <summary>
-    /// Beam width (1 = greedy, the default). Only greedy decoding is cancellable per token inside CTranslate2; with a
-    /// larger beam a cancelled call still runs to the end of the current batch before it returns.
+    /// Beam width (<c>1</c> = greedy, the shipped product default for all normal and retry local paths).
+    /// Explicit overrides in <c>1..8</c> are accepted solely for offline quality/speed comparison benchmarks;
+    /// only greedy decoding is cancellable per token inside CTranslate2.
     /// </summary>
     public int BeamSize { get; }
 

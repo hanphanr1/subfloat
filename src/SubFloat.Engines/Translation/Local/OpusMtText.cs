@@ -653,7 +653,7 @@ internal static class OpusMtText
             }
         }
 
-        // 2. For long unpunctuated clauses, split before a safe clause conjunction once the lead is >= 8 words / 45 chars.
+        // 2. For long unpunctuated clauses, split before a safe clause conjunction once the lead is >= 7 words / 38 chars.
         words = 0;
         inWord = false;
         for (int i = start; i < text.Length; i++)
