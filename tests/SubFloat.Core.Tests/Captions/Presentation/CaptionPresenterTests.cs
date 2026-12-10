@@ -1502,6 +1502,41 @@ public sealed class CaptionPresenterTests
         Assert.Contains("Câu thứ hai hoàn chỉnh.", combined, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void SetLineWidthMeasurer_reflows_displayed_lines_and_emits_snapshot_when_glyphs_widen()
+    {
+        var clock = new ManualTimeProvider();
+        using var presenter = new CaptionPresenter(
+            new CaptionPresenterOptions { Mode = CaptionMode.Dual, CellsPerLine = 40, TargetLanguage = "vi" },
+            clock);
+
+        int emitted = 0;
+        presenter.SnapshotChanged += (_, _) => emitted++;
+
+        // Empty presenter: updating the measurer is a no-op with zero snapshot emissions.
+        long initialSeq = presenter.CurrentSnapshot.SequenceNumber;
+        CaptionPresentationSnapshot emptyResult = presenter.SetLineWidthMeasurer(text => text.Length * 4.0, maxLineWidth: 100.0);
+        Assert.Equal(initialSeq, emptyResult.SequenceNumber);
+        Assert.Equal(0, emitted);
+
+        // Display a 22-char Vietnamese sentence (88 px <= 100 px -> fits on 1 line at SemiBold width).
+        presenter.ApplyFinal(new CaptionFinalUpdate(1, "Keep clear pronunciation", TimeSpan.Zero, TimeSpan.FromSeconds(1), "en"));
+        presenter.UpdateTranslation(new CaptionTranslationUpdate(1, "Giữ nhịp phát âm tiếng", IsFinal: true));
+        Assert.Equal("Giữ nhịp phát âm tiếng", presenter.CurrentSnapshot.TranslationLines[0].Text);
+        Assert.True(presenter.CurrentSnapshot.TranslationLines[1].IsEmpty);
+
+        emitted = 0;
+
+        // Simulate switching to Cinematic Bold where wider glyphs exceed 100 px (22 * 6 = 132 px -> must reflow to 2 lines).
+        CaptionPresentationSnapshot reflowed = presenter.SetLineWidthMeasurer(text => text.Length * 6.0, maxLineWidth: 100.0);
+        Assert.Equal(1, emitted);
+        Assert.False(reflowed.TranslationLines[0].IsEmpty);
+        Assert.False(reflowed.TranslationLines[1].IsEmpty);
+        Assert.Equal(
+            "Giữ nhịp phát âm tiếng",
+            $"{reflowed.TranslationLines[0].Text} {reflowed.TranslationLines[1].Text}");
+    }
+
     private static void AssertSlotCounts(
         CaptionPresentationSnapshot snapshot,
         int expectedSourceSlots,

@@ -191,4 +191,30 @@ public sealed class CaptionMetricsTests
             }
         }
     }
+
+    [Fact]
+    public void Bundled_font_line_spacings_produce_identical_constant_block_height()
+    {
+        // Measured OpenType hhea line spacings: Inter 1.210, Be Vietnam Pro 1.265, Segoe UI 1.330, Nunito Sans 1.364.
+        double[] fontLineSpacings = [1.210, 1.265, 1.330, 1.364];
+
+        foreach (CaptionMode mode in Enum.GetValues<CaptionMode>())
+        {
+            for (double size = SettingsLimits.MinFontSize; size <= SettingsLimits.MaxFontSize; size += 4)
+            {
+                CaptionBlockMetrics baseline = CaptionMetrics.Block(mode, size, CaptionMetrics.NormalizeLineSpacingEm(fontLineSpacings[0]), Padding);
+                foreach (double spacing in fontLineSpacings)
+                {
+                    double normalized = CaptionMetrics.NormalizeLineSpacingEm(spacing);
+                    Assert.Equal(CaptionMetrics.MinLineSpacingEm, normalized);
+
+                    CaptionBlockMetrics block = CaptionMetrics.Block(mode, size, normalized, Padding);
+                    Assert.Equal(baseline, block);
+                    Assert.True(
+                        CaptionMetrics.LineHeight(size, normalized) >= (size * spacing) + (2 * CaptionMetrics.OutlineThickness(size)),
+                        $"Line height at size {size} must clear native glyph height ({spacing} em) + 2x outline.");
+                }
+            }
+        }
+    }
 }

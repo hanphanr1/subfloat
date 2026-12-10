@@ -351,11 +351,19 @@ public sealed class CaptionOverlayViewModel
             changes |= SetMode(settings.Mode);
         }
 
+        bool weightChanged = CaptionVisualStyleProfile.UsesBoldTranslationWeight(visualStyle)
+            != CaptionVisualStyleProfile.UsesBoldTranslationWeight(VisualStyle);
+
         if (fontSize != FontSize || !string.Equals(family, FontFamily, StringComparison.Ordinal))
         {
             FontSize = fontSize;
             FontFamily = family;
             Block = ComputeBlock();
+            changes |= CaptionChanges.Layout | CaptionChanges.Style;
+        }
+        else if (weightChanged)
+        {
+            // Bold glyphs (Variant C Cinematic) have wider advances than SemiBold, so refresh the line-width measurer.
             changes |= CaptionChanges.Layout | CaptionChanges.Style;
         }
 
@@ -393,7 +401,7 @@ public sealed class CaptionOverlayViewModel
     /// <summary>The measured font and the plate padding token, from the view.</summary>
     public CaptionChanges SetLayoutInputs(double lineSpacingEm, CaptionPlatePadding padding)
     {
-        double em = double.IsFinite(lineSpacingEm) && lineSpacingEm > 0 ? lineSpacingEm : CaptionMetrics.MinLineSpacingEm;
+        double em = CaptionMetrics.NormalizeLineSpacingEm(lineSpacingEm);
         if (em == _lineSpacingEm && padding == _padding)
         {
             return CaptionChanges.None;

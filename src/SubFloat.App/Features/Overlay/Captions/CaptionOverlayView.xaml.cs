@@ -46,6 +46,7 @@ public partial class CaptionOverlayView
     private readonly CaptionAnimator _animator;
     private string? _measuredFamily;
     private double _measuredSize;
+    private bool? _measuredBoldWeight;
     private CaptionPillKind _pillIconKind = CaptionPillKind.None;
     private OverlayBackgroundMode? _appliedBackgroundMode;
     private CaptionVisualStyle? _appliedVisualStyle;
@@ -283,12 +284,17 @@ public partial class CaptionOverlayView
 
         FontFamily family = ResolveFamily(vm.FontFamily);
         CaptionFontSource = family.Source;
-        if (!string.Equals(_measuredFamily, vm.FontFamily, StringComparison.Ordinal) || _measuredSize != vm.FontSize)
+        bool usesBold = CaptionVisualStyleProfile.UsesBoldTranslationWeight(vm.VisualStyle);
+        FontWeight translationWeight = usesBold ? FontWeights.Bold : FontWeights.SemiBold;
+        if (!string.Equals(_measuredFamily, vm.FontFamily, StringComparison.Ordinal)
+            || _measuredSize != vm.FontSize
+            || _measuredBoldWeight != usesBold)
         {
             _measuredFamily = vm.FontFamily;
             _measuredSize = vm.FontSize;
-            CellEm = CaptionMetrics.CellEm(MeasureAverageAdvanceEm(family));
-            vm.SetLayoutInputs(family.LineSpacing, ReadPlatePadding());
+            _measuredBoldWeight = usesBold;
+            CellEm = CaptionMetrics.CellEm(MeasureAverageAdvanceEm(family, translationWeight));
+            vm.SetLayoutInputs(CaptionMetrics.NormalizeLineSpacingEm(family.LineSpacing), ReadPlatePadding());
             CellInputsChanged?.Invoke(this, EventArgs.Empty);
         }
 
@@ -302,9 +308,6 @@ public partial class CaptionOverlayView
         Visibility translationVisibility = showTranslation ? Visibility.Visible : Visibility.Collapsed;
 
         // P0-G/P0-H typography hierarchy: EN secondary above is Medium 0.8x; VI primary below is SemiBold 1.0x (Bold in Variant C Cinematic).
-        FontWeight translationWeight = CaptionVisualStyleProfile.UsesBoldTranslationWeight(vm.VisualStyle)
-            ? FontWeights.Bold
-            : FontWeights.SemiBold;
         CaptionTextStyle sourceStyle = BuildStyle(family, FontWeights.Medium, CaptionMetrics.SourceFontSize(vm.FontSize), SourceBrushProperty);
         CaptionTextStyle translationStyle = BuildStyle(family, translationWeight, vm.FontSize, TranslationBrushProperty);
         for (int slot = 0; slot < CaptionMetrics.LinesPerTrack; slot++)
@@ -479,6 +482,7 @@ public partial class CaptionOverlayView
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         _measuredFamily = null;
+        _measuredBoldWeight = null;
         _appliedBackgroundMode = null;
         _appliedVisualStyle = null;
         _appliedTextBrushStyle = null;
@@ -542,14 +546,14 @@ public partial class CaptionOverlayView
             : new FontFamily(name);
     }
 
-    private double MeasureAverageAdvanceEm(FontFamily family)
+    private double MeasureAverageAdvanceEm(FontFamily family, FontWeight weight)
     {
         const double probeSize = 100;
         var text = new FormattedText(
             CellSample,
             CultureInfo.InvariantCulture,
             FlowDirection.LeftToRight,
-            new Typeface(family, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal),
+            new Typeface(family, FontStyles.Normal, weight, FontStretches.Normal),
             probeSize,
             Brushes.Black,
             VisualTreeHelper.GetDpi(this).PixelsPerDip);

@@ -323,6 +323,35 @@ public sealed class CaptionOverlayViewModelTests
         Assert.Equal(before.Height, CaptionMetrics.Block(mode, 28, CaptionMetrics.MinLineSpacingEm, CaptionPlatePadding.Default).Height);
     }
 
+    [Fact]
+    public void Switching_to_and_from_cinematic_bold_raises_layout_change_while_same_weight_presets_do_not()
+    {
+        CaptionOverlayViewModel vm = NewViewModel();
+        vm.ApplySettings(new CaptionSettings { VisualStyle = CaptionVisualStyle.Minimal });
+
+        CaptionChanges sameWeight = vm.ApplySettings(new CaptionSettings { VisualStyle = CaptionVisualStyle.FrostedGlassPro });
+        Assert.True((sameWeight & CaptionChanges.Style) != 0);
+        Assert.Equal(CaptionChanges.None, sameWeight & CaptionChanges.Layout);
+
+        CaptionChanges toBold = vm.ApplySettings(new CaptionSettings { VisualStyle = CaptionVisualStyle.Cinematic });
+        Assert.True((toBold & CaptionChanges.Layout) != 0);
+        Assert.True((toBold & CaptionChanges.Style) != 0);
+
+        CaptionChanges fromBold = vm.ApplySettings(new CaptionSettings { VisualStyle = CaptionVisualStyle.Minimal });
+        Assert.True((fromBold & CaptionChanges.Layout) != 0);
+        Assert.True((fromBold & CaptionChanges.Style) != 0);
+
+        // Normalized line-spacing inputs keep Block.Height identical across Inter / Be Vietnam Pro / Nunito Sans.
+        vm.SetLayoutInputs(1.210, CaptionPlatePadding.Default);
+        double interHeight = vm.Block.Height;
+        vm.SetLayoutInputs(1.265, CaptionPlatePadding.Default);
+        double beVietnamHeight = vm.Block.Height;
+        vm.SetLayoutInputs(1.364, CaptionPlatePadding.Default);
+        double nunitoHeight = vm.Block.Height;
+        Assert.Equal(interHeight, beVietnamHeight);
+        Assert.Equal(interHeight, nunitoHeight);
+    }
+
     private static CaptionOverlayViewModel NewViewModel() => new(new Localizer());
 
     internal static CaptionPresentationSnapshot Snapshot(

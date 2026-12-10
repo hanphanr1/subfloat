@@ -551,6 +551,53 @@ public sealed class CaptionRenderingWindowsTests
         });
     }
 
+    [Fact]
+    public void Switching_to_cinematic_bold_refreshes_cell_inputs_and_width_measurer_weight()
+    {
+        RunOnSta(() =>
+        {
+            (OverlayWindow window, CaptionOverlayView view) = ShowCaptionOverlay();
+            CaptionOverlayViewModel vm = view.ViewModel;
+            vm.AttachPresenter();
+
+            view.Render(vm.ApplySettings(new CaptionSettings
+            {
+                VisualStyle = CaptionVisualStyle.FrostedGlassPro,
+                FontFamily = CaptionSettings.BundledNunitoSansFontFamily,
+                ReducedMotion = true,
+            }));
+            Pump();
+
+            Size initialSize = new(window.ActualWidth, window.ActualHeight);
+            Assert.True(view.TryCreateWidthMeasurer(out CaptionTextWidthMeasurer? semiBoldMeasurer, out _));
+            const string sample = "Bạn có thể luyện kỹ năng nghe và giữ nhịp phát âm tiếng Việt rõ nét hơn.";
+            double semiBoldWidth = semiBoldMeasurer!(sample);
+
+            int cellInputNotifications = 0;
+            view.CellInputsChanged += (_, _) => cellInputNotifications++;
+
+            CaptionChanges changes = vm.ApplySettings(new CaptionSettings
+            {
+                VisualStyle = CaptionVisualStyle.Cinematic,
+                FontFamily = CaptionSettings.BundledNunitoSansFontFamily,
+                ReducedMotion = true,
+            });
+            Assert.True((changes & CaptionChanges.Layout) != 0);
+            Assert.True((changes & CaptionChanges.Style) != 0);
+
+            view.Render(changes);
+            Pump();
+
+            Assert.True(cellInputNotifications >= 1, "Switching to Cinematic Bold must re-measure CellEm and notify the host.");
+            Assert.Equal(initialSize, new Size(window.ActualWidth, window.ActualHeight));
+            Assert.True(view.TryCreateWidthMeasurer(out CaptionTextWidthMeasurer? boldMeasurer, out _));
+            double boldWidth = boldMeasurer!(sample);
+            Assert.True(
+                boldWidth > semiBoldWidth,
+                $"Expected Cinematic Bold width ({boldWidth:F2} px) to exceed SemiBold width ({semiBoldWidth:F2} px).");
+        });
+    }
+
     private static void Apply(CaptionOverlayView view, CaptionPresentationSnapshot snapshot) =>
         view.Render(view.ViewModel.ApplySnapshot(snapshot));
 }
