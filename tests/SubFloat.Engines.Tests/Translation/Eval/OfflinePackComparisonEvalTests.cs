@@ -179,6 +179,59 @@ public sealed class OfflinePackComparisonEvalTests
             $"Proper nouns {properPreserved}/{properExpected}.");
     }
 
+    [Fact]
+    public async Task Beam_size_one_vs_two_on_standard_pack_confirms_greedy_speed_without_quality_loss()
+    {
+        string root = PackRootOrSkip();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        EvalDataset dataset = TranslationEvalHarness.LoadDataset();
+
+        var sb = new StringBuilder();
+        sb.AppendLine("## Greedy (`beam=1`) vs Beam Search (`beam=2`) on `opus-mt-tc-big-en-vi` (2T)");
+        sb.AppendLine();
+        sb.AppendLine("| Beam | Published | Rejected | p50 / p95 / max ms | Proper nouns | Rubric (Adeq / Flu / Terms / Overall) | Fact errors |");
+        sb.AppendLine("|---:|---:|---:|---:|---:|---:|---:|");
+
+        EvalRunResult? greedy = null;
+        EvalRunResult? beam2 = null;
+        foreach (int beam in new[] { 1, 2 })
+        {
+            await using var translator = new OpusMtTranslator(new OpusMtTranslatorOptions(
+                root, intraThreads: 2, beamSize: beam, preferEnhancedPacks: true));
+            await translator.LoadAsync("en", "vi", ct);
+            await translator.TranslateAsync(new TranslationRequest("Warm up the decoder before measuring.", "en", "vi"), ct);
+
+            EvalRunResult res = await TranslationEvalHarness.EvaluateAsync(
+                string.Create(CultureInfo.InvariantCulture, $"opus-mt-tc-big-en-vi 2T beam={beam}"), translator, dataset, ct);
+            int factErrors = res.Outcomes.Count(o =>
+                o.Output is not null && OpusMtFactGuard.Check(o.Source, o.Output) != OpusMtDegenerationReason.None);
+            int nouns = res.Outcomes.Sum(o => o.ProperNounsPreserved);
+            int expected = res.Outcomes.Sum(o => o.ProperNounsExpected);
+            EvalSummary s = res.Summary;
+            sb.AppendLine(CultureInfo.InvariantCulture,
+                $"| {beam} | {s.SuccessCount}/30 | {s.ValidationFailedCount + s.UnavailableCount} | {s.LatencyP50Ms:F1} / {s.LatencyP95Ms:F1} / {s.LatencyMaxMs:F1} | {nouns}/{expected} | {s.Rubric.Adequacy:F2} / {s.Rubric.Fluency:F2} / {s.Rubric.TechnicalTerms:F2} / **{s.Rubric.Overall:F2}** | {factErrors} |");
+
+            if (beam == 1)
+            {
+                greedy = res;
+            }
+            else
+            {
+                beam2 = res;
+            }
+        }
+
+        TestContext.Current.TestOutputHelper?.WriteLine(sb.ToString());
+        Assert.NotNull(greedy);
+        Assert.NotNull(beam2);
+        Assert.Equal(30, greedy!.Summary.SuccessCount);
+        Assert.True(greedy.Summary.Rubric.Overall >= 4.0, $"Greedy rubric {greedy.Summary.Rubric.Overall:F2} < 4.0.");
+        Assert.True(greedy.Summary.ProperNounPreservationAllSegmentsRate >= 0.95);
+        Assert.True(
+            greedy.Summary.LatencyP50Ms < beam2!.Summary.LatencyP50Ms,
+            $"Expected greedy beam=1 p50 ({greedy.Summary.LatencyP50Ms:F1} ms) < beam=2 p50 ({beam2.Summary.LatencyP50Ms:F1} ms).");
+    }
+
     private static string TakeLeadingWords(string text, int maxWords)
     {
         int words = 0;

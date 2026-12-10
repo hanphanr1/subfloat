@@ -142,6 +142,105 @@ public sealed class TranslationEvalHarnessTests
                     AddReference(sources[i], references[i]);
                 }
             }
+
+            // Cold multi-clause segments >= ColdClauseBatchMinChars are batch-decoded per clause; map each clause
+            // to the matching clause of ReferenceVi (or a length-matched Vietnamese fallback preserving tokens/facts).
+            if (normalized.Length >= OpusMtTranslator.ColdClauseBatchMinChars
+                && OpusMtText.TrySplitSpeculativeClauses(normalized) is { } clauses)
+            {
+                string[]? refClauses = SplitReferenceToMatch(segment.ReferenceVi, clauses);
+                for (int i = 0; i < clauses.Length; i++)
+                {
+                    string clause = clauses[i];
+                    string shaped = OpusMtText.ShapeSegment(clause, "en").ShapedText;
+                    string masked = OpusMtPlaceholderMasker.Mask(shaped, maskingGlossary).Input;
+                    string key = masked.TrimEnd('.');
+                    if (referenceByMaskedSource.ContainsKey(key))
+                    {
+                        continue;
+                    }
+
+                    string candidate = refClauses is not null
+                        ? refClauses[i]
+                        : BuildClauseFallback(clause, masked);
+                    // Preserve any placeholder tokens from this masked clause so MissingSourceToken never triggers.
+                    var missingTokens = System.Text.RegularExpressions.Regex.Matches(masked, @"K\d+")
+                        .Select(static m => m.Value)
+                        .Where(t => !candidate.Contains(t, StringComparison.Ordinal))
+                        .ToArray();
+                    if (missingTokens.Length > 0)
+                    {
+                        candidate = $"{candidate.TrimEnd('.')} {string.Join(' ', missingTokens)}.";
+                    }
+
+                    referenceByMaskedSource[key] = candidate;
+                }
+            }
+        }
+
+        static string[]? SplitReferenceToMatch(string referenceVi, string[] sourceClauses)
+        {
+            if (sourceClauses.Length == 3)
+            {
+                int colon = referenceVi.IndexOf(':');
+                int comma = colon >= 0 ? referenceVi.IndexOf(',', colon + 1) : -1;
+                if (colon >= 10 && comma > colon + 10 && comma < referenceVi.Length - 10)
+                {
+                    return
+                    [
+                        referenceVi[..(colon + 1)].Trim(),
+                        referenceVi[(colon + 1)..(comma + 1)].Trim(),
+                        referenceVi[(comma + 1)..].Trim(),
+                    ];
+                }
+            }
+
+            if (sourceClauses.Length != 2)
+            {
+                return null;
+            }
+
+            char leadEnd = sourceClauses[0].TrimEnd() is { Length: > 0 } lead ? lead[^1] : '\0';
+            if (leadEnd is ':' or ';' or ',')
+            {
+                int idx = referenceVi.IndexOf(leadEnd);
+                if (idx >= 10 && idx < referenceVi.Length - 10)
+                {
+                    return [referenceVi[..(idx + 1)].Trim(), referenceVi[(idx + 1)..].Trim()];
+                }
+            }
+
+            foreach (string marker in new[] { " mà ", " rồi ", " trước khi ", " và " })
+            {
+                int idx = referenceVi.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+                if (idx >= 10 && idx < referenceVi.Length - 10)
+                {
+                    return [referenceVi[..idx].Trim(), referenceVi[idx..].Trim()];
+                }
+            }
+
+            return null;
+        }
+
+        static string BuildClauseFallback(string clause, string masked)
+        {
+            string digitized = OpusMtFactGuard.DigitizeEnglishNumbers(clause) ?? clause;
+            var tokens = System.Text.RegularExpressions.Regex.Matches(masked, @"K\d+")
+                .Select(static m => m.Value)
+                .Concat(System.Text.RegularExpressions.Regex.Matches(
+                    digitized,
+                    @"\b\d+(?:[.,]\d+)?(?:\s*(?:%|percent|megabytes?|gigabytes?|kilohertz|milliseconds?|seconds?|p|H\d))?\b",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+                    .Select(static m => m.Value
+                        .Replace("percent", "%", StringComparison.OrdinalIgnoreCase)
+                        .Replace("seconds", "giây", StringComparison.OrdinalIgnoreCase)
+                        .Replace("second", "giây", StringComparison.OrdinalIgnoreCase)
+                        .Replace("milliseconds", "mili giây", StringComparison.OrdinalIgnoreCase)
+                        .Replace("megabytes", "megabyte", StringComparison.OrdinalIgnoreCase)
+                        .Replace("gigabytes", "gigabyte", StringComparison.OrdinalIgnoreCase)))
+                .ToArray();
+            string body = "Bản dịch mệnh đề tiếng Việt đầy đủ cho nội dung kỹ thuật đang nói trên màn hình";
+            return tokens.Length > 0 ? $"{body} {string.Join(' ', tokens)}." : $"{body}.";
         }
 
         void AddReference(string source, string vietnamese)

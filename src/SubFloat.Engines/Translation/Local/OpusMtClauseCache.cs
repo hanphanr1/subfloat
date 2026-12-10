@@ -17,6 +17,7 @@ internal sealed class OpusMtClauseCache
     {
         public string? Source;
         public string? Target;
+        public bool TechnicalContext;
         public long LastUsed;
     }
 
@@ -46,13 +47,14 @@ internal sealed class OpusMtClauseCache
     }
 
     /// <summary>Looks up a cached translation and refreshes its LRU recency on hit. Zero heap allocation.</summary>
-    public bool TryGet(string source, out string target)
+    public bool TryGet(string source, out string target, bool technicalContext = false)
     {
         if (_entries is not null && _count > 0 && !string.IsNullOrEmpty(source))
         {
             for (int i = 0; i < _count; i++)
             {
-                if (string.Equals(_entries[i].Source, source, StringComparison.Ordinal))
+                if (_entries[i].TechnicalContext == technicalContext
+                    && string.Equals(_entries[i].Source, source, StringComparison.Ordinal))
                 {
                     _entries[i].LastUsed = ++_clock;
                     target = _entries[i].Target!;
@@ -66,7 +68,7 @@ internal sealed class OpusMtClauseCache
     }
 
     /// <summary>Stores a validated translation, evicting the least-recently-used slot once full.</summary>
-    public void Remember(string source, string target)
+    public void Remember(string source, string target, bool technicalContext = false)
     {
         if (string.IsNullOrEmpty(source) || string.IsNullOrEmpty(target)
             || source.Length > MaxSourceChars || target.Length > MaxTargetChars)
@@ -79,7 +81,8 @@ internal sealed class OpusMtClauseCache
 
         for (int i = 0; i < _count; i++)
         {
-            if (string.Equals(_entries[i].Source, source, StringComparison.Ordinal))
+            if (_entries[i].TechnicalContext == technicalContext
+                && string.Equals(_entries[i].Source, source, StringComparison.Ordinal))
             {
                 _entries[i].Target = target;
                 _entries[i].LastUsed = stamp;
@@ -89,7 +92,7 @@ internal sealed class OpusMtClauseCache
 
         if (_count < Capacity)
         {
-            _entries[_count++] = new Entry { Source = source, Target = target, LastUsed = stamp };
+            _entries[_count++] = new Entry { Source = source, Target = target, TechnicalContext = technicalContext, LastUsed = stamp };
             return;
         }
 
@@ -104,7 +107,7 @@ internal sealed class OpusMtClauseCache
             }
         }
 
-        _entries[evictIndex] = new Entry { Source = source, Target = target, LastUsed = stamp };
+        _entries[evictIndex] = new Entry { Source = source, Target = target, TechnicalContext = technicalContext, LastUsed = stamp };
     }
 
     /// <summary>Drops all cached strings and resets scope metadata.</summary>
