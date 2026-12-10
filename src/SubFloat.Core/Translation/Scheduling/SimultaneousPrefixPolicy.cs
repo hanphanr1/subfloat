@@ -500,7 +500,9 @@ public static class SimultaneousPrefixPolicy
             }
 
             ReadOnlySpan<char> token = candidate[tokenStart..tokenEnd];
-            if (EndsWithClauseOrSentencePunctuation(token) || !IsDanglingTailWord(token))
+            if (EndsWithClauseOrSentencePunctuation(token)
+                || !IsDanglingTailWord(token)
+                || (IsNegationToken(token) && IsContentAnchoredNegatedAuxiliary(candidate[..tokenStart])))
             {
                 break;
             }
@@ -551,6 +553,111 @@ public static class SimultaneousPrefixPolicy
         }
 
         return false;
+    }
+
+    private static bool IsNegationToken(ReadOnlySpan<char> token)
+    {
+        int start = 0;
+        while (start < token.Length && token[start] is '"' or '\'' or '(' or '[' or '\u201C' or '\u2018')
+        {
+            start++;
+        }
+
+        return token[start..].Equals("not", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsContentAnchoredNegatedAuxiliary(ReadOnlySpan<char> prefix)
+    {
+        int end = prefix.Length;
+        while (end > 0 && char.IsWhiteSpace(prefix[end - 1]))
+        {
+            end--;
+        }
+
+        if (end == 0)
+        {
+            return false;
+        }
+
+        int auxStart = end;
+        while (auxStart > 0 && !char.IsWhiteSpace(prefix[auxStart - 1]))
+        {
+            auxStart--;
+        }
+
+        if (!IsNegatableAuxiliaryWord(prefix[auxStart..end]))
+        {
+            return false;
+        }
+
+        end = auxStart;
+        while (end > 0)
+        {
+            while (end > 0 && char.IsWhiteSpace(prefix[end - 1]))
+            {
+                end--;
+            }
+
+            if (end == 0)
+            {
+                break;
+            }
+
+            int tokenStart = end;
+            while (tokenStart > 0 && !char.IsWhiteSpace(prefix[tokenStart - 1]))
+            {
+                tokenStart--;
+            }
+
+            ReadOnlySpan<char> token = prefix[tokenStart..end];
+            if (ContainsLetterOrDigit(token) && !IsDanglingTailWord(token))
+            {
+                return true;
+            }
+
+            end = tokenStart;
+        }
+
+        return false;
+    }
+
+    private static bool IsNegatableAuxiliaryWord(ReadOnlySpan<char> token)
+    {
+        int start = 0;
+        while (start < token.Length && token[start] is '"' or '\'' or '(' or '[' or '\u201C' or '\u2018')
+        {
+            start++;
+        }
+
+        ReadOnlySpan<char> word = token[start..];
+        if (word.IsEmpty || word.Length > 6)
+        {
+            return false;
+        }
+
+        Span<char> lower = stackalloc char[6];
+        for (int i = 0; i < word.Length; i++)
+        {
+            char c = word[i];
+            if (c is >= 'A' and <= 'Z')
+            {
+                c = (char)(c + ('a' - 'A'));
+            }
+            else if (c is not (>= 'a' and <= 'z'))
+            {
+                return false;
+            }
+
+            lower[i] = c;
+        }
+
+        ReadOnlySpan<char> normalized = lower[..word.Length];
+        return normalized is
+            "is" or "am" or "are" or "was" or "were" or "be" or
+            "do" or "does" or "did" or
+            "can" or "could" or "will" or "would" or "shall" or "should" or
+            "may" or "might" or "must" or
+            "have" or "has" or "had";
     }
 
     private static bool IsDanglingTailWord(ReadOnlySpan<char> token)

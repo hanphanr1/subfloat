@@ -154,29 +154,64 @@ public sealed class StreamingCaptionEngineTests
     [Fact]
     public void Remote_opening_agreed_tail_extension_unblocks_dangling_committed_prefix_without_emitting_dangling_tail()
     {
-        // Reproduces §1c Segment 7 ("Scaffolding is not a method of learning"): once displayCommitted holds
-        // "Scaffolding is not a" (4 raw words, trimmed to 1 clean word) and "method" has agreed across 2 chunks in
-        // tail while followed by "of", remote streaming commits the clean 5-word clause "Scaffolding is not a method"
-        // without waiting an extra 600-900 ms for "method" to leave UnstableTailMargin.
+        // Reproduces §1c Segment 5 ("Asking questions and making observations"): once displayCommitted holds
+        // "Asking questions and" (3 raw words, trimmed to 2 clean words) and "making" has agreed across 2 chunks in
+        // tail while followed by "observations", remote streaming commits the clean 4-word clause
+        // "Asking questions and making" without waiting an extra 600-900 ms for "making" to leave UnstableTailMargin.
         var recognizer = new ScriptedRawRecognizer(
-            "SCAFFOLDING",
-            "SCAFFOLDING IS",
-            "SCAFFOLDING IS NOT",
-            "SCAFFOLDING IS NOT A",
-            "SCAFFOLDING IS NOT A METHOD",
-            "SCAFFOLDING IS NOT A METHOD OF",
-            "SCAFFOLDING IS NOT A METHOD OF LEARNING");
+            "ASKING",
+            "ASKING QUESTIONS",
+            "ASKING QUESTIONS AND",
+            "ASKING QUESTIONS AND MAKING",
+            "ASKING QUESTIONS AND MAKING OBSERVATIONS",
+            "ASKING QUESTIONS AND MAKING OBSERVATIONS TODAY");
 
         using var run = new EngineRun(
             recognizer,
             prefixCommitIntervalSamples: StreamingCaptionEngine.RemotePrefixCommitIntervalSamples,
             allowAgreedTailOnFirstCommit: true);
 
-        run.Play(milliseconds: 6 * 320);
+        run.Play(milliseconds: 5 * 320);
 
         PartialUpdatedEvent firstCommit = Assert.Single(run.Partials, static p => p.CommittedPrefix is not null);
-        Assert.Equal("Scaffolding is not a method", firstCommit.CommittedPrefix);
-        Assert.Equal("Scaffolding is not a", firstCommit.Committed);
+        Assert.Equal("Asking questions and making", firstCommit.CommittedPrefix);
+        Assert.Equal("Asking questions and", firstCommit.Committed);
+    }
+
+    [Fact]
+    public void Remote_segment_seven_scaffolding_sequence_commits_negated_clause_without_dangling_article_or_half_word()
+    {
+        // Reproduces §1c Segment 7's exact Windows Zipformer token sequence for fleurs_tech_scaffolding.wav:
+        //   chunk 1 (+0ms):    "SCAFF"
+        //   chunk 2 (+320ms):  "SCAFFOLD"
+        //   chunk 3 (+640ms):  "SCAFFOLDING"
+        //   chunk 4 (+960ms):  "SCAFFOLDING IS NOT"
+        //   chunk 5 (+1280ms): "SCAFFOLDING IS NOT A ME"   -> Committed="Scaffolding is not", Tail="a" (held="me")
+        //   chunk 6 (+1600ms): "SCAFFOLDING IS NOT A METHOD OF"
+        //   chunk 7 (+1920ms): "SCAFFOLDING IS NOT A METHOD OF LEAR"
+        // Opening remote prefix must commit "Scaffolding is not" right on chunk 5 (+1280 ms, well under 1500 ms with
+        // TTFT) rather than waiting until chunk 7 (+1920 ms), while never leaking the dangling article "a" or stem "me".
+        var recognizer = new ScriptedRawRecognizer(
+            "SCAFF",
+            "SCAFFOLD",
+            "SCAFFOLDING",
+            "SCAFFOLDING IS NOT",
+            "SCAFFOLDING IS NOT A ME",
+            "SCAFFOLDING IS NOT A METHOD OF",
+            "SCAFFOLDING IS NOT A METHOD OF LEAR");
+
+        using var run = new EngineRun(
+            recognizer,
+            prefixCommitIntervalSamples: StreamingCaptionEngine.RemotePrefixCommitIntervalSamples,
+            allowAgreedTailOnFirstCommit: true);
+
+        run.Play(milliseconds: 5 * 320);
+
+        PartialUpdatedEvent firstCommit = Assert.Single(run.Partials, static p => p.CommittedPrefix is not null);
+        Assert.Equal("Scaffolding is not", firstCommit.CommittedPrefix);
+        Assert.Equal("Scaffolding is not", firstCommit.Committed);
+        Assert.DoesNotContain(" me", firstCommit.CommittedPrefix, StringComparison.OrdinalIgnoreCase);
+        Assert.False(firstCommit.CommittedPrefix!.EndsWith(" a", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>

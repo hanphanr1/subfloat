@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -696,6 +698,19 @@ public static partial class P0EReplayReportCodec
     public static string SerializeJson(P0EReplayReport report) =>
         JsonSerializer.Serialize(report, PrettyJson) + "\n";
 
+    public static string DescribeHostCpuAndSimd()
+    {
+        string simd = Avx512F.IsSupported
+            ? "AVX-512"
+            : Avx2.IsSupported
+                ? "AVX2"
+                : "scalar/other";
+        string? cpu = Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER")?.Trim();
+        return string.IsNullOrEmpty(cpu)
+            ? $"{RuntimeInformation.ProcessArchitecture}, SIMD=`{simd}`"
+            : $"{RuntimeInformation.ProcessArchitecture}, SIMD=`{simd}`, CPU=`{cpu}`";
+    }
+
     public static string BuildReportMarkdown(P0EReplayReport report)
     {
         var sb = new StringBuilder();
@@ -706,7 +721,7 @@ public static partial class P0EReplayReportCodec
             $"- **Fixture:** `{report.FixtureId}` ({report.FixtureDurationSec:0.00} s continuous multi-speaker talk + -15 dB music bed)"));
         sb.AppendLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"- **Host:** `{report.RuntimeOs}` ({report.HostProcessorCount} logical CPUs; CI fast VM = 4 CPUs idle with auto ASR threads, Dell-class constrained = 3 CPUs + 1.0-core burner ≈ 2 effective cores with explicit 2-thread ASR running simultaneously against local MT)"));
+            $"- **Host:** `{report.RuntimeOs}` ({report.HostProcessorCount} logical CPUs, {DescribeHostCpuAndSimd()}; CI fast VM = 4 CPUs idle with auto ASR threads, Dell-class constrained = 3 CPUs + 1.0-core burner ≈ 2 effective cores with explicit 2-thread ASR running simultaneously against local MT)"));
         sb.AppendLine(string.Create(
             CultureInfo.InvariantCulture,
             $"- **Offline Tier:** `{(report.StandardOfflinePack ? "Offline (Standard)" : "Offline (Light)")}` (Private RAM ceiling `<= {report.PrivateRamCeilingMb:0} MB`)"));

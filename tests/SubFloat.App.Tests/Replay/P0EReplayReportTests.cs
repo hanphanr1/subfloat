@@ -302,6 +302,7 @@ public sealed class P0EReplayReportTests
 
         string summaryMd = P0EReplayReportCodec.BuildReportMarkdown(report);
         Assert.Contains("Real-Audio Continuous Replay Proof Gate", summaryMd, StringComparison.Ordinal);
+        Assert.Contains("SIMD=`", summaryMd, StringComparison.Ordinal);
         Assert.Contains("| Metric | CI fast VM | Dell-class constrained | Gate / Target (enforced on Dell-class constrained) |", summaryMd, StringComparison.Ordinal);
         Assert.Contains("p95 <= 520 ms` (target ~500 ms, `Dell-class`)", summaryMd, StringComparison.Ordinal);
         Assert.Contains("p95 <= 550 ms", summaryMd, StringComparison.Ordinal);
