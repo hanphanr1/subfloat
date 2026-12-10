@@ -359,8 +359,11 @@ public sealed class SimultaneousPrefixPolicyTests
     [InlineData("Look at the profiler trace inside the ", "Look at the profiler trace")]
     [InlineData("We cancel the stale request and also ", "We cancel the stale request")]
     [InlineData("You can practice your listening skills and also your ", "You can practice your listening skills")]
+    [InlineData("You can practice your listening skills and not ", "You can practice your listening skills")]
     [InlineData("Deploy the new container image with our ", "Deploy the new container image")]
     [InlineData("Check your microphone level before you start the ", "Check your microphone level before you start")]
+    [InlineData("Scaffolding is not ", "Scaffolding is not")]
+    [InlineData("Scaffolding is not a ", "Scaffolding is not")]
     public void Dangling_function_words_are_trimmed_before_committing_unpunctuated_prefixes(string partial, string expectedPrefix)
     {
         PrefixCommitDecision decision = SimultaneousPrefixPolicy.Evaluate(
@@ -392,12 +395,16 @@ public sealed class SimultaneousPrefixPolicyTests
     [Theory]
     [InlineData("and also your", false)]
     [InlineData("and also your,", false)]
+    [InlineData("and also not", false)]
+    [InlineData("and also not,", false)]
+    [InlineData("we do not", false)]
     [InlineData("although your,", false)]
     [InlineData("to the of", false)]
     [InlineData("to the of.", false)]
     [InlineData("listening and also your", false)]
     [InlineData("also got", false)]
     [InlineData("pronoun", false)]
+    [InlineData("Scaffolding is not", true)]
     [InlineData("Check your microphone level", true)]
     [InlineData("Kubernetes deployment,", true)]
     public void MeetsMinimumPartialLength_rejects_short_and_pure_function_word_fragments_without_allocating(
