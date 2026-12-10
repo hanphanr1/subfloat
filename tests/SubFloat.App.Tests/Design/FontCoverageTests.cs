@@ -23,9 +23,16 @@ public sealed class FontCoverageTests
     }
 
     [Theory]
-    [InlineData("BeVietnamPro-Medium.ttf")]
-    [InlineData("BeVietnamPro-SemiBold.ttf")]
-    public void Bundled_caption_font_covers_all_134_vietnamese_letters_and_ascii(string fileName)
+    [InlineData("BeVietnamPro-Medium.ttf", "Be Vietnam Pro")]
+    [InlineData("BeVietnamPro-SemiBold.ttf", "Be Vietnam Pro")]
+    [InlineData("BeVietnamPro-Bold.ttf", "Be Vietnam Pro")]
+    [InlineData("Inter-Medium.ttf", "Inter")]
+    [InlineData("Inter-SemiBold.ttf", "Inter")]
+    [InlineData("Inter-Bold.ttf", "Inter")]
+    [InlineData("NunitoSans-Medium.ttf", "Nunito Sans")]
+    [InlineData("NunitoSans-SemiBold.ttf", "Nunito Sans")]
+    [InlineData("NunitoSans-Bold.ttf", "Nunito Sans")]
+    public void Bundled_caption_font_covers_all_134_vietnamese_letters_and_ascii(string fileName, string expectedFamily)
     {
         string path = Path.Combine(DesignTestPaths.FontsDir, fileName);
         Assert.True(File.Exists(path), $"Expected font file '{path}'.");
@@ -34,7 +41,7 @@ public sealed class FontCoverageTests
         Assert.InRange(size, 20_000, MaxAssetBytes - 1);
 
         string? family = OpenTypeFontInspector.ReadFontFamilyName(path);
-        Assert.Equal("Be Vietnam Pro", family);
+        Assert.Equal(expectedFamily, family);
 
         HashSet<int> codePoints = OpenTypeFontInspector.ReadSupportedCodePoints(path);
         IReadOnlyList<char> missingVi = OpenTypeFontInspector.FindMissingCharacters(codePoints, OpenTypeFontInspector.VietnamesePrecomposedLetters);
@@ -53,19 +60,45 @@ public sealed class FontCoverageTests
     public void Official_ofl_licence_and_provenance_sit_beside_the_fonts()
     {
         string oflPath = Path.Combine(DesignTestPaths.FontsDir, "OFL.txt");
+        string oflInterPath = Path.Combine(DesignTestPaths.FontsDir, "OFL-Inter.txt");
+        string oflNunitoPath = Path.Combine(DesignTestPaths.FontsDir, "OFL-NunitoSans.txt");
         string provenancePath = Path.Combine(DesignTestPaths.FontsDir, "PROVENANCE.md");
 
         Assert.True(File.Exists(oflPath), "SIL OFL.txt must be committed beside the font files.");
+        Assert.True(File.Exists(oflInterPath), "SIL OFL-Inter.txt must be committed beside Inter font files.");
+        Assert.True(File.Exists(oflNunitoPath), "SIL OFL-NunitoSans.txt must be committed beside Nunito Sans font files.");
         Assert.True(File.Exists(provenancePath), "PROVENANCE.md must record the pinned upstream source and SHA-256 hashes.");
 
         string ofl = File.ReadAllText(oflPath);
         Assert.Contains("SIL OPEN FONT LICENSE Version 1.1", ofl, StringComparison.Ordinal);
         Assert.Contains("Be Vietnam Pro", ofl, StringComparison.Ordinal);
 
+        string oflInter = File.ReadAllText(oflInterPath);
+        Assert.Contains("SIL OPEN FONT LICENSE Version 1.1", oflInter, StringComparison.Ordinal);
+        Assert.Contains("Inter", oflInter, StringComparison.Ordinal);
+
+        string oflNunito = File.ReadAllText(oflNunitoPath);
+        Assert.Contains("SIL OPEN FONT LICENSE Version 1.1", oflNunito, StringComparison.Ordinal);
+        Assert.Contains("Nunito Sans", oflNunito, StringComparison.Ordinal);
+
         string provenance = File.ReadAllText(provenancePath);
         Assert.Contains("https://", provenance, StringComparison.Ordinal);
-        Assert.Contains("BeVietnamPro-Medium.ttf", provenance, StringComparison.Ordinal);
-        Assert.Contains("BeVietnamPro-SemiBold.ttf", provenance, StringComparison.Ordinal);
+        foreach (string expectedFile in new[]
+        {
+            "BeVietnamPro-Medium.ttf",
+            "BeVietnamPro-SemiBold.ttf",
+            "BeVietnamPro-Bold.ttf",
+            "Inter-Medium.ttf",
+            "Inter-SemiBold.ttf",
+            "Inter-Bold.ttf",
+            "NunitoSans-Medium.ttf",
+            "NunitoSans-SemiBold.ttf",
+            "NunitoSans-Bold.ttf",
+        })
+        {
+            Assert.Contains(expectedFile, provenance, StringComparison.Ordinal);
+        }
+
         Assert.Contains("SIL OFL 1.1", provenance, StringComparison.Ordinal);
     }
 
@@ -87,6 +120,14 @@ public sealed class FontCoverageTests
         Assert.Contains("Yu Gothic UI", captionFont, StringComparison.Ordinal);
         Assert.Contains("Malgun Gothic", captionFont, StringComparison.Ordinal);
         Assert.Contains("Microsoft YaHei UI", captionFont, StringComparison.Ordinal);
+
+        string interFont = ReadToken(typo, DesignTokenKeys.Fonts.CaptionBundledInter);
+        Assert.Contains("/SubFloat;component/Assets/Fonts/#Inter", interFont, StringComparison.Ordinal);
+        Assert.Contains("Segoe UI", interFont, StringComparison.Ordinal);
+
+        string nunitoFont = ReadToken(typo, DesignTokenKeys.Fonts.CaptionBundledNunitoSans);
+        Assert.Contains("/SubFloat;component/Assets/Fonts/#Nunito Sans", nunitoFont, StringComparison.Ordinal);
+        Assert.Contains("Segoe UI", nunitoFont, StringComparison.Ordinal);
 
         // SPEC §5.1 scale: 12/18, 14/21, 16/24, 20/28, 28/34.
         Assert.Equal("12", ReadToken(typo, "Type.Size.Xs"));

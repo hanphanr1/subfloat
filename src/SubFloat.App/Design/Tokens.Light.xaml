@@ -32,6 +32,26 @@
   <Color x:Key="Color.Overlay.FrostedHighlight">#54FFFFFF</Color>
   <Color x:Key="Color.Overlay.HoverBar">#E61A1A1F</Color>
 
+  <!-- P0-H Overlay aesthetic preset tokens remain high-contrast across chrome themes. -->
+  <Color x:Key="Color.Overlay.Minimal.Translation">#FFFFFF</Color>
+  <Color x:Key="Color.Overlay.Minimal.Source">#E2E7F0</Color>
+  <Color x:Key="Color.Overlay.Minimal.Outline">#EB080A0F</Color>
+
+  <Color x:Key="Color.Overlay.FrostedPro.Top">#D22C292E</Color>
+  <Color x:Key="Color.Overlay.FrostedPro.Bottom">#C41D1B21</Color>
+  <Color x:Key="Color.Overlay.FrostedPro.BorderTop">#70FFF9EC</Color>
+  <Color x:Key="Color.Overlay.FrostedPro.BorderMid">#28FFFFFF</Color>
+  <Color x:Key="Color.Overlay.FrostedPro.BorderBottom">#14FFFFFF</Color>
+  <Color x:Key="Color.Overlay.FrostedPro.Translation">#FFFFFF</Color>
+  <Color x:Key="Color.Overlay.FrostedPro.Source">#DCE0E8</Color>
+  <Color x:Key="Color.Overlay.FrostedPro.Outline">#C2080A0F</Color>
+
+  <Color x:Key="Color.Overlay.Cinematic.Plate">#EE0B0D12</Color>
+  <Color x:Key="Color.Overlay.Cinematic.PlateBorder">#33F2B84B</Color>
+  <Color x:Key="Color.Overlay.Cinematic.Translation">#FFF3D1</Color>
+  <Color x:Key="Color.Overlay.Cinematic.Source">#D5DAE3</Color>
+  <Color x:Key="Color.Overlay.Cinematic.Outline">#CC050609</Color>
+
   <!-- Frozen semantic brushes for minimal RAM and zero per-frame allocation. -->
   <SolidColorBrush x:Key="Brush.Background" Color="{StaticResource Color.Background}" po:Freeze="True" />
   <SolidColorBrush x:Key="Brush.Surface" Color="{StaticResource Color.Surface}" po:Freeze="True" />
@@ -58,6 +78,29 @@
   <SolidColorBrush x:Key="Brush.Overlay.FrostedTint" Color="{StaticResource Color.Overlay.FrostedTint}" po:Freeze="True" />
   <SolidColorBrush x:Key="Brush.Overlay.FrostedHighlight" Color="{StaticResource Color.Overlay.FrostedHighlight}" po:Freeze="True" />
   <SolidColorBrush x:Key="Brush.Overlay.HoverBar" Color="{StaticResource Color.Overlay.HoverBar}" po:Freeze="True" />
+
+  <SolidColorBrush x:Key="Brush.Overlay.Minimal.Translation" Color="{StaticResource Color.Overlay.Minimal.Translation}" po:Freeze="True" />
+  <SolidColorBrush x:Key="Brush.Overlay.Minimal.Source" Color="{StaticResource Color.Overlay.Minimal.Source}" po:Freeze="True" />
+  <SolidColorBrush x:Key="Brush.Overlay.Minimal.Outline" Color="{StaticResource Color.Overlay.Minimal.Outline}" po:Freeze="True" />
+
+  <LinearGradientBrush x:Key="Brush.Overlay.FrostedPro.Fill" StartPoint="0,0" EndPoint="0,1" po:Freeze="True">
+    <GradientStop Color="{StaticResource Color.Overlay.FrostedPro.Top}" Offset="0" />
+    <GradientStop Color="{StaticResource Color.Overlay.FrostedPro.Bottom}" Offset="1" />
+  </LinearGradientBrush>
+  <LinearGradientBrush x:Key="Brush.Overlay.FrostedPro.Border" StartPoint="0,0" EndPoint="0,1" po:Freeze="True">
+    <GradientStop Color="{StaticResource Color.Overlay.FrostedPro.BorderTop}" Offset="0" />
+    <GradientStop Color="{StaticResource Color.Overlay.FrostedPro.BorderMid}" Offset="0.45" />
+    <GradientStop Color="{StaticResource Color.Overlay.FrostedPro.BorderBottom}" Offset="1" />
+  </LinearGradientBrush>
+  <SolidColorBrush x:Key="Brush.Overlay.FrostedPro.Translation" Color="{StaticResource Color.Overlay.FrostedPro.Translation}" po:Freeze="True" />
+  <SolidColorBrush x:Key="Brush.Overlay.FrostedPro.Source" Color="{StaticResource Color.Overlay.FrostedPro.Source}" po:Freeze="True" />
+  <SolidColorBrush x:Key="Brush.Overlay.FrostedPro.Outline" Color="{StaticResource Color.Overlay.FrostedPro.Outline}" po:Freeze="True" />
+
+  <SolidColorBrush x:Key="Brush.Overlay.Cinematic.Plate" Color="{StaticResource Color.Overlay.Cinematic.Plate}" po:Freeze="True" />
+  <SolidColorBrush x:Key="Brush.Overlay.Cinematic.PlateBorder" Color="{StaticResource Color.Overlay.Cinematic.PlateBorder}" po:Freeze="True" />
+  <SolidColorBrush x:Key="Brush.Overlay.Cinematic.Translation" Color="{StaticResource Color.Overlay.Cinematic.Translation}" po:Freeze="True" />
+  <SolidColorBrush x:Key="Brush.Overlay.Cinematic.Source" Color="{StaticResource Color.Overlay.Cinematic.Source}" po:Freeze="True" />
+  <SolidColorBrush x:Key="Brush.Overlay.Cinematic.Outline" Color="{StaticResource Color.Overlay.Cinematic.Outline}" po:Freeze="True" />
 
   <!-- WPF-UI theme bridge. -->
   <Color x:Key="SystemAccentColor">#8A5A00</Color>

@@ -36,6 +36,25 @@
   <Color x:Key="Color.Overlay.FrostedHighlight">#FFFFFF</Color>
   <Color x:Key="Color.Overlay.HoverBar">#000000</Color>
 
+  <Color x:Key="Color.Overlay.Minimal.Translation">#FFFFFF</Color>
+  <Color x:Key="Color.Overlay.Minimal.Source">#E4E4E7</Color>
+  <Color x:Key="Color.Overlay.Minimal.Outline">#000000</Color>
+
+  <Color x:Key="Color.Overlay.FrostedPro.Top">#000000</Color>
+  <Color x:Key="Color.Overlay.FrostedPro.Bottom">#000000</Color>
+  <Color x:Key="Color.Overlay.FrostedPro.BorderTop">#FFFFFF</Color>
+  <Color x:Key="Color.Overlay.FrostedPro.BorderMid">#FFFFFF</Color>
+  <Color x:Key="Color.Overlay.FrostedPro.BorderBottom">#FFFFFF</Color>
+  <Color x:Key="Color.Overlay.FrostedPro.Translation">#FFFFFF</Color>
+  <Color x:Key="Color.Overlay.FrostedPro.Source">#E4E4E7</Color>
+  <Color x:Key="Color.Overlay.FrostedPro.Outline">#000000</Color>
+
+  <Color x:Key="Color.Overlay.Cinematic.Plate">#000000</Color>
+  <Color x:Key="Color.Overlay.Cinematic.PlateBorder">#FFFFFF</Color>
+  <Color x:Key="Color.Overlay.Cinematic.Translation">#FFFFFF</Color>
+  <Color x:Key="Color.Overlay.Cinematic.Source">#E4E4E7</Color>
+  <Color x:Key="Color.Overlay.Cinematic.Outline">#000000</Color>
+
   <!-- Dynamic SystemColors brushes honouring the active Windows High-Contrast scheme. -->
   <SolidColorBrush x:Key="Brush.Background" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
   <SolidColorBrush x:Key="Brush.Surface" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
@@ -62,6 +81,22 @@
   <SolidColorBrush x:Key="Brush.Overlay.FrostedTint" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
   <SolidColorBrush x:Key="Brush.Overlay.FrostedHighlight" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
   <SolidColorBrush x:Key="Brush.Overlay.HoverBar" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
+
+  <SolidColorBrush x:Key="Brush.Overlay.Minimal.Translation" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+  <SolidColorBrush x:Key="Brush.Overlay.Minimal.Source" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+  <SolidColorBrush x:Key="Brush.Overlay.Minimal.Outline" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
+
+  <SolidColorBrush x:Key="Brush.Overlay.FrostedPro.Fill" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
+  <SolidColorBrush x:Key="Brush.Overlay.FrostedPro.Border" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+  <SolidColorBrush x:Key="Brush.Overlay.FrostedPro.Translation" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+  <SolidColorBrush x:Key="Brush.Overlay.FrostedPro.Source" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+  <SolidColorBrush x:Key="Brush.Overlay.FrostedPro.Outline" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
+
+  <SolidColorBrush x:Key="Brush.Overlay.Cinematic.Plate" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
+  <SolidColorBrush x:Key="Brush.Overlay.Cinematic.PlateBorder" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+  <SolidColorBrush x:Key="Brush.Overlay.Cinematic.Translation" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+  <SolidColorBrush x:Key="Brush.Overlay.Cinematic.Source" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+  <SolidColorBrush x:Key="Brush.Overlay.Cinematic.Outline" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
 
   <!--
     High-Contrast marker consumed by Controls.xaml templates (HighContrastMarker element): only this dictionary

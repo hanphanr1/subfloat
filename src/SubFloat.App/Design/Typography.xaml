@@ -6,6 +6,8 @@
   <FontFamily x:Key="Font.Chrome">Segoe UI Variable Text, Segoe UI</FontFamily>
   <FontFamily x:Key="Font.Caption">/SubFloat;component/Assets/Fonts/#Be Vietnam Pro, Segoe UI Variable Text, Segoe UI Variable, Segoe UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI</FontFamily>
   <FontFamily x:Key="Font.CaptionBundled">/SubFloat;component/Assets/Fonts/#Be Vietnam Pro, Segoe UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI</FontFamily>
+  <FontFamily x:Key="Font.CaptionBundled.Inter">/SubFloat;component/Assets/Fonts/#Inter, Segoe UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI</FontFamily>
+  <FontFamily x:Key="Font.CaptionBundled.NunitoSans">/SubFloat;component/Assets/Fonts/#Nunito Sans, Segoe UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI</FontFamily>
   <FontFamily x:Key="Font.CaptionFallback">Segoe UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI</FontFamily>
 
   <!-- SPEC §5.1 Type scale: 12/18, 14/21 (body), 16/24, 20/28, 28/34. -->

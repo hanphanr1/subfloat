@@ -151,6 +151,91 @@ public sealed class DesignTokenContractTests
     }
 
     [Fact]
+    public void Overlay_aesthetic_variants_satisfy_wcag_aa_contrast_on_both_light_and_dark_scenes_and_freeze_all_brushes()
+    {
+        SrgbColor pureWhite = ColorContrast.ParseHex("#FFFFFF");
+        SrgbColor darkScene = ColorContrast.ParseHex("#0D1017");
+
+        string[] variantBrushKeys =
+        [
+            DesignTokenKeys.Brushes.OverlayMinimalTranslation,
+            DesignTokenKeys.Brushes.OverlayMinimalSource,
+            DesignTokenKeys.Brushes.OverlayMinimalOutline,
+            DesignTokenKeys.Brushes.OverlayFrostedProFill,
+            DesignTokenKeys.Brushes.OverlayFrostedProBorder,
+            DesignTokenKeys.Brushes.OverlayFrostedProTranslation,
+            DesignTokenKeys.Brushes.OverlayFrostedProSource,
+            DesignTokenKeys.Brushes.OverlayFrostedProOutline,
+            DesignTokenKeys.Brushes.OverlayCinematicPlate,
+            DesignTokenKeys.Brushes.OverlayCinematicPlateBorder,
+            DesignTokenKeys.Brushes.OverlayCinematicTranslation,
+            DesignTokenKeys.Brushes.OverlayCinematicSource,
+            DesignTokenKeys.Brushes.OverlayCinematicOutline,
+        ];
+
+        foreach (string file in new[] { "Tokens.Dark.xaml", "Tokens.Light.xaml", "Tokens.HighContrast.xaml" })
+        {
+            XDocument doc = XDocument.Load(Path.Combine(DesignTestPaths.DesignDir, file));
+            HashSet<string> keys = doc.Root!
+                .Elements()
+                .Select(e => e.Attribute(Xaml + "Key")?.Value)
+                .Where(k => k is not null)
+                .ToHashSet(StringComparer.Ordinal)!;
+
+            foreach (string brushKey in variantBrushKeys)
+            {
+                Assert.True(keys.Contains(brushKey), $"{file} is missing variant brush token '{brushKey}'.");
+            }
+
+            if (file != "Tokens.HighContrast.xaml")
+            {
+                foreach (XElement gradient in doc.Root!.Elements(Wpf + "LinearGradientBrush"))
+                {
+                    string? freeze = gradient.Attribute(Options + "Freeze")?.Value;
+                    string? key = gradient.Attribute(Xaml + "Key")?.Value;
+                    Assert.True(
+                        string.Equals(freeze, "True", StringComparison.OrdinalIgnoreCase),
+                        $"{file}: LinearGradientBrush '{key}' must set PresentationOptions:Freeze=\"True\".");
+                }
+            }
+        }
+
+        foreach (string file in new[] { "Tokens.Dark.xaml", "Tokens.Light.xaml" })
+        {
+            Dictionary<string, SrgbColor> c = LoadColorTokens(Path.Combine(DesignTestPaths.DesignDir, file));
+
+            // Variant A (Minimal): text sits over crisp dark outline on pure white and directly over dark scenes.
+            SrgbColor minOutlineOnWhite = ColorContrast.CompositeOver(c[DesignTokenKeys.Colors.OverlayMinimalOutline], pureWhite);
+            Assert.True(ColorContrast.ContrastRatio(c[DesignTokenKeys.Colors.OverlayMinimalTranslation], minOutlineOnWhite) >= ColorContrast.MinimumTextContrast);
+            Assert.True(ColorContrast.ContrastRatio(c[DesignTokenKeys.Colors.OverlayMinimalSource], minOutlineOnWhite) >= ColorContrast.MinimumTextContrast);
+            Assert.True(ColorContrast.ContrastRatio(c[DesignTokenKeys.Colors.OverlayMinimalTranslation], darkScene) >= ColorContrast.MinimumTextContrast);
+            Assert.True(ColorContrast.ContrastRatio(c[DesignTokenKeys.Colors.OverlayMinimalSource], darkScene) >= ColorContrast.MinimumTextContrast);
+
+            // Variant B (FrostedGlassPro): both gradient stops over pure white AND dark must exceed WCAG AA (>= 4.5:1).
+            foreach (string stopKey in new[] { DesignTokenKeys.Colors.OverlayFrostedProTop, DesignTokenKeys.Colors.OverlayFrostedProBottom })
+            {
+                SrgbColor onWhite = ColorContrast.CompositeOver(c[stopKey], pureWhite);
+                SrgbColor onDark = ColorContrast.CompositeOver(c[stopKey], darkScene);
+                Assert.True(ColorContrast.ContrastRatio(c[DesignTokenKeys.Colors.OverlayFrostedProTranslation], onWhite) >= ColorContrast.MinimumTextContrast);
+                Assert.True(ColorContrast.ContrastRatio(c[DesignTokenKeys.Colors.OverlayFrostedProSource], onWhite) >= ColorContrast.MinimumTextContrast);
+                Assert.True(ColorContrast.ContrastRatio(c[DesignTokenKeys.Colors.OverlayFrostedProTranslation], onDark) >= ColorContrast.MinimumTextContrast);
+                Assert.True(ColorContrast.ContrastRatio(c[DesignTokenKeys.Colors.OverlayFrostedProSource], onDark) >= ColorContrast.MinimumTextContrast);
+            }
+
+            // Variant C (Cinematic): high-contrast solid dark bar over pure white AND dark; warm ivory VI stays inside amber hue family.
+            SrgbColor cinemaOnWhite = ColorContrast.CompositeOver(c[DesignTokenKeys.Colors.OverlayCinematicPlate], pureWhite);
+            SrgbColor cinemaOnDark = ColorContrast.CompositeOver(c[DesignTokenKeys.Colors.OverlayCinematicPlate], darkScene);
+            Assert.True(ColorContrast.ContrastRatio(c[DesignTokenKeys.Colors.OverlayCinematicTranslation], cinemaOnWhite) >= 7.0);
+            Assert.True(ColorContrast.ContrastRatio(c[DesignTokenKeys.Colors.OverlayCinematicSource], cinemaOnWhite) >= ColorContrast.MinimumTextContrast);
+            Assert.True(ColorContrast.ContrastRatio(c[DesignTokenKeys.Colors.OverlayCinematicTranslation], cinemaOnDark) >= 7.0);
+            Assert.True(ColorContrast.ContrastRatio(c[DesignTokenKeys.Colors.OverlayCinematicSource], cinemaOnDark) >= ColorContrast.MinimumTextContrast);
+
+            (double cinemaViHue, _) = ColorContrast.ToHslHueAndSaturation(c[DesignTokenKeys.Colors.OverlayCinematicTranslation]);
+            Assert.InRange(cinemaViHue, 35.0, 50.0);
+        }
+    }
+
+    [Fact]
     public void Palette_uses_exactly_one_amber_accent_hue_and_distinct_warning_orange()
     {
         foreach (string file in new[] { "Tokens.Dark.xaml", "Tokens.Light.xaml" })
