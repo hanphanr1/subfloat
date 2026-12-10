@@ -12,6 +12,7 @@ internal static class SettingsSamples
         settings.Ui.Theme = ThemePreference.Light;
         settings.Ui.ReducedMotion = ReducedMotionPreference.On;
         settings.Captions.Mode = CaptionMode.Source;
+        settings.Captions.VisualStyle = CaptionVisualStyle.Cinematic;
         settings.Captions.FontFamily = "Segoe UI";
         settings.Captions.FontSize = 36.5;
         settings.Captions.BackgroundMode = OverlayBackgroundMode.FrostedGlass;

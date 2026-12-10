@@ -98,7 +98,7 @@ public sealed class SettingsValidatorTests
         AppSettings settings = SettingsJson.Deserialize("""
             {
               "ui": { "theme": "Neon", "reducedMotion": 7 },
-              "captions": { "mode": "Karaoke", "backgroundMode": "SolidNeon" },
+              "captions": { "mode": "Karaoke", "visualStyle": "NeonGlow", "backgroundMode": "SolidNeon" },
               "overlay": { "preset": "Floating" },
               "audio": { "source": "File" },
               "translation": { "provider": "Remote" },
@@ -111,13 +111,14 @@ public sealed class SettingsValidatorTests
         Assert.Equal(ThemePreference.Dark, settings.Ui.Theme);
         Assert.Equal(ReducedMotionPreference.System, settings.Ui.ReducedMotion);
         Assert.Equal(CaptionMode.Dual, settings.Captions.Mode);
+        Assert.Equal(CaptionVisualStyle.Custom, settings.Captions.VisualStyle);
         Assert.Equal(OverlayBackgroundMode.TranslucentDark, settings.Captions.BackgroundMode);
         Assert.Equal(OverlayPreset.BottomCenter, settings.Overlay.Preset);
         Assert.Equal(AudioSourceKind.System, settings.Audio.Source);
         Assert.Equal(TranslationProvider.Local, settings.Translation.Provider);
         Assert.Equal(ComputeMode.Auto, settings.Compute.Mode);
         Assert.Equal(GpuProbeResult.Unknown, settings.Compute.GpuProbe.Result);
-        Assert.Equal(9, corrections.Count);
+        Assert.Equal(10, corrections.Count);
     }
 
     [Fact]

@@ -38,6 +38,19 @@ public enum OverlayBackgroundMode
     TranslucentDark,
 }
 
+/// <summary>
+/// Cohesive aesthetic preset style for the caption overlay (background/frame, color palette, and typography weight).
+/// <see cref="Custom"/> follows the explicit background mode, opacity, outline, and shadow fields directly.
+/// </summary>
+[JsonConverter(typeof(TolerantEnumConverter<CaptionVisualStyle>))]
+public enum CaptionVisualStyle
+{
+    Custom,
+    Minimal,
+    FrostedGlassPro,
+    Cinematic,
+}
+
 /// <summary>Overlay position preset; <see cref="Custom"/> means the stored per-monitor placement is used.</summary>
 [JsonConverter(typeof(TolerantEnumConverter<OverlayPreset>))]
 public enum OverlayPreset
