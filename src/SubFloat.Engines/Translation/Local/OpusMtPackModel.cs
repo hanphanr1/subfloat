@@ -40,6 +40,7 @@ internal sealed class OpusMtPackModel : IDisposable
     // Pinned for the model's lifetime so every call passes the same address without marshalling.
     private readonly byte[]? _languageToken;
     private readonly IntPtr _languageTokenAddress;
+    private int _trimmedAfterFirstTranslate;
 
     private OpusMtPackModel(OpusMtPackSpec spec, string routePackId, IOpusMtNative native, OpusMtModelHandle handle)
     {
@@ -126,6 +127,11 @@ internal sealed class OpusMtPackModel : IDisposable
                     int status = Invoke(input, inputLength, lines.Count, ref options, cancelFlag, output, error, out int outputLength);
                     if (status == OpusMtNativeStatus.Ok)
                     {
+                        if (Interlocked.Exchange(ref _trimmedAfterFirstTranslate, 1) == 0)
+                        {
+                            NativeHeap.Trim();
+                        }
+
                         return OpusMtText.UnpackUtf8(output, outputLength, lines.Count);
                     }
 

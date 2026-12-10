@@ -16,7 +16,6 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
     internal static readonly TimeSpan MaxRetryFirstPassBudget = TimeSpan.FromMilliseconds(1_500);
     internal static readonly TimeSpan MinRetryAttemptTimeout = TimeSpan.FromMilliseconds(300);
     internal static readonly TimeSpan MaxRetryAttemptTimeout = TimeSpan.FromMilliseconds(1_500);
-    internal const int ColdClauseBatchMinChars = 85;
 
     private const double RetryBudgetMsPerDecodeToken = 8.0;
 
@@ -314,7 +313,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         // <eos>. Decode such sentences separately instead; longer inputs are already split on sentence ends.
         if (text.Length <= OpusMtTranslatorOptions.DefaultMaxSegmentChars && OpusMtText.FindInnerSentenceEnd(text, 0) < text.Length)
         {
-            return RunSentences(route, models, text, glossary, cancellationToken);
+            return RunSentences(route, models, text, glossary, isPartial, cancellationToken);
         }
 
         bool forceTechnical = route.SourceLanguage == "en"
@@ -329,22 +328,18 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
                 return new RouteOutput(cachedExact, RejectionReason: null, RetryUnavailableReason: null, SingleSegmentRetried: false);
             }
 
-            // Speculative partial-clause MT & cold multi-clause batching:
-            // - On live partials or when any leading clause is already cached, reuse cached leading clauses in 0 ms
-            //   and decode only the uncached trailing clause(s) in a single bounded batch.
-            // - On cold finals in [ColdClauseBatchMinChars..LongClauseSplitThresholdChars] with natural clause
-            //   boundaries, batch-decode the clauses in one native call so memory-bandwidth-bound CPU decoding
-            //   amortizes weight reads across shorter steps; longer (>140 char) inputs fall through to TrySplitLongClauses.
-            bool coldSpeculativeEligible = text.Length >= ColdClauseBatchMinChars
-                && text.Length <= OpusMtText.LongClauseSplitThresholdChars;
+            // Speculative partial-clause MT: on live partials or when any leading clause is already cached from an
+            // earlier partial, reuse cached leading clauses in 0 ms and decode only the uncached trailing clause(s).
+            // Cold finals <= LongClauseSplitThresholdChars without cached clauses stay a single batch=1 decode (faster
+            // and lower peak native RAM on Transformer-big CPU packs than cold multi-clause batching).
             if (OpusMtText.TrySplitSpeculativeClauses(text) is { } speculativeClauses
-                && (isPartial || coldSpeculativeEligible || HasCachedLeadingClause(speculativeClauses, forceTechnical)))
+                && (isPartial || HasCachedLeadingClause(speculativeClauses, forceTechnical)))
             {
                 return RunClauses(route, models, speculativeClauses, glossary, forceTechnical, cancellationToken);
             }
 
-            // Pre-split cold long single-sentence/run-on segments (> 140 chars) at clause/word boundaries and decode
-            // them in one bounded batch so MarianMT stays inside its fast latency envelope without truncation/timeout.
+            // Pre-split cold long single-sentence/run-on segments (> 140 chars) at clause/word boundaries so
+            // MarianMT stays inside its fast latency envelope without truncation/timeout.
             if (OpusMtText.TrySplitLongClauses(text) is { } longClauses)
             {
                 return RunClauses(route, models, longClauses, glossary, forceTechnical, cancellationToken);
@@ -469,12 +464,16 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         };
     }
 
-    // Completed leading sentences come from the cache; every other sentence is decoded as its own segment of one
-    // batch, so a live prefix costs one native call however many sentences it holds.
+    // Completed leading sentences (and already-cached completed trailing sentences on finals) come from the cache.
+    // Long or clause-cached inner sentences are delegated to RunClauses so cached leading clauses are reused in 0 ms
+    // and multi-sentence segments stay bounded in latency.
     private RouteOutput RunSentences(OpusMtRoute route, IReadOnlyList<OpusMtPackModel> models, string text,
-        Glossary? glossary, CancellationToken cancellationToken)
+        Glossary? glossary, bool isPartial, CancellationToken cancellationToken)
     {
         _clauseCache.EnsureScope(route.SourceLanguage, route.TargetLanguage, glossary);
+        bool forceTechnical = route.SourceLanguage == "en"
+            && route.TargetLanguage == "vi"
+            && OpusMtEnhancedTerms.IsTechnical(text, glossary);
 
         var sentences = new List<string>(4);
         int start = 0;
@@ -492,46 +491,83 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
 
         var parts = new string[sentences.Count];
         int pending = 0;
+        bool latinClauseRoute = route.SourceLanguage is "en" or "vi";
         for (int i = 0; i < parts.Length; i++)
         {
-            // The trailing sentence of a live prefix is still being spoken, so it is never served from the cache.
-            if (i < parts.Length - 1 && _clauseCache.TryGet(sentences[i], out string cached))
+            string sentence = sentences[i];
+            bool isLeading = i < parts.Length - 1;
+            bool canReuseWhole = isLeading || (!isPartial && OpusMtText.EndsWithCompletedClause(sentence));
+            if (canReuseWhole && _clauseCache.TryGet(sentence, out string cached, forceTechnical))
             {
                 parts[i] = cached;
-            }
-            else
-            {
-                pending++;
-            }
-        }
-
-        var batch = new string[pending];
-        for (int i = 0, k = 0; i < parts.Length; i++)
-        {
-            if (parts[i] is null)
-            {
-                batch[k++] = sentences[i];
-            }
-        }
-
-        RouteOutput output = TranslateSegments(route, models, batch, glossary, cancellationToken);
-        if (output.Failed)
-        {
-            return output;
-        }
-
-        for (int i = 0, k = 0; i < parts.Length; i++)
-        {
-            if (parts[i] is not null)
-            {
                 continue;
             }
 
-            string translated = batch[k++];
-            parts[i] = translated;
-            if (i < parts.Length - 1)
+            if (latinClauseRoute)
             {
-                RememberClause(route, sentences[i], translated);
+                string[]? innerClauses = null;
+                if (OpusMtText.TrySplitSpeculativeClauses(sentence) is { } spec
+                    && ((isPartial && !isLeading) || HasCachedLeadingClause(spec, forceTechnical)))
+                {
+                    innerClauses = spec;
+                }
+                else if (OpusMtText.TrySplitLongClauses(sentence) is { } longParts)
+                {
+                    innerClauses = longParts;
+                }
+
+                if (innerClauses is not null)
+                {
+                    RouteOutput clauseOutput = RunClauses(route, models, innerClauses, glossary, forceTechnical, cancellationToken);
+                    if (clauseOutput.Failed)
+                    {
+                        return clauseOutput;
+                    }
+
+                    parts[i] = clauseOutput.Text;
+                    if (isLeading || (isPartial && OpusMtText.EndsWithCompletedClause(sentence)))
+                    {
+                        RememberClause(route, sentence, clauseOutput.Text, forceTechnical);
+                    }
+
+                    continue;
+                }
+            }
+
+            pending++;
+        }
+
+        RouteOutput output = new(string.Empty, RejectionReason: null, RetryUnavailableReason: null, SingleSegmentRetried: false);
+        if (pending > 0)
+        {
+            var batch = new string[pending];
+            for (int i = 0, k = 0; i < parts.Length; i++)
+            {
+                if (parts[i] is null)
+                {
+                    batch[k++] = sentences[i];
+                }
+            }
+
+            output = TranslateSegments(route, models, batch, glossary, cancellationToken, forceTechnical);
+            if (output.Failed)
+            {
+                return output;
+            }
+
+            for (int i = 0, k = 0; i < parts.Length; i++)
+            {
+                if (parts[i] is not null)
+                {
+                    continue;
+                }
+
+                string translated = batch[k++];
+                parts[i] = translated;
+                if (i < parts.Length - 1 || (isPartial && OpusMtText.EndsWithCompletedClause(sentences[i])))
+                {
+                    RememberClause(route, sentences[i], translated, forceTechnical);
+                }
             }
         }
 
@@ -869,7 +905,10 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
     {
         var translated = new string[segments.Count];
         decodeLimits = new int[segments.Count];
-        int batchSize = OpusMtTranslatorOptions.MaxBatchSize;
+        // Large multilingual Transformer-big packs (NeedsLanguageToken) retain per-batch-size oneDNN primitives
+        // and KV-cache scratchpads inside CTranslate2's allocator; keeping them at batch=1 prevents multi-batch
+        // private RAM growth, removes cross-clause padding overhead, and preserves immediate per-clause cancellation.
+        int batchSize = model.Spec.NeedsLanguageToken ? 1 : OpusMtTranslatorOptions.MaxBatchSize;
         for (int offset = 0; offset < segments.Count; offset += batchSize)
         {
             cancellationToken.ThrowIfCancellationRequested();

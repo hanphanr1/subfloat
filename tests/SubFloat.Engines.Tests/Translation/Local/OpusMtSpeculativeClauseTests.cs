@@ -69,25 +69,24 @@ public sealed class OpusMtSpeculativeClauseTests
     }
 
     [Fact]
-    public async Task Cold_multi_clause_final_above_threshold_batch_decodes_in_one_native_call()
+    public async Task Cold_multi_clause_final_without_cached_clause_decodes_in_single_call_without_batch_overhead()
     {
         using var packs = FakePackRoot.All();
         var native = new FakeOpusMtNative
         {
-            Transform = static (_, input) => input.StartsWith("When the upstream", StringComparison.Ordinal)
-                ? "Khi máy chủ phía trên trả về HTTP 429,"
-                : "hãy tôn trọng tiêu đề Retry-After thay vì gửi yêu cầu dồn dập.",
+            Transform = static (_, input) =>
+                "Khi máy chủ phía trên trả về HTTP 429, hãy tôn trọng tiêu đề Retry-After thay vì gửi yêu cầu dồn dập.",
         };
         await using var translator = new OpusMtTranslator(new OpusMtTranslatorOptions(packs.Root), () => native);
 
-        const string longSentence =
+        const string sentence =
             "When the upstream endpoint returns HTTP 429, respect the Retry-After header instead of hammering it in a tight loop.";
-        Assert.InRange(longSentence.Length, OpusMtTranslator.ColdClauseBatchMinChars, OpusMtText.LongClauseSplitThresholdChars);
+        Assert.True(sentence.Length <= OpusMtText.LongClauseSplitThresholdChars);
 
-        TranslationResult result = await translator.TranslateAsync(new(longSentence, "en", "vi", isPartial: false), Ct);
+        TranslationResult result = await translator.TranslateAsync(new(sentence, "en", "vi", isPartial: false), Ct);
         Assert.True(result.IsSuccess, result.ToString());
         Assert.Equal(1, native.TranslateCalls);
-        Assert.Equal(2, native.Batches.Single().Lines.Length);
+        Assert.Single(native.Batches.Single().Lines);
     }
 
     [Theory]
@@ -195,19 +194,19 @@ public sealed class OpusMtSpeculativeClauseTests
         const string partial = "Before you rebase the Git branch, commit the changes you want";
         const string finalText = "Before you rebase the Git branch, commit the changes you want to keep.";
 
-        // Partial spans two clauses -> decoded in one 2-line batch, and clause 0 is cached.
+        // Partial spans two clauses -> enhanced Transformer-big pack decodes sequentially at batch=1 to keep peak
+        // native RAM flat, propagates technical context across both clauses, and caches clause 0.
         TranslationResult r1 = await translator.TranslateAsync(new(partial, "en", "vi", isPartial: true), Ct);
         Assert.True(r1.IsSuccess, r1.ToString());
-        Assert.Equal(1, native.TranslateCalls);
-        string[] firstBatchLines = native.Batches.Last().Lines;
-        Assert.Equal(2, firstBatchLines.Length);
+        Assert.Equal(2, native.TranslateCalls);
+        Assert.All(native.Batches, static b => Assert.Single(b.Lines));
         // "commit" in clause 1 is masked to a K# placeholder even though "Git" was in clause 0.
-        Assert.Contains("K1", firstBatchLines[1], StringComparison.Ordinal);
+        Assert.Contains("K1", native.Batches.Last().Lines[0], StringComparison.Ordinal);
 
         // Final reuses clause 0 from cache and sends ONLY clause 1 to native, still with technical context!
         TranslationResult r2 = await translator.TranslateAsync(new(finalText, "en", "vi", isPartial: false), Ct);
         Assert.True(r2.IsSuccess, r2.ToString());
-        Assert.Equal(2, native.TranslateCalls);
+        Assert.Equal(3, native.TranslateCalls);
         string trailingBatchLine = Assert.Single(native.Batches.Last().Lines);
         Assert.Contains("K1", trailingBatchLine, StringComparison.Ordinal);
         Assert.Contains("commit", r2.Text, StringComparison.OrdinalIgnoreCase);

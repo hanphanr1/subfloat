@@ -143,10 +143,11 @@ public sealed class TranslationEvalHarnessTests
                 }
             }
 
-            // Cold multi-clause segments >= ColdClauseBatchMinChars are batch-decoded per clause; map each clause
-            // to the matching clause of ReferenceVi (or a length-matched Vietnamese fallback preserving tokens/facts).
-            if (normalized.Length >= OpusMtTranslator.ColdClauseBatchMinChars
-                && OpusMtText.TrySplitSpeculativeClauses(normalized) is { } clauses)
+            // Multi-clause segments (speculative partial->final reuse or long >140-char splits) are decoded per clause;
+            // map each clause to the matching clause of ReferenceVi (or a length-matched Vietnamese fallback preserving tokens/facts).
+            string[]? clauses = OpusMtText.TrySplitSpeculativeClauses(normalized)
+                ?? OpusMtText.TrySplitLongClauses(normalized);
+            if (clauses is not null)
             {
                 string[]? refClauses = SplitReferenceToMatch(segment.ReferenceVi, clauses);
                 for (int i = 0; i < clauses.Length; i++)
