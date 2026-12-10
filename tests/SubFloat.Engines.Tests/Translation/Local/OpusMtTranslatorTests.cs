@@ -673,6 +673,26 @@ public sealed class OpusMtTranslatorTests : IDisposable
     }
 
     [Fact]
+    public async Task Decode_length_budget_scales_tightly_with_input_size_and_stays_greedy()
+    {
+        using OpusMtTranslator translator = Create();
+
+        TranslationResult shortRes = await translator.TranslateAsync(Request("Check the audio level now."), Ct);
+        Assert.True(shortRes.IsSuccess, shortRes.ToString());
+        OpusMtNativeTranslateOptions shortOpt = _native.LastTranslateOptions!.Value;
+        Assert.Equal(1, shortOpt.BeamSize);
+        // 5 words / 26 chars -> tightly bounded well below the old 2*chars+24 (~76) and far below 256.
+        Assert.InRange(shortOpt.MaxDecodingLength, 24, 56);
+
+        TranslationResult medRes = await translator.TranslateAsync(
+            Request("You can practice your listening skills and also your pronunciation skills."), Ct);
+        Assert.True(medRes.IsSuccess, medRes.ToString());
+        OpusMtNativeTranslateOptions medOpt = _native.LastTranslateOptions!.Value;
+        Assert.Equal(1, medOpt.BeamSize);
+        Assert.InRange(medOpt.MaxDecodingLength, shortOpt.MaxDecodingLength, 110);
+    }
+
+    [Fact]
     public async Task Degenerated_output_retries_once_greedy_with_stricter_penalty_and_returns_clean_retry()
     {
         int calls = 0;

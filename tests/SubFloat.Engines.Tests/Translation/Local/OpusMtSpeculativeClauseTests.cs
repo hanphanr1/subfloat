@@ -47,6 +47,47 @@ public sealed class OpusMtSpeculativeClauseTests
         Assert.Equal(1, cache.Count);
         cache.EnsureScope("vi", "en", glossary);
         Assert.Equal(0, cache.Count);
+        Assert.False(cache.TryGet("clause-g,", out _));
+    }
+
+    [Fact]
+    public void Clause_cache_isolates_technical_and_non_technical_contexts()
+    {
+        var cache = new OpusMtClauseCache();
+        cache.EnsureScope("en", "vi", glossary: null);
+        cache.Remember("let the producer wait instead of allocating another buffer.", "hãy để nhà sản xuất chờ.", technicalContext: false);
+
+        Assert.True(cache.TryGet("let the producer wait instead of allocating another buffer.", out string generalHit, technicalContext: false));
+        Assert.Equal("hãy để nhà sản xuất chờ.", generalHit);
+        Assert.False(cache.TryGet("let the producer wait instead of allocating another buffer.", out _, technicalContext: true));
+
+        cache.Remember("let the producer wait instead of allocating another buffer.", "hãy để producer chờ.", technicalContext: true);
+        Assert.True(cache.TryGet("let the producer wait instead of allocating another buffer.", out string techHit, technicalContext: true));
+        Assert.Equal("hãy để producer chờ.", techHit);
+        Assert.True(cache.TryGet("let the producer wait instead of allocating another buffer.", out string stillGeneral, technicalContext: false));
+        Assert.Equal("hãy để nhà sản xuất chờ.", stillGeneral);
+    }
+
+    [Fact]
+    public async Task Cold_multi_clause_final_above_threshold_batch_decodes_in_one_native_call()
+    {
+        using var packs = FakePackRoot.All();
+        var native = new FakeOpusMtNative
+        {
+            Transform = static (_, input) => input.StartsWith("When the upstream", StringComparison.Ordinal)
+                ? "Khi máy chủ phía trên trả về HTTP 429,"
+                : "hãy tôn trọng tiêu đề Retry-After thay vì gửi yêu cầu dồn dập.",
+        };
+        await using var translator = new OpusMtTranslator(new OpusMtTranslatorOptions(packs.Root), () => native);
+
+        const string longSentence =
+            "When the upstream endpoint returns HTTP 429, respect the Retry-After header instead of hammering it in a tight loop.";
+        Assert.InRange(longSentence.Length, OpusMtTranslator.ColdClauseBatchMinChars, OpusMtText.LongClauseSplitThresholdChars);
+
+        TranslationResult result = await translator.TranslateAsync(new(longSentence, "en", "vi", isPartial: false), Ct);
+        Assert.True(result.IsSuccess, result.ToString());
+        Assert.Equal(1, native.TranslateCalls);
+        Assert.Equal(2, native.Batches.Single().Lines.Length);
     }
 
     [Theory]

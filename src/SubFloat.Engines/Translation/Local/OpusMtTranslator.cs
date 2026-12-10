@@ -16,6 +16,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
     internal static readonly TimeSpan MaxRetryFirstPassBudget = TimeSpan.FromMilliseconds(1_500);
     internal static readonly TimeSpan MinRetryAttemptTimeout = TimeSpan.FromMilliseconds(300);
     internal static readonly TimeSpan MaxRetryAttemptTimeout = TimeSpan.FromMilliseconds(1_500);
+    internal const int ColdClauseBatchMinChars = 85;
 
     private const double RetryBudgetMsPerDecodeToken = 8.0;
 
@@ -316,18 +317,28 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
             return RunSentences(route, models, text, glossary, cancellationToken);
         }
 
+        bool forceTechnical = route.SourceLanguage == "en"
+            && route.TargetLanguage == "vi"
+            && OpusMtEnhancedTerms.IsTechnical(text, glossary);
+
         if (text.Length <= OpusMtTranslatorOptions.DefaultMaxSegmentChars && route.SourceLanguage is "en" or "vi")
         {
             _clauseCache.EnsureScope(route.SourceLanguage, route.TargetLanguage, glossary);
-            bool forceTechnical = route.SourceLanguage == "en"
-                && route.TargetLanguage == "vi"
-                && OpusMtEnhancedTerms.IsTechnical(text, glossary);
+            if (!isPartial && OpusMtText.EndsWithCompletedClause(text) && _clauseCache.TryGet(text, out string cachedExact, forceTechnical))
+            {
+                return new RouteOutput(cachedExact, RejectionReason: null, RetryUnavailableReason: null, SingleSegmentRetried: false);
+            }
 
-            // Speculative partial-clause MT: when a live partial has natural clause boundaries OR any leading clause
-            // is already cached from an earlier partial, reuse cached leading clauses in 0 ms and decode only the
-            // uncached trailing clause(s) in a single bounded batch.
+            // Speculative partial-clause MT & cold multi-clause batching:
+            // - On live partials or when any leading clause is already cached, reuse cached leading clauses in 0 ms
+            //   and decode only the uncached trailing clause(s) in a single bounded batch.
+            // - On cold finals in [ColdClauseBatchMinChars..LongClauseSplitThresholdChars] with natural clause
+            //   boundaries, batch-decode the clauses in one native call so memory-bandwidth-bound CPU decoding
+            //   amortizes weight reads across shorter steps; longer (>140 char) inputs fall through to TrySplitLongClauses.
+            bool coldSpeculativeEligible = text.Length >= ColdClauseBatchMinChars
+                && text.Length <= OpusMtText.LongClauseSplitThresholdChars;
             if (OpusMtText.TrySplitSpeculativeClauses(text) is { } speculativeClauses
-                && (isPartial || HasCachedLeadingClause(speculativeClauses)))
+                && (isPartial || coldSpeculativeEligible || HasCachedLeadingClause(speculativeClauses, forceTechnical)))
             {
                 return RunClauses(route, models, speculativeClauses, glossary, forceTechnical, cancellationToken);
             }
@@ -354,21 +365,21 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         }
 
         string joined = OpusMtText.Join(current, route.TargetLanguage);
-        if (current.Length == 1 && route.SourceLanguage is "en" or "vi" && OpusMtText.EndsWithCompletedClause(text))
+        if (isPartial && current.Length == 1 && route.SourceLanguage is "en" or "vi" && OpusMtText.EndsWithCompletedClause(text))
         {
             _clauseCache.EnsureScope(route.SourceLanguage, route.TargetLanguage, glossary);
-            RememberClause(route, text, joined);
+            RememberClause(route, text, joined, forceTechnical);
         }
 
         return output with { Text = joined };
     }
 
     // Caller holds _gate.
-    private bool HasCachedLeadingClause(string[] clauses)
+    private bool HasCachedLeadingClause(string[] clauses, bool forceTechnicalContext)
     {
         for (int i = 0; i < clauses.Length - 1; i++)
         {
-            if (_clauseCache.TryGet(clauses[i], out _))
+            if (_clauseCache.TryGet(clauses[i], out _, forceTechnicalContext))
             {
                 return true;
             }
@@ -393,8 +404,10 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         int pending = 0;
         for (int i = 0; i < sourceClauses.Length; i++)
         {
-            // The trailing clause is always freshly decoded so evolving words or final punctuation are reflected.
-            if (i < sourceClauses.Length - 1 && _clauseCache.TryGet(sourceClauses[i], out string cached))
+            // Completed leading clauses (and exact completed trailing clauses already cached from an earlier call)
+            // are reused directly in 0 ms because local greedy decoding is deterministic within the cache scope.
+            bool canReuse = i < sourceClauses.Length - 1 || OpusMtText.EndsWithCompletedClause(sourceClauses[i]);
+            if (canReuse && _clauseCache.TryGet(sourceClauses[i], out string cached, forceTechnicalContext))
             {
                 parts[i] = cached;
             }
@@ -404,33 +417,37 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
             }
         }
 
-        var batch = new string[pending];
-        for (int i = 0, k = 0; i < sourceClauses.Length; i++)
+        RouteOutput output = new(string.Empty, RejectionReason: null, RetryUnavailableReason: null, SingleSegmentRetried: false);
+        if (pending > 0)
         {
-            if (parts[i] is null)
+            var batch = new string[pending];
+            for (int i = 0, k = 0; i < sourceClauses.Length; i++)
             {
-                batch[k++] = sourceClauses[i];
-            }
-        }
-
-        RouteOutput output = TranslateSegments(route, models, batch, glossary, cancellationToken, forceTechnicalContext);
-        if (output.Failed)
-        {
-            return output;
-        }
-
-        for (int i = 0, k = 0; i < sourceClauses.Length; i++)
-        {
-            if (parts[i] is not null)
-            {
-                continue;
+                if (parts[i] is null)
+                {
+                    batch[k++] = sourceClauses[i];
+                }
             }
 
-            string translated = batch[k++];
-            parts[i] = translated;
-            if (i < sourceClauses.Length - 1 || OpusMtText.EndsWithCompletedClause(sourceClauses[i]))
+            output = TranslateSegments(route, models, batch, glossary, cancellationToken, forceTechnicalContext);
+            if (output.Failed)
             {
-                RememberClause(route, sourceClauses[i], translated);
+                return output;
+            }
+
+            for (int i = 0, k = 0; i < sourceClauses.Length; i++)
+            {
+                if (parts[i] is not null)
+                {
+                    continue;
+                }
+
+                string translated = batch[k++];
+                parts[i] = translated;
+                if (i < sourceClauses.Length - 1 || OpusMtText.EndsWithCompletedClause(sourceClauses[i]))
+                {
+                    RememberClause(route, sourceClauses[i], translated, forceTechnicalContext);
+                }
             }
         }
 
@@ -526,7 +543,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
     }
 
     // Caller holds _gate.
-    private void RememberClause(OpusMtRoute route, string source, string translated)
+    private void RememberClause(OpusMtRoute route, string source, string translated, bool technicalContext = false)
     {
         if (source.Length > OpusMtClauseCache.MaxSourceChars || translated.Length > OpusMtClauseCache.MaxTargetChars ||
             !_options.OutputSanitizer.Sanitize(translated, source, route.SourceLanguage, route.TargetLanguage).IsValid)
@@ -534,7 +551,7 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
             return;
         }
 
-        _clauseCache.Remember(source, translated);
+        _clauseCache.Remember(source, translated, technicalContext);
     }
 
     // Caller holds _gate.
@@ -954,9 +971,9 @@ public sealed class OpusMtTranslator : ITranslator, IAsyncDisposable, IDisposabl
         }
 
         int limit = retry
-            ? Math.Max(maxUnits * 4, (maxChars * 3) / 2) + 12
-            : Math.Max(maxUnits * 6, maxChars * 2) + 24;
-        int floor = retry ? 20 : 32;
+            ? Math.Max(maxUnits * 3, (maxChars * 3) / 4) + 12
+            : Math.Max(maxUnits * 4, maxChars) + 20;
+        int floor = retry ? 16 : 24;
         return Math.Clamp(limit, floor, OpusMtTranslatorOptions.MaxDecodingLength);
     }
 
